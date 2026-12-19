@@ -133,7 +133,7 @@ impl Facts {
         }
     }
 }
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assessment {
     pub decision: String,

@@ -9,6 +9,7 @@ type Preference = {
   credential: "anonymous" | "protected_slot";
 };
 type Saved = {
+  slot?: string | null;
   revision: number;
   preference: Preference | null;
   invalid: boolean;
@@ -197,7 +198,15 @@ async function sync(action: "read" | "save" | "clear") {
             </select></label
           >
           <p v-if="draft.credential === 'protected_slot'" class="wide">
-            这里只记录凭据槽的选择。未绑定密钥时不能调用。
+            保存后，在 Windows
+            凭据管理器添加普通凭据。用下方已保存的名称作为地址，将密钥填入密码栏。仅支持
+            HTTPS。更改配置后需重新绑定，旧凭据请在 Windows 中删除。
+          </p>
+          <p v-if="saved.slot" class="wide">
+            已保存的凭据名称
+            <code style="overflow-wrap: anywhere; user-select: all">{{
+              saved.slot
+            }}</code>
           </p>
         </template>
         <div class="tools wide">

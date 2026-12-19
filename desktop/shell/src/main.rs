@@ -37,6 +37,7 @@ struct Job {
 struct Desktop {
     tree_query: Mutex<()>,
     model_query: Mutex<()>,
+    cpu_request: Mutex<Option<(u64, u32)>>,
     rebuilding: std::sync::atomic::AtomicBool,
     monitor: Mutex<Local>,
     revoked: Mutex<Option<tauri::ipc::Channel<u64>>>,
@@ -145,6 +146,71 @@ fn start_local(
     let id = local.reserve(scope)?;
     *channel = Some(revoked);
     Some(id)
+}
+#[tauri::command]
+fn cancel_cpu(state: State<Arc<Desktop>>, generation: u64, request: u32) {
+    if let Ok(mut pending) = state.cpu_request.lock()
+        && *pending == Some((generation, request))
+    {
+        *pending = None;
+    }
+}
+#[tauri::command]
+async fn explain_cpu(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    generation: u64,
+    request: u32,
+) -> Result<witchup_core::explanation::Assessment, &'static str> {
+    let desktop = app.state::<Arc<Desktop>>().inner().clone();
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err("changed");
+    }
+    let key = Some((generation, request));
+    {
+        let mut pending = desktop.cpu_request.lock().map_err(|_| "busy")?;
+        if pending.is_some() {
+            return Err("busy");
+        }
+        *pending = key;
+    }
+    let worker = desktop.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _one = worker.model_query.try_lock().map_err(|_| "busy")?;
+        let active = || {
+            window.is_visible().unwrap_or(false)
+                && worker.cpu_request.lock().is_ok_and(|v| *v == key)
+                && worker
+                    .monitor
+                    .lock()
+                    .is_ok_and(|m| m.active() == Some(generation))
+                && worker.job.lock().is_ok_and(|j| !j.quitting)
+        };
+        if !active() {
+            return Err("changed");
+        }
+        let rows = worker
+            .monitor
+            .lock()
+            .map_err(|_| "changed")?
+            .history(generation)
+            .ok_or("changed")?;
+        model_settings::cpu::explain(&worker.dir, generation, &rows, active, |preview| {
+            rfd::MessageDialog::new()
+                .set_title("核对本次 CPU 分析与数据去向")
+                .set_description(preview)
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+                == rfd::MessageDialogResult::Ok
+        })
+    })
+    .await;
+    let mut pending = desktop.cpu_request.lock().map_err(|_| "changed")?;
+    if *pending != key {
+        return Err("changed");
+    }
+    *pending = None;
+    result.map_err(|_| "provider")?
 }
 #[tauri::command]
 async fn local_residents(
@@ -797,6 +863,7 @@ fn main() {
             app.manage(Arc::new(Desktop {
                 tree_query: Mutex::default(),
                 model_query: Mutex::default(),
+                cpu_request: Mutex::default(),
                 rebuilding: Default::default(),
                 monitor: Mutex::default(),
                 revoked: Mutex::default(),
@@ -914,6 +981,8 @@ fn main() {
             start_local,
             read_local,
             local_residents,
+            explain_cpu,
+            cancel_cpu,
             desktop_tree,
             stop_local
         ])

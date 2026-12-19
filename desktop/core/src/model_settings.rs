@@ -1,4 +1,5 @@
-//! Local preferences only. No transport, stored key, approval or fallback.
+//! Local preferences. Only an explicit, individually reviewed CPU question can send data.
+pub mod cpu;
 use crate::{Result, explanation::Protocol, store};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,7 @@ impl Preference {
 
 #[derive(Serialize)]
 pub struct Saved {
+    slot: Option<String>,
     revision: u32,
     invalid: bool,
     preference: Option<Preference>,
@@ -115,6 +117,7 @@ pub fn read(dir: &Path, purpose: Use) -> Result<Saved> {
         .and_then(|s| serde_json::from_str::<Preference>(s).ok())
         .filter(|p| p.validate().is_ok());
     Ok(Saved {
+        slot: cpu::slot(purpose, revision, preference.as_ref()),
         revision,
         invalid: raw.is_some() && preference.is_none(),
         preference,
@@ -148,6 +151,7 @@ pub fn update(
         return Err("settings changed".into());
     }
     Ok(Saved {
+        slot: cpu::slot(purpose, revision, preference.as_ref()),
         revision,
         invalid: false,
         preference,
