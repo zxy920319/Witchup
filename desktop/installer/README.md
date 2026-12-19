@@ -36,6 +36,10 @@ For a repeat check retain the first report outside both data stores. Add its 64-
 
 For the two disposable datasets, build the release example with `cargo build --offline --locked --release -p witchup-core --example migrate`. Run the [legacy staging rehearsal](../README.md#legacy-staging-rehearsal) with `--desktop <extracted host>` appended. Only the fixture driver uses Python and pywin32.
 
+## Independent Client rehearsal
+
+On the Windows build machine run `python -I validation/client.py` from the repository root with the pinned Client already installed. This copies the Client into a temporary directory, verifies its digest against the native bridge pin and sets a disposable profile for the child process. It checks first and repeated Skill sync, refusal to overwrite local edits and rejection of malformed and unavailable resume actions. It neither registers the URI scheme nor exercises a live session. Python is only a validation dependency.
+
 ## Clean-machine checkpoints
 
 Copy check-machine.ps1 separately to the disposable test machine. Use 64-bit Windows PowerShell 5.1 or PowerShell 7 under the same test account throughout. Keep the baseline outside the installation directory. The script only reads state and emits JSON. It never starts installed executables or calls install, repair or uninstall.
