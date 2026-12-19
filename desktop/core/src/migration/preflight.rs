@@ -25,6 +25,8 @@ enum Role {
 struct Source {
     role: Role,
     root: PathBuf,
+    #[serde(default)]
+    hold: Option<PathBuf>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +38,7 @@ struct Plan {
 }
 #[derive(Serialize)]
 struct Report {
+    holds: Holds,
     roots: usize,
     aliases: usize,
     databases: usize,
@@ -49,6 +52,77 @@ struct Report {
     domains: BTreeMap<String, (usize, usize)>,
     restore_verified: bool,
     cutover: bool,
+}
+#[derive(Default, Serialize)]
+struct Holds {
+    verified: usize,
+    missing: usize,
+    changed: usize,
+    unexpected: usize,
+    unchecked: usize,
+}
+
+// Only an explicitly selected flat legacy hold may be inspected. Never join
+// an arbitrary path from the archive or follow a reparse point.
+fn reconcile_hold(
+    db: &rusqlite::Connection,
+    root: Option<&PathBuf>,
+    excluded: &[PathBuf],
+    report: &mut Holds,
+) -> Result<()> {
+    use super::{HoldStatus, folded, inspect_hold};
+    use std::collections::BTreeSet;
+    let Some(root) = root else {
+        report.unchecked += db.query_row("SELECT COUNT(*) FROM vault", [], |row| {
+            row.get::<_, usize>(0)
+        })?;
+        return Ok(());
+    };
+    let allowed = |path: &std::path::Path| -> Result<()> {
+        let p = folded(path)?;
+        if excluded
+            .iter()
+            .any(|e| p.starts_with(e) || e.starts_with(&p))
+        {
+            return Err("excluded hold".into());
+        }
+        Ok(())
+    };
+    allowed(root)?;
+    let _pins = crate::scan::local_directory(root)?;
+    allowed(&root.canonicalize()?)?;
+    let mut names = BTreeSet::new();
+    for entry in std::fs::read_dir(root)? {
+        let name = entry?
+            .file_name()
+            .into_string()
+            .map_err(|_| "invalid name")?;
+        if !names.insert(name.to_lowercase()) {
+            return Err("ambiguous hold".into());
+        }
+    }
+    let mut expected = BTreeSet::new();
+    let mut stmt = db.prepare("SELECT location,bytes,hash FROM vault")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(0)?;
+        let key = name.to_lowercase();
+        if !expected.insert(key.clone()) {
+            return Err("duplicate hold locator".into());
+        }
+        if !names.remove(&key) {
+            report.missing += 1;
+            continue;
+        }
+        match inspect_hold(root, &name, row.get(1)?, &row.get::<_, String>(2)?)? {
+            HoldStatus::Verified => report.verified += 1,
+            HoldStatus::Missing => report.missing += 1,
+            HoldStatus::Changed => report.changed += 1,
+            _ => return Err("unsafe hold".into()),
+        }
+    }
+    report.unexpected += names.len();
+    Ok(())
 }
 impl Role {
     fn files(self) -> Vec<(&'static str, Kind)> {
@@ -98,7 +172,8 @@ fn probe(plan: Plan) -> Result<Report> {
     }
     let mut freeze = Freeze::with_exclusions(&plan.exclusions)?;
     let mut stage = Stage::create()?;
-    let mut roots = BTreeMap::<PhysicalId, Role>::new();
+    let mut roots = BTreeMap::<PhysicalId, (Role, Option<PathBuf>)>::new();
+    let mut holds = Holds::default();
     let mut pins = Vec::new();
     let mut missing = 0;
     let mut inputs = Vec::new();
@@ -125,8 +200,19 @@ fn probe(plan: Plan) -> Result<Report> {
             return Err("unknown directory".into());
         }
         let key = (id.VolumeSerialNumber, id.FileId.Identifier);
-        if let Some(role) = roots.insert(key, source.role) {
-            if role != source.role {
+        if let Some(root) = &source.hold
+            && (source.role != Role::Vault
+                || root.parent() != Some(path.as_path())
+                || !matches!(
+                    root.file_name().and_then(|v| v.to_str()),
+                    Some(".witchup-vault-hold" | ".disksense-hold")
+                ))
+        {
+            return Err("unbound hold".into());
+        }
+        let selection = (source.role, source.hold.clone());
+        if let Some(previous) = roots.insert(key, selection.clone()) {
+            if previous != selection {
                 return Err("conflicting roles".into());
             }
             continue;
@@ -140,7 +226,12 @@ fn probe(plan: Plan) -> Result<Report> {
             }
             match std::fs::symlink_metadata(&file) {
                 Ok(_) => inputs.push((file, kind)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if name == "actions.db" && source.hold.is_some() {
+                        return Err("missing hold manifest".into());
+                    }
+                    missing += 1
+                }
                 Err(e) => return Err(e.into()),
             }
         }
@@ -162,6 +253,20 @@ fn probe(plan: Plan) -> Result<Report> {
     for (i, (path, kind)) in inputs.iter().enumerate() {
         let origin = ((i + 1) as u128).to_le_bytes();
         let c = stage.import(&mut freeze, path, origin, *kind, || true)?;
+        if matches!(kind, Kind::Actions) {
+            let source = plan
+                .sources
+                .iter()
+                .find(|s| Some(s.root.as_path()) == path.parent())
+                .ok_or("missing source")?;
+            let excluded = freeze.excluded.clone();
+            reconcile_hold(
+                freeze.snapshot(path, origin)?,
+                source.hold.as_ref(),
+                &excluded,
+                &mut holds,
+            )?;
+        }
         if !c.balanced() {
             return Err("unexplained counts".into());
         }
@@ -183,6 +288,7 @@ fn probe(plan: Plan) -> Result<Report> {
         return Err("unverified restore".into());
     }
     Ok(Report {
+        holds,
         roots: roots.len(),
         aliases: plan.sources.len() - roots.len(),
         databases: freeze.physical_count(),
@@ -214,7 +320,16 @@ pub fn run() -> i32 {
             if serde_json::to_writer(&mut out, &report).is_err() || writeln!(out).is_err() {
                 return 31;
             }
-            if report.pending + report.failed + report.missing > 0 {
+            let h = &report.holds;
+            if report.pending
+                + report.failed
+                + report.missing
+                + h.missing
+                + h.changed
+                + h.unexpected
+                + h.unchecked
+                > 0
+            {
                 30
             } else {
                 0
@@ -229,6 +344,41 @@ pub fn run() -> i32 {
             31
         }
     }
+}
+#[test]
+fn missing_changed_and_extra_holds_stay_in_place() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join(".witchup-vault-hold");
+    std::fs::create_dir(&root)?;
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE vault(location TEXT,bytes INTEGER,hash TEXT)")?;
+    let digest = format!("{:x}", Sha256::digest(b"original"));
+    db.execute(
+        "INSERT INTO vault VALUES ('missing',8,?1),('changed',8,?1),('same',8,?1)",
+        [&digest],
+    )?;
+    std::fs::write(root.join("changed"), b"modified")?;
+    std::fs::write(root.join("same"), b"original")?;
+    std::fs::write(root.join("unlisted"), b"other")?;
+    let mut report = Holds::default();
+    reconcile_hold(&db, Some(&root), &[], &mut report)?;
+    assert_eq!(
+        (
+            report.verified,
+            report.changed,
+            report.missing,
+            report.unexpected
+        ),
+        (1, 1, 1, 1)
+    );
+    let excluded = super::folded(&root)?;
+    assert!(reconcile_hold(&db, Some(&root), &[excluded], &mut Holds::default()).is_err());
+    db.execute("INSERT INTO vault VALUES ('same',8,?1)", [&digest])?;
+    assert!(reconcile_hold(&db, Some(&root), &[], &mut Holds::default()).is_err());
+    assert_eq!(std::fs::read(root.join("changed"))?, b"modified");
+    assert_eq!(std::fs::read(root.join("unlisted"))?, b"other");
+    Ok(())
 }
 #[test]
 fn repeated_roots_are_one_snapshot_and_conflicts_are_rejected() -> Result<()> {

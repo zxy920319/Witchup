@@ -24,6 +24,8 @@ $plan = @{ sources = @(@{role='vault'; root='D:\Old App\Vault-data'}); exclusion
 $plan | ConvertTo-Json -Depth 4 -Compress | & $desktop --migration-preflight
 ```
 
+For flat quarantine stores, explicitly supply a `hold` path on the vault source. Only a direct .witchup-vault-hold or .disksense-hold child is accepted. Missing files, mismatched sizes or hashes, unselected holds and unmatched items are reported by count. No files are moved. Other layouts need separate reconciliation.
+
 For the two disposable datasets, build the release example with `cargo build --offline --locked --release -p witchup-core --example migrate`. Run the [legacy staging rehearsal](../README.md#legacy-staging-rehearsal) with `--desktop <extracted host>` appended. Only the fixture driver uses Python and pywin32.
 
 ## Still gated

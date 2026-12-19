@@ -253,12 +253,15 @@ def main():
                                              (("vault", root), ("vault", root), ("internal", root / "internal"),
                                               ("public", root / "public"))],
                                     review=str(root / ("review-" + "a" * 64 + ".dpapi")), exclusions=[])
+                        for source in plan["sources"][:2]:
+                            source["hold"] = str(root / ".witchup-vault-hold")
                         result = subprocess.run([desktop, "--migration-preflight"], cwd=root,
                                                 input=json.dumps(plan).encode(), capture_output=True, timeout=60)
                         report = json.loads(result.stdout)
                         assert result.returncode == 30 and report["cutover"] is False, report
                         assert (report["rows"], report["pending"], report["aliases"]) == (47, 21, 1)
                         assert report["failed"] == report["missing"] == 0 and report["restore_verified"]
+                        assert report["holds"] == dict(verified=1, missing=0, changed=0, unexpected=0, unchecked=0)
                         assert b"excluded-marker" not in result.stdout + result.stderr
                         print("PASS packaged preflight, 47 rows, 21 pending, duplicate root collapsed, no switch")
                     subprocess.run([probe], cwd=root, check=True)
