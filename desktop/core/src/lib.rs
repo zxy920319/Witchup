@@ -2,6 +2,7 @@
 #![cfg(windows)]
 pub mod coordinator;
 mod listing;
+pub mod migration;
 pub mod review;
 mod scan;
 mod store;

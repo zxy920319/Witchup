@@ -33,3 +33,14 @@ For the legacy comparison, build both probes with `cargo build --locked --exampl
 The copy rehearsal requires the system temporary directory and the repository's target directory on separate local NTFS volumes. It uses disposable cache directories only. It checks CopyFile2, source and destination manifests, Junction creation, interruption and recovery from persisted records. There is no live switch command. The post-completion review tests use Git for Windows and generated repositories only. The review library expects trusted local Git and occupancy evidence and grants no removal authority.
 
 The Task Coordinator stores local intent, receipt, evidence digests and acknowledgement state in the control database. Startup marks ambiguous interrupted work for reconciliation and reserves its workspace. Run `cargo test --locked -p witchup-core --test round` for the one-shot process fixture. The test uses an isolated child and a disposable effect file. Baseline identities and the successful delivery chain use synthetic evidence. The preview has no live model dispatcher, Hub reporter or proposal writer. Only trusted host code may supply scope, permission and evidence to the library.
+
+## Legacy staging rehearsal
+
+Use the three pinned Git repositories as read-only source references, with Python and Node available for their fixture code. Pass the Vault, public Assistant and internal Assistant repository paths in that order. From the repository root run
+
+```powershell
+cargo build --locked --example migrate
+python -X utf8 -I validation/migration.py <vault-repo> <public-repo> <internal-repo>
+```
+
+The driver generates two sets of sample files. It uses old storage functions, an in-memory acknowledgement callback and stubs for unrelated modules. The new importer stages selected fields in memory. It checks SQLite backups including a committed WAL row, file aliases, compressed history, rule conflicts, pending audit events, archived scopes and execution IDs shared by both legacy versions. The hold test restores into an independent temporary copy. Closing the rehearsal discards staging. This cannot switch an installation, transfer trust, replay a task or resume a session. The CurrentUser interop test checks a synthetic .NET preimage in Rust. It does not cover other Windows users.
