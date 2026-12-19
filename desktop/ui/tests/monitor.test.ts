@@ -20,6 +20,39 @@ beforeEach(() => {
   call.mockResolvedValue(undefined);
 });
 afterEach(() => vi.useRealTimers());
+it("keeps measured zero distinct from missing counters and expires delayed PDH data", async () => {
+  const v = mount(LocalMonitor);
+  const at_ms = Date.now();
+  const performance = {
+    at_ms,
+    read_bps: 0,
+    write_bps: null,
+    dedicated_bytes: 3 * 1024 ** 3,
+  };
+  call
+    .mockResolvedValueOnce(13)
+    .mockResolvedValueOnce([{ ...sample, at_ms, performance }]);
+  await v.get("button").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("读取 0.0 KiB/s");
+  expect(v.text()).toContain("写入 未知");
+  expect(v.text()).toContain("3.00 GiB");
+  await v.get("button").trigger("click");
+  call
+    .mockResolvedValueOnce(14)
+    .mockResolvedValueOnce([
+      {
+        ...sample,
+        at_ms,
+        performance: { ...performance, at_ms: at_ms - 16000 },
+      },
+    ]);
+  await v.get("button").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("读取 已过期");
+  expect(v.text()).not.toContain("3.00 GiB");
+  v.unmount();
+});
 it("releases the grant when the document is discarded", async () => {
   const v = mount(LocalMonitor);
   call

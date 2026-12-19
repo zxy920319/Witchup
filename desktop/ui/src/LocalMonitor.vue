@@ -27,6 +27,12 @@ type Reading = {
   receive_bps?: number | null;
   send_bps?: number | null;
   services?: ServiceSnapshot | null;
+  performance?: {
+    at_ms: number;
+    read_bps: number | null;
+    write_bps: number | null;
+    dedicated_bytes: number | null;
+  } | null;
 };
 const rows = ref<Reading[]>([]);
 const latest = computed(() => rows.value[0]);
@@ -35,24 +41,59 @@ const enabled = ref(false),
   stale = ref(false);
 watch(enabled, (value) => emit("active", value));
 const range = ref(30);
-const metric = ref<"cpu" | "memory" | "receive" | "send">("cpu");
-const visibleRows = computed(() => rows.value.slice(0, range.value));
-const points = computed(() =>
-  visibleRows.value
-    .map((row) => ({
-      at: row.at_ms,
-      value:
-        metric.value === "cpu"
-          ? row.cpu_percent
-          : metric.value === "memory"
-            ? row.total_bytes && row.available_bytes !== null
-              ? (1 - row.available_bytes / row.total_bytes) * 100
-              : null
-            : ((metric.value === "receive" ? row.receive_bps : row.send_bps) ??
-              null),
-    }))
-    .reverse(),
+const metric = ref<"cpu" | "memory" | "receive" | "send" | "read" | "write">(
+  "cpu",
 );
+const perf = computed(() => latest.value?.performance);
+const expired = computed(
+  () =>
+    stale.value ||
+    (perf.value &&
+      (latest.value.at_ms - perf.value.at_ms > 15000 ||
+        latest.value.at_ms < perf.value.at_ms)),
+);
+const visibleRows = computed(() => rows.value.slice(0, range.value));
+const points = computed(() => {
+  const series: { at: number; value: number | null }[] = [];
+  for (const row of [...visibleRows.value].reverse()) {
+    let value: number | null;
+    switch (metric.value) {
+      case "read":
+      case "write": {
+        const p = row.performance;
+        if (
+          !p ||
+          p.at_ms <= (series.at(-1)?.at ?? 0) ||
+          p.at_ms > row.at_ms ||
+          row.at_ms - p.at_ms > 15000
+        )
+          continue;
+        series.push({
+          at: p.at_ms,
+          value: metric.value === "read" ? p.read_bps : p.write_bps,
+        });
+        continue;
+      }
+      case "cpu":
+        value = row.cpu_percent;
+        break;
+      case "memory":
+        value =
+          row.total_bytes && row.available_bytes !== null
+            ? (1 - row.available_bytes / row.total_bytes) * 100
+            : null;
+        break;
+      case "receive":
+        value = row.receive_bps ?? null;
+        break;
+      case "send":
+        value = row.send_bps ?? null;
+        break;
+    }
+    series.push({ at: row.at_ms, value });
+  }
+  return series;
+});
 const rate = (value?: number | null) =>
   value == null
     ? "未知"
@@ -220,6 +261,8 @@ const time = (n: number) =>
               <option value="memory">内存使用率</option>
               <option value="receive">网络接收</option>
               <option value="send">网络发送</option>
+              <option value="read">磁盘读取</option>
+              <option value="write">磁盘写入</option>
             </select>
             <select aria-label="采样范围" v-model="range">
               <option :value="10">最近 10 条</option>
@@ -228,13 +271,31 @@ const time = (n: number) =>
           </div>
         </div>
         <Trend
+          v-if="points.length"
           :points="points"
           :percent="metric === 'cpu' || metric === 'memory'"
         />
+        <p v-else class="meta">暂无可用的磁盘读数</p>
         <div class="tools net">
           <span>物理网卡合计</span
           ><span>接收 {{ stale ? "已过期" : rate(latest.receive_bps) }}</span
           ><span>发送 {{ stale ? "已过期" : rate(latest.send_bps) }}</span>
+        </div>
+        <div class="tools net">
+          <span>物理磁盘合计</span>
+          <span>读取 {{ expired ? "已过期" : rate(perf?.read_bps) }}</span>
+          <span>写入 {{ expired ? "已过期" : rate(perf?.write_bps) }}</span>
+        </div>
+        <div class="tools net">
+          <span>专用显存合计</span>
+          <span>{{
+            expired
+              ? "已过期"
+              : perf?.dedicated_bytes == null
+                ? "未知"
+                : (perf.dedicated_bytes / 1073741824).toFixed(2) + " GiB"
+          }}</span>
+          <span>Windows PDH · {{ perf ? time(perf.at_ms) : "暂无数据" }}</span>
         </div>
       </section>
       <ServiceList
@@ -300,8 +361,9 @@ const time = (n: number) =>
       <Activity />
       <h2>{{ enabled ? "正在读取本机计数" : "尚未开启监控" }}</h2>
       <span
-        >读取 CPU、内存、进程总数、系统盘容量、物理网卡流量及三项 Windows
-        服务状态。</span
+        >读取
+        CPU、内存、进程总数、系统盘容量、物理磁盘读写速率、专用显存用量、物理网卡流量及三项
+        Windows 服务状态。</span
       >
       <span>仅查询事件日志、搜索和系统更新服务，不读取会话或网络内容。</span>
       <span
