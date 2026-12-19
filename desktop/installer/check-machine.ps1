@@ -1,0 +1,92 @@
+#requires -Version 5.1
+# Read-only lifecycle assertions for the test user. Never launch a registered path.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('Before','Installed','Removed')][string]$Stage,
+    [Parameter(Mandatory)][string]$Directory,
+    [string]$Version,
+    [string]$SignerThumbprint,
+    [string]$Baseline
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if (![Environment]::Is64BitProcess -or $Directory -notmatch '^[A-Za-z]:[\\/]') {
+    throw 'Use x64 PowerShell and an absolute local installation path'
+}
+$dir = [IO.Path]::GetFullPath($Directory).TrimEnd('\')
+function Get-Digest([string]$Text) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-','') }
+    finally { $sha.Dispose() }
+}
+function Get-FileDigest([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return 'absent' }
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+}
+function Get-RegistryDigest([string]$Subkey) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Subkey)
+    if (!$key) { return 'absent' }
+    try {
+        $entries = foreach ($name in ($key.GetValueNames() | Sort-Object)) {
+            @($name, $key.GetValueKind($name), $key.GetValue($name,$null,'DoNotExpandEnvironmentNames')) |
+                ConvertTo-Json -Compress
+        }
+        Get-Digest ($entries -join "`n")
+    } finally { $key.Dispose() }
+}
+$state = [ordered]@{
+    user = Get-Digest ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+    directory = Get-Digest $dir.ToUpperInvariant()
+    path = Get-Digest ([Environment]::GetEnvironmentVariable('Path','User'))
+    startup = Get-RegistryDigest 'Software\Microsoft\Windows\CurrentVersion\Run'
+    uri = Get-RegistryDigest 'Software\Classes\witchup-core\shell\open\command'
+    skill = Get-FileDigest (Join-Path $HOME '.agents\skills\witchup\SKILL.md')
+    client = Get-FileDigest (Join-Path $HOME '.local\bin\witchup.exe')
+}
+if ($Stage -ne 'Before') {
+    if (!$Baseline) { throw 'Baseline from Before is required' }
+    $before = Get-Content -LiteralPath $Baseline -Raw | ConvertFrom-Json
+    if ($before.stage -ne 'Before') { throw 'Expected a clean baseline' }
+    foreach ($name in $state.Keys) {
+        if ($before.state.$name -ne $state[$name]) { throw "Unexpected change to $name" }
+    }
+}
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$products = @($installer.RelatedProducts('{ECA12882-FCC1-4D25-BA99-425069625DCC}') | ForEach-Object { $_ })
+$keyPath = 'HKCU:\Software\Witchup\DesktopPreview'
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Witchup Desktop Preview.lnk'
+$files = 'witchup-desktop.exe','witchup-file-worker.exe','components.json','Recovery.txt','ThirdPartyNotices.txt'
+if ($Stage -eq 'Installed') {
+    if (!$Version -or $SignerThumbprint -notmatch '^[0-9a-f]{40}$' -or $products.Count -ne 1) {
+        throw 'Expected version, signer and exactly one installed product'
+    }
+    $values = Get-ItemProperty -LiteralPath $keyPath
+    if ($installer.ProductInfo($products[0],'VersionString') -ne $Version -or
+        $values.InstallLocation.TrimEnd('\') -ne $dir -or $values.Worker -ne $Version -or
+        $values.Manifest -ne $Version -or !(Test-Path -LiteralPath $shortcut -PathType Leaf)) {
+        throw 'Installed version, location or shortcut mismatch'
+    }
+    foreach ($name in $files) {
+        $file = Join-Path $dir $name
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $name" }
+        if ($name.EndsWith('.exe')) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $file
+            if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
+                $sig.SignerCertificate.Thumbprint -ne $SignerThumbprint) { throw "Invalid signature for $name" }
+        }
+    }
+    $manifest = Get-Content -LiteralPath (Join-Path $dir 'components.json') -Raw | ConvertFrom-Json
+    if ($manifest.rehearsal -or $manifest.version -ne $Version -or
+        (Compare-Object $files[0..1] $manifest.components.path -CaseSensitive)) { throw 'Invalid inventory' }
+    foreach ($component in $manifest.components) {
+        if ($component.sha256 -ne (Get-FileDigest (Join-Path $dir $component.path))) { throw 'Component changed' }
+    }
+} else {
+    if ($products.Count -or (Test-Path -LiteralPath $keyPath) -or (Test-Path -LiteralPath $shortcut)) {
+        throw 'Unexpected desktop registration or shortcut'
+    }
+    foreach ($name in $files) {
+        if (Test-Path -LiteralPath (Join-Path $dir $name)) { throw "Unexpected $name" }
+    }
+}
+[ordered]@{ stage=$Stage; state=$state; products=$products.Count } | ConvertTo-Json

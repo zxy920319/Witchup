@@ -32,6 +32,22 @@ For flat quarantine stores, explicitly supply a `hold` path on the vault source.
 
 For the two disposable datasets, build the release example with `cargo build --offline --locked --release -p witchup-core --example migrate`. Run the [legacy staging rehearsal](../README.md#legacy-staging-rehearsal) with `--desktop <extracted host>` appended. Only the fixture driver uses Python and pywin32.
 
+## Clean-machine checkpoints
+
+Copy check-machine.ps1 separately to the disposable test machine. Use 64-bit Windows PowerShell 5.1 or PowerShell 7 under the same test account throughout. Keep the baseline outside the installation directory. The script only reads state and emits JSON. It never starts installed executables or calls install, repair or uninstall.
+
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'Witchup test installation'
+$baseline = Join-Path $PWD 'before.json'
+./check-machine.ps1 Before $dir | Set-Content -Encoding utf8 -LiteralPath $baseline
+# After each signed install, repair, upgrade or rollback, use the expected release values.
+./check-machine.ps1 Installed $dir -Baseline $baseline -Version $version -SignerThumbprint $thumbprint
+# After uninstall
+./check-machine.ps1 Removed $dir -Baseline $baseline
+```
+
+Check the original installer in maintenance mode, a blocked same-version rebuild, a newer installer, a blocked downgrade and an interrupted upgrade in separate VM snapshots. After each blocked or interrupted operation check for the previous working version. Run the signed host's `--self-check` separately to confirm the actual runtime version. The baseline fingerprints the user, destination, user PATH, HKCU Run values, Client executable, Witchup Skill entry file and URI command. For optional Client installation take a separate baseline after Client setup. These fingerprints do not cover scheduled tasks, all Skills or running instances. A clean Removed result by itself cannot demonstrate that an install or uninstall took place.
+
 ## Still gated
 
 A signed clean-machine lifecycle test must check install, repair, upgrade, interruption, rollback and uninstall with no Client, an existing Client and optional Client installation. Verify WebView2 recovery, single-instance behavior and preservation of independent user settings. Before activation, reconcile physical holds, live services, binding ownership, startup entries, pending receipts, disk space and post-freeze writes. The rehearsal never grants activation, even when counts balance.
