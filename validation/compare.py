@@ -54,6 +54,21 @@ def legacy(root):
     finally:
         dup.close()
 
+def desktop(root, old, standard):
+    # Create a sharing violation in the same subtree as the old injected refusal.
+    # No ACL on the host or on supplied paths is changed.
+    kernel.CreateFileW.restype=ctypes.c_void_p
+    h=kernel.CreateFileW(str(root/"denied"/"ignore"),0x80000000,0,None,3,128,None)
+    if h==ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        result=subprocess.check_output([SCAN.with_name("compare.exe")],cwd=root,text=True)
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(h))
+    values=list(map(int,result.split()))
+    print("isolated desktop",values)
+    assert values==[old["summary"][1],old["summary"][0],standard,old["protected"],old["duplicates"]*2,1,1,1]
+
 def main(repo):
     with tempfile.TemporaryDirectory() as dist:
         package=Path(dist)/"witchup_vault"
@@ -73,6 +88,8 @@ def main(repo):
                     new,_=run(root)
                     print("AV01",root.drive,old,{k:v for k,v in new.items() if k!="accesses"})
                     assert {k:new[k] for k in old}==old
+                    if "--desktop" in sys.argv:
+                        desktop(root,old,new["standard"])
                 finally:
                     kernel.SetFileAttributesW(str(offline),128)
 

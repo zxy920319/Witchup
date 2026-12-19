@@ -1,0 +1,31 @@
+# Witchup Desktop development preview
+
+The Windows shell lets you choose a local folder, run a one-time inventory, cancel it, and inspect the latest results and local scan history. Content hashing is opt-in. Closing the window hides it. Use the tray to restore the window, pause new scans, cancel the current scan or quit. A second launch restores the first instance.
+
+## Build and test
+
+Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.
+
+```powershell
+npm ci --prefix desktop/ui
+npm --prefix desktop/ui run build
+npm --prefix desktop/ui test
+cargo build --locked -p witchup-file-worker
+cargo build --locked -p witchup-desktop
+cargo test --locked --workspace --all-targets -- --test-threads=1
+cargo clippy --locked --workspace --all-targets -- -D warnings
+```
+
+Start the preview with `target/debug/witchup-desktop.exe`. Use a disposable folder first. Run the tests on an ordinary Windows account that can create a temporary AppContainer. A nested sandbox may reject this operation. The host refuses to fall back to an unrestricted process. The debug image pin verifies local build consistency. Distribution remains disabled pending trusted signing and installation checks.
+
+To run the optional desktop smoke test, close the preview first. Run `cargo run --locked -p witchup-desktop --features smoke`. This build opens a real webview, checks the IPC handshake and tray, hides the window, scans synthetic data, launches a second instance and exits. Rebuild without the smoke feature for interactive use.
+
+## Boundaries
+
+- The webview requests a native picker. It cannot provide a scan path or executable. A selection authorizes one traversal. Known private roots, offline entries, links and sensitive file names are skipped. Unknown custom locations need explicit exclusions at the core boundary. Keep private data outside test roots.
+- The host enumerates authorised directories and holds directory handles while descending. The [rf-win notices](core/THIRD_PARTY.md) describe the adapted Windows listing logic. The host supplies the independent Worker with file handles. By default they grant attributes only. A content read requires a hashing request and an eligible file.
+- The Worker runs in a [less privileged AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) with no capabilities. The host creates it suspended in a single-process job, verifies the token and job, records the launch and checks the grant. It provides only two inherited pipe handles. The binary protocol binds each fixed-size response to a job and sequence. A failed launch, invalid response or interrupted scan cannot publish a partial page.
+- The local preview data directory contains witchup.db for scan receipts and historical totals, and inventory.db for rebuildable relative names and optional hashes. Startup reconciles unfinished scans without replay. File allocation is per path. Hard links may count more than once. Trends compare complete scans of the same volume, directory and exclusion set. If a volume goes missing, no inferred deletion is published.
+- The preview does not install services, migrate daily data, delete files or dispatch tools. No cloud provider, account or remote connection is needed for inventory. Network paths and volume-wide USN enumeration remain unavailable in this strict traversal.
+
+For the legacy comparison, build both probes with `cargo build --locked --example scan --example compare`. Follow the [fixture prerequisites](../validation/README.md) and add `--desktop` to the comparison command.

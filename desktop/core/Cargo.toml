@@ -1,0 +1,19 @@
+[package]
+name = "witchup-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+witchup-file-worker = { path = "../file-worker" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+windows-sys = { version = "0.61", features = ["Win32_Foundation","Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "fault"
+harness = false
