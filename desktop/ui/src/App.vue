@@ -186,6 +186,7 @@ onUnmounted(() => {
     v-if="monitoring || monitorActive"
     v-show="monitoring"
     ref="monitor"
+    :visible="monitoring"
     @active="monitorActive = $event"
     @inventory="openInventory"
     :busy="store.state.busy"

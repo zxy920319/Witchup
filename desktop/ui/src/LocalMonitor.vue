@@ -4,8 +4,10 @@ import type { Scan } from "./inventory";
 import type { Proposal } from "./Proposal.vue";
 import { taskStatus } from "./taskStatus";
 import Trend from "./Trend.vue";
+import ProcessTree from "./ProcessTree.vue";
 import ServiceList, { type ServiceSnapshot } from "./ServiceList.vue";
 defineProps<{
+  visible?: boolean;
   busy?: boolean;
   files?: number;
   phase?: Proposal["phase"];
@@ -391,6 +393,11 @@ const time = (n: number) =>
           <span>Windows PDH · {{ perf ? time(perf.at_ms) : "暂无数据" }}</span>
         </div>
       </section>
+      <ProcessTree
+        v-if="visible !== false && !stale && generation != null"
+        :key="generation"
+        :generation="generation"
+      />
       <ServiceList
         :history="rows.map((row) => row.services)"
         :snapshot="latest.services"

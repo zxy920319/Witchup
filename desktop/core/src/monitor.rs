@@ -1,10 +1,11 @@
-//! Opt-in Windows aggregate counters. No process enumeration, account, endpoint
-//! or CLI access. A reading gives no permission to manage an object.
+//! Opt-in Windows aggregate counters. Desktop descendants require a separate
+//! one-shot request. Observation gives no permission to manage an object.
 use serde::Serialize;
 mod counters;
 mod listeners;
 mod performance;
 mod services;
+pub mod tree;
 use counters::{Network, Volume};
 use services::Services;
 use std::collections::VecDeque;

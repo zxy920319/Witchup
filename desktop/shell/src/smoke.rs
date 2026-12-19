@@ -211,11 +211,13 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !until(|| {
         let _ = restored.eval(
             r#"
-          if (document.querySelector('main .reserve input') &&
-              document.querySelector('main .timeline ol time')) {
-            document.querySelector('[data-monitor-stop]')?.click();
-          } else {
+          if (!document.querySelector('main .timeline ol time')) {
             document.querySelector('main .service button[aria-expanded=false]')?.click();
+          } else if (document.querySelector('main .tree tbody tr') &&
+                     document.querySelector('main .reserve input')) {
+            document.querySelector('[data-monitor-stop]')?.click();
+          } else if (document.querySelector('[data-tree]')?.textContent.includes('查看一次')) {
+            document.querySelector('[data-tree]').click();
           }
         "#,
         );

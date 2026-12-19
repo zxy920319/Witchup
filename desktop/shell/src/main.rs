@@ -29,6 +29,7 @@ struct Job {
     failure: bool,
 }
 struct Desktop {
+    tree_query: Mutex<()>,
     rebuilding: std::sync::atomic::AtomicBool,
     monitor: Mutex<Local>,
     revoked: Mutex<Option<tauri::ipc::Channel<u64>>>,
@@ -88,6 +89,32 @@ async fn read_local(
     tauri::async_runtime::spawn_blocking(move || desktop.monitor.lock().ok()?.snapshot(generation))
         .await
         .ok()?
+}
+#[tauri::command]
+async fn desktop_tree(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    generation: u64,
+) -> Option<witchup_core::monitor::tree::Snapshot> {
+    if window.label() != "main" || !window.is_visible().ok()? {
+        return None;
+    }
+    let desktop = app.state::<Arc<Desktop>>().inner().clone();
+    let response = tauri::async_runtime::spawn_blocking(move || {
+        let _one = desktop.tree_query.try_lock().ok()?;
+        if desktop.monitor.lock().ok()?.active() != Some(generation) {
+            return None;
+        }
+        // Never hold the grant lock during a system call.
+        let result = witchup_core::monitor::tree::snapshot()?;
+        if desktop.monitor.lock().ok()?.active() != Some(generation) {
+            return None;
+        }
+        Some(result)
+    })
+    .await
+    .ok()??;
+    window.is_visible().ok()?.then_some(response)
 }
 // A hidden window cannot drive timers reliably. Dropping the only sender
 // wakes the sampler immediately. A stale generation cannot restart a grant.
@@ -428,6 +455,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
+                tree_query: Mutex::default(),
                 rebuilding: Default::default(),
                 monitor: Mutex::default(),
                 revoked: Mutex::default(),
@@ -527,6 +555,7 @@ fn main() {
             cancel,
             start_local,
             read_local,
+            desktop_tree,
             stop_local
         ])
         .build(context);

@@ -10,6 +10,8 @@ The GPU trend shows the busiest engine across adapters. The sampler groups Windo
 
 Select a service to review its observations within the current in-memory history. Repeated polls of the same cached status appear once. Changing the device, source or grant clears the selection. Reconnecting requires a new generation. No extra service query is sent when opening details.
 
+The Desktop process tree is a separate one-shot view inside an active local subscription. Windows Tool Help enumerates process relationships in memory. The host checks creation times along its own branch and returns at most 64 process IDs, parent IDs and thread counts. Unrelated processes, command lines and names are excluded from the response. The view clears on navigation, revocation or after 15 seconds. A parent relationship grants no authority to control that process.
+
 ## Build and test
 
 Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.
