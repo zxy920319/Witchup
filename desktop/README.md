@@ -131,6 +131,8 @@ Only a trusted native caller in the existing Agent context should launch the deb
 
 The settings dialog can cancel one scan or stop one monitoring subscription by generation without a Hub connection. Closing the dialog preserves either operation. Select 排除私密子目录 before picking a folder to exclude one or more subdirectories for both scan passes. Cancelling either picker cancels the entire request. The host checks both selections locally and sends no absolute folder names to the renderer. Unknown custom session locations require manual exclusion.
 
+Open 设备与权限 → 模型连接设置 to save independent local preferences for explanations and ticket reviews. The local control database stores the protocol, base URL, model, timeout and credential mode. Use a canonical HTTPS address or an HTTP loopback address with the root path, `/api` or `/v1`. Inline credentials, query strings and fragments are rejected. Keep secrets out of all fields. A protected slot selects a reference scoped to the purpose and configuration revision. The preview has no key enrollment or provider connection. Saving or clearing settings never tests a URL, grants egress, changes Harness login or sends settings to the Hub. Reload after a conflicting edit. Clearing retains a revision to reject stale saves.
+
 The model explanation library requires the host to resolve the current endpoint, protocol, model, protected credential reference and actual destination before use. A local proxy needs a verified destination. An external destination requires a matching approval. Changing the route during inference discards the reply. The library does not discover endpoints or inspect tool credentials.
 
 ### Pinned CLI diagnostics

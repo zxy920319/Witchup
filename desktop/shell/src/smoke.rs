@@ -359,13 +359,48 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(118);
     }
+    // Saving a local preference must not probe the endpoint. Use the same
+    // loopback sink as the egress test, then read back and clear this slot.
+    let profile = r#"
+        (() => {
+          const d = document.querySelector('dialog');
+          if (!d) return;
+          const open = d.querySelector('[data-model-settings]');
+          if (open?.getAttribute('aria-expanded') === 'false') return open.click();
+          const save = d.querySelector('[data-save-profile]');
+          if (!save || save.matches(':disabled')) return;
+          const field = name => d.querySelector('[data-' + name + ']');
+          const set = (name,value,type) => {
+            field(name).value = value;
+            field(name).dispatchEvent(new Event(type,{bubbles:true}));
+          };
+          if (!d.dataset.step) {
+            set('protocol','open_ai_compatible','change');
+            set('endpoint','http://127.0.0.1:TEST_PORT/v1','input');
+            set('model','offline-fixture','input');
+            set('credential','protected_slot','change');
+            d.dataset.step='saved';
+            save.click();
+          } else if (d.dataset.step==='saved' && d.textContent.includes('已保存在本机')) {
+            d.dataset.step='reload';
+            field('read-profile').click();
+          } else if (d.dataset.step==='reload' &&
+              field('protocol').value==='open_ai_compatible' &&
+              field('model').value==='offline-fixture' &&
+              field('credential').value==='protected_slot' &&
+              field('endpoint').value==='http://127.0.0.1:TEST_PORT/v1') {
+            d.dataset.step='cleared';
+            field('clear-profile').click();
+          } else if (d.dataset.step==='cleared' && d.textContent.includes('已清除本机配置') &&
+                     !field('model').value && !field('clear-profile') &&
+                     d.textContent.includes('未开启本机监控') && !document.querySelector('main table')) {
+            d.querySelector('header button')?.click();
+          }
+        })();
+    "#.replace("TEST_PORT", &sink.local_addr()?.port().to_string());
     if !until(|| {
-        let _ = restored.eval(r#"
-          if (document.querySelector('dialog')?.textContent.includes('未开启本机监控')
-              && !document.querySelector('main table'))
-            document.querySelector('dialog header button')?.click();
-          else if (!document.querySelector('dialog')) document.querySelector('[data-monitor-start]')?.click();
-        "#);
+        let _ = restored.eval(&profile);
+        let _ = restored.eval("if (!document.querySelector('dialog')) document.querySelector('[data-monitor-start]')?.click();");
         sampled() && state.monitor.lock().unwrap().active() != Some(active)
     }) {
         return Ok(119);

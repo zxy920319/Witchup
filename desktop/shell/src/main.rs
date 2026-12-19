@@ -9,6 +9,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+use witchup_core::model_settings::{self, Preference, Saved, Use};
 use witchup_core::monitor::{Local, Reading};
 use witchup_core::tools::bridge::Observation;
 use witchup_core::{Grant, Image, Item, Summary, history, page, recover, scan};
@@ -234,6 +235,56 @@ struct AccessStatus {
     scan: Option<u64>,
     hashing: bool,
     monitor: Option<(u64, witchup_core::monitor::Scope)>,
+}
+
+#[tauri::command]
+async fn model_settings_read(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    purpose: Use,
+) -> Result<Saved, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        model_settings::read(&dir, purpose).map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum SettingsEdit {
+    Save { preference: Preference },
+    Clear,
+}
+
+#[tauri::command]
+async fn model_settings_update(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    purpose: Use,
+    expected: u32,
+    edit: SettingsEdit,
+) -> Result<Saved, ()> {
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || state.job.lock().map_err(|_| ())?.quitting
+    {
+        return Err(());
+    }
+    let dir = state.dir.clone();
+    let preference = match edit {
+        SettingsEdit::Save { preference } => Some(preference),
+        SettingsEdit::Clear => None,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        model_settings::update(&dir, purpose, expected, preference).map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
 }
 
 #[tauri::command]
@@ -798,6 +849,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             access_status,
+            model_settings_read,
+            model_settings_update,
             invalidate_binding,
             recheck_binding,
             revoke_monitor,
