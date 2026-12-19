@@ -54,6 +54,29 @@ if ($Stage -ne 'Before') {
 }
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $products = @($installer.RelatedProducts('{ECA12882-FCC1-4D25-BA99-425069625DCC}') | ForEach-Object { $_ })
+# A rolled-back MSI can leave an advertised product outside RelatedProducts.
+# Check the current user's registration independently, without a repair query.
+$productRoot = 'HKCU:\Software\Microsoft\Installer\Products'
+$registrations = @(
+    if (Test-Path -LiteralPath $productRoot) {
+        Get-ChildItem -LiteralPath $productRoot | Where-Object {
+            $_.GetValue('ProductName') -eq 'Witchup Desktop Preview'
+        } | ForEach-Object { $_.PSChildName }
+    }
+)
+if ($registrations.Count -ne $products.Count) {
+    throw 'Windows Installer registration and upgrade family disagree. Check for an incomplete rollback.'
+}
+if ($products.Count -eq 1) {
+    # Windows Installer stores the first three GUID fields reversed and swaps
+    # adjacent hex characters in the remaining bytes.
+    $hex = ([guid]$products[0]).ToString('N')
+    $packed = -join $hex[7..0 + 11..8 + 15..12]
+    $packed += $hex.Substring(16) -replace '(.)(.)', '$2$1'
+    if ($packed -ne $registrations[0] -or $installer.ProductState($products[0]) -ne 5) {
+        throw 'Unexpected product identity or incomplete Windows Installer registration'
+    }
+}
 $keyPath = 'HKCU:\Software\Witchup\DesktopPreview'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Witchup Desktop Preview.lnk'
 $files = 'witchup-desktop.exe','witchup-file-worker.exe','components.json','Recovery.txt','ThirdPartyNotices.txt'
