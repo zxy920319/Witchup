@@ -50,6 +50,14 @@ pub struct Card {
     plan: Option<Arc<[u8]>>,
 }
 impl Card {
+    pub(super) fn invalidate_display(&mut self) {
+        if let Some(preview) = self.preview.as_mut()
+            && preview.refresh_display().is_err()
+        {
+            self.preview = None;
+        }
+    }
+
     // Keep approval material and not-yet-reconciled results out of IPC,
     // including the first snapshot after a renderer restart.
     pub(super) fn for_view(&self) -> Self {

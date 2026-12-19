@@ -513,6 +513,68 @@ it.each([
   expect(view.get("header button").attributes("disabled")).toBeUndefined();
   view.unmount();
 });
+it("keeps local stop available but waits for a new task proof after reconnect without a startup binding", async () => {
+  let release!: (floor: number) => void;
+  const barrier = new Promise<number>((resolve) => (release = resolve));
+  let invalidations = 0;
+  let sequence = 1;
+  const actions: string[] = [];
+  mock.mockImplementation(async (cmd, args) => {
+    if (cmd === "snapshot")
+      return {
+        ...init,
+        sequence,
+        proposal: {
+          phase: "review",
+          native: true,
+          request: "r",
+          execution: "e",
+          ticket: "test",
+          project: "p",
+          revision: 1,
+          prompt: "private prompt",
+          text_task: true,
+          preview: {
+            device: "dev",
+            epoch: "2",
+            version: "test",
+            proof: "proof-" + sequence,
+            expires: Math.floor(Date.now() / 1000) + 60,
+          },
+        },
+      };
+    if (cmd === "invalidate_binding")
+      return ++invalidations === 1 ? 2 : barrier;
+    if (cmd === "approve_proposal") {
+      actions.push((args as { proof: string }).proof);
+      return true;
+    }
+    return [];
+  });
+  const v = mount(App);
+  try {
+    await flushPromises();
+    expect(v.text()).toContain("private prompt");
+    sequence = 2;
+    window.dispatchEvent(new Event("offline"));
+    await flushPromises();
+    window.dispatchEvent(new Event("online"));
+    await flushPromises();
+    expect(v.text()).not.toContain("private prompt");
+    expect(v.get("[data-stop]").attributes("disabled")).toBeUndefined();
+    expect(v.get("[data-approve]").attributes("disabled")).toBeDefined();
+    release(3);
+    await flushPromises();
+    expect(v.get("[data-approve]").attributes("disabled")).toBeDefined();
+    sequence = 3;
+    await useInventory().refresh();
+    await flushPromises();
+    await v.get("[data-approve]").trigger("click");
+    expect(actions).toEqual(["proof-3"]);
+  } finally {
+    v.unmount();
+  }
+});
 it("rechecks only the original binding after reconnect and ignores delayed disconnect replies", async () => {
   let release!: (n: number) => void;
   const delayed = new Promise<number>((resolve) => {

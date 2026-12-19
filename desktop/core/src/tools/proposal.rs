@@ -368,6 +368,19 @@ impl Preview {
     pub fn live(&self) -> bool {
         self.permit.valid()
     }
+    /// Retire the last displayed proof without renewing or replacing the lease.
+    pub fn refresh_display(&mut self) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        self.proof = format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update(b"desktop-review-refresh")
+                .chain_update(&self.proof)
+                .chain_update(crate::delegation::nonce()?)
+                .finalize()
+        );
+        Ok(())
+    }
     pub fn for_change(&mut self) {
         use sha2::{Digest, Sha256};
         self.proof = format!(
@@ -746,6 +759,14 @@ mod tests {
         let mut write = preview.clone();
         write.for_change();
         assert!(!write.accepts(&preview.proof));
+        for mut display in [preview.clone(), write.clone()] {
+            let old = display.proof.clone();
+            display.refresh_display()?;
+            assert!(!display.accepts(&old));
+            assert!(display.accepts(&display.proof));
+            assert_eq!(display.expires, preview.expires);
+            assert_eq!(display.epoch, preview.epoch);
+        }
         desk.revoke(grant)?;
         assert!(!preview.accepts(&preview.proof));
         assert!(!write.accepts(&write.proof));

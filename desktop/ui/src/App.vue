@@ -289,7 +289,7 @@ onUnmounted(() => {
   <Proposal
     v-if="store.state.proposal"
     :key="store.state.proposal.request"
-    :stale="store.stale || offline"
+    :stale="masked"
     :card="store.state.proposal"
     :paused="store.state.paused"
     @refresh="store.refresh"

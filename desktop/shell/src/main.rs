@@ -51,12 +51,17 @@ impl Job {
         }
     }
     fn invalidate_binding(&mut self) -> u64 {
+        // A task-only launch has no startup check, but its old approval
+        // must still fail and both polling streams need a new sequence.
+        if let Some(card) = self.card.as_mut() {
+            card.invalidate_display();
+        }
         if self.startup_check.is_some() {
             self.binding_epoch += 1;
             self.startup_check = Some(Observation::Unavailable);
             self.pairing = None;
-            self.sequence += 1;
         }
+        self.sequence += 1;
         self.sequence
     }
 
@@ -564,6 +569,10 @@ fn cancel(state: State<Arc<Desktop>>, generation: u64) -> bool {
 #[cfg(all(test, feature = "smoke"))]
 #[test]
 fn offline_invalidates_inflight_checks_without_stopping_local_work() {
+    let mut unbound = Job::default();
+    assert_eq!(unbound.invalidate_binding(), 1);
+    assert_eq!(unbound.invalidate_binding(), 2);
+    assert!(unbound.startup_check.is_none());
     let mut job = Job {
         inspecting: true,
         startup_check: Some(Observation::Checking),
