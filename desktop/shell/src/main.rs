@@ -111,7 +111,11 @@ async fn results(
     .map_err(|_| "结果读取中断")?
 }
 #[tauri::command]
-async fn pick_scan(state: State<'_, Arc<Desktop>>, hash: bool) -> Result<bool, String> {
+async fn pick_scan(
+    state: State<'_, Arc<Desktop>>,
+    hash: bool,
+    reconcile: bool,
+) -> Result<bool, String> {
     // Release builds stay closed until the distribution signature policy is available.
     if !cfg!(debug_assertions) {
         return Err("尚未验证发布签名".into());
@@ -143,13 +147,18 @@ async fn pick_scan(state: State<'_, Arc<Desktop>>, hash: bool) -> Result<bool, S
     }
     let desktop = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let res = scan(&desktop.dir, &image, &grant, |s| {
+        let progress = |s: &Summary| {
             let mut j = desktop.job.lock().unwrap();
             if grant.active() {
                 j.last = Some(s.clone());
                 j.sequence += 1
             }
-        });
+        };
+        let res = if reconcile {
+            witchup_core::scan_reconciled(&desktop.dir, &image, &grant, progress)
+        } else {
+            scan(&desktop.dir, &image, &grant, progress)
+        };
         let mut j = desktop.job.lock().unwrap();
         j.failure = res.is_err() && grant.active();
         j.grant = None;

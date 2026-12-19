@@ -102,6 +102,8 @@ pub struct Receipt {
     pub request: Id,
     pub seq: i64,
     pub event: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commitment: Option<[u8; 32]>,
 }
 impl Request {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
@@ -416,6 +418,11 @@ impl Desktop {
                 source_lease: req.grant.lease,
                 request: req.request,
                 seq,
+                commitment: if matches!(event.as_str(), "apply_intent" | "verified_change") {
+                    Some(ledger.change_proof(&intent)?)
+                } else {
+                    None
+                },
                 event,
             });
         }

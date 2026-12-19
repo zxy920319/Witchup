@@ -111,3 +111,82 @@ fn av03_av40_snapshot() -> Result<()> {
     assert_eq!(history(dir)?[0].change.as_ref(), Some(&next));
     Ok(())
 }
+
+#[test]
+fn reconcile_changes_only_inside_the_grant() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let sample = tempfile::tempdir()?;
+    let root = sample.path();
+    for dir in ["changed", "stable", ".codex", "ignored"] {
+        fs::create_dir(root.join(dir))?;
+        fs::write(root.join(dir).join("item"), b"before")?;
+    }
+    let grant = Grant::local(root, &[root.join("ignored")], true)?;
+    let mut first = None;
+    let mut changed = false;
+    let end = witchup_core::scan_reconciled(state.path(), &image(), &grant, |s| {
+        if *first.get_or_insert(s.id) != s.id && !changed {
+            fs::write(root.join("changed/item"), b"after!").unwrap();
+            changed = true;
+        }
+    })?;
+    eprintln!(
+        "checked={} reused={} files={}",
+        end.usn_checked, end.reused, end.files
+    );
+    assert_eq!((end.files, end.excluded), (2, 2));
+    assert_eq!(end.change.unwrap().same_size.unwrap().changed, 1);
+    assert_eq!((end.usn_checked, end.reused), (2, 1));
+    recover(state.path())?;
+    assert_eq!(history(state.path())?[0].reused, 1);
+    let start = first.unwrap() + 2;
+    assert!(
+        witchup_core::scan_reconciled(state.path(), &image(), &grant, |s| {
+            if s.id > start {
+                grant.revoke()
+            }
+        })
+        .is_err()
+    );
+    assert_eq!(history(state.path())?[0].status, "cancelled");
+    Ok(())
+}
+#[test]
+fn offline_entry_does_not_replace_checkpoint() -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let state = tempfile::tempdir()?;
+    let sample = tempfile::tempdir()?;
+    let item = sample.path().join("sample");
+    fs::write(&item, b"contents")?;
+    fs::write(sample.path().join("online"), b"keep")?;
+    let run = || {
+        scan(
+            state.path(),
+            &image(),
+            &Grant::local(sample.path(), &[], true)?,
+            |_| {},
+        )
+    };
+    let baseline = run()?;
+    let wide: Vec<_> = item.as_os_str().encode_wide().chain([0]).collect();
+    assert_ne!(
+        unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_OFFLINE) },
+        0
+    );
+    let result = run();
+    assert_ne!(
+        unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_NORMAL) },
+        0
+    );
+    let partial = result?;
+    assert!(partial.change.is_none());
+    assert_eq!((partial.files, partial.offline), (1, 1));
+    recover(state.path())?;
+    let h = history(state.path())?;
+    assert_eq!((&*h[0].status, h[1].id), ("partial", baseline.id));
+    assert_eq!(page(state.path(), partial.id, "", 0)?[0].path, "online");
+    let delta = run()?.change.unwrap();
+    assert_eq!((delta.added, delta.removed), (0, 0));
+    Ok(())
+}

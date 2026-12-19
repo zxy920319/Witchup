@@ -169,14 +169,29 @@ impl Client {
         }
         Ok(())
     }
-    fn reserve_change(&self, r: &Request, live: impl Fn() -> bool) -> Result<()> {
+    fn reserve_change(
+        &self,
+        r: &Request,
+        commitment: [u8; 32],
+        live: impl Fn() -> bool,
+    ) -> Result<()> {
         #[derive(Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Change {
-            change: Request,
+            change: Selection,
         }
-        let reply: Change = canonical(&self.exchange("apply-once", r, &live)?)?;
-        if reply.change != *r || !live() {
+        #[derive(Serialize, Deserialize, PartialEq)]
+        #[serde(deny_unknown_fields)]
+        struct Selection {
+            request: Request,
+            commitment: [u8; 32],
+        }
+        let reviewed = Selection {
+            request: *r,
+            commitment,
+        };
+        let reply: Change = canonical(&self.exchange("apply-once", &reviewed, &live)?)?;
+        if reply.change != reviewed || !live() {
             return Err("unconfirmed change approval".into());
         }
         Ok(())
@@ -289,9 +304,16 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
         Registry::default().reviewed(if change { Tool::Codex } else { Tool::Dsh }, true)?;
     // Keep the approved identity independently of the handle reacquired
     // after exit. The ledger also checks its durable approval proof.
+    use sha2::{Digest, Sha256};
     let (baseline, selected) = if change {
         let tree = codex::Tree::open(false)?;
-        (tree.baseline.fingerprint(), Some(tree.bound(plan.worktree)))
+        (
+            tree.baseline.fingerprint(),
+            Some((
+                tree.bound(plan.worktree),
+                <[u8; 32]>::from(Sha256::digest(&tree.change)),
+            )),
+        )
     } else {
         (package.hash(), None)
     };
@@ -407,17 +429,15 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
                 return Err("stale tree".into());
             }
             let live = || permit.matches(&req) && !ui.cancelled() && ui.change_approved();
-            client.reserve_change(&req, live)?;
+
             let intent = req.intent()?;
             let baseline = tree.bound(req.worktree);
-            use sha2::{Digest, Sha256};
-            ledger.prepare_change(
-                &intent,
-                selected.ok_or("no reviewed baseline")?,
-                baseline,
-                Sha256::digest(&tree.change).into(),
-                live,
-            )?;
+            let (before, after) = selected.ok_or("no reviewed baseline")?;
+            if baseline != before || <[u8; 32]>::from(Sha256::digest(&tree.change)) != after {
+                return Err("changed review".into());
+            }
+            client.reserve_change(&req, before.commitment(after)?, live)?;
+            ledger.prepare_change(&intent, before, baseline, after, live)?;
             client.flush(&desk, &ledger, &req)?;
             if !poll() || !live() {
                 return Err("withdrawn before write".into());

@@ -13,6 +13,8 @@ pub struct Summary {
     pub excluded: u64,
     pub links: u64,
     pub offline: u64,
+    pub usn_checked: u64,
+    pub reused: u64,
     pub errors: u64,
     pub started: i64,
     pub change: Option<Change>,
@@ -124,6 +126,7 @@ pub(crate) fn control(dir: &Path) -> Result<Connection> {
  CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY AUTOINCREMENT,started INTEGER DEFAULT(unixepoch()),
  status TEXT NOT NULL,pid INTEGER,birth INTEGER,files INTEGER DEFAULT 0,bytes INTEGER DEFAULT 0,allocated INTEGER,
  excluded INTEGER DEFAULT 0,links INTEGER DEFAULT 0,offline INTEGER DEFAULT 0,errors INTEGER DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS scan_reuse(id INTEGER PRIMARY KEY,checked INTEGER NOT NULL,reused INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS baselines(id INTEGER PRIMARY KEY,scope BLOB NOT NULL,
  added INTEGER,removed INTEGER,resized INTEGER,delta INTEGER);
  CREATE TABLE IF NOT EXISTS same_size_deltas(id INTEGER PRIMARY KEY,changed INTEGER NOT NULL,unverified INTEGER NOT NULL);")?;
@@ -151,8 +154,8 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
 }
 pub fn history(dir: &Path) -> Result<Vec<Summary>> {
     let c = control(dir)?;
-    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified
-        FROM scans LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
+    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified,coalesce(checked,0),coalesce(reused,0)
+        FROM scans LEFT JOIN scan_reuse USING(id) LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
     Ok(stmt
         .query_map([], |r| {
             Ok(Summary {
@@ -167,6 +170,8 @@ pub fn history(dir: &Path) -> Result<Vec<Summary>> {
                 errors: r.get(8)?,
                 started: r.get(9)?,
                 change: change_at(r)?,
+                usn_checked: r.get(16)?,
+                reused: r.get(17)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -186,10 +191,21 @@ pub fn recover(dir: &Path) -> Result<()> {
             |r| r.get::<_, Option<i64>>(0),
         )?
         .unwrap_or(-1);
+    let partial: i64 = c.query_row(
+        "SELECT coalesce(max(id),-1) FROM scans WHERE status='partial' AND id>?",
+        [last],
+        |r| r.get(0),
+    )?;
     let mut idx = inventory(dir)?;
     let tx = idx.transaction()?;
-    tx.execute("DELETE FROM entries WHERE run<>?", [last])?;
-    tx.execute("DELETE FROM checkpoint WHERE run<>?", [last])?;
+    tx.execute(
+        "DELETE FROM entries WHERE run NOT IN (?,?)",
+        [last, partial],
+    )?;
+    tx.execute(
+        "DELETE FROM checkpoint WHERE run NOT IN (?,?)",
+        [last, partial],
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -201,7 +217,7 @@ pub fn page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>>
     let idx = inventory(dir)?;
     let valid = c
         .query_row(
-            "SELECT id,files,bytes FROM scans WHERE status='complete' ORDER BY id DESC LIMIT 1",
+            "SELECT id,files,bytes FROM scans WHERE status IN ('complete','partial') ORDER BY id DESC LIMIT 1",
             [],
             |r| {
                 Ok((

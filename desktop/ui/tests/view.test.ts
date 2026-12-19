@@ -98,7 +98,7 @@ it("passes no path or command from the webview and refuses paused starts", async
   store.state = init;
   mock.mockResolvedValueOnce(false);
   await store.start(false);
-  expect(mock).toHaveBeenCalledWith("pick_scan", { hash: false });
+  expect(mock).toHaveBeenCalledWith("pick_scan", { hash: false, reconcile: false });
 });
 it("can cancel while a scan is already running", async () => {
   mock.mockResolvedValueOnce({ ...init, busy: true }).mockResolvedValueOnce([]);

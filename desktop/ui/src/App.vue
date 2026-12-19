@@ -28,6 +28,7 @@ const startupChecks = {
 const store = useInventory();
 const historyView = ref(false);
 const hash = ref(false);
+const reconcile = ref(false);
 const search = ref<HTMLInputElement>();
 const size = (n: number | null) => {
   if (n === null) return "未知";
@@ -46,6 +47,8 @@ const labels: Record<string, string> = {
   pending: "准备中",
   running: "扫描中",
   interrupted: "已中断",
+  offline: "卷离线",
+  partial: "部分离线",
   cancelled: "已取消",
   other: "普通文件",
   model: "模型",
@@ -174,7 +177,7 @@ onUnmounted(() => {
         v-else
         class="primary"
         :disabled="store.busy || store.state.paused || !store.state.ready"
-        @click="store.start(hash)"
+        @click="store.start(hash, hash && reconcile)"
       >
         <FolderOpen />{{ store.pending ? "等待选择…" : "选择文件夹" }}
       </button>
@@ -218,6 +221,16 @@ onUnmounted(() => {
         >仅限本次所选目录，跳过受保护文件和硬链接</span
       ></label
     >
+    <label v-if="hash && !historyView">
+      <input type="checkbox" v-model="reconcile" :disabled="store.busy" />
+      扫描后立即增量复核一次<span>生成两次记录，无法确认未变化的文件会重新计算哈希</span>
+    </label>
+    <p role="status" v-if="store.history[0]?.status === 'offline'">
+      卷离线，本次未更新盘点。恢复后请重新选择目录。
+    </p>
+    <p role="status" v-if="!historyView && store.last?.status === 'partial'">
+      部分文件离线，当前仅显示可读取的项目。已保留上次完整基线，本次不统计增减。
+    </p>
     <template v-if="historyView">
       <section v-if="store.history.length">
         <table>
@@ -234,7 +247,7 @@ onUnmounted(() => {
             <tr v-for="row in store.history" :key="row.id">
               <td>{{ date(row.started) }}</td>
               <td>{{ labels[row.status] }}</td>
-              <template v-if="row.status === 'complete'"
+              <template v-if="row.status === 'complete' || row.status === 'partial'"
                 ><td>{{ row.files }}</td>
                 <td>{{ size(row.bytes) }}</td>
                 <td>
@@ -266,6 +279,9 @@ onUnmounted(() => {
           <span>分配空间</span><strong>{{ size(store.last.allocated) }}</strong>
         </div>
       </div>
+      <p class="meta" v-if="store.last.usn_checked">
+        已核对 {{ store.last.usn_checked }} 个文件的 USN，复用 {{ store.last.reused }} 个哈希
+      </p>
       <p class="meta" v-if="store.last.change">
         相比同范围上次完整扫描，新增 {{ store.last.change.added }} 项，减少
         {{ store.last.change.removed }} 项，大小变化
