@@ -22,6 +22,7 @@ struct Job {
     card: Option<proposal::Card>,
     startup_check: Option<Observation>,
     grant: Option<Grant>,
+    scan_generation: u64,
     last: Option<Summary>,
     sequence: u64,
     paused: bool,
@@ -38,6 +39,34 @@ struct Desktop {
     job: Mutex<Job>,
 }
 impl Job {
+    fn admit_scan(&mut self, grant: Grant) -> Result<(), String> {
+        if self.quitting || self.paused || self.grant.is_some() {
+            return Err("当前无法开始新扫描".into());
+        }
+        self.sequence += 1;
+        self.scan_generation = self.sequence;
+        self.grant = Some(grant);
+        self.last = None;
+        self.failure = false;
+        Ok(())
+    }
+
+    fn active_scan(&self) -> Option<u64> {
+        self.grant
+            .as_ref()?
+            .active()
+            .then_some(self.scan_generation)
+    }
+
+    fn cancel_scan(&mut self, generation: u64) -> bool {
+        if self.active_scan() != Some(generation) {
+            return false;
+        }
+        self.grant.as_ref().unwrap().revoke();
+        self.sequence += 1;
+        true
+    }
+
     fn pending_work(&self) -> bool {
         self.grant.is_some() || self.delegated()
     }
@@ -179,6 +208,7 @@ fn revoke_local(state: &Desktop, expected: Option<u64>) -> Result<(), ()> {
 }
 #[derive(Serialize)]
 struct View {
+    scan_generation: Option<u64>,
     proposal: Option<proposal::Card>,
     startup_check: Option<Observation>,
     busy: bool,
@@ -200,6 +230,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         smoke::READY.store(true, std::sync::atomic::Ordering::Release);
     }
     View {
+        scan_generation: job.active_scan(),
         proposal: job.card.clone(),
         startup_check: job.startup_check,
         busy: job.grant.is_some(),
@@ -280,16 +311,7 @@ fn begin_scan(
     grant: Grant,
     mut observed: impl FnMut(&Summary) + Send + 'static,
 ) -> Result<(), String> {
-    {
-        let mut j = desktop.job.lock().unwrap();
-        if j.quitting || j.paused || j.grant.is_some() {
-            return Err("当前无法开始新扫描".into());
-        }
-        j.grant = Some(grant.clone());
-        j.sequence += 1;
-        j.last = None;
-        j.failure = false;
-    }
+    desktop.job.lock().unwrap().admit_scan(grant.clone())?;
     tauri::async_runtime::spawn_blocking(move || {
         let res = scan(&desktop.dir, &image, &grant, |s| {
             let mut j = desktop.job.lock().unwrap();
@@ -310,14 +332,33 @@ fn begin_scan(
 }
 fn stop(d: &Desktop) {
     let mut j = d.job.lock().unwrap();
-    if let Some(g) = &j.grant {
-        g.revoke();
-        j.sequence += 1;
+    if let Some(generation) = j.active_scan() {
+        j.cancel_scan(generation);
     }
 }
 #[tauri::command]
-fn cancel(state: State<Arc<Desktop>>) {
-    stop(&state)
+fn cancel(state: State<Arc<Desktop>>, generation: u64) -> bool {
+    state.job.lock().unwrap().cancel_scan(generation)
+}
+
+#[cfg(all(test, feature = "smoke"))]
+#[test]
+fn delayed_cancel_cannot_revoke_the_next_scan() {
+    let root = tempfile::tempdir().unwrap();
+    let grant = || Grant::local(root.path(), &[], false).unwrap();
+    let mut job = Job::default();
+    job.admit_scan(grant()).unwrap();
+    let old = job.active_scan().unwrap();
+    job.sequence += 1;
+    assert!(job.cancel_scan(old));
+    let stopped = job.sequence;
+    assert!(!job.cancel_scan(old));
+    assert_eq!(job.sequence, stopped);
+    job.grant = None;
+    job.admit_scan(grant()).unwrap();
+    assert!(!job.cancel_scan(old));
+    let current = job.active_scan().unwrap();
+    assert!(job.cancel_scan(current));
 }
 fn show(app: &AppHandle) {
     use std::sync::atomic::Ordering;

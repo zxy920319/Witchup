@@ -261,18 +261,40 @@ it("passes no path or command from the webview and refuses paused starts", async
   expect(mock).toHaveBeenCalledWith("pick_scan", { hash: false });
 });
 it("can cancel while a scan is already running", async () => {
-  mock.mockResolvedValueOnce({ ...init, busy: true }).mockResolvedValueOnce([]);
+  mock
+    .mockResolvedValueOnce({ ...init, busy: true, scan_generation: 1 })
+    .mockResolvedValueOnce([]);
   const view = mount(App);
   await flushPromises();
   mock
-    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(true)
     .mockResolvedValueOnce({ ...init, sequence: 2 })
     .mockResolvedValueOnce([{ ...summary, status: "cancelled" }]);
   await view.get("header button").trigger("click");
   await flushPromises();
-  expect(mock).toHaveBeenCalledWith("cancel");
+  expect(mock).toHaveBeenCalledWith("cancel", { generation: 1 });
   expect(view.text()).toContain("选择文件夹");
   view.unmount();
+});
+
+it("never retries a late cancellation against a replacement scan", async () => {
+  const store = useInventory();
+  store.state = { ...init, busy: true };
+  await store.cancel();
+  expect(mock).not.toHaveBeenCalled();
+  store.state.scan_generation = 1;
+  mock
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce({
+      ...init,
+      busy: true,
+      scan_generation: 3,
+      sequence: 3,
+    });
+  await store.cancel();
+  expect(mock.mock.calls.map(([name]) => name)).toEqual(["cancel", "snapshot"]);
+  expect(store.state.scan_generation).toBe(3);
+  expect(store.error).toContain("未停止其他扫描");
 });
 
 it.each([

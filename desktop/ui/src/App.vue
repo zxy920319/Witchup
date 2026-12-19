@@ -213,8 +213,13 @@ onUnmounted(() => {
               : "选择一个本地文件夹，查看空间占用。"
         }}</span>
       </div>
-      <button v-if="store.state.busy" class="outline" @click="store.cancel">
-        <Square />取消扫描
+      <button
+        v-if="store.state.busy"
+        class="outline"
+        :disabled="!store.state.scan_generation"
+        @click="store.cancel"
+      >
+        <Square />{{ store.state.scan_generation ? "取消扫描" : "正在取消" }}
       </button>
       <button
         v-else

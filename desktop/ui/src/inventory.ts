@@ -29,6 +29,7 @@ interface FileItem {
   duplicate: boolean;
 }
 interface Snapshot {
+  scan_generation?: number | null;
   proposal?: import("./Proposal.vue").Proposal | null;
   startup_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
   sequence: number;
@@ -191,9 +192,13 @@ export const useInventory = defineStore("inventory", () => {
     }
   }
   async function cancel() {
+    const generation = state.value.scan_generation;
+    if (!state.value.busy || !generation) return;
     try {
-      await invoke("cancel");
+      const accepted = await invoke<boolean>("cancel", { generation });
       await refresh();
+      if (!accepted && !stale.value)
+        error.value = "原扫描已结束或正在取消，未停止其他扫描。";
     } catch (e) {
       error.value = String(e);
     }
