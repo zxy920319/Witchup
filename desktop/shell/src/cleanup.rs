@@ -292,8 +292,47 @@ pub async fn completed_estimate(
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         if !check(&window,&d) {return Err("busy".to_owned())}
         let selected=root.path();
-        if !confirm(format!("确认此工作已结束，且仅统计该目录中的文件大小、依赖和缓存？\n{}\n不会读取会话记录或清理文件。",selected.display())) {return Ok(None)}
+        if !confirm(format!("确认此工作已结束，且仅检查该目录中的共享占用并统计文件大小、依赖和缓存？\n{}\n不会读取会话记录或清理文件。",selected.display())) {return Ok(None)}
         let scope=witchup_core::review::Selection::finished(selected,true).map_err(|_|"invalid selection")?;
         scope.estimate(&d.dir,||check(&window,&d)).map(Some).map_err(|_|"unavailable".into())
+    }).await.map_err(|_|"interrupted")?
+}
+#[tauri::command]
+pub async fn completed_dependencies(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    tool: String,
+    restore: bool,
+) -> Result<Option<u64>, String> {
+    let d = state.inner().clone();
+    let folder = match tool.as_str() {
+        "pnpm" => "node_modules",
+        "uv" => ".venv",
+        _ => return Err("unknown".into()),
+    };
+    if !check(&window, &d) {
+        return Err("busy".into());
+    }
+    tauri::async_runtime::spawn_blocking(move||{
+        use witchup_core::review::Selection;
+        let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
+        let live=||check(&window,&d);
+        if !live(){return Err("busy".to_owned())}
+        let Some(root)=rfd::FileDialog::new().set_title("选择已完工的工作树根目录").pick_folder() else{return Ok(None)};
+        let action=if restore{"恢复"}else{"暂存"};
+        let held=format!(".witchup-held-{tool}/payload");
+        let (src,dst)=if restore{(held.as_str(),folder)}else{(folder,held.as_str())};
+        if !live() || !confirm(format!("确认该工作已结束，允许检查文件占用、Git 标记与锁，并用隔离进程校验依赖、清单、HEAD 和索引？\n{}\n预览{action} {src}，暂不移动。",root.display())) {return Ok(None)}
+        let scope=Selection::finished(&root,true).map_err(|_|"scope")?;
+        let repo=if std::fs::symlink_metadata(root.join(".git")).is_ok_and(|m|m.is_file()){
+            let Some(main)=rfd::FileDialog::new().set_title("选择对应主仓库，核对 Git 登记、分支与锁").pick_folder() else{return Ok(None)};
+            Selection::finished(&main,true).map_err(|_|"repository")?
+        }else{Selection::finished(&root,true).map_err(|_|"repository")?};
+        let image=image()?;
+        let plan=scope.dependencies(&repo,&d.dir,&image,&tool,restore,&live).map_err(|_|"unavailable")?;
+        let (files,bytes)=plan.totals();
+        if !live() || !confirm(format!("确认{action}以下依赖目录？\n{}\n{src} → {dst}\n{files} 个文件，共 {bytes} 字节。在原目录下使用带 .gitignore 的暂存目录，释放空间为 0。不会安装依赖或覆盖文件。",root.display())) {return Ok(None)}
+        plan.apply(&live).map_err(|_|"recheck")?;
+        Ok(Some(bytes))
     }).await.map_err(|_|"interrupted")?
 }

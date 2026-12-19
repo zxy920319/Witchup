@@ -42,10 +42,36 @@ type Estimate = {
   bytecode: number;
   candidates: number;
   skipped: number;
+  busy: number;
   pnpm: boolean;
   uv: boolean;
 };
 const estimate = ref<Estimate | null>(null);
+const dependencyTool = ref("uv");
+const dependencyMessage = ref("");
+async function moveDependencies(restore: boolean) {
+  if (busy.value || inventory.busy) return;
+  busy.value = true;
+  discard();
+  estimate.value = null;
+  dependencyMessage.value = "";
+  try {
+    const size = await invoke<number | null>("completed_dependencies", {
+      tool: dependencyTool.value,
+      restore,
+    });
+    dependencyMessage.value =
+      size == null
+        ? "已取消。"
+        : `已${restore ? "恢复" : "暂存"}并核验 ${size.toLocaleString()} 字节，释放空间为 0。`;
+  } catch {
+    dependencyMessage.value =
+      "操作未确认。请检查占用、Git 锁、保护规则、清单与原目录和暂存目录，保留两处内容。";
+  } finally {
+    if (active) await load();
+    busy.value = false;
+  }
+}
 async function inspectTree() {
   if (busy.value) return;
   busy.value = true;
@@ -79,6 +105,8 @@ const actions: Record<string, string> = {
   purge: "永久清除",
   expire: "到期清除",
   low: "低风险清除",
+  dependency_hold: "暂存依赖",
+  dependency_restore: "恢复依赖",
 };
 const low = computed(
   () => preview.value?.rows.filter((r) => r.kind === "low") ?? [],
@@ -349,7 +377,7 @@ async function act(action: string, id = 0) {
         <p>
           {{ estimate.kind === "main" ? "主仓库目录标记" : "工作树文件标记" }} ·
           已统计 {{ estimate.total.toLocaleString() }} 字节 · 跳过
-          {{ estimate.skipped }} 项
+          {{ estimate.skipped }} 项，其中共享占用 {{ estimate.busy ?? 0 }} 项
         </p>
         <p>
           依赖及缓存
@@ -364,9 +392,40 @@ async function act(action: string, id = 0) {
           {{ estimate.uv ? "齐全" : "未确认" }}
         </p>
         <p>
-          仅为逻辑大小。尚未核验工具、交付、占用或可恢复性，不能据此判断可释放空间。
+          仅为逻辑大小。占用为检查时的共享冲突数，无法证明没有任务运行。尚未核验工具、交付或可恢复性，不能据此判断可释放空间。
         </p>
       </div>
+      <h3>依赖目录暂存与恢复</h3>
+      <p>
+        仅在你选定的完工目录内改名，保留原始文件，释放空间为
+        0。存在链接、保护文件、占用或清单变化时停止。暂存后可重新选择同一目录恢复。
+      </p>
+      <div class="tools">
+        <select
+          data-dep-tool
+          aria-label="依赖目录"
+          v-model="dependencyTool"
+          :disabled="busy"
+        >
+          <option value="uv">uv · .venv</option>
+          <option value="pnpm">pnpm · node_modules</option>
+        </select>
+        <button
+          data-dep-stage
+          :disabled="busy || inventory.busy"
+          @click="moveDependencies(false)"
+        >
+          预览暂存…
+        </button>
+        <button
+          data-dep-restore
+          :disabled="busy || inventory.busy"
+          @click="moveDependencies(true)"
+        >
+          核对并恢复依赖…
+        </button>
+      </div>
+      <p role="status" v-if="dependencyMessage">{{ dependencyMessage }}</p>
     </section>
     <section v-if="records.audit?.length">
       <div class="tools">

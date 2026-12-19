@@ -190,3 +190,34 @@ fn offline_entry_does_not_replace_checkpoint() -> Result<()> {
     assert_eq!((delta.added, delta.removed), (0, 0));
     Ok(())
 }
+#[test]
+fn reconciliation_dispatches_only_for_misses() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    for n in 0..65 {
+        fs::write(root.path().join(n.to_string()), b"item")?;
+    }
+    let dir = state.path();
+    let grant = Grant::local(root.path(), &[], true)?;
+    let end = witchup_core::scan_reconciled(dir, &image(), &grant, |_| {})?;
+    assert_eq!((end.files, end.reused, end.bytes), (65, 65, 260));
+    let c = rusqlite::Connection::open(dir.join("witchup.db"))?;
+    let pid = |id: i64| {
+        c.query_row("SELECT pid FROM scans WHERE id=?", [id], |r| {
+            r.get::<_, Option<i64>>(0)
+        })
+    };
+    assert!(pid(end.id - 1)?.is_some() && pid(end.id)?.is_none());
+    let first = history(dir)?;
+    assert_eq!(first[0].allocated, first[1].allocated);
+    let mut dirty = false;
+    let miss = witchup_core::scan_reconciled(dir, &image(), &grant, |s| {
+        if s.id == end.id + 2 && !dirty {
+            fs::write(root.path().join("0"), b"edit").unwrap();
+            dirty = true;
+        }
+    })?;
+    assert!(pid(miss.id)?.is_some());
+    assert_eq!(miss.change.unwrap().same_size.unwrap().changed, 1);
+    Ok(())
+}

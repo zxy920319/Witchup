@@ -149,6 +149,42 @@ def cleanup():
         print("legacy V33-35 expiry=29 retained,30 removed,31 changed skipped then retried; selected=1 other retained")
 
 
+def legacy_dependency_plan(package):
+    """Run only the old planning function. Simulate tool availability and store location."""
+    import ast
+    from types import SimpleNamespace
+    source = ast.parse((package/"projects.py").read_bytes())
+    source.body = [f for f in source.body if isinstance(f, ast.FunctionDef) and f.name == "deps"]
+    assert len(source.body) == 1
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
+        base = Path(tmp)
+        root = base/"checkout"
+        root.mkdir()
+        for name in ("package.json","pnpm-lock.yaml","pyproject.toml","uv.lock"):
+            (root/name).touch()
+        env = dict(Path=Path, safe=lambda p: True, store_root=lambda p: base/"store",
+                   o=SimpleNamespace(protected=lambda *a, **k: False), subprocess=subprocess,
+                   PNPM=base/"pnpm", NODE=base/"node", UV=base/"uv")
+        exec(compile(source, "projects.py", "exec"), env)
+        for tool, folder, flag in (("pnpm","node_modules","--ignore-scripts"),("uv",".venv","--no-build")):
+            before = set(root.iterdir())
+            def rejected():
+                try:
+                    env["deps"](root,tool)
+                except ValueError:
+                    return True
+                return False
+            assert rejected()
+            env[tool.upper()].touch()
+            env["NODE"].touch(exist_ok=True)
+            plan = env["deps"](root,tool)
+            assert flag in plan and "--frozen" in plan and str(base/"store"/tool) in plan
+            assert before == set(root.iterdir()) and not (base/"store").exists()
+            (root/folder).mkdir()
+            assert rejected()
+        print("legacy V59 uv+pnpm frozen plans, missing tools and occupied rejected, no install")
+
+
 def finished_estimate():
     from witchup_vault import ops
     import ast
@@ -273,7 +309,7 @@ def main(repo):
         package=Path(dist)/"witchup_vault"
         package.mkdir()
         (package/"__init__.py").touch()
-        for module in ("CDrive","DiskCare","advice","engine","locking","ops","lifecycle"):
+        for module in ("CDrive","DiskCare","advice","engine","locking","ops","lifecycle","projects"):
             source=subprocess.check_output(["git","-C",repo,"show",f"{REV}:witchup_vault/{module}.py"])
             (package/f"{module}.py").write_bytes(source)
         sys.path.insert(0,dist)
@@ -284,6 +320,7 @@ def main(repo):
             daily()
             advice()
             cleanup()
+            legacy_dependency_plan(package)
             finished_estimate()
             return
         for base in [None,Path("target").resolve()]:

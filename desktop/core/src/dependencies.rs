@@ -1,0 +1,525 @@
+//! Explicit post-completion dependency parking. No Git commands, installs or deletion.
+use super::*;
+use crate::{Image, cleanup, scan::local_directory, store::control};
+use rusqlite::{OptionalExtension, params};
+use std::os::windows::fs::OpenOptionsExt;
+use witchup_file_worker::{Request, Worker};
+
+const UNSAFE: u32 = FILE_ATTRIBUTE_REPARSE_POINT
+    | FILE_ATTRIBUTE_OFFLINE
+    | FILE_ATTRIBUTE_ENCRYPTED
+    | FILE_ATTRIBUTE_SYSTEM
+    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+fn absent(p: &Path) -> bool {
+    matches!(fs::symlink_metadata(p),Err(e) if e.kind()==io::ErrorKind::NotFound)
+}
+pub(super) fn exclusive(path: &Path) -> io::Result<File> {
+    let f = File::options()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if f.metadata()?.file_attributes() & UNSAFE != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(f)
+}
+fn id(f: &File) -> Result<[u8; 24]> {
+    let key = identity(f)?;
+    let mut buf = [0; 24];
+    buf[..8].copy_from_slice(&key.0.to_le_bytes());
+    buf[8..].copy_from_slice(&key.1);
+    Ok(buf)
+}
+fn marker_text(p: &Path) -> Result<String> {
+    use std::io::Read;
+    let f = exclusive(p)?;
+    if links(&f)? != 1 || f.metadata()?.len() > 4096 {
+        return Err("invalid git marker".into());
+    }
+    let mut text = String::new();
+    f.take(4097).read_to_string(&mut text)?;
+    Ok(text.trim_end().replace('/', "\\"))
+}
+// Check the local branch tip as well as symbolic HEAD. Packed or detached
+// references remain unknown. Accept only simple components under refs/heads.
+fn branch(main: &Path, admin: &Path) -> Result<(Vec<File>, PathBuf)> {
+    let line = marker_text(&admin.join("HEAD"))?;
+    let tail = line
+        .strip_prefix(r"ref: refs\heads\")
+        .ok_or("no local branch")?;
+    let mut path = main.join(".git").join("refs").join("heads");
+    for piece in tail.split('\\') {
+        if piece.is_empty()
+            || piece.starts_with('.')
+            || piece.ends_with('.')
+            || piece.ends_with(".lock")
+            || private(piece)
+            || !piece
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        {
+            return Err("unsupported branch".into());
+        }
+        path.push(piece);
+    }
+    let pins = local_directory(path.parent().ok_or("branch")?)?;
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    if !absent(Path::new(&lock)) || !fs::symlink_metadata(&path)?.is_file() {
+        return Err("branch unavailable".into());
+    }
+    Ok((pins, path))
+}
+fn git_dir(root: &Path, main: &Path) -> Result<PathBuf> {
+    let dot = main.join(".git");
+    let _pin = open(&dot, true)?;
+    if root == main {
+        return Ok(dot);
+    }
+    // Never open a path taken from a gitfile. Bind its single final component
+    // under the independently selected main checkout and verify both directions.
+    let marker = root.join(".git");
+    let line = marker_text(&marker)?;
+    let text = line.strip_prefix("gitdir: ").ok_or("gitdir")?;
+    let name = Path::new(text)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("gitdir")?;
+    if private(name) || name.contains(':') || name.ends_with(['.', ' ']) {
+        return Err("bad name".into());
+    }
+    let admin = dot.join("worktrees").join(name);
+    let same = |p: &Path, s: &str| {
+        p.to_str()
+            .and_then(|x| x.strip_prefix(r"\\?\"))
+            .is_some_and(|x| x.eq_ignore_ascii_case(s))
+    };
+    if !same(&admin, text) {
+        return Err("wrong repository".into());
+    }
+    let _pins = local_directory(&admin)?;
+    if !same(&marker, &marker_text(&admin.join("gitdir"))?) {
+        return Err("wrong checkout".into());
+    }
+    Ok(admin)
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct Snapshot {
+    files: BTreeMap<PathBuf, [u8; 32]>,
+    count: u64,
+    bytes: u64,
+}
+struct Probe<'a> {
+    worker: Worker,
+    live: &'a dyn Fn() -> bool,
+    seq: u64,
+    out: Snapshot,
+    fence: Option<&'a mut crate::refresh::Refresh>,
+}
+impl Probe<'_> {
+    fn walk(&mut self, path: &Path, key: &Path, is_dep: bool, content: bool) -> Result<()> {
+        if self.out.files.len() >= 100_000 || key.components().count() > 64 || !(self.live)() {
+            return Err("limit or cancelled".into());
+        }
+        let m = fs::symlink_metadata(path)?;
+        if m.file_attributes() & UNSAFE != 0 {
+            return Err("unsupported".into());
+        }
+        let mut h = Sha256::new();
+        if m.is_dir() {
+            let pin = open(path, true)?;
+            if let Some(f) = &mut self.fence {
+                f.guard(path)?;
+            }
+            h.update(id(&pin)?);
+            self.out.files.insert(key.into(), h.finalize().into());
+            for e in fs::read_dir(path)? {
+                let e = e?;
+                let name = e.file_name();
+                let n = name.to_str().ok_or("name")?;
+                if private(n)
+                    || n.eq_ignore_ascii_case(".gitmodules")
+                    || matches!(
+                        n.to_ascii_lowercase().rsplit('.').next(),
+                        Some("db" | "sqlite" | "sqlite3" | "vhdx")
+                    )
+                {
+                    return Err("protected".into());
+                }
+                self.walk(&e.path(), &key.join(n), is_dep, content)?;
+            }
+        } else {
+            let f = exclusive(path)?;
+            if links(&f)? != 1 {
+                return Err("shared".into());
+            }
+            h.update(id(&f)?);
+            let meta = f.metadata()?;
+            h.update(meta.last_write_time().to_le_bytes());
+            h.update(meta.len().to_le_bytes());
+            if content {
+                crate::transfer::single_stream(path)?;
+                self.seq += 1;
+                let reply = self.worker.inspect(
+                    Request {
+                        job: 1,
+                        sequence: self.seq,
+                        hash: true,
+                    },
+                    &f,
+                    self.live,
+                )?;
+                h.update(reply.digest.ok_or("digest")?);
+            }
+            if is_dep {
+                self.out.count += 1;
+                self.out.bytes = self.out.bytes.checked_add(meta.len()).ok_or("overflow")?;
+            }
+            self.out.files.insert(key.into(), h.finalize().into());
+        }
+        Ok(())
+    }
+}
+pub struct DependencyPlan<'a> {
+    root: &'a Selection,
+    main: &'a Selection,
+    dir: &'a Path,
+    image: &'a Image,
+    name: &'static str,
+    held: &'static str,
+    manifests: [&'static str; 2],
+    restore: bool,
+    before: Snapshot,
+    scope: [u8; 24],
+}
+impl Selection {
+    pub fn dependencies<'a>(
+        &'a self,
+        main: &'a Selection,
+        dir: &'a Path,
+        image: &'a Image,
+        tool: &str,
+        restore: bool,
+        live: &dyn Fn() -> bool,
+    ) -> Result<DependencyPlan<'a>> {
+        let (name, held, manifests) = match tool {
+            "pnpm" => (
+                "node_modules",
+                ".witchup-held-pnpm",
+                ["package.json", "pnpm-lock.yaml"],
+            ),
+            "uv" => (".venv", ".witchup-held-uv", ["pyproject.toml", "uv.lock"]),
+            _ => return Err("unknown tool".into()),
+        };
+        let mut p = DependencyPlan {
+            root: self,
+            main,
+            dir,
+            image,
+            name,
+            held,
+            manifests,
+            restore,
+            before: Snapshot::default(),
+            scope: id(&open(&self.root, true)?)?,
+        };
+        p.before = p.snapshot(restore, live, None)?;
+        if restore {
+            p.verify_record()?
+        }
+        Ok(p)
+    }
+}
+impl DependencyPlan<'_> {
+    pub fn totals(&self) -> (u64, u64) {
+        (self.before.count, self.before.bytes)
+    }
+    fn path(&self, held: bool) -> PathBuf {
+        if held {
+            self.root.root.join(self.held).join("payload")
+        } else {
+            self.root.root.join(self.name)
+        }
+    }
+    // Never expose previously ignored packages as untracked files to git add.
+    // The marker is created only inside a newly created, pinned directory.
+    fn wrapper(&self, create: bool) -> Result<Option<(File, File)>> {
+        use std::io::{Read, Write};
+        let path = self.root.root.join(self.held);
+        let fresh = absent(&path);
+        if fresh {
+            if !create {
+                return Ok(None);
+            }
+            fs::create_dir(&path)?;
+        }
+        let pin = open(&path, true)?;
+        let marker = path.join(".gitignore");
+        if fresh {
+            let mut f = File::create_new(&marker)?;
+            f.write_all(b"*\n")?;
+            f.sync_all()?;
+        }
+        let mut f = open(&marker, false)?;
+        let mut bytes = [0; 2];
+        if links(&f)? != 1 || f.metadata()?.len() != 2 {
+            return Err("unexpected marker".into());
+        }
+        f.read_exact(&mut bytes)?;
+        if bytes != *b"*\n" {
+            return Err("changed marker".into());
+        }
+        for e in fs::read_dir(&path)? {
+            if !matches!(e?.file_name().to_str(), Some(".gitignore" | "payload")) {
+                return Err("unexpected hold".into());
+            }
+        }
+        Ok(Some((pin, f)))
+    }
+    fn snapshot(
+        &self,
+        held: bool,
+        live: &dyn Fn() -> bool,
+        mut fence: Option<&mut crate::refresh::Refresh>,
+    ) -> Result<Snapshot> {
+        let root = &self.root.root;
+        let main = &self.main.root;
+        let mut exclusions = cleanup::exclusions(self.dir)?;
+        exclusions.push(self.dir.canonicalize()?);
+        for p in [root, main] {
+            let folded = PathBuf::from(p.to_string_lossy().to_lowercase());
+            if p.parent().and_then(Path::parent).is_none()
+                || exclusions.iter().any(|e| {
+                    let e = PathBuf::from(e.to_string_lossy().to_lowercase());
+                    folded.starts_with(&e) || e.starts_with(&folded)
+                })
+            {
+                return Err("protected root".into());
+            }
+        }
+        let _wrapper = self.wrapper(false)?;
+        if !live() || !absent(&self.path(!held)) {
+            return Err("occupied".into());
+        }
+        let admin = git_dir(root, main)?;
+        let _pins = local_directory(&admin)?;
+        for p in [&admin, &main.join(".git")] {
+            for lock in [
+                "locked",
+                "index.lock",
+                "HEAD.lock",
+                "config.lock",
+                "rebase-apply",
+                "rebase-merge",
+                "MERGE_HEAD",
+                "CHERRY_PICK_HEAD",
+                "modules",
+            ] {
+                if !absent(&p.join(lock)) {
+                    return Err("git busy".into());
+                }
+            }
+        }
+        let (_ref_pins, tip) = branch(main, &admin)?;
+        if let Some(f) = &mut fence {
+            for p in [
+                root.as_path(),
+                admin.as_path(),
+                tip.parent().ok_or("branch")?,
+                &root.join(self.held),
+            ] {
+                f.guard(p)?;
+            }
+        }
+        let mut probe = Probe {
+            fence,
+            worker: Worker::spawn(&self.image.path, self.image.digest, |_| Ok(()))?,
+            live,
+            seq: 0,
+            out: Snapshot::default(),
+        };
+        probe.walk(&tip, Path::new(".git/tip"), false, true)?;
+        for name in ["HEAD", "index"] {
+            let path = admin.join(name);
+            if !fs::symlink_metadata(&path)?.is_file() {
+                return Err("invalid git state".into());
+            }
+            probe.walk(&path, &Path::new(".git").join(name), false, true)?;
+        }
+        for name in self.manifests {
+            if !fs::symlink_metadata(root.join(name))?.is_file() {
+                return Err("manifest missing".into());
+            }
+        }
+        let dep = self.path(held);
+        if !fs::symlink_metadata(&dep)?.is_dir() {
+            return Err("expected directory".into());
+        }
+        for e in fs::read_dir(root)? {
+            let e = e?;
+            let n = e.file_name();
+            let name = n.to_str().ok_or("name")?;
+            if name == self.held {
+                if held {
+                    probe.walk(&dep, Path::new(self.name), true, true)?;
+                }
+                continue;
+            }
+            if name == ".git" {
+                continue;
+            }
+            if e.path() == dep {
+                probe.walk(&dep, Path::new(self.name), true, true)?;
+                continue;
+            }
+            if private(name)
+                || name.eq_ignore_ascii_case(".gitmodules")
+                || matches!(
+                    name.to_ascii_lowercase().rsplit('.').next(),
+                    Some("db" | "sqlite" | "sqlite3" | "vhdx")
+                )
+            {
+                return Err("protected".into());
+            }
+            probe.walk(
+                &e.path(),
+                Path::new(name),
+                false,
+                self.manifests.contains(&name),
+            )?;
+        }
+        probe.worker.finish()?;
+        if probe.out.count == 0
+            || !live()
+            || self
+                .manifests
+                .iter()
+                .any(|n| !probe.out.files.contains_key(Path::new(n)))
+        {
+            return Err("incomplete".into());
+        }
+        Ok(probe.out)
+    }
+    fn seal(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(self.scope);
+        for (key, value) in &self.before.files {
+            if key.starts_with(self.name) || self.manifests.iter().any(|n| key == Path::new(n)) {
+                h.update(key.as_os_str().as_encoded_bytes());
+                h.update([0]);
+                h.update(value);
+            }
+        }
+        h.finalize().into()
+    }
+    fn db(&self) -> Result<rusqlite::Connection> {
+        let c = control(self.dir)?;
+        c.execute_batch("CREATE TABLE IF NOT EXISTS dependency_holds(scope BLOB,name TEXT,seal BLOB NOT NULL, PRIMARY KEY(scope,name))")?;
+        Ok(c)
+    }
+    fn verify_record(&self) -> Result<()> {
+        let prior: Option<[u8; 32]> = self
+            .db()?
+            .query_row(
+                "SELECT seal FROM dependency_holds WHERE scope=? AND name=?",
+                params![self.scope, self.name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if prior != Some(self.seal()) {
+            return Err("unverified hold".into());
+        }
+        Ok(())
+    }
+    pub fn apply(self, live: &dyn Fn() -> bool) -> Result<()> {
+        cleanup::audited(
+            self.dir,
+            self.name.into(),
+            if self.restore {
+                "dependency_restore"
+            } else {
+                "dependency_hold"
+            },
+            || {
+                let seal = self.seal();
+                let mut c = self.db()?;
+                let rules = cleanup::rules(&c)?;
+                if !live() {
+                    return Err("revoked".into());
+                }
+                // Don't create even the ignore marker for a stale selection.
+                if !self.restore
+                    && absent(&self.root.root.join(self.held))
+                    && self.snapshot(false, live, None)? != self.before
+                {
+                    return Err("preview changed".into());
+                }
+                let _wrapper = self.wrapper(!self.restore)?.ok_or("missing hold")?;
+                let mut fence = crate::refresh::Refresh::new();
+                if self.snapshot(self.restore, live, Some(&mut fence))? != self.before {
+                    return Err("preview changed".into());
+                }
+                if !live() {
+                    return Err("revoked".into());
+                }
+                if self.restore {
+                    self.verify_record()?
+                } else {
+                    if !absent(&self.path(true)) {
+                        return Err("hold exists".into());
+                    }
+                    c.execute("INSERT INTO dependency_holds VALUES(?,?,?) ON CONFLICT(scope,name) DO UPDATE SET seal=excluded.seal",params![self.scope,self.name,seal])?;
+                }
+                let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                if cleanup::rules(&tx)? != rules {
+                    return Err("rules changed".into());
+                }
+                let admin = git_dir(&self.root.root, &self.main.root)?;
+                let _pins = local_directory(&admin)?;
+                let (_ref_pins, tip) = branch(&self.main.root, &admin)?;
+                let _tip = exclusive(&tip)?;
+                let _head = exclusive(&admin.join("HEAD"))?;
+                let _index = exclusive(&admin.join("index"))?;
+                if ["index.lock", "HEAD.lock", "locked"]
+                    .iter()
+                    .any(|name| !absent(&admin.join(name)))
+                {
+                    return Err("git busy".into());
+                }
+                let src = self.path(self.restore);
+                let dst = self.path(!self.restore);
+                fence.release_tree(&src)?;
+                let f = File::options()
+                    .access_mode(FILE_GENERIC_READ | DELETE)
+                    .share_mode(0)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(&src)?;
+                if f.metadata()?.file_attributes() & UNSAFE != 0
+                    || self.before.files.get(Path::new(self.name))
+                        != Some(&Sha256::digest(id(&f)?).into())
+                    || !live()
+                    || !fence.unchanged()
+                {
+                    return Err("changed".into());
+                }
+                cleanup::rename(&f, &dst)?;
+                drop(f);
+                tx.commit()?;
+                drop((_tip, _head, _index));
+                if self.snapshot(!self.restore, live, None)? != self.before {
+                    return Err("inspect both paths".into());
+                }
+                if self.restore {
+                    c.execute(
+                        "DELETE FROM dependency_holds WHERE scope=? AND name=? AND seal=?",
+                        params![self.scope, self.name, seal],
+                    )?;
+                }
+                Ok(())
+            },
+        )
+    }
+}

@@ -32,6 +32,9 @@ pub struct GitFacts {
 #[path = "review_estimate.rs"]
 mod estimate;
 pub use estimate::Estimate;
+#[path = "dependencies.rs"]
+mod dependencies;
+pub use dependencies::DependencyPlan;
 struct Identity(u64, [u8; 16]);
 fn identity(f: &File) -> Result<Identity> {
     let mut id = FILE_ID_INFO::default();
@@ -91,7 +94,8 @@ fn visit(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, [u8; 32]>) -> Resu
             visit(root, &key, out)?;
             continue;
         }
-        let mut file = open(&e.path(), false)?;
+        let mut file = dependencies::exclusive(&e.path())?;
+        crate::transfer::single_stream(&e.path())?;
         if links(&file)? != 1 {
             return Err("shared file".into());
         }

@@ -635,3 +635,36 @@ it("only estimates finished work on demand without invoking cleanup", async () =
   ).toBe(false);
   v.unmount();
 });
+it("requests a separate native dependency preview and handles conflicts", async () => {
+  let conflict = false;
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "completed_dependencies") {
+      if (conflict) throw new Error("conflict");
+      return 123;
+    }
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  await v.get("[data-dep-tool]").setValue("pnpm");
+  await v.get("[data-dep-stage]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("completed_dependencies", {
+    tool: "pnpm",
+    restore: false,
+  });
+  expect(v.text()).toContain("核验 123 字节，释放空间为 0");
+  conflict = true;
+  await v.get("[data-dep-restore]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("completed_dependencies", {
+    tool: "pnpm",
+    restore: true,
+  });
+  expect(v.text()).toContain("保留两处内容");
+  v.unmount();
+});

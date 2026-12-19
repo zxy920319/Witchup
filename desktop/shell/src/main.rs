@@ -413,6 +413,7 @@ fn main() {
             cleanup::cleanup_discard,
             cleanup::cleanup_records,
             cleanup::completed_estimate,
+            cleanup::completed_dependencies,
             cleanup::cleanup_pick,
             cleanup::cleanup_probe,
             cleanup::cleanup_hold,

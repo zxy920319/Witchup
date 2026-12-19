@@ -239,3 +239,182 @@ fn metadata_only_after_completion() -> Result<()> {
     assert_eq!(fs::read(modules.join("file"))?, b"data");
     Ok(())
 }
+#[test]
+fn reversible_dependencies() -> Result<()> {
+    let path = std::env::current_exe()?
+        .ancestors()
+        .find(|p| p.ends_with("debug") || p.ends_with("release"))
+        .unwrap()
+        .join("witchup-file-worker.exe");
+    use sha2::{Digest, Sha256};
+    let image = witchup_core::Image {
+        digest: Sha256::digest(fs::read(&path)?).into(),
+        path,
+    };
+    let d = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let repo = d.path().join("main");
+    git(d.path(), &["init", "-b", "main", "main"]);
+    fs::write(repo.join(".gitignore"), ".env\nnode_modules/\n.venv/\n")?;
+    fs::write(repo.join("doc"), "fixture")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "fixture"]);
+    let tree = d.path().join("linked");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "work",
+            tree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let main = Selection::finished(&repo, true)?;
+    for (root, tool, folder, a, b) in [
+        (&repo, "uv", ".venv", "pyproject.toml", "uv.lock"),
+        (
+            &tree,
+            "pnpm",
+            "node_modules",
+            "package.json",
+            "pnpm-lock.yaml",
+        ),
+    ] {
+        let scope = Selection::finished(root, true)?;
+        let dep = root.join(folder);
+        let held = root.join(format!(".witchup-held-{tool}")).join("payload");
+        let plan = |restore| scope.dependencies(&main, dir, &image, tool, restore, &|| true);
+        fs::write(root.join(a), "manifest")?;
+        fs::write(root.join(b), "lock")?;
+        fs::create_dir(&dep)?;
+        fs::write(dep.join("lib"), "original")?;
+        let reader = File::open(dep.join("lib"))?;
+        assert_eq!(scope.estimate(dir, || true)?.busy, 1);
+        assert!(plan(false).is_err());
+        drop(reader);
+        let first = plan(false)?;
+        assert_eq!(first.totals(), (1, 8));
+        fs::write(root.join("late"), "after preview")?;
+        assert!(first.apply(&|| true).is_err());
+        assert!(dep.exists() && !held.parent().unwrap().exists());
+        fs::write(root.join(".env"), "synthetic")?;
+        assert!(plan(false).is_err());
+        fs::remove_file(root.join(".env"))?;
+        if root == &tree {
+            git(&repo, &["worktree", "lock", root.to_str().unwrap()]);
+            assert!(plan(false).is_err());
+            git(&repo, &["worktree", "unlock", root.to_str().unwrap()]);
+        }
+        let prior = plan(false)?;
+        git(root, &["commit", "--allow-empty", "-m", "advance"]);
+        assert!(prior.apply(&|| true).is_err());
+        assert!(dep.exists() && !held.exists());
+        let p = plan(false)?;
+        assert!(p.apply(&|| false).is_err());
+        let late = root.join("late-at-rename");
+        let p = plan(false)?;
+        let result = p.apply(&|| {
+            if fs::read_dir(&dep).is_err_and(|e| e.raw_os_error() == Some(32)) && !late.exists() {
+                fs::write(&late, b"preserve").unwrap();
+            }
+            true
+        });
+        assert!(result.is_err() && dep.exists() && !held.exists());
+        assert_eq!(fs::read(&late)?, b"preserve");
+        plan(false)?.apply(&|| true)?;
+        assert!(!dep.exists());
+        assert_eq!(fs::read(held.join("lib"))?, b"original");
+        assert!(!git(root, &["status", "--porcelain", "-uall"]).contains(".witchup-held"));
+        fs::create_dir(&dep)?;
+        assert!(plan(true).is_err());
+        fs::remove_dir(&dep)?;
+        let again = Selection::finished(root, true)?;
+        again
+            .dependencies(&main, dir, &image, tool, true, &|| true)?
+            .apply(&|| true)?;
+        assert_eq!(fs::read(dep.join("lib"))?, b"original");
+        assert!(!held.exists());
+        plan(false)?.apply(&|| true)?;
+        let modified = fs::metadata(held.join("lib"))?.modified()?;
+        fs::write(held.join("lib"), "modified")?;
+        File::options()
+            .write(true)
+            .open(held.join("lib"))?
+            .set_modified(modified)?;
+        assert!(plan(true).is_err());
+        assert!(!dep.exists());
+        assert_eq!(fs::read(held.join("lib"))?, b"modified");
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "explicit offline tools and isolated generated packages only"]
+fn offline_dependencies() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let path = std::env::current_exe()?
+        .ancestors()
+        .find(|p| p.ends_with("debug") || p.ends_with("release"))
+        .unwrap()
+        .join("witchup-file-worker.exe");
+    let image = witchup_core::Image {
+        digest: Sha256::digest(fs::read(&path)?).into(),
+        path,
+    };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../validation/offline_deps.py");
+    for tool in ["uv", "pnpm"] {
+        let d = tempfile::Builder::new().prefix("probe057-").tempdir()?;
+        let root = d.path();
+        let state = tempfile::tempdir()?;
+        git(root, &["init", "-b", "main"]);
+        fs::write(root.join(".gitignore"), "node_modules/\n.venv/\n")?;
+        git(root, &["add", ".gitignore"]);
+        git(root, &["commit", "-m", "fixture"]);
+        let exe = std::env::var_os(format!("TEST_{}", tool.to_ascii_uppercase()))
+            .ok_or("missing tool")?;
+        assert!(
+            Command::new("python")
+                .args(["-I"])
+                .arg(&script)
+                .arg(tool)
+                .arg(exe)
+                .arg(state.path())
+                .current_dir(root)
+                .status()?
+                .success()
+        );
+        let scope = Selection::finished(root, true)?;
+        for restore in [false, true] {
+            let plan = scope.dependencies(&scope, state.path(), &image, tool, restore, &|| true)?;
+            println!("tool={tool} restore={restore} totals={:?}", plan.totals());
+            plan.apply(&|| true)?;
+        }
+        let mut cmd = if tool == "uv" {
+            let mut c = Command::new(root.join(".venv/Scripts/python.exe"));
+            c.args([
+                "-I",
+                "-B",
+                "-c",
+                "import demo_pkg; assert demo_pkg.answer==42",
+            ]);
+            c
+        } else {
+            let mut c = Command::new("node");
+            c.args([
+                "-e",
+                "if(require('./node_modules/demo-pkg')!==42)process.exit(1)",
+            ]);
+            c
+        };
+        assert!(
+            cmd.current_dir(root)
+                .env_clear()
+                .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+                .status()?
+                .success()
+        );
+    }
+    Ok(())
+}

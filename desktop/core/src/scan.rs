@@ -1,7 +1,7 @@
 use crate::{
     Result,
     listing::Entries,
-    refresh::{Refresh, Stamp},
+    refresh::{Refresh, Stamp, Verified},
     store::{Summary, control, inventory},
 };
 use rusqlite::{OptionalExtension, params};
@@ -43,6 +43,8 @@ pub(crate) fn private(name: &str) -> bool {
             | ".git"
             | ".witchup"
             | ".witchup-vault-hold"
+            | ".witchup-held-pnpm"
+            | ".witchup-held-uv"
             | ".disksense-hold"
             | "sessions"
             | "archived_sessions"
@@ -115,6 +117,9 @@ pub(crate) fn open(path: &Path, dir: bool) -> io::Result<File> {
     Ok(file)
 }
 pub(crate) fn links(file: &File) -> io::Result<u32> {
+    Ok(standard(file)?.NumberOfLinks)
+}
+fn standard(file: &File) -> io::Result<FILE_STANDARD_INFO> {
     let mut info = FILE_STANDARD_INFO::default();
     if unsafe {
         GetFileInformationByHandleEx(
@@ -127,7 +132,7 @@ pub(crate) fn links(file: &File) -> io::Result<u32> {
     {
         return Err(io::Error::last_os_error());
     }
-    Ok(info.NumberOfLinks)
+    Ok(info)
 }
 /// Reject UNC and device paths before any canonicalization, and reject mapped
 /// network drives before opening them. Keep parents pinned while resolving.
@@ -424,7 +429,7 @@ impl Grant {
 }
 struct Pending {
     key: Option<Stamp>,
-    cached: Option<[u8; 32]>,
+    cached: Option<Verified>,
     request: Request,
     file: File,
     path: PathBuf,
@@ -434,10 +439,11 @@ struct Walker<'a> {
     refresh: Option<&'a mut Refresh>,
     pending: Vec<Pending>,
     grant: &'a Grant,
-    worker: &'a mut Worker,
+    worker: &'a mut Option<Worker>,
+    launch: &'a dyn Fn() -> io::Result<Worker>,
     db: &'a rusqlite::Transaction<'a>,
     summary: &'a mut Summary,
-    progress: &'a mut dyn FnMut(&Summary, &Worker),
+    progress: &'a mut dyn FnMut(&Summary, Option<&Worker>),
 }
 impl Walker<'_> {
     fn walk(&mut self, path: &Path, depth: u16) -> Result<()> {
@@ -535,8 +541,38 @@ impl Walker<'_> {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let inputs: Vec<_> = self.pending.iter().map(|p| (p.request, &p.file)).collect();
-        let replies = self.worker.inspect_batch(&inputs, || self.grant.active())?;
+        // Only a reconciliation batch with a verified stamp for every file
+        // can avoid dispatch. Re-read sizes by handle, never file content.
+        let replies = if self.pending.iter().all(|p| p.cached.is_some()) {
+            self.pending
+                .iter()
+                .map(|p| {
+                    self.grant.check()?;
+                    let meta = standard(&p.file)?;
+                    let saved = p.cached.ok_or(io::Error::other("missing worker result"))?;
+                    if meta.NumberOfLinks != 1
+                        || u64::try_from(meta.EndOfFile).ok() != Some(saved.logical)
+                        || u64::try_from(meta.AllocationSize).ok() != saved.allocated
+                    {
+                        return Err(io::Error::other("unstable file"));
+                    }
+                    Ok(witchup_file_worker::Response {
+                        logical: saved.logical,
+                        allocated: saved.allocated,
+                        digest: Some(saved.digest),
+                    })
+                })
+                .collect::<io::Result<Vec<_>>>()?
+        } else {
+            let inputs: Vec<_> = self.pending.iter().map(|p| (p.request, &p.file)).collect();
+            if self.worker.is_none() {
+                *self.worker = Some((self.launch)()?);
+            }
+            self.worker
+                .as_mut()
+                .ok_or("worker unavailable")?
+                .inspect_batch(&inputs, || self.grant.active())?
+        };
         if replies.len() != self.pending.len() {
             return Err("incomplete batch".into());
         }
@@ -550,11 +586,19 @@ impl Walker<'_> {
                 .strip_prefix(&self.grant.root)?
                 .to_str()
                 .ok_or("invalid path")?;
-            let digest = item.cached.or(result.digest);
+            let digest = item.cached.map(|s| s.digest).or(result.digest);
             if let (Some(key), Some(d), Some(r)) = (item.key, digest, &mut self.refresh) {
                 self.summary.usn_checked += 1;
                 self.summary.reused += u64::from(item.cached.is_some());
-                r.remember(item.path.clone(), key, d)
+                r.remember(
+                    item.path.clone(),
+                    key,
+                    Verified {
+                        digest: d,
+                        logical: result.logical,
+                        allocated: result.allocated,
+                    },
+                )
             }
             insert.execute(params![
                 self.summary.id,
@@ -588,7 +632,7 @@ impl Walker<'_> {
                 .zip(result.allocated)
                 .and_then(|(a, b)| a.checked_add(b));
             if self.summary.files == 1 || self.summary.files.is_multiple_of(32) {
-                (self.progress)(self.summary, self.worker)
+                (self.progress)(self.summary, self.worker.as_ref())
             }
         }
         Ok(())
@@ -609,7 +653,7 @@ pub fn scan_measured(
     mut sample: impl FnMut(&Summary, Option<(usize, usize)>),
 ) -> Result<Summary> {
     run_scan(dir, image, grant, None, |s, w| {
-        sample(s, w.working_sets().ok())
+        sample(s, w.and_then(|worker| worker.working_sets().ok()))
     })
 }
 /// Repeat the authorized enumeration once to catch changes during hashing.
@@ -642,7 +686,7 @@ fn run_scan(
     image: &Image,
     grant: &Grant,
     refresh: Option<&mut Refresh>,
-    mut progress: impl FnMut(&Summary, &Worker),
+    mut progress: impl FnMut(&Summary, Option<&Worker>),
 ) -> Result<Summary> {
     grant.check()?;
     let storage = fs::canonicalize(dir)?;
@@ -669,14 +713,21 @@ fn run_scan(
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let mut worker = Worker::spawn(&image.path, image.digest, |l| {
-            c.execute(
-                "UPDATE scans SET pid=?,birth=?,status='running' WHERE id=?",
-                params![l.pid, l.created, id],
-            )
-            .map_err(io::Error::other)?;
-            grant.check()
-        })?;
+        let launch = || {
+            Worker::spawn(&image.path, image.digest, |l| {
+                c.execute(
+                    "UPDATE scans SET pid=?,birth=?,status='running' WHERE id=?",
+                    params![l.pid, l.created, id],
+                )
+                .map_err(io::Error::other)?;
+                grant.check()
+            })
+        };
+        let mut worker = if refresh.as_deref().is_some_and(Refresh::reviewing) {
+            None
+        } else {
+            Some(launch()?)
+        };
         let mut idx = inventory(dir)?;
         let tx = idx.transaction()?;
         let mut summary = Summary {
@@ -686,19 +737,22 @@ fn run_scan(
             allocated: Some(0),
             ..Default::default()
         };
-        progress(&summary, &worker);
+        progress(&summary, worker.as_ref());
         Walker {
             refresh,
             pending: Vec::with_capacity(32),
             grant,
             worker: &mut worker,
+            launch: &launch,
             db: &tx,
             summary: &mut summary,
             progress: &mut progress,
         }
         .walk(&grant.root, 0)?;
         grant.check()?;
-        worker.finish()?;
+        if let Some(worker) = worker {
+            worker.finish()?;
+        }
         grant.check_root()?;
         // An online root with unavailable entries still has a useful
         // partial listing. It cannot supersede a complete comparison base.

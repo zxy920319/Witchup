@@ -11,6 +11,7 @@ pub struct Estimate {
     pub bytecode: u64,
     pub candidates: u64,
     pub skipped: u64,
+    pub busy: u64,
     pub pnpm: bool,
     pub uv: bool,
 }
@@ -85,9 +86,15 @@ impl Walk<'_> {
                 self.walk(&path, depth + 1, cached || cache, live)?;
                 continue;
             }
-            let Ok(file) = open(&path, false) else {
-                self.out.skipped += 1;
-                continue;
+            let file = match dependencies::exclusive(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    if matches!(e.raw_os_error(), Some(32 | 33)) {
+                        self.out.busy += 1;
+                    }
+                    self.out.skipped += 1;
+                    continue;
+                }
             };
             if links(&file)? != 1 {
                 self.out.skipped += 1;

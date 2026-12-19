@@ -44,7 +44,7 @@ pub struct Audit {
     outcome: String,
     at: i64,
 }
-fn audited<T>(
+pub(crate) fn audited<T>(
     dir: &Path,
     object: String,
     action: &str,
@@ -79,7 +79,7 @@ pub struct Records {
     pub rules: Vec<Rule>,
     pub holds: Vec<Held>,
 }
-fn rules(c: &Connection) -> Result<Vec<Rule>> {
+pub(crate) fn rules(c: &Connection) -> Result<Vec<Rule>> {
     Ok(
         c.prepare("SELECT id,path,kind,identity FROM cleanup_rules ORDER BY path")?
             .query_map([], |r| {
@@ -403,7 +403,7 @@ fn verified(
     }
     Ok(f)
 }
-fn rename(f: &File, dst: &Path) -> Result<()> {
+pub(crate) fn rename(f: &File, dst: &Path) -> Result<()> {
     let name: Vec<u16> = dst.as_os_str().encode_wide().collect();
     let bytes = std::mem::size_of_val(name.as_slice());
     let len = std::mem::size_of::<FILE_RENAME_INFO>() + bytes;
