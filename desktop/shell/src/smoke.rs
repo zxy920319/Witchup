@@ -130,11 +130,21 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let models = root.join("models");
     std::fs::create_dir(&models)?;
     std::fs::write(models.join("fixture.gguf"), b"fixture")?;
+    let private = root.join("custom-home");
+    let marker = "external-marker-76934";
+    for folder in [
+        root.join(".CoDeX/sessions"),
+        root.join(".dsh"),
+        private.clone(),
+    ] {
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join(format!("{marker}.gguf")), marker)?;
+    }
     let image = Image {
         path: std::env::current_exe()?.with_file_name("witchup-file-worker.exe"),
         digest: PIN.ok_or("no worker")?,
     };
-    let g = Grant::local(&root, &[], true)?;
+    let g = Grant::inventory(&root, &state.dir, &[private], true)?;
     if std::env::args_os().any(|arg| arg == "--tray-lifetime") {
         tray_action(app, "pause");
         if begin_scan(state.inner().clone(), image, g, false, |_| {}).is_ok()
@@ -151,7 +161,11 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(0);
     }
     let first = scan(&state.dir, &image, &g, |_| {})?;
-    if first.files != 1 || first.bytes != 7 {
+    if first.files != 1
+        || first.bytes != 7
+        || first.excluded != 3
+        || !page(&state.dir, first.id, marker, 0)?.is_empty()
+    {
         return Ok(76);
     }
     if std::env::args_os().any(|arg| arg == "--fault") {
@@ -218,6 +232,15 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         .ok_or("lost restored window")?;
     restored.eval(
         r#"
+        // Include hidden DOM nodes and attributes such as full path tooltips.
+        const checkPrivacy = () => {
+          if (!document.body.dataset.privateLeak && document.body.outerHTML.includes('external-marker-76934'))
+            document.body.dataset.privateLeak = 'yes';
+        };
+        checkPrivacy();
+        new MutationObserver(checkPrivacy).observe(document.body, {
+          subtree:true, childList:true, characterData:true, attributes:true
+        });
         const activity = document.querySelector('.proposal[data-phase=unknown] details');
         if (activity && activity.querySelectorAll('li').length === 6 &&
             document.querySelector('[data-execution]')?.textContent.includes('demo-run') &&
@@ -322,7 +345,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             document.querySelector('main .service button[aria-expanded=false]')?.click();
           } else if (document.querySelector('main .tree tbody tr') &&
                      document.querySelector('main .reserve input')) {
-            document.querySelector('[data-monitor-stop]')?.click();
+            if (!document.body.dataset.privateLeak) document.querySelector('[data-monitor-stop]')?.click();
           } else if (document.querySelector('[data-tree]')?.textContent.includes('查看一次')) {
             document.querySelector('[data-tree]').click();
           }
@@ -397,7 +420,7 @@ fn rebuild_during_scan(
     begin_scan(
         state.inner().clone(),
         image,
-        Grant::local(root, &[], false)?,
+        Grant::inventory(root, &state.dir, &[root.join("custom-home")], false)?,
         false,
         move |s| {
             let _ = progress.try_send((s.id, s.files));

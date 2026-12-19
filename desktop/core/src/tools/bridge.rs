@@ -133,6 +133,9 @@ impl Binding {
             && v["row_version"] == self.row_version
             && v["state"] == "in_progress"
             && v["assigned_to_caller"] == true
+            // Hub omits this flag after acknowledgement. A freshly copied
+            // snapshot alone cannot attest an execution has accepted changes.
+            && matches!(v.get("context_changed"), None | Some(Value::Bool(false)))
             && c["ticket"]["project_id"] == self.project_id
             && c["ticket"]["id"] == self.ticket_id
             && c["ready"] == true
@@ -292,6 +295,22 @@ mod tests {
         };
         let status = json!({"codex_device":true,"device_id":"d","session_id":"s","context":{"project_id":"p","access_pending":false,"unified_device":true,"project_scopes":{"read":true,"execution:report":true},"expires_at":"9999-12-31T00:00:00Z"}});
         b.status(&status)?;
+        let mut current = json!({
+            "codex_device":true,"device_id":"d","session_id":"s",
+            "ticket_id":"t","execution_id":"e","snapshot_id":"snap",
+            "row_version":1,"state":"in_progress","assigned_to_caller":true,
+            "context":{"ticket":{"id":"t","project_id":"p"},"ready":true,
+                       "charter_changed_since_start":false}
+        });
+        assert!(b.current(&current));
+        for flag in [json!(true), Value::Null, json!("false"), json!(0)] {
+            current["context_changed"] = flag;
+            assert!(!b.current(&current));
+        }
+        current["context_changed"] = json!(false);
+        assert!(b.current(&current));
+        current["context"]["charter_changed_since_start"] = json!(true);
+        assert!(!b.current(&current));
         for field in ["/device_id", "/session_id", "/context/project_id"] {
             let mut other = status.clone();
             *other.pointer_mut(field).unwrap() = json!("other");
