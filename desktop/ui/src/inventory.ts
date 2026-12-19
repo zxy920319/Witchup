@@ -28,6 +28,7 @@ interface FileItem {
   bytes: number;
   allocated: number | null;
   category: string;
+  precision?: string | null;
   duplicate: boolean;
 }
 interface Snapshot {
@@ -115,6 +116,7 @@ export const useInventory = defineStore("inventory", () => {
   }
   async function load(start = 0) {
     const current = ++generation,
+      onlyModels = modelsOnly.value,
       query = filter.value;
     const id = last.value?.id;
     retryPage = false;
@@ -127,13 +129,14 @@ export const useInventory = defineStore("inventory", () => {
         invoke<FileItem[]>("results", {
           id,
           filter: query,
-          modelsOnly: modelsOnly.value,
+          models: onlyModels,
           offset: start,
         }),
         "文件列表",
       );
       if (
         current === generation &&
+        modelsOnly.value === onlyModels &&
         filter.value === query &&
         last.value?.id === id
       ) {
@@ -144,6 +147,7 @@ export const useInventory = defineStore("inventory", () => {
     } catch (e) {
       if (
         current === generation &&
+        modelsOnly.value === onlyModels &&
         filter.value === query &&
         last.value?.id === id
       ) {

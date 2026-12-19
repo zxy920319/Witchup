@@ -117,6 +117,7 @@ pub struct Item {
     pub bytes: u64,
     pub allocated: Option<u64>,
     pub category: String,
+    pub precision: Option<String>,
     pub duplicate: bool,
 }
 pub(crate) fn control(dir: &Path) -> Result<Connection> {
@@ -215,6 +216,8 @@ pub fn page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>>
 pub fn model_page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>> {
     filtered_page(dir, id, filter, offset, true)
 }
+const MODEL_CATEGORIES: &str = "('model','model_partial','model_disabled','model_blob')";
+
 fn filtered_page(
     dir: &Path,
     id: i64,
@@ -223,18 +226,21 @@ fn filtered_page(
     models_only: bool,
 ) -> Result<Vec<Item>> {
     with_index(dir, id, filter, |tx| {
-        let mut s = tx.prepare(
+        let mut s = tx.prepare(&format!(
             "SELECT e.path,e.bytes,e.allocated,e.category,
             EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path)
-            FROM entries e WHERE run=?1 AND (?4=0 OR e.category='model')
+            FROM entries e WHERE run=?1 AND (?4=0 OR e.category IN {MODEL_CATEGORIES})
             AND instr(lower(path),lower(?2))>0 ORDER BY bytes DESC,path LIMIT 51 OFFSET ?3",
-        )?;
+        ))?;
         Ok(s.query_map(params![id, filter, offset, models_only], |r| {
+            let path: String = r.get(0)?;
+            let category: String = r.get(3)?;
             Ok(Item {
-                path: r.get(0)?,
+                precision: crate::models::precision(&path, &category),
+                path,
                 bytes: r.get(1)?,
                 allocated: r.get(2)?,
-                category: r.get(3)?,
+                category,
                 duplicate: r.get(4)?,
             })
         })?
@@ -272,18 +278,18 @@ pub fn space_page(
         format!("{prefix}\\")
     };
     with_index(dir, id, filter, |tx| {
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare(&format!(
             "WITH paths AS (
                 SELECT substr(path,length(?2)+1) AS tail,bytes FROM entries
                 WHERE run=?1 AND instr(path,?2)=1 AND instr(lower(path),lower(?3))>0
-                AND (?4=0 OR category='model')
+                AND (?4=0 OR category IN {MODEL_CATEGORIES})
             ), children AS (
                 SELECT CASE WHEN instr(tail,'\\')>0 THEN substr(tail,1,instr(tail,'\\')-1)
                        ELSE tail END AS child, instr(tail,'\\')>0 AS folder,bytes FROM paths
             )
             SELECT child,folder,count(*),sum(bytes) AS amount,sum(sum(bytes)) OVER ()
             FROM children GROUP BY child,folder ORDER BY amount DESC,child,folder LIMIT 51 OFFSET ?5"
-        )?;
+        ))?;
         Ok(stmt
             .query_map(params![id, key, filter, models_only, offset], |r| {
                 Ok(SpaceEntry {

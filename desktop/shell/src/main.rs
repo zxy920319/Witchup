@@ -278,11 +278,11 @@ async fn results(
     id: i64,
     filter: String,
     offset: u32,
-    models_only: Option<bool>,
+    models: bool,
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let query = if models_only == Some(true) {
+        let query = if models {
             witchup_core::model_page
         } else {
             page

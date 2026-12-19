@@ -328,7 +328,7 @@ it("queries model files without implying residency and rejects late unfiltered r
     id: 1,
     filter: "demo",
     offset: 0,
-    modelsOnly: true,
+    models: true,
   });
   expect(store.files.map((f) => f.path)).toEqual(["demo.gguf"]);
   expect(store.filter).toBe("demo");
@@ -434,5 +434,26 @@ it.each([
   expect(view.get('[role="status"]').text()).toContain(text);
   expect(mock.mock.calls.map(([name]) => name)).toEqual(["snapshot", "scans"]);
   expect(view.get("header button").attributes("disabled")).toBeUndefined();
+  view.unmount();
+});
+it("filters model candidates before pagination and labels filename precision", async () => {
+  const store = useInventory();
+  store.modelsOnly = true;
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockResolvedValueOnce([
+      { ...row, category: "model", precision: "q4_k_m" },
+    ]);
+  const view = mount(App);
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("results", {
+    id: 1,
+    models: true,
+    offset: 0,
+    filter: "",
+  });
+  expect(view.text()).toContain("精度来自文件名");
+  expect(view.text()).toContain("q4_k_m");
   view.unmount();
 });

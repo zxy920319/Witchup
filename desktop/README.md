@@ -2,6 +2,8 @@
 
 ## Read-only inventory and monitoring
 
+The model filter includes weights, incomplete downloads, disabled files and possible cache blobs. The list and the directory breakdown share the same category selection. Precision is a hint from a filename. The preview has no authorized runtime model feed. Service health, residency and inference each display 未知 until a permitted source can report them. A listening port, a busy GPU and a matching filename cannot establish any of these states.
+
 The Windows copy tests use disposable folders on two different volumes. If the checkout is under a protected directory such as .witchup, set WITCHUP_TEST_SECOND_VOLUME to an existing local scratch directory outside that tree on the second volume. Only the test fixtures use this variable. The production grant checks still apply to both paths.
 
 From 本机监控, open 文件盘点 or 查看已盘点的模型文件 and select 查看空间分布. The view groups matching paths by immediate child in the latest published index. Enter a directory to see its children. 返回上级 restores the previous page, keyboard focus and scroll position. Changing the search, category or scan resets the view to the inventory root. Each page shows up to 50 entries. Percentages use all matching logical bytes in the current directory, including entries on later pages. Hard links can contribute more than once. These numbers cannot predict space recovered by deleting files. The query accepts relative index keys and never opens a file from the displayed path.

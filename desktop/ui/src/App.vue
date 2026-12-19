@@ -108,6 +108,9 @@ const labels: Record<string, string> = {
   cancelled: "已取消",
   other: "普通文件",
   model: "模型",
+  model_disabled: "已停用",
+  model_partial: "下载未完成",
+  model_blob: "缓存候选",
   temporary: "临时文件",
   protected: "受保护",
 };
@@ -425,14 +428,14 @@ onUnmounted(() => {
       </p>
       <section>
         <div class="tools">
-          <h2>{{ store.modelsOnly ? "模型文件" : "文件明细" }}</h2>
+          <h2>{{ store.modelsOnly ? "模型候选" : "文件明细" }}</h2>
           <button
             class="outline"
             data-model-filter
             :aria-pressed="store.modelsOnly"
             @click="store.showModels(!store.modelsOnly)"
           >
-            {{ store.modelsOnly ? "显示全部文件" : "只看模型文件" }}
+            {{ store.modelsOnly ? "显示全部文件" : "只看模型候选" }}
           </button>
           <div class="search">
             <Search /><input
@@ -445,8 +448,7 @@ onUnmounted(() => {
           </div>
         </div>
         <p v-if="store.modelsOnly" class="meta">
-          仅按当前盘点中的文件扩展名筛选，包括 GGUF、SafeTensors、ONNX 和
-          CKPT。模型驻留和推理活动未知。
+          按相对路径、扩展名和大小筛选，包含下载片段、停用文件和缓存候选。精度来自文件名，未解析模型张量。模型驻留和推理活动未知。
         </p>
         <SpaceMap
           :id="store.last.id"
@@ -460,6 +462,7 @@ onUnmounted(() => {
             <tr>
               <th>相对路径</th>
               <th>分类</th>
+              <th v-if="store.modelsOnly">标注精度</th>
               <th>逻辑大小</th>
               <th>分配空间</th>
             </tr>
@@ -471,7 +474,14 @@ onUnmounted(() => {
                   <Files /><span>{{ file.path }}</span>
                 </div>
               </td>
-              <td>{{ file.duplicate ? "内容重复" : labels[file.category] }}</td>
+              <td>
+                {{
+                  file.duplicate && !store.modelsOnly
+                    ? "内容重复"
+                    : labels[file.category]
+                }}
+              </td>
+              <td v-if="store.modelsOnly">{{ file.precision || "未知" }}</td>
               <td>{{ size(file.bytes) }}</td>
               <td>{{ size(file.allocated) }}</td>
             </tr>

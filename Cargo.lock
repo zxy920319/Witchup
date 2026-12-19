@@ -4374,6 +4374,7 @@ name = "witchup-core"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

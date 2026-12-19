@@ -52,6 +52,48 @@ fn space_map_uses_literal_directories_and_totals_before_pagination() -> Result<(
     Ok(())
 }
 #[test]
+fn model_list_and_space_map_count_identical_candidates() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let dir = state.path();
+    recover(dir)?;
+    let blobs = root.path().join("blobs");
+    fs::create_dir(&blobs)?;
+    fs::File::create(blobs.join("payload"))?.set_len(1024 * 1024 + 1)?;
+    for name in [
+        "file.part",
+        "demo.gguf.witchup-vault-disabled",
+        "name-q4_k_m.gguf",
+        "skip.txt",
+    ] {
+        fs::write(root.path().join(name), b"1")?;
+    }
+    let id = scan(
+        dir,
+        &image(),
+        &Grant::local(root.path(), &[], false)?,
+        |_| {},
+    )?
+    .id;
+    let items = witchup_core::model_page(dir, id, "", 0)?;
+    let groups = witchup_core::space_page(dir, id, "", "", true, 0)?;
+    assert_eq!((items.len(), groups.len()), (4, 4));
+    for kind in ["model", "model_blob", "model_disabled", "model_partial"] {
+        assert!(items.iter().any(|i| i.category == kind));
+    }
+    assert!(
+        items
+            .iter()
+            .any(|i| i.precision.as_deref() == Some("q4_k_m"))
+    );
+    assert_eq!(groups[0].total, items.iter().map(|i| i.bytes).sum::<u64>());
+    assert_eq!(
+        witchup_core::space_page(dir, id, "blobs", "", true, 0)?[0].name,
+        "payload"
+    );
+    Ok(())
+}
+#[test]
 fn models_are_scoped_and_filtered_before_paging() -> Result<()> {
     let state = tempfile::tempdir()?;
     let root = tempfile::tempdir()?;
