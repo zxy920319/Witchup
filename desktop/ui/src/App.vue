@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from "vue";
 import {
+  Activity,
   HardDrive,
   History,
   FolderOpen,
@@ -15,6 +16,8 @@ import {
   TriangleAlert,
 } from "@lucide/vue";
 import { useInventory } from "./inventory";
+import LocalMonitor from "./LocalMonitor.vue";
+const monitoring = ref(false);
 const store = useInventory();
 const historyView = ref(false);
 const hash = ref(false);
@@ -61,12 +64,15 @@ watch(
   },
 );
 function keys(e: KeyboardEvent) {
-  if (e.ctrlKey && e.key === "f" && !historyView.value) {
+  if (e.ctrlKey && e.key === "f" && !historyView.value && !monitoring.value) {
     e.preventDefault();
     search.value?.focus();
   }
-  if (e.altKey && e.key === "Home") historyView.value = false;
-  if (e.key === "Escape") {
+  if (e.altKey && e.key === "Home") {
+    historyView.value = false;
+    monitoring.value = false;
+  }
+  if (e.key === "Escape" && !monitoring.value) {
     store.filter = "";
     search.value?.blur();
   }
@@ -100,15 +106,31 @@ onUnmounted(() => {
       >Witchup
     </div>
     <p>本机存储</p>
-    <button :class="{ selected: !historyView }" @click="historyView = false">
+    <button
+      :class="{ selected: !historyView && !monitoring }"
+      @click="
+        historyView = false;
+        monitoring = false;
+      "
+    >
       <HardDrive />文件盘点
     </button>
-    <button :class="{ selected: historyView }" @click="historyView = true">
+    <button
+      :class="{ selected: historyView && !monitoring }"
+      @click="
+        historyView = true;
+        monitoring = false;
+      "
+    >
       <History />扫描历史
+    </button>
+    <button :class="{ selected: monitoring }" @click="monitoring = true">
+      <Activity />本机监控
     </button>
     <small><ShieldCheck />本机只读模式</small>
   </aside>
-  <main>
+  <LocalMonitor v-if="monitoring" />
+  <main v-else>
     <header>
       <div>
         <h1>{{ historyView ? "扫描历史" : "文件盘点" }}</h1>

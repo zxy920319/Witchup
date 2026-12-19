@@ -9,6 +9,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+use witchup_core::monitor::{Local, Reading};
 use witchup_core::{Grant, Image, Item, Summary, history, page, recover, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
 #[cfg(feature = "smoke")]
@@ -24,8 +25,33 @@ struct Job {
     failure: bool,
 }
 struct Desktop {
+    monitor: Mutex<Local>,
     dir: PathBuf,
     job: Mutex<Job>,
+}
+#[tauri::command]
+fn start_local(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) -> Option<u64> {
+    if window.label() != "main" || !window.is_visible().ok()? {
+        return None;
+    }
+    Some(state.monitor.lock().ok()?.start())
+}
+#[tauri::command]
+fn read_local(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    generation: u64,
+) -> Option<Reading> {
+    if window.label() != "main" || !window.is_visible().ok()? {
+        return None;
+    }
+    state.monitor.lock().ok()?.read(generation)
+}
+#[tauri::command]
+fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
+    if let Ok(mut local) = state.monitor.lock() {
+        local.end(generation)
+    }
 }
 #[derive(Serialize)]
 struct View {
@@ -153,6 +179,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
+                monitor: Mutex::default(),
                 dir,
                 job: Mutex::default(),
             }));
@@ -229,11 +256,23 @@ fn main() {
         .on_window_event(|w, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                if let Some(state) = w.try_state::<Arc<Desktop>>()
+                    && let Ok(mut local) = state.monitor.lock()
+                {
+                    local.stop()
+                }
                 let _ = w.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![
-            snapshot, scans, results, pick_scan, cancel
+            snapshot,
+            scans,
+            results,
+            pick_scan,
+            cancel,
+            start_local,
+            read_local,
+            stop_local
         ])
         .run(tauri::generate_context!());
     if result.is_err() {

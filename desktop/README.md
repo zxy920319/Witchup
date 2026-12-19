@@ -2,6 +2,8 @@
 
 The Windows shell lets you choose a local folder, run a one-time inventory, cancel it, and inspect the latest results and local scan history. Content hashing is opt-in. Closing the window hides it. Use the tray to restore the window, pause new scans, cancel the current scan or quit. A second launch restores the first instance.
 
+Open 本机监控 and choose 开启本次监控 to read aggregate Windows CPU, physical memory and process counts. CPU needs two samples. The view requests data every two seconds, marks data stale after six seconds and keeps up to 30 readings in memory. Leaving the view or hiding the window stops monitoring. A monitor subscription cannot inspect sessions, control processes or query remote devices.
+
 ## Build and test
 
 Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.

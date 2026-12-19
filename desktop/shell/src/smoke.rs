@@ -38,9 +38,16 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if app.tray_by_id("witchup").is_none() {
         return Ok(74);
     }
+    let generation = state.monitor.lock().unwrap().start();
+    if state.monitor.lock().unwrap().read(generation).is_none() {
+        return Ok(80);
+    }
     w.close()?;
     if !until(|| matches!(w.is_visible(), Ok(false))) {
         return Ok(75);
+    }
+    if state.monitor.lock().unwrap().read(generation).is_some() {
+        return Ok(81);
     }
     let root = tmp.path().join("sample");
     std::fs::create_dir(&root)?;

@@ -3,6 +3,7 @@
 pub mod coordinator;
 mod listing;
 pub mod migration;
+pub mod monitor;
 pub mod review;
 mod scan;
 mod store;
