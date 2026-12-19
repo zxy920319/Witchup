@@ -2,6 +2,8 @@
 
 The **组件版本** section of **设备与权限** opens a native folder picker on a verified installation. Select a local directory containing the extracted host, Worker and components.json. Desktop compares it to its own directory, checks its own running version and embedded Worker pin, and reports changed components. The directory selection does not establish a release source. The UI leaves new versions deferred while release evidence and task state remain unknown.
 
+The UI samples live scan, copy, cleanup and delegated work plus a read-only transaction on the local coordination database. It displays categories only. A missing or unreadable database, incomplete ledger or unresolved outcome is marked unknown. This snapshot cannot authorize a switch or stop a writer.
+
 The headless `witchup-desktop.exe --update-check` accepts one JSON object on stdin, at most 16 KiB. Supply independent expected SHA-256 digests of the two inventory files from verified packages. Never use an untrusted download as its own release reference.
 
 ```powershell

@@ -356,7 +356,10 @@ struct AccessStatus {
 }
 
 #[tauri::command]
-async fn preview_update(window: tauri::WebviewWindow) -> Result<Option<impl Serialize>, ()> {
+async fn preview_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<Desktop>>,
+) -> Result<Option<witchup_core::update::Preview>, ()> {
     let visible = || window.label() == "main" && window.is_visible().unwrap_or(false);
     if !visible() || VERIFIED.get() != Some(&true) {
         return Err(());
@@ -373,11 +376,32 @@ async fn preview_update(window: tauri::WebviewWindow) -> Result<Option<impl Seri
         return Err(());
     }
     let dir = folder.path().to_owned();
-    let report = tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::update::preview(dir, env!("CARGO_PKG_VERSION"), pin).map_err(|_| ())
+    let data = state.dir.clone();
+    let mut report = tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::update::preview(dir, env!("CARGO_PKG_VERSION"), pin, &data).map_err(|_| ())
     })
     .await
     .map_err(|_| ())??;
+    let activity = &mut report.activity;
+    activity.holds |= state.cleanup.try_lock().is_err();
+    if let Ok(job) = state.job.try_lock() {
+        use witchup_core::tools::proposal::Phase;
+        activity.scans |= job.grant.is_some();
+        activity.transfers |= job.copy_stop.is_some();
+        activity.delegations |= job.batch.iter().any(|slot| slot.busy());
+        activity.unknown |= job.quitting || job.inspecting;
+        if let Some(card) = &job.card {
+            match card.phase {
+                Phase::Unknown => activity.unknown = true,
+                Phase::StoppedPending => activity.receipts = true,
+                Phase::Review | Phase::ChangeReview | Phase::Waiting => activity.approvals = true,
+                phase if !phase.finished() => activity.delegations = true,
+                _ => {}
+            }
+        }
+    } else {
+        activity.unknown = true
+    }
     visible().then_some(Some(report)).ok_or(())
 }
 #[tauri::command]

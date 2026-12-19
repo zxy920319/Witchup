@@ -7,6 +7,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
 const pair = {
   decision: "defer",
+  activity: { receipts: true, scans: false, unknown: true },
   current: "0.1.0",
   target: "0.1.1",
   changed: ["witchup-desktop.exe", "witchup-file-worker.exe"],
@@ -24,6 +25,9 @@ it("keeps a local comparison read-only and discards stale results on cancel", as
   await flushPromises();
   expect(view.text()).toContain("当前 0.1.0 → 目标 0.1.1");
   expect(view.text()).toContain("暂缓更新");
+  expect(view.text()).toContain("待补报事件");
+  expect(view.text()).toContain("状态待核对");
+  expect(view.text()).not.toContain("文件扫描");
   expect(view.text()).toContain("桌面宿主、文件组件");
   expect(view.text()).toContain("内部演练");
   await view.get("button").trigger("click");

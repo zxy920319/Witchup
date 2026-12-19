@@ -216,13 +216,80 @@ fn compare(current: &Snapshot, target: &Snapshot, pending: Option<Pending>) -> V
         "current_commit":current.inventory.source_commit,"target_commit":target.inventory.source_commit,
         "internal":target.inventory.internal_signed,"changed":changed,"activation":false,"download":false,"replay":false})
 }
+#[derive(Default, Debug, serde::Serialize, PartialEq)]
+pub struct Activity {
+    pub scans: bool,
+    pub transfers: bool,
+    pub holds: bool,
+    pub delegations: bool,
+    pub approvals: bool,
+    pub receipts: bool,
+    pub unknown: bool,
+}
+
+/// Read a single consistent snapshot without creating tables, advancing tasks
+/// or acknowledging outbox entries. Missing optional features have no rows.
+pub fn activity(dir: &std::path::Path) -> Activity {
+    fn read(path: &std::path::Path) -> Result<Activity> {
+        use rusqlite::{Connection, OpenFlags};
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_millis(200))?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON")?;
+        let tx = db.transaction()?;
+        let exists = |name: &str| {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? AND type='table')",
+                [name],
+                |r| r.get::<_, bool>(0),
+            )
+        };
+        let any = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, bool>(0));
+        let mut state = Activity {
+            scans: any("SELECT EXISTS(SELECT 1 FROM scans WHERE status IN ('pending','running'))")?,
+            ..Activity::default()
+        };
+        if exists("local_holds")? {
+            state.holds = any(
+                "SELECT EXISTS(SELECT 1 FROM local_holds WHERE phase NOT IN ('held','restored'))",
+            )?;
+        }
+        let turns = exists("turns")?;
+        let events = exists("turn_events")?;
+        state.unknown = turns != events;
+        if turns {
+            state.approvals = any(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE phase IN ('intent','proposed','review'))",
+            )?;
+            state.delegations = any(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE phase NOT IN ('complete','cancelled','intent','proposed','review','unknown'))",
+            )?;
+            state.unknown |= any("SELECT EXISTS(SELECT 1 FROM turns WHERE phase='unknown')")?;
+        }
+        if events {
+            state.receipts = any("SELECT EXISTS(SELECT 1 FROM turn_events WHERE ack=0)")?;
+        }
+        Ok(state)
+    }
+    read(&dir.join("witchup.db")).unwrap_or(Activity {
+        unknown: true,
+        ..Activity::default()
+    })
+}
+
+#[derive(serde::Serialize)]
+pub struct Preview {
+    #[serde(flatten)]
+    report: Value,
+    pub activity: Activity,
+}
 /// Native picker only. The target inventory has no independent release pin.
 /// A local comparison must not make any claim about release eligibility.
 pub fn preview(
     target: PathBuf,
     running: &str,
     worker: [u8; 32],
-) -> Result<impl serde::Serialize + use<>> {
+    data: &std::path::Path,
+) -> Result<Preview> {
     let exe = std::env::current_exe()?;
     if exe.file_name().and_then(|v| v.to_str()) != Some(NAMES[0]) {
         return Err("unexpected host".into());
@@ -243,7 +310,10 @@ pub fn preview(
     }
     let mut report = compare(&current, &inspect_directory(target, None)?, None);
     report["source_verified"] = json!(false);
-    Ok(report)
+    Ok(Preview {
+        report,
+        activity: activity(data),
+    })
 }
 fn check(reader: impl Read) -> Result<Value> {
     let mut data = Vec::new();
@@ -276,6 +346,37 @@ pub fn run() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inspecting_pending_work_neither_recovers_nor_acknowledges() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        assert!(activity(dir).unknown);
+        assert!(!dir.join("witchup.db").exists());
+        let db = crate::store::control(dir)?;
+        assert_eq!(activity(dir), Activity::default());
+        db.execute_batch("CREATE TABLE turns(phase TEXT); CREATE TABLE turn_events(ack INTEGER);
+            CREATE TABLE local_holds(phase TEXT); INSERT INTO turns VALUES('unknown'),('proposed'),('started');
+            INSERT INTO turn_events VALUES(0); INSERT INTO local_holds VALUES('returning');
+            INSERT INTO scans(status) VALUES('pending')")?;
+        let snapshot = activity(dir);
+        assert!(
+            snapshot.unknown
+                && snapshot.receipts
+                && snapshot.approvals
+                && snapshot.delegations
+                && snapshot.holds
+                && snapshot.scans
+        );
+        assert_eq!(snapshot, activity(dir));
+        db.execute_batch(
+            "UPDATE turns SET phase='complete'; UPDATE turn_events SET ack=1;
+            UPDATE local_holds SET phase='held'; UPDATE scans SET status='complete'",
+        )?;
+        assert_eq!(activity(dir), Activity::default());
+        db.execute_batch("DROP TABLE turns")?;
+        assert!(activity(dir).unknown);
+        Ok(())
+    }
     fn sample(v: &str) -> Snapshot {
         Snapshot {
             inventory: Inventory {

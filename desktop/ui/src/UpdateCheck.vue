@@ -4,13 +4,23 @@ import { invoke } from "@tauri-apps/api/core";
 
 const reasons = {
   no_update: "两个版本相同，无需更新。",
-  defer: "尚未核对在途任务和回退条件，暂缓更新。",
+  defer: "发布记录和回退条件尚未确认，暂缓更新。",
   review_source: "签发者或发布渠道已变化，请先核对来源。",
   conflicting_version: "版本与文件内容不一致，请核对原安装包。",
   rollback_review: "目标版本较旧。回退前需保留新增数据和待补报记录。",
   worker_requires_matching_host: "文件组件与当前宿主不匹配，请使用完整安装包。",
 };
+const activities = {
+  scans: "文件扫描",
+  transfers: "文件复制",
+  holds: "隔离或恢复",
+  delegations: "受托任务",
+  approvals: "待确认审批",
+  receipts: "待补报事件",
+  unknown: "状态待核对",
+};
 type Report = {
+  activity?: Partial<Record<keyof typeof activities, boolean>>;
   decision: keyof typeof reasons;
   current: string;
   target: string;
@@ -55,6 +65,14 @@ async function compare() {
       <div v-if="report" class="result">
         <strong>当前 {{ report.current }} → 目标 {{ report.target }}</strong>
         <p>{{ reasons[report.decision] }}</p>
+        <ul
+          v-if="report.activity && Object.values(report.activity).some(Boolean)"
+          aria-label="比较时尚未结束的工作"
+        >
+          <template v-for="(label, name) in activities" :key="name">
+            <li v-if="report.activity[name]">{{ label }}</li>
+          </template>
+        </ul>
         <p v-if="report.changed.length">
           变更组件：{{
             report.changed
