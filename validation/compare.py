@@ -126,6 +126,27 @@ def cleanup():
         actual = json.loads(subprocess.check_output([SCAN.with_name("compare.exe"), "--cleanup"], cwd=root))
         assert actual == expected and len(actual) == 28
         print("daily V26-32 candidates=28 protected=1 old+new restore=matched")
+        # Only the disposable fixtures created here may reach legacy purge.
+        entries = {}
+        for days in (29, 30, 31):
+            sample = root / f"expire-{days}.tmp"
+            sample.write_bytes(b"fixture")
+            os.utime(sample, (stamp, stamp))
+            key = ops.hold(ops.ticket(sample, "低风险"))
+            ops.sql("update vault set t=? where id=?", now-days*ops.DAY, key)
+            held = Path(next(r["location"] for r in ops.vault() if r["id"] == key))
+            assert held.resolve().is_relative_to(root.resolve()) and held.read_bytes() == b"fixture"
+            entries[days] = held
+        entries[31].write_bytes(b"changed")
+        ops.expire()
+        assert entries[29].exists() and not entries[30].exists()
+        assert entries[31].read_bytes() == b"changed"
+        entries[31].write_bytes(b"fixture")
+        ops.expire()
+        assert not entries[31].exists() and entries[29].exists()
+        ops.low_cleanup([ops.ticket(path, "低风险")])
+        assert not path.exists() and (root/"31.tmp").read_bytes() == b"fixture"
+        print("legacy V33-35 expiry=29 retained,30 removed,31 changed skipped then retried; selected=1 other retained")
 
 
 def daily():

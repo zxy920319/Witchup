@@ -245,7 +245,7 @@ fn uuid(id: [u8; 16]) -> String {
     )
 }
 mod batch;
-pub use batch::BatchTask;
+pub use batch::{BatchTask, pool};
 /// One native handoff. The renderer can only confirm the current request.
 #[derive(Clone, Serialize)]
 pub struct Schedule {

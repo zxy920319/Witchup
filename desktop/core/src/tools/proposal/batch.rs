@@ -13,6 +13,7 @@ struct Envelope {
 pub struct BatchTask {
     plan: Schedule,
     agent: Binding,
+    reviewed: Option<crate::tools::bridge::Dependencies>,
     recipient: Option<(String, String)>,
 }
 impl BatchTask {
@@ -65,6 +66,7 @@ impl BatchTask {
             tasks.push(Self {
                 plan,
                 agent,
+                reviewed: None,
                 recipient,
             });
         }
@@ -76,15 +78,26 @@ impl BatchTask {
     pub fn recipient(&self) -> Option<&str> {
         self.recipient.as_ref().map(|r| r.0.as_str())
     }
-    pub fn check(&self) -> Result<usize> {
-        self.agent.eligibility()
+    pub fn check(&mut self) -> Result<usize> {
+        self.reviewed = None;
+        let results = self.agent.results()?;
+        let count = results.len();
+        self.reviewed = Some(results);
+        Ok(count)
+    }
+    fn recheck(&self) -> Result<()> {
+        let expected = self.reviewed.as_ref().ok_or("not reviewed")?;
+        if &self.agent.results()? != expected {
+            return Err("dependency results changed".into());
+        }
+        Ok(())
     }
     pub fn execute(&self, dir: &Path, ui: &impl Controls) -> Result<Phase> {
-        self.check()?;
+        self.recheck()?;
         if ui.cancelled() {
             return Err("cancelled".into());
         }
-        run_checked(dir, &self.plan.bytes, ui, None, || self.check().map(|_| ()))
+        run_checked(dir, &self.plan.bytes, ui, None, || self.recheck())
     }
     pub fn reconcile_stop(&self, dir: &Path) -> Result<Phase> {
         sync_stop(dir, &self.plan.bytes)
@@ -102,6 +115,28 @@ impl BatchTask {
         {
             return Err("stop not proven".into());
         }
-        self.agent.transfer(recipient, id)
+        self.agent
+            .transfer(recipient, id, self.reviewed.as_ref().ok_or("not reviewed")?)
     }
+}
+/// Bounded worker pool shared by the desktop and native integration exercise.
+pub fn pool(n: usize, limit: usize, run: impl Fn(usize) + Sync) -> bool {
+    if !(1..=2).contains(&limit) {
+        return false;
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..limit {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    run(i);
+                }
+            });
+        }
+    });
+    true
 }

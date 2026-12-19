@@ -467,3 +467,42 @@ it("shows the receiving session check without offering dispatch", async () => {
   expect(mock.mock.calls.some(([op]) => op === "dispatch")).toBe(false);
   v.unmount();
 });
+it("keeps interrupted moves visible until an explicit restore", async () => {
+  const holds = ["pending", "returning"].map((phase, id) => ({
+    phase,
+    id: id + 1,
+    relative: "sample.tmp",
+    bytes: 3,
+    at: 1,
+  }));
+  mock.mockImplementation(async (op) =>
+    op === "snapshot"
+      ? init
+      : op === "cleanup_records"
+        ? {
+            holds,
+            rules: [],
+            audit: [
+              {
+                id: 1,
+                object: "10-3",
+                action: "hold",
+                outcome: "unconfirmed",
+                at: 1,
+              },
+            ],
+          }
+        : [],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("隔离中断");
+  expect(v.text()).toContain("恢复中断");
+  expect(v.text()).toContain("核对并恢复");
+  expect(v.text()).toContain("当时未确认");
+  expect(v.text()).toContain("10-3");
+  expect(mock.mock.calls.some(([op]) => op === "cleanup_pick")).toBe(false);
+  v.unmount();
+});

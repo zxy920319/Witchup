@@ -144,6 +144,9 @@ pub async fn cleanup_pick(
             _ => format!("{}，将更新该目录原有规则。\n{}", title, path.display()),
         };
         if !confirm(prompt) || !check(&window, &d) {
+            if action == "restore" {
+                api::cancel_restore(&d.dir, id).map_err(|_| "audit")?;
+            }
             return Ok(None);
         }
         let result = match action.as_str() {
@@ -194,12 +197,18 @@ pub async fn cleanup_hold(
             files
         );
         if !confirm(msg) {
+            for r in rows {
+                preview.cancel(&d.dir, r).map_err(|_| "audit")?;
+            }
             return Ok(None);
         }
         let worker = image()?;
         let mut failed = Vec::new();
         for r in rows {
-            if !check(&window, &d) || preview.apply(&d.dir, &worker, r).is_err() {
+            if !check(&window, &d) {
+                preview.cancel(&d.dir, r).map_err(|_| "audit")?;
+                failed.push(r.entry)
+            } else if preview.apply(&d.dir, &worker, r).is_err() {
                 failed.push(r.entry)
             }
         }

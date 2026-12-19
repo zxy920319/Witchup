@@ -252,7 +252,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let id = p.apply(&state.dir, &image, p.rows.first().ok_or("missing preview")?)?;
     w.eval("document.querySelector('[data-cleanup]')?.click()")?;
     if !until(|| {
-        let _=w.eval("if(document.querySelector('main')?.textContent.includes('example.tmp'))location.hash='held'");
+        let _=w.eval("if(document.querySelector('main')?.textContent.includes('example.tmp') && document.querySelector('main').textContent.includes('已核验') && document.querySelector('main').textContent.includes('自动清除已关闭'))location.hash='held'");
         w.url().is_ok_and(|s| s.fragment() == Some("held"))
     }) {
         return Ok(101);
@@ -261,7 +261,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     w.eval("document.querySelector('[data-refresh-holds]')?.click()")?;
     if std::fs::read(path)? != b"fixture"
         || !until(|| {
-            let _=w.eval("if(document.querySelector('main')?.textContent.includes('暂无隔离文件'))location.hash='restored'");
+            let _=w.eval("if(document.querySelector('main')?.textContent.includes('暂无隔离文件') && document.querySelector('main').textContent.split('已核验').length>=3)location.hash='restored'");
             w.url().is_ok_and(|s| s.fragment() == Some("restored"))
         })
     {

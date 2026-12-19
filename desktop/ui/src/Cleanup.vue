@@ -18,7 +18,23 @@ const names: Record<string, string> = {
   exclude: "排除",
   allow: "白名单",
 };
-const records = ref<{ rules: Rule[]; holds: Held[] }>({ rules: [], holds: [] });
+type Audit = {
+  id: number;
+  object: string;
+  action: string;
+  outcome: string;
+  at: number;
+};
+const outcomes: Record<string, string> = {
+  unconfirmed: "当时未确认",
+  verified: "已核验",
+  failed: "未完成",
+  cancelled: "已取消",
+};
+const records = ref<{ rules: Rule[]; holds: Held[]; audit?: Audit[] }>({
+  rules: [],
+  holds: [],
+});
 const preview = ref<Preview>(),
   selected = ref<number[]>([]),
   busy = ref(false),
@@ -177,18 +193,30 @@ async function act(action: string, id = 0) {
         <button data-refresh-holds @click="load" :disabled="busy">刷新</button>
       </div>
       <p v-if="!records.holds.length">暂无隔离文件</p>
+      <p v-else>
+        隔离文件仍占用磁盘空间。自动清除已关闭，满 30 天也不会自动删除。
+      </p>
+      <p v-if="records.holds.some((h) => h.phase !== 'held')" role="alert">
+        上次操作中断。请重新选择原扫描目录核对文件。即使文件已在原位置，也需核对内容后才能结清记录。遇到同名冲突时会保留双方文件。
+      </p>
       <div class="line" v-for="h in records.holds" :key="h.id">
         <div>
-          {{ h.relative }}<br /><span
-            >{{ h.phase === "held" ? "已隔离" : "待核对" }} ·
-            {{ h.bytes.toLocaleString() }} 字节 ·
+          <span>#{{ h.id }}</span> {{ h.relative }}<br /><span
+            >{{
+              h.phase === "held"
+                ? "已隔离"
+                : h.phase === "returning"
+                  ? "恢复中断"
+                  : "隔离中断"
+            }}
+            · {{ h.bytes.toLocaleString() }} 字节 ·
             {{ new Date(h.at * 1000).toLocaleString("zh-CN") }}</span
           >
         </div>
         <span role="status">{{ locations[h.id] }}</span>
         <button :disabled="busy" @click="probe(h.id)">检查位置</button>
         <button :disabled="busy" @click="act('restore', h.id)">
-          恢复原位置
+          {{ h.phase === "held" ? "恢复原位置" : "核对并恢复" }}
         </button>
       </div>
     </section>
@@ -212,6 +240,20 @@ async function act(action: string, id = 0) {
       <div class="line" v-for="r in records.rules" :key="r.id">
         <div>{{ names[r.kind] }} · {{ r.path }}</div>
         <button :disabled="busy" @click="act('remove', r.id)">移除</button>
+      </div>
+    </section>
+    <section v-if="records.audit?.length">
+      <div class="tools">
+        <h2>近期操作</h2>
+        <span>最多 100 条 · 仅本机</span>
+      </div>
+      <p>
+        隔离记录使用扫描号和条目号，恢复记录使用隔离编号。中断时的记录保留原状态，请以最新核验为准。
+      </p>
+      <div class="line" v-for="a in records.audit" :key="a.id">
+        <span>{{ a.action === "hold" ? "隔离" : "恢复" }} {{ a.object }}</span>
+        <span>{{ outcomes[a.outcome] || "待核对" }}</span>
+        <time>{{ new Date(a.at * 1000).toLocaleString("zh-CN") }}</time>
       </div>
     </section>
   </main>

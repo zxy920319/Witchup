@@ -1,6 +1,6 @@
 use super::*;
 use std::io::Read;
-use witchup_core::tools::proposal::BatchTask;
+use witchup_core::tools::proposal::{BatchTask, pool};
 pub struct Slot {
     task: BatchTask,
     host: Arc<Desktop>,
@@ -84,26 +84,6 @@ pub fn load(d: Arc<Desktop>) {
         }
         j.sequence += 1;
     });
-}
-fn pool(n: usize, limit: usize, run: impl Fn(usize) + Sync) -> bool {
-    if !(1..=2).contains(&limit) {
-        return false;
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|s| {
-        for _ in 0..limit {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if i >= n {
-                        break;
-                    }
-                    run(i);
-                }
-            });
-        }
-    });
-    true
 }
 fn perform(d: &Desktop, index: usize) {
     let (host, task) = {
@@ -207,7 +187,7 @@ pub fn batch_action(
     };
     j.sequence += 1;
     let slot = &mut j.batch[index];
-    let task = slot.task.clone();
+    let mut task = slot.task.clone();
     let host = slot.host.clone();
     let phase = host.job.lock().unwrap().card.as_ref().map(|c| c.phase);
     match action.as_str() {
@@ -279,6 +259,7 @@ pub fn batch_action(
         let slot = &mut j.batch[index];
         slot.status = status;
         if action == "check" {
+            slot.task = task;
             slot.count = count
         }
         j.sequence += 1;

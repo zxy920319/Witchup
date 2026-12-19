@@ -430,6 +430,108 @@ pub fn verify(
         Err("not verified".into())
     }
 }
+#[cfg(all(debug_assertions, feature = "native-pair-test"))]
+pub fn concurrent_native_cancel() -> Result<()> {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    };
+    use std::time::Duration;
+    fn intent() -> Intent {
+        Intent {
+            execution: [1; 16],
+            device: [2; 16],
+            request: [3; 16],
+            snapshot: [4; 16],
+            workspace: [5; 32],
+            digest: [6; 32],
+            lease: 1,
+            expires: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+                + 180,
+        }
+    }
+    if std::env::var("WITCHUP_TEST_NATIVE_PAIR").as_deref() != Ok("codex-agy") {
+        return Err("consent required".into());
+    }
+    let state = tempfile::tempdir()?;
+    let _init = Ledger::open(state.path())?;
+    let started = AtomicUsize::new(0);
+    let release = std::sync::OnceLock::<Instant>::new();
+    let outcomes = Mutex::new(Vec::new());
+    assert!(crate::tools::proposal::pool(2, 2, |i| {
+        let run = || -> Result<()> {
+            let tool = [Tool::Codex, Tool::Agy][i];
+            let task = Task::new(
+                tool,
+                [
+                    "Write one short sentence about a maple tree.",
+                    "Write four short lines about mountains.",
+                ][i],
+            )?;
+            let package = crate::tools::Registry::default().reviewed(tool, true)?;
+            let mut k = intent();
+            k.execution[0] += i as u8;
+            k.request[0] += i as u8;
+            k.workspace[0] += i as u8;
+            k.digest = task.digest()?;
+            let mut db = Ledger::open(state.path())?;
+            assert_eq!(
+                db.admit(&k, true, || true)?,
+                crate::coordinator::Admission::New
+            );
+            let live = || {
+                i == 0
+                    || release
+                        .get()
+                        .is_none_or(|t| t.elapsed() < Duration::from_millis(650))
+            };
+            let ok = execute(&package, &k, None, Some(&task), &mut db, live, |ledger| {
+                if ledger.pending(&k)?.len() != 3 {
+                    return Err("no launch receipt".into());
+                }
+                started.fetch_add(1, SeqCst);
+                let wait = Instant::now();
+                while started.load(SeqCst) < 2 {
+                    if wait.elapsed() > Duration::from_secs(22) {
+                        return Err("peer unavailable".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                release.get_or_init(Instant::now);
+                Ok(())
+            })?;
+            let mut reopened = Ledger::open(state.path())?;
+            let events = reopened.pending(&k)?;
+            eprintln!(
+                "native {tool:?} elapsed_ms={} terminal={:?}",
+                release.get().unwrap().elapsed().as_millis(),
+                events.last().map(|e| &e.1)
+            );
+            if i == 0 {
+                assert!(ok && !reopened.full_text(&k)?.trim().is_empty());
+            } else {
+                assert!(!ok && events.last().is_some_and(|e| e.1 == "stopped"));
+                assert_eq!(
+                    reopened.admit(&k, true, || true)?,
+                    crate::coordinator::Admission::Existing("cancelled".into())
+                );
+                assert!(reopened.full_text(&k).is_err());
+            }
+            Ok(())
+        };
+        let result = run();
+        outcomes.lock().unwrap().push(result);
+    }));
+    for r in outcomes.into_inner().unwrap() {
+        r?
+    }
+    assert_eq!(started.load(SeqCst), 2);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

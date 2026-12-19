@@ -53,9 +53,13 @@ fn scoped_cleanup_reopens_and_never_replaces() -> Result<()> {
     assert_eq!(preview.rows.len(), 1);
     let row = &preview.rows[0];
     assert_eq!(row.kind, "low");
+    preview.cancel(dir, row)?;
     let locked = fs::File::open(&path)?;
     assert!(preview.apply(dir, &image, row).is_err());
     drop(locked);
+    let history = serde_json::to_value(records(dir)?.audit)?;
+    assert_eq!(history[0]["outcome"], "failed");
+    assert_eq!(history[1]["outcome"], "cancelled");
     let id = preview.apply(dir, &image, row)?;
     assert!(!path.exists());
     drop(preview);
