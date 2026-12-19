@@ -26,6 +26,17 @@ async function act(pair: boolean) {
 <template>
   <section>
     <h2>配对与调度</h2>
+    <p v-if="store.state.handoff_check" role="status">
+      交接核验 ·
+      {{
+        {
+          checking: "正在查询接收方归属…",
+          matched: "启动时已确认分配给当前会话，尚未启动执行。",
+          mismatch: "接收会话、快照或版本不一致，未接管。",
+          unavailable: "无法核对，请检查授权或依赖。",
+        }[store.state.handoff_check]
+      }}
+    </p>
     <template v-if="task">
       <b>{{ task.tool }} · 工单 {{ task.ticket }}</b>
       <p>项目 {{ task.project }}<br />执行 {{ task.execution }}</p>

@@ -13,6 +13,7 @@ use witchup_core::monitor::{Local, Reading};
 use witchup_core::tools::bridge::Observation;
 use witchup_core::{Grant, Image, Item, Summary, history, recover, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
+mod cleanup;
 mod proposal;
 #[cfg(feature = "smoke")]
 mod smoke;
@@ -20,6 +21,8 @@ mod vault;
 
 #[derive(Default)]
 struct Job {
+    batch: Vec<proposal::batch::Slot>,
+    handoff_check: Option<Observation>,
     schedule: Option<witchup_core::tools::proposal::Schedule>,
     pairing: bool,
     schedule_error: bool,
@@ -35,6 +38,7 @@ struct Job {
     failure: bool,
 }
 struct Desktop {
+    cleanup: Mutex<cleanup::Session>,
     monitor: Mutex<Local>,
     dir: PathBuf,
     job: Mutex<Job>,
@@ -65,6 +69,8 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
 }
 #[derive(Serialize)]
 struct View {
+    batch: Vec<proposal::batch::Row>,
+    handoff_check: Option<Observation>,
     schedule: Option<witchup_core::tools::proposal::Schedule>,
     pairing: bool,
     schedule_error: bool,
@@ -86,8 +92,11 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
     if job.startup_check != Some(Observation::Checking) {
         smoke::READY.store(true, std::sync::atomic::Ordering::Release);
     }
+    let (batch, sequence) = proposal::batch::snapshot(&job);
     View {
+        batch,
         proposal: job.card.clone(),
+        handoff_check: job.handoff_check,
         schedule: job.schedule.clone(),
         pairing: job.pairing,
         schedule_error: job.schedule_error,
@@ -96,7 +105,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         busy: job.grant.is_some(),
         paused: job.paused,
         progress: job.last.clone(),
-        sequence: job.sequence,
+        sequence,
         failure: job.failure,
         ready: PIN.is_some() && cfg!(debug_assertions),
     }
@@ -246,16 +255,37 @@ fn main() {
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
                 monitor: Mutex::default(),
+                cleanup: Mutex::default(),
                 dir,
                 job: Mutex::default(),
             }));
             // Only a native launcher may select a scoped plan, never the WebView.
-            if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--desktop-proposal") {
+            if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
+                proposal::batch::load(app.state::<Arc<Desktop>>().inner().clone())
+            } else if cfg!(debug_assertions)
+                && std::env::args_os().any(|a| a == "--desktop-proposal")
+            {
                 proposal::start(app.state::<Arc<Desktop>>().inner().clone(), input);
             } else if cfg!(debug_assertions)
                 && std::env::args_os().skip(1).eq(["--desktop-schedule"])
             {
                 proposal::load_schedule(app.state::<Arc<Desktop>>().inner().clone());
+            } else if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--check-handoff"])
+            {
+                let d = app.state::<Arc<Desktop>>().inner().clone();
+                d.job.lock().unwrap().handoff_check = Some(Observation::Checking);
+                std::thread::spawn(move || {
+                    use std::io::Read;
+                    let mut b = Vec::new();
+                    let observed = if std::io::stdin().take(1537).read_to_end(&mut b).is_ok() {
+                        witchup_core::tools::bridge::observe_handoff(&b)
+                    } else {
+                        Observation::Unavailable
+                    };
+                    let mut j = d.job.lock().unwrap();
+                    j.handoff_check = Some(observed);
+                    j.sequence += 1;
+                });
             } else if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--check-active") {
                 let d = app.state::<Arc<Desktop>>().inner().clone();
                 d.job.lock().unwrap().startup_check = Some(Observation::Checking);
@@ -305,6 +335,9 @@ fn main() {
                         "pause" => {
                             let mut j = d.job.lock().unwrap();
                             j.paused = !j.paused;
+                            for slot in &j.batch {
+                                slot.pause(j.paused)
+                            }
                             j.sequence += 1;
                         }
                         "exit" => {
@@ -366,6 +399,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            proposal::batch::batch_action,
+            proposal::batch::batch_start,
             proposal::pair_local,
             proposal::dispatch,
             proposal::approve_proposal,
@@ -375,6 +410,11 @@ fn main() {
             proposal::latest_answer,
             scans,
             results,
+            cleanup::cleanup_discard,
+            cleanup::cleanup_records,
+            cleanup::cleanup_pick,
+            cleanup::cleanup_probe,
+            cleanup::cleanup_hold,
             vault::locate,
             vault::stage_copy,
             vault::cancel_copy,

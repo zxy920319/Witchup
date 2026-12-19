@@ -14,6 +14,7 @@ mod store;
 pub mod tools;
 pub mod transfer;
 mod unique;
+pub use scan::cleanup;
 pub use scan::{Grant, Image, scan, scan_measured, scan_reconciled};
 pub use store::{
     Folder, Item, Summary, folders, history, model_page, page, recover, selected_page,

@@ -46,6 +46,31 @@ pub struct Binding {
     row_version: u64,
 }
 
+pub fn observe_handoff(input: &[u8]) -> Observation {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Receipt {
+        sender: String,
+        binding: Value,
+    }
+    let verify = || -> Result<()> {
+        if input.len() > 1536 {
+            return Err("oversized".into());
+        }
+        crate::unique::check(input).map_err(|_| "ambiguous")?;
+        let r: Receipt = serde_json::from_slice(input)?;
+        let b = Binding::parse(&serde_json::to_vec(&r.binding)?)?;
+        if !valid(&r.sender) || r.sender == b.session_id {
+            return Err(Mismatch.into());
+        }
+        b.exchange(None, None, true, true).map(|_| ())
+    };
+    match verify() {
+        Ok(()) => Observation::Matched,
+        Err(e) if e.is::<Mismatch>() => Observation::Mismatch,
+        Err(_) => Observation::Unavailable,
+    }
+}
 fn valid(s: &str) -> bool {
     s.len() == 36
         && s != "00000000-0000-0000-0000-000000000000"
@@ -56,6 +81,32 @@ fn valid(s: &str) -> bool {
                 b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
             }
         })
+}
+fn dependencies(c: &Value) -> Result<usize> {
+    let expected = c["ticket"]["definition"]["depends_on_ids"]
+        .as_array()
+        .ok_or("missing dependencies")?;
+    let actual = c["dependencies"].as_array().ok_or("missing completions")?;
+    let mut ids = std::collections::HashSet::new();
+    if c["leaf"] != true || c["ready"] != true || expected.len() != actual.len() {
+        return Err("not ready".into());
+    }
+    for dep in expected {
+        let id = dep
+            .as_str()
+            .filter(|v| valid(v))
+            .ok_or("missing dependency")?;
+        if !ids.insert(id)
+            || !actual.iter().any(|r| {
+                r["ticket_id"] == id
+                    && r["completion_id"].as_str().is_some_and(valid)
+                    && r.get("state").is_none_or(|v| v == "done")
+            })
+        {
+            return Err("unconfirmed dependency".into());
+        }
+    }
+    Ok(expected.len())
 }
 impl Binding {
     pub fn parse(b: &[u8]) -> Result<Self> {
@@ -109,9 +160,23 @@ impl Binding {
             && c["ready"] == true
             && c["charter_changed_since_start"] == false
     }
+    fn received(&self, v: &Value) -> bool {
+        self.same(v)
+            && v["ticket_id"] == self.ticket_id
+            && v["snapshot_id"] == self.snapshot_id
+            && self
+                .row_version
+                .checked_add(1)
+                .is_some_and(|n| v["row_version"] == n)
+            && v["assigned_to_caller"] == true
+            && v["state"] == "todo"
+            && v["execution_id"].is_null()
+            && v["context"]["ticket"]["project_id"] == self.project_id
+            && v["context"]["ticket"]["id"] == self.ticket_id
+    }
     /// Read-only, from a trusted native host. A match never grants execution.
     pub fn reconcile(&self) -> Result<()> {
-        self.exchange(None)
+        self.exchange(None, None, false, false).map(|_| ())
     }
     pub(super) fn report_counter(&self, request: [u8; 16]) -> Result<()> {
         let mut id = request;
@@ -126,9 +191,25 @@ impl Binding {
             &raw[16..20],
             &raw[20..]
         );
-        self.exchange(Some(key))
+        self.exchange(Some(key), None, false, false).map(|_| ())
     }
-    fn exchange(&self, report: Option<String>) -> Result<()> {
+    pub fn eligibility(&self) -> Result<usize> {
+        self.exchange(None, None, true, false)
+    }
+    pub(super) fn transfer(&self, recipient: &str, id: &str) -> Result<()> {
+        if !valid(recipient) || !valid(id) || recipient == self.session_id {
+            return Err("invalid transfer".into());
+        }
+        self.exchange(None, Some((recipient, id)), true, false)
+            .map(|_| ())
+    }
+    fn exchange(
+        &self,
+        report: Option<String>,
+        handoff: Option<(&str, &str)>,
+        check: bool,
+        receiving: bool,
+    ) -> Result<usize> {
         let home = profile()?;
         let image = home.join(r".local\bin\witchup.exe");
         let mut pins = Pins::default();
@@ -169,11 +250,35 @@ impl Binding {
         if !self.status(&query("status", b"")?) {
             return Err("grant mismatch".into());
         }
-        if !self.current(&query(
+        let current = query(
             "context",
             &serde_json::to_vec(&json!({"ticket_id":self.ticket_id}))?,
-        )?) {
+        )?;
+        if receiving {
+            if !self.received(&current) {
+                return Err(Mismatch.into());
+            }
+            return dependencies(&current["context"]);
+        }
+        if !self.current(&current) {
             return Err(Mismatch.into());
+        }
+        let count = if check {
+            dependencies(&current["context"])?
+        } else {
+            0
+        };
+        if let Some((recipient, id)) = handoff {
+            let payload = json!({"ticket_id":self.ticket_id,"snapshot_id":self.snapshot_id,"execution_id":self.execution_id,"row_version":self.row_version,"request_id":id,"recipient_session_id":recipient,"summary":"桌面已核对本次受托进程停止及回执，请接收方复核当前快照和未验事项后再启动。"});
+            let response = query("handoff", &serde_json::to_vec(&payload)?)?;
+            if !self.same(&response)
+                || response["ticket_id"] != self.ticket_id
+                || response["state"] != "todo"
+                || response["row_version"]
+                    != self.row_version.checked_add(1).ok_or("invalid revision")?
+            {
+                return Err("handoff uncertain".into());
+            }
         }
         if let Some(key) = report {
             let payload = json!({"ticket_id":self.ticket_id,"snapshot_id":self.snapshot_id,"execution_id":self.execution_id,"row_version":self.row_version,"request_id":key,
@@ -190,7 +295,7 @@ impl Binding {
                 return Err("unconfirmed report".into());
             }
         }
-        Ok(())
+        Ok(count)
     }
 }
 impl Binding {
@@ -245,6 +350,40 @@ impl Binding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recipient_must_own_exact_next_revision() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let b=Binding::parse(&serde_json::to_vec(&json!({"device_id":id,"project_id":id,"session_id":id,"ticket_id":id,"execution_id":id,"snapshot_id":id,"row_version":7})).unwrap()).unwrap();
+        let reply = json!({"codex_device":true,"device_id":id,"session_id":id,"ticket_id":id,"snapshot_id":id,"assigned_to_caller":true,"state":"todo","row_version":8,"context":{"ticket":{"project_id":id,"id":id}}});
+        assert!(b.received(&reply));
+        for (k, v) in [
+            ("session_id", json!("other")),
+            ("snapshot_id", json!("changed")),
+            ("execution_id", json!(id)),
+            ("assigned_to_caller", json!(false)),
+            ("row_version", json!(9)),
+            ("state", json!("done")),
+        ] {
+            let mut changed = reply.clone();
+            changed[k] = v;
+            assert!(!b.received(&changed))
+        }
+    }
+    #[test]
+    fn dependency_results_must_match_exactly() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let mut c = json!({"leaf":true,"ready":true,"ticket":{"definition":{"depends_on_ids":[id]}},"dependencies":[{"ticket_id":id,"completion_id":id}]});
+        assert_eq!(dependencies(&c).unwrap(), 1);
+        for bad in [
+            json!([]),
+            json!([{"ticket_id":id}]),
+            json!([{"ticket_id":id,"completion_id":id,"state":"failed"}]),
+            json!([{"ticket_id":"other","completion_id":id}]),
+        ] {
+            c["dependencies"] = bad;
+            assert!(dependencies(&c).is_err());
+        }
+    }
     #[test]
     fn rejects_injected_or_empty_identity() {
         assert!(!valid("--project"));

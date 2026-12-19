@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from "vue";
+import Batch from "./Batch.vue";
 import Schedule from "./Schedule.vue";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
@@ -98,7 +99,11 @@ async function refresh() {
   }
 }
 watch(
-  () => inventory.state.proposal?.phase,
+  () =>
+    [
+      inventory.state.proposal?.phase,
+      ...(inventory.state.batch ?? []).map((t) => t.card?.phase),
+    ].join(","),
   () => void refresh(),
 );
 onMounted(refresh);
@@ -114,7 +119,7 @@ onMounted(refresh);
         <RefreshCw />刷新
       </button>
     </header>
-    <Schedule />
+    <Batch v-if="inventory.state.batch?.length" /><Schedule v-else />
     <section>
       <div class="tools">
         <div class="search">

@@ -34,6 +34,16 @@ interface FileItem {
   duplicate: boolean;
 }
 interface Snapshot {
+  handoff_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
+  batch?: {
+    request: string;
+    ticket: string;
+    tool: string;
+    status: string;
+    count: number | null;
+    card: import("./Proposal.vue").Proposal | null;
+    recipient: string | null;
+  }[];
   copy?: {
     phase: string;
     files: number;

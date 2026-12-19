@@ -92,6 +92,42 @@ def advice():
         print("daily V10-11 file_review cases=45 matched", {k:list(actual.values()).count(k) for k in labels.values()})
 
 
+def cleanup():
+    from witchup_vault import ops
+    import time
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp, tempfile.TemporaryDirectory() as state:
+        root = Path(tmp)
+        ops.ROOT = Path(state)
+        ops.rule(root, "白名单")
+        child = root / "protected"
+        child.mkdir()
+        ops.rule(child, "保护")
+        now = time.time()
+        expected = {}
+        for ext in ("tmp","dmp","log","crdownload","part","incomplete","pyc","db","txt"):
+            for days in (13,14,29,30,31):
+                path = root / f"{days}.{ext}"
+                path.write_bytes(b"fixture")
+                stamp = now - days*86400 - 10
+                os.utime(path, (stamp, stamp))
+                kind = ops.category(path, ops.rules(), now)
+                if kind:
+                    expected[path.name] = {"低风险":"low", "人工复核":"review"}[kind]
+        hidden = child / "hidden.tmp"
+        hidden.write_bytes(b"protected")
+        os.utime(hidden, (stamp, stamp))
+        assert not ops.category(hidden, ops.rules(), now)
+        path = root / "30.tmp"
+        ops.hold(ops.ticket(path, "低风险"))
+        assert not path.exists()
+        uid = ops.vault()[0]["id"]
+        ops.release(uid)
+        assert path.read_bytes() == b"fixture"
+        actual = json.loads(subprocess.check_output([SCAN.with_name("compare.exe"), "--cleanup"], cwd=root))
+        assert actual == expected and len(actual) == 28
+        print("daily V26-32 candidates=28 protected=1 old+new restore=matched")
+
+
 def daily():
     from witchup_vault import CDrive, engine
     with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
@@ -174,7 +210,7 @@ def main(repo):
         package=Path(dist)/"witchup_vault"
         package.mkdir()
         (package/"__init__.py").touch()
-        for module in ("CDrive","DiskCare","advice","engine"):
+        for module in ("CDrive","DiskCare","advice","engine","locking","ops"):
             source=subprocess.check_output(["git","-C",repo,"show",f"{REV}:witchup_vault/{module}.py"])
             (package/f"{module}.py").write_bytes(source)
         sys.path.insert(0,dist)
@@ -184,6 +220,7 @@ def main(repo):
         if "--daily" in sys.argv:
             daily()
             advice()
+            cleanup()
             return
         for base in [None,Path("target").resolve()]:
             extended = "\\\\?\\" + str(base or tempfile.gettempdir())

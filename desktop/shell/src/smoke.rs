@@ -55,6 +55,32 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(73);
     };
     let state = app.state::<Arc<Desktop>>();
+    if std::env::args_os().skip(1).eq(["--desktop-batch"]) {
+        // Read-only exercise. Never click dispatch, approval or handoff.
+        w.eval("document.querySelector('[data-tasks]')?.click()")?;
+        if !until(|| {
+            let _=w.eval("var checkButton=document.querySelector('.queue article button'); if(checkButton && checkButton.textContent.trim()==='核对依赖'){checkButton.click();location.hash='checking-batch'}");
+            w.url()
+                .is_ok_and(|s| s.fragment() == Some("checking-batch"))
+        }) {
+            return Ok(103);
+        }
+        let script = if std::env::var("WITCHUP_TEST_WINDOW").as_deref() == Ok("stale") {
+            "if(document.querySelector('.queue article')?.textContent.includes('无法确认依赖') && document.querySelector('[data-batch-start]')?.disabled)location.hash='batch-result'"
+        } else {
+            "if(document.querySelector('.queue article')?.textContent.includes('依赖已核对') && document.querySelector('[data-batch-start]')?.disabled===false)location.hash='batch-result'"
+        };
+        return Ok(
+            if until(|| {
+                let _ = w.eval(script);
+                w.url().is_ok_and(|s| s.fragment() == Some("batch-result"))
+            }) {
+                0
+            } else {
+                104
+            },
+        );
+    }
     if std::env::args_os().any(|a| a == "--restore-test") {
         let saved =
             witchup_core::tools::proposal::latest(&state.dir, None)?.ok_or("missing answer")?;
@@ -209,6 +235,37 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         }) {
             return Ok(100);
         }
+    }
+    use witchup_core::cleanup as holds;
+    let folder = tmp.path().join("retention");
+    std::fs::create_dir(&folder)?;
+    let path = folder.join("example.tmp");
+    std::fs::write(&path, b"fixture")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86400))?;
+    holds::add(&state.dir, &folder, "allow")?;
+    let grant = Grant::local(&folder, std::slice::from_ref(&state.dir), true)?;
+    let run = scan(&state.dir, &image, &grant, |_| {})?;
+    let p = holds::Preview::inspect(&state.dir, &folder, run.id)?;
+    let id = p.apply(&state.dir, &image, p.rows.first().ok_or("missing preview")?)?;
+    w.eval("document.querySelector('[data-cleanup]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('main')?.textContent.includes('example.tmp'))location.hash='held'");
+        w.url().is_ok_and(|s| s.fragment() == Some("held"))
+    }) {
+        return Ok(101);
+    }
+    holds::restore(&state.dir, &folder, id, &image)?;
+    w.eval("document.querySelector('[data-refresh-holds]')?.click()")?;
+    if std::fs::read(path)? != b"fixture"
+        || !until(|| {
+            let _=w.eval("if(document.querySelector('main')?.textContent.includes('暂无隔离文件'))location.hash='restored'");
+            w.url().is_ok_and(|s| s.fragment() == Some("restored"))
+        })
+    {
+        return Ok(102);
     }
     Ok(0)
 }

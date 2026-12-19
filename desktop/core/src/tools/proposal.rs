@@ -244,6 +244,8 @@ fn uuid(id: [u8; 16]) -> String {
         &h[20..]
     )
 }
+mod batch;
+pub use batch::BatchTask;
 /// One native handoff. The renderer can only confirm the current request.
 #[derive(Clone, Serialize)]
 pub struct Schedule {
@@ -552,6 +554,15 @@ impl Ledger {
 /// The native launcher supplies exactly one operator-selected plan over stdin.
 /// Only the Hub may deliver it and the visible window must consent separately.
 pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>) -> Result<Phase> {
+    run_checked(dir, bytes, ui, key, || Ok(()))
+}
+fn run_checked(
+    dir: &Path,
+    bytes: &[u8],
+    ui: &impl Controls,
+    key: Option<LocalInput>,
+    check: impl Fn() -> Result<()>,
+) -> Result<Phase> {
     let plan = Plan::parse(bytes)?;
     let api = matches!(
         plan.capability,
@@ -670,6 +681,7 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>
             }
             sleep(Duration::from_millis(40));
         }
+        check()?;
         if ui.cancelled() || !poll() {
             return Err("no confirmation".into());
         }
@@ -876,6 +888,35 @@ mod tests {
         p.capability = Capability::DshApiCheck;
         p.input = native::commitment(Tool::Dsh, true)?;
         assert!(Schedule::parse(format!("-\n{}", serde_json::to_string(&p)?).as_bytes()).is_err());
+        Ok(())
+    }
+    #[test]
+    fn batch_binds_recipient_and_refuses_duplicate_work() -> Result<()> {
+        let mut p = sample();
+        p.capability = Capability::CodexText;
+        p.input = native::Task::new(Tool::Codex, "fixture")?.digest()?;
+        let plan = format!("{}\nfixture", serde_json::to_string(&p)?);
+        let one = serde_json::json!({"plan":plan,"session":([12u8;16]),"recipient":([13u8;16]),"handoff":([14u8;16])});
+        let bytes = |x: Vec<serde_json::Value>| serde_json::to_vec(&x).unwrap();
+        let tasks = BatchTask::parse(&bytes(vec![one.clone()]))?;
+        assert!(tasks[0].transfer(tempfile::tempdir()?.path()).is_err());
+        assert!(BatchTask::parse(&bytes(vec![one.clone(), one.clone()])).is_err());
+        p.request = [20; 16];
+        p.approval = [21; 16];
+        p.target.ticket = [22; 16];
+        p.target.execution = [23; 16];
+        p.worktree = [24; 32];
+        let mut second = one.clone();
+        second["plan"] = format!("{}\nfixture", serde_json::to_string(&p)?).into();
+        assert!(BatchTask::parse(&bytes(vec![one.clone(), second.clone()])).is_err());
+        second["handoff"] = serde_json::json!(([25u8; 16]));
+        assert_eq!(
+            BatchTask::parse(&bytes(vec![one.clone(), second]))?.len(),
+            2
+        );
+        let mut self_transfer = one.clone();
+        self_transfer["recipient"] = one["session"].clone();
+        assert!(BatchTask::parse(&bytes(vec![self_transfer])).is_err());
         Ok(())
     }
     #[test]

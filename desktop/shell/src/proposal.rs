@@ -1,4 +1,5 @@
 use super::*;
+pub mod batch;
 use std::io::Read;
 use witchup_core::delegation::Capability;
 use witchup_core::tools::proposal::{Controls, Phase};
@@ -115,9 +116,14 @@ impl Card {
 }
 impl Job {
     pub fn delegated(&self) -> bool {
-        self.card.as_ref().is_some_and(|c| !c.phase.finished())
+        self.batch.iter().any(batch::Slot::busy)
+            || self.card.as_ref().is_some_and(|c| !c.phase.finished())
     }
     pub fn stop_proposal(&mut self) {
+        for slot in &mut self.batch {
+            slot.stop()
+        }
+        self.sequence += 1;
         if self.card.as_mut().is_some_and(Card::stop) {
             self.sequence += 1;
         }

@@ -26,6 +26,8 @@ import FolderUsage from "./FolderUsage.vue";
 const saved = ref<InstanceType<typeof SavedAnswer>>();
 import FileReview from "./FileReview.vue";
 import Staging from "./Staging.vue";
+import Cleanup from "./Cleanup.vue";
+const cleaning = ref(false);
 const staging = ref(false);
 const tasks = ref(false);
 const folders = ref(false);
@@ -81,6 +83,9 @@ async function tick() {
         ? 4000
         : store.busy ||
             store.state.copy?.phase === "copying" ||
+            store.state.batch?.some((t) =>
+              ["checking", "running", "sending", "syncing"].includes(t.status),
+            ) ||
             (store.state.proposal &&
               ![
                 "proposed",
@@ -106,11 +111,12 @@ watch([() => store.models, () => store.minimum], () => {
 });
 function keys(e: KeyboardEvent) {
   if (e.altKey && e.key === "Home") {
+    cleaning.value = false;
     staging.value = false;
     tasks.value = false;
     folders.value = false;
   }
-  if (tasks.value || staging.value) return;
+  if (tasks.value || staging.value || cleaning.value) return;
   if (
     e.ctrlKey &&
     e.key === "f" &&
@@ -160,22 +166,29 @@ onUnmounted(() => {
     </div>
     <p>本机存储</p>
     <button
-      :class="{ selected: !historyView && !monitoring && !tasks && !staging }"
+      :class="{
+        selected:
+          !historyView && !monitoring && !tasks && !staging && !cleaning,
+      }"
       @click="
         historyView = false;
         monitoring = false;
         tasks = false;
+        cleaning = false;
         staging = false;
       "
     >
       <HardDrive />文件盘点
     </button>
     <button
-      :class="{ selected: historyView && !monitoring && !tasks && !staging }"
+      :class="{
+        selected: historyView && !monitoring && !tasks && !staging && !cleaning,
+      }"
       @click="
         historyView = true;
         monitoring = false;
         tasks = false;
+        cleaning = false;
         staging = false;
       "
     >
@@ -186,6 +199,7 @@ onUnmounted(() => {
       @click="
         monitoring = true;
         tasks = false;
+        cleaning = false;
         staging = false;
       "
     >
@@ -197,10 +211,23 @@ onUnmounted(() => {
       @click="
         tasks = false;
         monitoring = false;
+        cleaning = false;
         staging = true;
       "
     >
       <FolderSync />跨卷暂存
+    </button>
+    <button
+      data-cleanup
+      :class="{ selected: cleaning }"
+      @click="
+        tasks = false;
+        monitoring = false;
+        staging = false;
+        cleaning = true;
+      "
+    >
+      <ShieldCheck />清理与恢复
     </button>
     <p>Assistant</p>
     <button
@@ -208,11 +235,14 @@ onUnmounted(() => {
       :class="{ selected: tasks }"
       @click="
         tasks = true;
+        cleaning = false;
         staging = false;
         monitoring = false;
       "
     >
-      <ListChecks />受托任务
+      <ListChecks />受托任务{{
+        store.state.batch?.length ? " · " + store.state.batch.length : ""
+      }}
     </button>
     <SavedAnswer ref="saved" />
     <small><ShieldCheck />文件操作需授权</small>
@@ -223,7 +253,8 @@ onUnmounted(() => {
     :paused="store.state.paused"
     @refresh="store.refresh"
   />
-  <Staging v-if="staging" />
+  <Cleanup v-if="cleaning" />
+  <Staging v-else-if="staging" />
   <TaskHistory v-else-if="tasks" @open="saved?.select($event)" />
   <LocalMonitor v-else-if="monitoring" />
   <main v-else>

@@ -21,6 +21,32 @@ fn main() -> Result<()> {
         .join("witchup-file-worker.exe");
     let digest = Sha256::digest(fs::read(&path)?).into();
     let image = Image { path, digest };
+    if env::args().nth(1).as_deref() == Some("--cleanup") {
+        use witchup_core::cleanup;
+        let state = dir.path();
+        cleanup::add(state, &root, "allow")?;
+        cleanup::add(state, &root.join("protected"), "protect")?;
+        let grant = Grant::local(&root, &[state.into()], true)?;
+        let run = scan(state, &image, &grant, |_| {})?;
+        let p = cleanup::Preview::inspect(state, &root, run.id)?;
+        let row = p
+            .rows
+            .iter()
+            .find(|r| r.relative == "30.tmp")
+            .ok_or("missing")?;
+        assert_eq!(fs::read(root.join("30.tmp"))?, b"fixture");
+        let id = p.apply(state, &image, row)?;
+        assert!(!root.join("30.tmp").exists());
+        cleanup::restore(state, &root, id, &image)?;
+        assert_eq!(fs::read(root.join("30.tmp"))?, b"fixture");
+        let choices = p
+            .rows
+            .iter()
+            .map(|r| (&r.relative, r.kind))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        println!("{}", serde_json::to_string(&choices)?);
+        return Ok(());
+    }
     if env::args().nth(1).as_deref() == Some("--advice") {
         let g = Grant::local(&root, &[], false)?;
         let summary = scan(dir.path(), &image, &g, |_| {})?;

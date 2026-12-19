@@ -341,3 +341,129 @@ it("requires local setup before asking for dispatch, without sending the plan", 
   expect(v.text()).toContain("操作未开始");
   v.unmount();
 });
+it("starts cleanup with no selection and submits only the remaining entry", async () => {
+  const records = { rules: [], holds: [] };
+  const rows = [
+    { entry: 1, relative: "one.tmp", kind: "low", bytes: 12 },
+    { entry: 2, relative: "two.log", kind: "review", bytes: 5 },
+  ];
+  mock.mockImplementation(
+    async (name) =>
+      ({
+        snapshot: init,
+        scans: [summary],
+        results: [row],
+        cleanup_records: records,
+        cleanup_pick: { number: 4, rows },
+        cleanup_hold: [2],
+      })[name as string],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  await v.get("[data-preview]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("已选 0 项");
+  const inputs = v.findAll("main label input");
+  await inputs[0].setValue(true);
+  await inputs[1].setValue(true);
+  await inputs[0].setValue(false);
+  expect(v.text()).toContain("已选 1 项 · 5 字节");
+  await v.get("main section button").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("cleanup_hold", {
+    number: 4,
+    entries: [2],
+  });
+  expect(v.text()).toContain("未确认 · two.log");
+  expect(v.findAll("main label input")).toHaveLength(0);
+  v.unmount();
+});
+it("invalidates the cleanup selection on leaving the view", async () => {
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockResolvedValueOnce([row])
+    .mockResolvedValueOnce({ rules: [], holds: [] })
+    .mockResolvedValueOnce({ number: 7, rows: [] })
+    .mockResolvedValueOnce({ rules: [], holds: [] })
+    .mockResolvedValue(undefined);
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  await v.get("[data-preview]").trigger("click");
+  await flushPromises();
+  await v.get("aside button").trigger("click");
+  expect(mock).toHaveBeenCalledWith("cleanup_discard", { number: 7 });
+  v.unmount();
+});
+it("routes concurrent approval and transfer to the selected task only", async () => {
+  const task = {
+    request: "a",
+    ticket: "T1",
+    tool: "AGY",
+    status: "ready",
+    count: 0,
+  };
+  const stopped = {
+    request: "b",
+    ticket: "T2",
+    tool: "Codex",
+    status: "finished",
+    recipient: "receiver",
+    card: { phase: "stopped", request: "b" },
+  };
+  const batch = [
+    task,
+    stopped,
+    { ...stopped, request: "c", card: { phase: "unknown", request: "c" } },
+    {
+      ...task,
+      request: "d",
+      status: "running",
+      card: { phase: "review", native: true, request: "d", ticket: "T4" },
+    },
+  ];
+  mock.mockImplementation(async (name) =>
+    name === "snapshot"
+      ? { ...init, batch }
+      : name === "batch_action"
+        ? true
+        : [],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("已暂停新调度");
+  expect(v.findAll("[data-handoff]")).toHaveLength(1);
+  await v.get("[data-handoff]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("batch_action", {
+    action: "handoff",
+    request: "b",
+  });
+  await v.get("[data-approve]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("batch_action", {
+    action: "approve_proposal",
+    request: "d",
+  });
+  expect(v.get("[data-batch-start]").attributes("disabled")).toBeDefined();
+  v.unmount();
+});
+it("shows the receiving session check without offering dispatch", async () => {
+  mock.mockImplementation(async (name) =>
+    name === "snapshot" ? { ...init, handoff_check: "matched" } : [],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("尚未启动执行");
+  expect(v.find("[data-batch-start]").exists()).toBe(false);
+  expect(mock.mock.calls.some(([op]) => op === "dispatch")).toBe(false);
+  v.unmount();
+});
