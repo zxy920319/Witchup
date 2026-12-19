@@ -7,7 +7,15 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
 const active = {
   check: "matched",
-  pairing: { device: "device-a", project: "project-b" },
+  can_recheck: true,
+  pairing: {
+    device: "device-a",
+    project: "project-b",
+    memory_read: false,
+    execution_start: true,
+    vault_manage: null,
+    checked_at: 123456,
+  },
   scan: 17,
   hashing: false,
   monitor: [4, { services: false, performance: true }],
@@ -25,6 +33,30 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
   vi.useRealTimers();
+});
+it("rechecks the original native binding with no renderer-selected identity", async () => {
+  call
+    .mockResolvedValueOnce(active)
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce({
+      ...active,
+      check: "checking",
+      pairing: null,
+      can_recheck: false,
+    })
+    .mockResolvedValueOnce({ ...active, check: "mismatch", pairing: null });
+  const v = mount(Access);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(v.text()).toContain("Memory 读取 拒绝");
+  expect(v.text()).toContain("Vault 管理 未核实");
+  await v.get("[data-recheck]").trigger("click");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(call.mock.calls[1]).toEqual(["recheck_binding"]);
+  expect(v.text()).not.toContain("device-a");
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(v.text()).toContain("绑定冲突");
+  expect(v.text()).not.toContain("project-b");
+  v.unmount();
 });
 it("reports only checked identities and removes them on conflict or unavailable status", async () => {
   call

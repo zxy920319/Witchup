@@ -123,7 +123,11 @@ Duplicate JSON keys cause rejection before projection in the Client, native even
 
 ### Optional startup check
 
-Only a trusted native caller in the existing Agent context should launch the debug desktop with `--check-active`. Send the same bounded JSON binding as the bridge example on standard input, then close the pipe. A running instance only opens its window. Normal launches make no Client request. The startup check queries once, outside the UI thread, and the window gets a point-in-time status without identities or other task details. No task control is granted. Failure leaves local inventory available.
+Only a trusted native caller in the existing Agent context should launch the debug desktop with `--check-active`. Send the same bounded JSON binding as the bridge example on standard input, then close the pipe. A running instance only opens its window. Normal launches make no Client request. After a successful status and execution match, 设备与权限 shows the device and project IDs, observation time and selected scope flags. The original binding stays in native memory. 重新核对原绑定 repeats the read-only Client checks against that binding and clears the old display while checking. The window cannot supply a replacement identity. No task control is granted. Failure leaves local inventory available.
+
+The settings dialog can cancel one scan or stop one monitoring subscription by generation without a Hub connection. Closing the dialog preserves either operation. Select 排除私密子目录 before picking a folder to exclude one or more subdirectories for both scan passes. Cancelling either picker cancels the entire request. The host checks both selections locally and sends no absolute folder names to the renderer. Unknown custom session locations require manual exclusion.
+
+The model explanation library requires the host to resolve the current endpoint, protocol, model, protected credential reference and actual destination before use. A local proxy needs a verified destination. An external destination requires a matching approval. Changing the route during inference discards the reply. The library does not discover endpoints or inspect tool credentials.
 
 ### Pinned CLI diagnostics
 

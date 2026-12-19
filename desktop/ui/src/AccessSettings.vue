@@ -4,7 +4,15 @@ import { onMounted, onUnmounted, ref } from "vue";
 import { X } from "@lucide/vue";
 type Status = {
   check: "checking" | "matched" | "mismatch" | "unavailable" | null;
-  pairing: { device: string; project: string } | null;
+  can_recheck: boolean;
+  pairing: {
+    device: string;
+    project: string;
+    memory_read: boolean | null;
+    execution_start: boolean | null;
+    vault_manage: boolean | null;
+    checked_at: number;
+  } | null;
   scan: number | null;
   hashing: boolean;
   monitor: [number, { services: boolean; performance: boolean }] | null;
@@ -17,16 +25,13 @@ const unavailable = ref(false);
 const message = ref("");
 const checks = {
   checking: "正在核对启动绑定",
-  matched: "启动时已匹配，仅供核对。操作前仍需重新验证。",
+  matched: "原绑定已匹配，仅供核对。操作前仍需重新验证。",
   mismatch: "绑定冲突，未切换设备或项目。请用原配对重新连接。",
   unavailable: "无法核对原绑定，请检查 Client 与 Hub 连接。",
 };
 const scopes = [
   ["Assistant 与 Agent", "仅限当前任务卡的单次批准。可在任务卡请求停止。"],
-  [
-    "Memory 与 Home 设备",
-    "本页未取得读取授权。请在对应项目和设备的授权管理中核对。",
-  ],
+  ["Home 设备", "本机资源授权不含远端采集。请在对应设备的授权管理中核对。"],
   ["会话索引与正文", "本机监控不读取会话。查看索引和读取正文需要分别授权。"],
   [
     "模型外发与 Harness",
@@ -35,6 +40,32 @@ const scopes = [
 ];
 let epoch = 0,
   timer = 0;
+const label = (v: boolean | null) =>
+  v === true ? "允许" : v === false ? "拒绝" : "未核实";
+async function recheck() {
+  if (busy.value || !status.value?.can_recheck) return;
+  const token = ++epoch;
+  clearTimeout(timer);
+  busy.value = true;
+  message.value = "";
+  status.value = {
+    ...status.value,
+    can_recheck: false,
+    pairing: null,
+    check: "checking",
+  };
+  try {
+    if (!(await bounded(invoke<boolean>("recheck_binding"))))
+      message.value = "无法开始复核。";
+  } catch {
+    message.value = "复核未确认。";
+  } finally {
+    if (token === epoch) {
+      busy.value = false;
+      void update();
+    }
+  }
+}
 async function bounded<T>(request: Promise<T>) {
   let deadline = 0;
   try {
@@ -128,9 +159,28 @@ onUnmounted(() => {
           项目 <code>{{ status.pairing.project }}</code>
         </p>
         <p>
-          启动时 Client 回读为长期授权。当前有效期和撤销请在 Hub 设备授权中核对。
+          核对时间
+          {{
+            new Date(status.pairing.checked_at * 1000).toLocaleString("zh-CN")
+          }}
+          · Client 回读为长期授权。撤销请前往 Hub 设备授权。
         </p>
+        <p>
+          启动项目执行 {{ label(status.pairing.execution_start) }} · Memory 读取
+          {{ label(status.pairing.memory_read) }} · Vault 管理
+          {{ label(status.pairing.vault_manage) }}
+        </p>
+        <p>项目权限不授予本机目录访问权。</p>
       </div>
+      <button
+        class="outline"
+        v-if="status.can_recheck"
+        data-recheck
+        :disabled="busy"
+        @click="recheck"
+      >
+        重新核对原绑定
+      </button>
       <h2>本机临时授权</h2>
       <article>
         <div>

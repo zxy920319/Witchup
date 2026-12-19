@@ -36,21 +36,24 @@ pub fn observe(input: &[u8]) -> Observation {
 pub struct Pairing {
     device: String,
     project: String,
+    pub memory_read: Option<bool>,
+    pub execution_start: Option<bool>,
+    pub vault_manage: Option<bool>,
+    pub checked_at: u64,
 }
 pub fn inspect(input: &[u8]) -> (Observation, Option<Pairing>) {
     let Ok(b) = Binding::parse(input) else {
         return (Observation::Unavailable, None);
     };
-    match b.reconcile() {
-        Ok(()) => (
-            Observation::Matched,
-            Some(Pairing {
-                device: b.device_id,
-                project: b.project_id,
-            }),
-        ),
-        Err(e) if e.is::<Mismatch>() => (Observation::Mismatch, None),
-        Err(_) => (Observation::Unavailable, None),
+    b.inspect()
+}
+impl Binding {
+    pub fn inspect(&self) -> (Observation, Option<Pairing>) {
+        match self.exchange(None) {
+            Ok(pairing) => (Observation::Matched, Some(pairing)),
+            Err(e) if e.is::<Mismatch>() => (Observation::Mismatch, None),
+            Err(_) => (Observation::Unavailable, None),
+        }
     }
 }
 
@@ -137,7 +140,7 @@ impl Binding {
     }
     /// Read-only, from a trusted native host. A match never grants execution.
     pub fn reconcile(&self) -> Result<()> {
-        self.exchange(None)
+        self.exchange(None).map(drop)
     }
     pub(super) fn report_counter(&self, request: [u8; 16]) -> Result<()> {
         let mut id = request;
@@ -152,9 +155,9 @@ impl Binding {
             &raw[16..20],
             &raw[20..]
         );
-        self.exchange(Some(key))
+        self.exchange(Some(key)).map(drop)
     }
-    fn exchange(&self, report: Option<String>) -> Result<()> {
+    fn exchange(&self, report: Option<String>) -> Result<Pairing> {
         let home = profile()?;
         let image = home.join(r".local\bin\witchup.exe");
         let mut pins = Pins::default();
@@ -192,7 +195,11 @@ impl Binding {
             crate::unique::check(&result.stdout).map_err(|_| "ambiguous client reply")?;
             serde_json::from_slice(&result.stdout).map_err(|_| "invalid client reply".into())
         };
-        self.status(&query("status", b"")?)?;
+        let status = query("status", b"")?;
+        self.status(&status)?;
+        let checked_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
         if !self.current(&query(
             "context",
             &serde_json::to_vec(&json!({"ticket_id":self.ticket_id}))?,
@@ -214,7 +221,15 @@ impl Binding {
                 return Err("unconfirmed report".into());
             }
         }
-        Ok(())
+        let c = &status["context"];
+        Ok(Pairing {
+            device: self.device_id.clone(),
+            project: self.project_id.clone(),
+            checked_at,
+            memory_read: c["memory_read"].as_bool(),
+            execution_start: c["project_scopes"]["execution:start"].as_bool(),
+            vault_manage: c["project_scopes"]["vault:manage"].as_bool(),
+        })
     }
 }
 impl Binding {

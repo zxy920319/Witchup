@@ -8,6 +8,72 @@ use std::{
 };
 
 type Id = [u8; 16];
+/// Reported by the trusted provider adapter. A loopback address by itself is
+/// never evidence of local processing. No key material or URL enters the UI.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    VerifiedLocal,
+    External(Id),
+    Unknown,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Authentication {
+    NoKeyRequired,
+    ProtectedReference(Id),
+    Missing,
+    HarnessLogin,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Explain,
+    TicketReview,
+    DelegatedRun,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    OpenAiCompatible,
+    Ollama,
+}
+/// Opaque identifiers refer to native configuration revisions. Changes to
+/// the route, account or model require a new selection even on the same host.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ModelRoute {
+    pub endpoint: Id,
+    pub model: Id,
+    pub protocol: Protocol,
+    pub purpose: Purpose,
+    pub authentication: Authentication,
+    pub destination: Destination,
+    pub approved_external: Option<Id>,
+    pub revision: u64,
+}
+impl ModelRoute {
+    fn check(self) -> Result<()> {
+        if self.purpose != Purpose::Explain {
+            return Err("wrong model purpose".into());
+        }
+        if self.endpoint == [0; 16] || self.model == [0; 16] || self.revision == 0 {
+            return Err("unverified model configuration".into());
+        }
+        match self.authentication {
+            Authentication::Missing => return Err("model credential missing".into()),
+            Authentication::HarnessLogin => {
+                return Err("tool login cannot authorize explanations".into());
+            }
+            Authentication::ProtectedReference(id) if id == [0; 16] => {
+                return Err("invalid key reference".into());
+            }
+            _ => {}
+        }
+        match self.destination {
+            Destination::Unknown => Err("model destination unverified".into()),
+            Destination::External(id) if id == [0; 16] || Some(id) != self.approved_external => {
+                Err("model egress denied".into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Home,
@@ -23,6 +89,7 @@ pub struct Selection {
     pub target: Id,
     pub repository: Option<Id>,
     pub provider: Id,
+    pub route: ModelRoute,
     pub grant: Id,
 }
 #[derive(Clone, Copy)]
@@ -111,6 +178,7 @@ impl Explanation {
         grant_deadline: Instant,
     ) -> Result<Self> {
         let now = Instant::now();
+        key.route.check()?;
         if !facts.valid(key) || captured > now {
             return Err("invalid selection".into());
         }
@@ -147,6 +215,12 @@ impl Explanation {
         let _ = self.close.send(());
     }
     fn check(&self, current: Option<Selection>) -> Result<()> {
+        if let Some(selected) = current
+            && let Err(e) = selected.route.check()
+        {
+            self.clear();
+            return Err(e);
+        }
         if current != Some(self.key) || Instant::now() >= self.until {
             self.clear();
             return Err("expired or changed".into());

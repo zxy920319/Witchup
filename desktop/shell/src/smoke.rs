@@ -60,6 +60,32 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if state.job.lock().unwrap().startup_check != expected {
         return Ok(82);
     }
+    if state.job.lock().unwrap().pairing.is_some() != (expected == Some(Observation::Matched)) {
+        return Ok(120);
+    }
+    if std::env::args_os().any(|a| a == "--recheck") {
+        let sequence = state.job.lock().unwrap().sequence;
+        if !until(|| {
+            let _ = w.eval(
+                r#"
+            if (!document.querySelector('dialog')) document.querySelector('[data-access]')?.click();
+            else if (!document.body.dataset.rechecked && document.querySelector('[data-recheck]') &&
+                     (document.querySelectorAll('dialog code').length === 2 ||
+                      document.querySelector('dialog').textContent.includes('绑定冲突'))) {
+               document.body.dataset.rechecked='yes';
+               document.querySelector('[data-recheck]').click();
+            }
+            "#,
+            );
+            let job = state.job.lock().unwrap();
+            job.sequence >= sequence + 2
+                && job.startup_check == expected
+                && job.pairing.is_some() == (expected == Some(Observation::Matched))
+        }) {
+            return Ok(121);
+        }
+        w.eval("document.querySelector('dialog header button')?.click()")?;
+    }
     if app.tray_by_id("witchup").is_none() {
         return Ok(74);
     }

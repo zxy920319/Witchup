@@ -11,6 +11,16 @@ fn home() -> Selection {
         target: [3; 16],
         repository: None,
         provider: [4; 16],
+        route: ModelRoute {
+            endpoint: [6; 16],
+            model: [7; 16],
+            protocol: Protocol::Ollama,
+            purpose: Purpose::Explain,
+            authentication: Authentication::NoKeyRequired,
+            destination: Destination::VerifiedLocal,
+            approved_external: None,
+            revision: 1,
+        },
         grant: [5; 16],
     }
 }
@@ -33,6 +43,144 @@ fn answer() -> Result<Assessment> {
         limits: "unknown".into(),
         next: "check".into(),
     })
+}
+#[test]
+fn local_proxy_does_not_authorize_forwarding_or_tool_credentials() -> Result<()> {
+    let base = home().route;
+    for (route, reason) in [
+        (
+            ModelRoute {
+                destination: Destination::Unknown,
+                ..base
+            },
+            "unverified",
+        ),
+        (
+            ModelRoute {
+                destination: Destination::External([8; 16]),
+                ..base
+            },
+            "egress denied",
+        ),
+        (
+            ModelRoute {
+                destination: Destination::External([8; 16]),
+                approved_external: Some([9; 16]),
+                ..base
+            },
+            "egress denied",
+        ),
+        (
+            ModelRoute {
+                authentication: Authentication::Missing,
+                ..base
+            },
+            "credential missing",
+        ),
+        (
+            ModelRoute {
+                authentication: Authentication::HarnessLogin,
+                ..base
+            },
+            "tool login",
+        ),
+        (
+            ModelRoute {
+                purpose: Purpose::TicketReview,
+                ..base
+            },
+            "wrong model purpose",
+        ),
+        (
+            ModelRoute {
+                purpose: Purpose::DelegatedRun,
+                ..base
+            },
+            "wrong model purpose",
+        ),
+    ] {
+        let current = Selection { route, ..home() };
+        let now = Instant::now();
+        let err = Explanation::select(current, cpu(), now, now + Duration::from_secs(60))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains(reason));
+        let context = select()?;
+        assert!(
+            context
+                .ask("q", || Some(current), |_| panic!("unexpected model call"))
+                .is_err()
+        );
+        assert!(
+            context
+                .ask("q", || Some(home()), |_| panic!("silent fallback"))
+                .is_err()
+        );
+    }
+    Ok(())
+}
+#[test]
+fn scoped_external_response_is_discarded_on_route_change() -> Result<()> {
+    let base = ModelRoute {
+        protocol: Protocol::OpenAiCompatible,
+        authentication: Authentication::ProtectedReference([1; 16]),
+        destination: Destination::External([8; 16]),
+        approved_external: Some([8; 16]),
+        ..home().route
+    };
+    let selected = Selection {
+        route: base,
+        ..home()
+    };
+    for route in [
+        ModelRoute {
+            endpoint: [9; 16],
+            ..base
+        },
+        ModelRoute {
+            model: [9; 16],
+            ..base
+        },
+        ModelRoute {
+            revision: 2,
+            ..base
+        },
+        ModelRoute {
+            authentication: Authentication::ProtectedReference([2; 16]),
+            ..base
+        },
+        ModelRoute {
+            approved_external: None,
+            ..base
+        },
+        ModelRoute {
+            protocol: Protocol::Ollama,
+            ..base
+        },
+    ] {
+        let now = Instant::now();
+        let context = Explanation::select(selected, cpu(), now, now + Duration::from_secs(60))?;
+        let current = Cell::new(selected);
+        context.ask("first", || Some(selected), |_| answer())?;
+        assert!(
+            context
+                .ask(
+                    "later",
+                    || Some(current.get()),
+                    |_| {
+                        current.set(Selection { route, ..selected });
+                        answer()
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            context
+                .ask("retry", || Some(selected), |_| panic!("closed"))
+                .is_err()
+        );
+    }
+    Ok(())
 }
 #[test]
 fn first_snapshot_last_three_pairs_and_clear() -> Result<()> {

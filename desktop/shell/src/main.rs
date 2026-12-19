@@ -19,6 +19,7 @@ mod smoke;
 
 #[derive(Default)]
 struct Job {
+    binding: Option<witchup_core::tools::bridge::Binding>,
     pairing: Option<witchup_core::tools::bridge::Pairing>,
     card: Option<proposal::Card>,
     startup_check: Option<Observation>,
@@ -187,6 +188,7 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) -> Result<(), ()> {
 }
 #[derive(Serialize)]
 struct AccessStatus {
+    can_recheck: bool,
     check: Option<Observation>,
     pairing: Option<witchup_core::tools::bridge::Pairing>,
     scan: Option<u64>,
@@ -199,6 +201,7 @@ fn access_status(state: State<Arc<Desktop>>) -> Result<AccessStatus, ()> {
     let monitor = state.monitor.try_lock().map_err(|_| ())?.subscription();
     let job = state.job.try_lock().map_err(|_| ())?;
     Ok(AccessStatus {
+        can_recheck: job.binding.is_some() && job.startup_check != Some(Observation::Checking),
         check: job.startup_check,
         pairing: job.pairing.clone(),
         scan: job.active_scan(),
@@ -207,6 +210,36 @@ fn access_status(state: State<Arc<Desktop>>) -> Result<AccessStatus, ()> {
     })
 }
 
+#[tauri::command]
+fn recheck_binding(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) -> bool {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return false;
+    }
+    let d = state.inner().clone();
+    let binding = {
+        let mut job = d.job.lock().unwrap();
+        if job.quitting || job.startup_check == Some(Observation::Checking) {
+            return false;
+        }
+        let Some(binding) = job.binding.clone() else {
+            return false;
+        };
+        job.pairing = None;
+        job.startup_check = Some(Observation::Checking);
+        job.sequence += 1;
+        binding
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let (observed, pairing) = binding.inspect();
+        let mut j = d.job.lock().unwrap();
+        if !j.quitting {
+            j.startup_check = Some(observed);
+            j.pairing = pairing;
+            j.sequence += 1;
+        }
+    });
+    true
+}
 #[tauri::command]
 fn revoke_monitor(state: State<Arc<Desktop>>, generation: u64) -> Result<bool, ()> {
     end_subscription(&state, Some(generation), true)
@@ -611,13 +644,16 @@ fn main() {
                 std::thread::spawn(move || {
                     use std::io::Read;
                     let mut b = Vec::new();
-                    let (observed, pairing) =
-                        if std::io::stdin().take(1025).read_to_end(&mut b).is_ok() {
-                            witchup_core::tools::bridge::inspect(&b)
-                        } else {
-                            (Observation::Unavailable, None)
-                        };
+                    let binding = if std::io::stdin().take(1025).read_to_end(&mut b).is_ok() {
+                        witchup_core::tools::bridge::Binding::parse(&b).ok()
+                    } else {
+                        None
+                    };
+                    let (observed, pairing) = binding
+                        .as_ref()
+                        .map_or((Observation::Unavailable, None), |b| b.inspect());
                     let mut j = d.job.lock().unwrap();
+                    j.binding = binding;
                     j.startup_check = Some(observed);
                     j.pairing = pairing;
                     j.sequence += 1;
@@ -687,6 +723,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             access_status,
+            recheck_binding,
             revoke_monitor,
             snapshot,
             proposal::approve_proposal,
