@@ -8,6 +8,32 @@ use crate::Result;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+#[derive(Debug)]
+struct Mismatch;
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("execution mismatch")
+    }
+}
+impl std::error::Error for Mismatch {}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Observation {
+    Checking,
+    Matched,
+    Mismatch,
+    Unavailable,
+}
+/// A point-in-time display value only. No operation accepts this as a grant.
+pub fn observe(input: &[u8]) -> Observation {
+    match Binding::parse(input).and_then(|b| b.reconcile()) {
+        Ok(()) => Observation::Matched,
+        Err(e) if e.is::<Mismatch>() => Observation::Mismatch,
+        Err(_) => Observation::Unavailable,
+    }
+}
+
 #[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
@@ -146,7 +172,7 @@ impl Binding {
             "context",
             &serde_json::to_vec(&json!({"ticket_id":self.ticket_id}))?,
         )?) {
-            return Err("execution mismatch".into());
+            return Err(Mismatch.into());
         }
         if let Some(key) = report {
             let payload = json!({"ticket_id":self.ticket_id,"snapshot_id":self.snapshot_id,"execution_id":self.execution_id,"row_version":self.row_version,"request_id":key,

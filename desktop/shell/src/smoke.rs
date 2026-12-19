@@ -35,6 +35,18 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(73);
     };
     let state = app.state::<Arc<Desktop>>();
+    let expected = if std::env::args_os().any(|a| a == "--expect-mismatch") {
+        Some(Observation::Mismatch)
+    } else if std::env::args_os().any(|a| a == "--expect-unavailable") {
+        Some(Observation::Unavailable)
+    } else if std::env::args_os().any(|a| a == "--check-active") {
+        Some(Observation::Matched)
+    } else {
+        None
+    };
+    if state.job.lock().unwrap().startup_check != expected {
+        return Ok(82);
+    }
     if app.tray_by_id("witchup").is_none() {
         return Ok(74);
     }

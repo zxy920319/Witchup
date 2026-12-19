@@ -10,6 +10,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use witchup_core::monitor::{Local, Reading};
+use witchup_core::tools::bridge::Observation;
 use witchup_core::{Grant, Image, Item, Summary, history, page, recover, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
 #[cfg(feature = "smoke")]
@@ -17,6 +18,7 @@ mod smoke;
 
 #[derive(Default)]
 struct Job {
+    startup_check: Option<Observation>,
     grant: Option<Grant>,
     last: Option<Summary>,
     sequence: u64,
@@ -55,6 +57,7 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
 }
 #[derive(Serialize)]
 struct View {
+    startup_check: Option<Observation>,
     busy: bool,
     paused: bool,
     sequence: u64,
@@ -65,10 +68,13 @@ struct View {
 
 #[tauri::command]
 fn snapshot(state: State<Arc<Desktop>>) -> View {
-    #[cfg(feature = "smoke")]
-    smoke::READY.store(true, std::sync::atomic::Ordering::Release);
     let job = state.job.lock().unwrap();
+    #[cfg(feature = "smoke")]
+    if job.startup_check != Some(Observation::Checking) {
+        smoke::READY.store(true, std::sync::atomic::Ordering::Release);
+    }
     View {
+        startup_check: job.startup_check,
         busy: job.grant.is_some(),
         paused: job.paused,
         progress: job.last.clone(),
@@ -183,6 +189,23 @@ fn main() {
                 dir,
                 job: Mutex::default(),
             }));
+            // Native opt-in only, never accept a binding or launch from WebView.
+            if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--check-active") {
+                let d = app.state::<Arc<Desktop>>().inner().clone();
+                d.job.lock().unwrap().startup_check = Some(Observation::Checking);
+                std::thread::spawn(move || {
+                    use std::io::Read;
+                    let mut b = Vec::new();
+                    let observed = if std::io::stdin().take(1025).read_to_end(&mut b).is_ok() {
+                        witchup_core::tools::bridge::observe(&b)
+                    } else {
+                        Observation::Unavailable
+                    };
+                    let mut j = d.job.lock().unwrap();
+                    j.startup_check = Some(observed);
+                    j.sequence += 1;
+                });
+            }
             let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
             let open = item("open", "打开 Witchup")?;
             let pause = item("pause", "暂停或恢复新扫描")?;

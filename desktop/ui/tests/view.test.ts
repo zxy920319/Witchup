@@ -100,3 +100,20 @@ it("can cancel while a scan is already running", async () => {
   expect(view.text()).toContain("选择文件夹");
   view.unmount();
 });
+
+it.each([
+  ["matched", "仅供查看"],
+  ["mismatch", "未接管任务"],
+  ["unavailable", "本机盘点仍可使用"],
+  ["checking", "正在通过 Client"],
+])("shows a passive %s check with no remote command", async (status, text) => {
+  mock
+    .mockResolvedValueOnce({ ...init, startup_check: status })
+    .mockResolvedValueOnce([]);
+  const view = mount(App);
+  await flushPromises();
+  expect(view.get('[role="status"]').text()).toContain(text);
+  expect(mock.mock.calls.map(([name]) => name)).toEqual(["snapshot", "scans"]);
+  expect(view.get("header button").attributes("disabled")).toBeUndefined();
+  view.unmount();
+});
