@@ -125,6 +125,17 @@ def main(exe, old, target, old_pin, target_pin):
     print("PASS same, upgrade, downgrade, unknown and all busy states", flush=True)
     with tempfile.TemporaryDirectory(prefix="更新 验证 ") as scratch:
         root = Path(scratch)
+        # A partial transfer must not affect the current pair or be mistaken
+        # for a compatible package even if a complete inventory arrived first.
+        shutil.copyfile(target / "components.json", root / "components.json")
+        for component in (host, worker):
+            with (target / component).open("rb") as stream:
+                (root / component).write_bytes(stream.read(4096))
+            compare("verification_failed", new=root, pin=target_pin)
+            assert before == snapshot()
+            shutil.copyfile(target / component, root / component)
+        compare("staged_self_check_required", new=root, pin=target_pin)
+        print("PASS interrupted component downloads simulated locally, source unchanged, complete retry verified")
         for i, folder in enumerate((old, target)):
             for name in names:
                 shutil.copyfile(folder / name, root / name)
@@ -144,6 +155,15 @@ def main(exe, old, target, old_pin, target_pin):
         compare("verification_failed", new=root, pin=digest(target / "components.json"))
         inventory.write_bytes(data.replace(b"{", b'{"schema":1,', 1))
         compare("verification_failed", new=root)
+        inventory.write_bytes(data)
+        manifest = json.loads(data)
+        shutil.copyfile(old / host, root / host)
+        next(c for c in manifest["components"] if c["path"] == host)["sha256"] = before[0]
+        inventory.write_text(json.dumps(manifest), encoding="utf-8")
+        compare("worker_requires_matching_host", new=root)
+        assert digest(root / host) == before[0] and digest(root / worker) == before[4]
+        runtime(root, pair["current"], 21)
+        shutil.copyfile(target / host, root / host)
         inventory.write_bytes(data)
         shutil.copyfile(old / worker, root / worker)
         compare("verification_failed", new=root)

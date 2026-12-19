@@ -63,4 +63,19 @@ python -I validation/update.py target/debug/examples/update_check.exe $current $
 
 The same driver accepts the built desktop binary as its first argument. It checks both runtime versions, restricted PATH, valid pairs and a mixed pair of signed components. The mixed host rejects the wrong Worker with code 21 even when both signatures are valid and metadata has been rewritten to describe those bytes. The driver also changes a binary and recomputes its digest to exercise signature rejection.
 
-Remaining gates include independent release authorization, live coordinator state, UI and database compatibility, post-switch health, external tool inventory, safe receipt reconciliation and rollback after new writes. Keep both versions and the current data when effects are unknown. Do not reinstall the old database, restore grants or retry a task to infer its outcome.
+## Failure evidence
+
+The Windows x64 rehearsal used WF01 with the signed 0.1.0 host from 8192514 and the disposable 0.1.1 fixture from 9df0a2f. No package was published.
+
+| Case | Expected and observed |
+|---|---|
+| Current and target versions | Each verified host and Worker reports its corresponding version |
+| Partial host or Worker transfer | Local 4096-byte copies rejected with 50. Retry with original complete bytes accepted for staging only |
+| Signed Worker from another version | Staged host exits 21 in either direction. A Worker-only change cannot reuse the old host |
+| Forged hash after editing signed bytes | Windows signature verification fails even with a recomputed manifest digest |
+| Scan, copy, hold, delegation, approval or unacknowledged receipt | Each simulated pending field defers the update |
+| Process interrupted just after SQLite WAL commit | Two reads preserve the database and WAL digests. New values and schema survive reopening |
+| Registration mismatch, missing launch receipt and unknown file outcome | Retain pending events and inspect effects before retry. Do not infer success from a process ID |
+| Missing Client or differing Skill | Local checks stay available. Preserve existing files and show the difference |
+
+Remaining gates include independent release authorization, atomic work draining, UI and database compatibility, post-switch health, safe receipt reconciliation and rollback after new writes. Keep both versions and the current data when effects are unknown. Do not reinstall the old database, restore grants or retry a task to infer its outcome.
