@@ -3,6 +3,7 @@
 param([string]$WixArchive, [switch]$Rehearsal, [switch]$DownloadWix)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 Push-Location (Join-Path $PSScriptRoot '../..')
 try {
     $source = git rev-parse HEAD
@@ -34,6 +35,7 @@ try {
     if ($LASTEXITCODE) {throw 'Worker build failed'}
     cargo build --offline --locked --release -p witchup-desktop
     if ($LASTEXITCODE) {throw 'Desktop build failed'}
+    if ((git rev-parse HEAD) -ne $source -or (git status --porcelain)) {throw 'Source changed during build'}
     $version = (Get-Content desktop/shell/tauri.conf.json -Raw | ConvertFrom-Json).version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid MSI version' }
     $files = foreach ($name in 'witchup-desktop.exe','witchup-file-worker.exe') {
@@ -86,5 +88,6 @@ try {
     if ($LASTEXITCODE) {throw 'WiX link failed'}
     Write-Output $msi
 } finally {
+    $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
     Pop-Location
 }

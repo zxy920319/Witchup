@@ -19,6 +19,13 @@ it. This preview leaves existing Witchup Client, PATH, Skills, URI handlers and
 legacy data in place. Configure models separately in device settings. No model
 or pairing is required for basic monitoring.
 
+Run witchup-desktop.exe --client-check to check the independent Client.
+The command reports the position of its expected folder in PATH and whether
+the current user's witchup-core URI command points there. It never executes
+the handler or rewrites user Skills. Code 40 means the pinned Client could
+not be confirmed. Code 41 means the check itself failed. Login and pairing
+require separate confirmation.
+
 Before rollback, stop new dispatches and review pending tasks. Keep the
 original data, outstanding receipts, quarantine files and new changes together.
 Do not start old writers on the new database or restore old grant state.

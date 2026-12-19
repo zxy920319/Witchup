@@ -15,6 +15,8 @@ Verification opens a disposable administrative image with Windows Installer /a. 
 
 ## Read-only migration
 
+Use `--client-check` separately to inspect the independent Client. The expected path and hash are the same ones used by the native bridge. The PATH position refers to the directory only. A matching registry command does not prove that the browser permits link launches. The check never launches a handler, opens an authentication session, writes a Skill or requests a trust grant.
+
 Pass only user-selected absolute local directories to the extracted host. Select Vault-data, DiskSense-data or the old source data directory directly as a vault source. Use public and internal for the two Assistant Homes. Provide the full exclusion list explicitly. An optional review path must point to a specific legacy review journal directly under a selected Vault root. The command does not search for private folders, read login keys or infer ownership. It reports counts and a verified in-memory restore. It cannot change a writer, apply a pending task or switch an installation.
 
 ```powershell

@@ -868,6 +868,9 @@ fn main() {
     let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
         std::process::exit(2)
     };
+    if std::env::args_os().skip(1).eq(["--client-check"]) {
+        std::process::exit(witchup_core::tools::bridge::installation::run());
+    }
     if std::env::args_os().skip(1).eq(["--migration-preflight"]) {
         std::process::exit(witchup_core::migration::preflight::run());
     }
