@@ -62,6 +62,9 @@ pub enum Capability {
     DshNativeCheck,
     DshApiCheck,
     AgyNativeCheck,
+    CodexText,
+    DshApiText,
+    AgyText,
     DshProposal,
     Reconcile { original: [u8; 32] },
 }
@@ -133,6 +136,9 @@ impl Request {
                     | Capability::DshNativeCheck
                     | Capability::DshApiCheck
                     | Capability::AgyNativeCheck
+                    | Capability::CodexText
+                    | Capability::DshApiText
+                    | Capability::AgyText
             )
         {
             return Err("proposal not authorized".into());

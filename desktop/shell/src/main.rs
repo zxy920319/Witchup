@@ -744,7 +744,7 @@ fn main() {
             #[cfg(feature = "smoke")]
             let tmp = tempfile::tempdir()?;
             #[cfg(feature = "smoke")]
-            let dir = tmp.path().join("state");
+            let dir = smoke::directory(&tmp).map_err(std::io::Error::other)?;
             #[cfg(not(feature = "smoke"))]
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -859,6 +859,7 @@ fn main() {
             proposal::apply_filter_change,
             proposal::stop_proposal,
             proposal::sync_stop,
+            proposal::latest_answer,
             scans,
             results,
             space_map,

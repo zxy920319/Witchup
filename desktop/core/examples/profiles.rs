@@ -14,6 +14,22 @@ fn main() -> witchup_core::Result<()> {
         return Err("unproven protection".into());
     }
     let r = Registry::default();
+    if std::env::args().nth(1).as_deref() == Some("--text-digests") {
+        use std::io::Read;
+        let mut text = String::new();
+        std::io::stdin().take(1501).read_to_string(&mut text)?;
+        for tool in [Tool::Codex, Tool::Dsh, Tool::Agy] {
+            let digest = witchup_core::tools::harness::native::Task::new(tool, &text)?.digest()?;
+            println!(
+                "{tool:?} {}",
+                digest
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            );
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--native-digests") {
         for tool in [Tool::Codex, Tool::Dsh, Tool::Agy] {
             let p = r.reviewed(tool, true)?;

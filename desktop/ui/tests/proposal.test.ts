@@ -222,3 +222,77 @@ it("identifies the separate local-only DSH key decision", async () => {
   await view.setProps({ card: { ...card, native: true } });
   expect(view.text()).not.toContain("DEEPSEEK_API_KEY");
 });
+it("hides expired text and prevents approval without the original content", async () => {
+  const c = { ...card, execution: "run", text_task: true, native: true };
+  const v = mount(Proposal, { props: { card: c, paused: false } });
+  expect(v.get("[data-approve]").attributes("disabled")).toBeDefined();
+  expect(v.text()).not.toContain("算术");
+  await v.setProps({
+    card: {
+      ...c,
+      prompt: "private fixture",
+      preview: { ...card.preview, expires: 1 },
+    },
+  });
+  expect(v.text()).not.toContain("private fixture");
+  expect(v.get("[data-approve]").attributes("disabled")).toBeDefined();
+  expect(v.get("[data-stop]").attributes("disabled")).toBeUndefined();
+  v.unmount();
+});
+it("renders multiline tasks and results as text", async () => {
+  const c = {
+    ...card,
+    execution: "run-9",
+    text_task: true,
+    native: true,
+    agy: true,
+    prompt: "你好\n<script>test</script>",
+  };
+  const v = mount(Proposal, { props: { card: c, paused: false } });
+  expect(v.get("pre").element.textContent).toBe(c.prompt);
+  expect(v.find("script").exists()).toBe(false);
+  expect(v.text()).not.toContain("算术");
+  await v.setProps({ card: { ...c, phase: "proposed", answer: " a\n b " } });
+  expect(v.get("pre").element.textContent).toBe(" a\n b ");
+  await v.setProps({ stale: true });
+  expect(v.find("pre").exists()).toBe(false);
+});
+it("only reopens a local answer on request and does not render HTML", async () => {
+  const Saved = (await import("../src/SavedAnswer.vue")).default;
+  const v = mount(Saved);
+  v.get("dialog").element.showModal = vi.fn();
+  vi.mocked(invoke).mockResolvedValueOnce({
+    answer: "line\n<img>",
+    pending: true,
+    older: true,
+    cursor: [3],
+  });
+  await v.get("[data-saved]").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("latest_answer", { before: null });
+  expect(v.text()).toContain("回执待同步");
+  expect(v.get("pre").element.textContent).toBe("line\n<img>");
+  expect(v.find("img").exists()).toBe(false);
+  v.unmount();
+});
+it("discards a saved answer arriving after the window was hidden", async () => {
+  const Saved = (await import("../src/SavedAnswer.vue")).default;
+  const v = mount(Saved);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  try {
+    v.get("dialog").element.showModal = vi.fn();
+    let finish!: (r: unknown) => void;
+    vi.mocked(invoke).mockImplementationOnce(
+      () => new Promise((r) => (finish = r)),
+    );
+    await v.get("[data-saved]").trigger("click");
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    finish({ answer: "hidden marker" });
+    await flushPromises();
+    expect(v.find("pre").exists()).toBe(false);
+  } finally {
+    hidden.mockRestore();
+    v.unmount();
+  }
+});

@@ -23,6 +23,26 @@ fn until(test: impl Fn() -> bool) -> bool {
     }
     false
 }
+pub fn directory(tmp: &tempfile::TempDir) -> witchup_core::Result<std::path::PathBuf> {
+    let Ok(id) = std::env::var("WITCHUP_TEST_REOPEN") else {
+        return Ok(tmp.path().join("state"));
+    };
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid smoke scope".into());
+    }
+    let dir = std::env::temp_dir().join(format!("witchup-smoke-{id}"));
+    if std::env::args_os().any(|a| a == "--desktop-proposal") {
+        std::fs::create_dir(&dir)?;
+    } else if !std::env::args_os().any(|a| a == "--restore-test")
+        || !dir.join("witchup.db").is_file()
+    {
+        return Err("missing smoke database".into());
+    }
+    if std::fs::symlink_metadata(&dir)?.file_type().is_symlink() {
+        return Err("redirected smoke root".into());
+    }
+    Ok(dir)
+}
 pub fn start(app: AppHandle, tmp: tempfile::TempDir) {
     thread::spawn(move || {
         let code = exercise(&app, &tmp).unwrap_or(79);
@@ -45,6 +65,29 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(73);
     };
     let state = app.state::<Arc<Desktop>>();
+    if std::env::args_os().any(|a| a == "--restore-test") {
+        let saved =
+            witchup_core::tools::proposal::latest(&state.dir, None)?.ok_or("missing answer")?;
+        if saved.pending
+            || !saved.answer.contains("Orchid")
+            || !saved.answer.contains("Cedar")
+            || !saved.answer.contains('\n')
+        {
+            return Ok(91);
+        }
+        w.eval("document.querySelector('[data-saved]')?.click()")?;
+        return Ok(
+            if until(|| {
+                let _=w.eval("var elSaved = document.querySelector('[data-restored]'); if(elSaved?.textContent.includes('Orchid') && elSaved.textContent.includes('Cedar')) location.hash='verified-local-answer'");
+                w.url()
+                    .is_ok_and(|s| s.fragment() == Some("verified-local-answer"))
+            }) {
+                0
+            } else {
+                92
+            },
+        );
+    }
     if std::env::args_os().any(|a| a == "--desktop-proposal") {
         return proposal_test(&w, &state);
     }
@@ -68,10 +111,10 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         if !until(|| {
             let _ = w.eval(
                 r#"
-            if (!document.querySelector('dialog')) document.querySelector('[data-access]')?.click();
+            if (!document.querySelector('dialog[aria-labelledby=access-title]')) document.querySelector('[data-access]')?.click();
             else if (!document.body.dataset.rechecked && document.querySelector('[data-recheck]') &&
-                     (document.querySelectorAll('dialog code').length === 2 ||
-                      document.querySelector('dialog').textContent.includes('绑定冲突'))) {
+                     (document.querySelectorAll('dialog[aria-labelledby=access-title] code').length === 2 ||
+                      document.querySelector('dialog[aria-labelledby=access-title]').textContent.includes('绑定冲突'))) {
                document.body.dataset.rechecked='yes';
                document.querySelector('[data-recheck]').click();
             }
@@ -99,8 +142,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
                 let _ = w.eval(
                     r#"
                 if (!document.body.dataset.reconnected &&
-                    document.querySelector('dialog')?.textContent.includes('当前离线') &&
-                    !document.querySelector('dialog code')) {
+                    document.querySelector('dialog[aria-labelledby=access-title]')?.textContent.includes('当前离线') &&
+                    !document.querySelector('dialog[aria-labelledby=access-title] code')) {
                     document.body.dataset.reconnected='yes';
                     window.dispatchEvent(new Event('online'));
                 }"#,
@@ -111,7 +154,9 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
                 return Ok(123);
             }
         }
-        w.eval("document.querySelector('dialog header button')?.click()")?;
+        w.eval(
+            "document.querySelector('dialog[aria-labelledby=access-title] header button')?.click()",
+        )?;
     }
     if app.tray_by_id("witchup").is_none() {
         return Ok(74);
@@ -351,8 +396,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }
     if !until(|| {
         let _ = restored.eval(r#"
-          if (!document.querySelector('dialog[open]')) document.querySelector('[data-access]')?.click();
-          else if (document.querySelector('dialog')?.textContent.includes('服务和监听端口'))
+          if (!document.querySelector('dialog[aria-labelledby=access-title][open]')) document.querySelector('[data-access]')?.click();
+          else if (document.querySelector('dialog[aria-labelledby=access-title]')?.textContent.includes('服务和监听端口'))
             document.querySelector('[data-revoke-monitor]')?.click();
         "#);
         state.monitor.lock().unwrap().active().is_none()
@@ -363,7 +408,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     // loopback sink as the egress test, then read back and clear this slot.
     let profile = r#"
         (() => {
-          const d = document.querySelector('dialog');
+          const d = document.querySelector('dialog[aria-labelledby=access-title]');
           if (!d) return;
           const open = d.querySelector('[data-model-settings]');
           if (open?.getAttribute('aria-expanded') === 'false') return open.click();
@@ -400,7 +445,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     "#.replace("TEST_PORT", &sink.local_addr()?.port().to_string());
     if !until(|| {
         let _ = restored.eval(&profile);
-        let _ = restored.eval("if (!document.querySelector('dialog')) document.querySelector('[data-monitor-start]')?.click();");
+        let _ = restored.eval("if (!document.querySelector('dialog[aria-labelledby=access-title]')) document.querySelector('[data-monitor-start]')?.click();");
         sampled() && state.monitor.lock().unwrap().active() != Some(active)
     }) {
         return Ok(119);

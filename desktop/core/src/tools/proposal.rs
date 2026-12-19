@@ -33,7 +33,16 @@ struct Plan {
 }
 // A route fixes both the executable and the exact reviewed input. In
 // particular the two native DSH credential paths cannot share approvals.
-fn route(capability: Capability) -> Result<(Tool, [u8; 32])> {
+fn route(capability: Capability, text: Option<&str>) -> Result<(Tool, [u8; 32])> {
+    if let Some(tool) = text_tool(capability) {
+        return Ok((
+            tool,
+            native::Task::new(tool, text.ok_or("missing task")?)?.digest()?,
+        ));
+    }
+    if text.is_some() {
+        return Err("unexpected input".into());
+    }
     Ok(match capability {
         Capability::DshProposal => (Tool::Dsh, dsh::fixture_digest()),
         Capability::AgyNativeCheck => (Tool::Agy, native::input(Tool::Agy)?),
@@ -43,6 +52,65 @@ fn route(capability: Capability) -> Result<(Tool, [u8; 32])> {
         Capability::CodexFilterChange => (Tool::Codex, codex::input()),
         _ => return Err("unsupported capability".into()),
     })
+}
+fn text_tool(cap: Capability) -> Option<Tool> {
+    match cap {
+        Capability::CodexText => Some(Tool::Codex),
+        Capability::AgyText => Some(Tool::Agy),
+        Capability::DshApiText => Some(Tool::Dsh),
+        _ => None,
+    }
+}
+/// Reopen only an approved desktop result for this OS user. No new grant,
+/// model invocation or network access. The caller supplies no file path.
+#[derive(Serialize)]
+pub struct Saved {
+    pub cursor: [u8; 16],
+    pub older: bool,
+    pub request: String,
+    pub project: String,
+    pub ticket: String,
+    pub tool: String,
+    pub pending: bool,
+    pub answer: String,
+}
+pub fn latest(dir: &Path, before: Option<[u8; 16]>) -> Result<Option<Saved>> {
+    let db = Ledger::open(dir)?;
+    let Some(id) = db.latest_text(before)? else {
+        return Ok(None);
+    };
+    let bytes = db.desktop_frame(id)?;
+    let req: Request = canonical(&bytes)?;
+    let k = req.intent()?;
+    let cap = req.grant.offer.capability;
+    if k.execution != id {
+        return Err("changed execution".into());
+    }
+    let tool = text_tool(cap).ok_or("invalid text capability")?;
+    let target = req.grant.offer.target;
+    Ok(Some(Saved {
+        cursor: id,
+        older: db.latest_text(Some(id))?.is_some(),
+        request: uuid(k.request),
+        project: uuid(target.project),
+        ticket: uuid(target.ticket),
+        tool: tool.name().to_owned(),
+        pending: !db.pending(&k)?.is_empty(),
+        answer: db.full_text(&k)?,
+    }))
+}
+fn split(bytes: &[u8]) -> Result<(&[u8], Option<&str>)> {
+    if bytes.len() > 6144 {
+        return Err("oversized input".into());
+    }
+    match bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .map(|i| (&bytes[..i], &bytes[i + 1..]))
+    {
+        Some((frame, task)) => Ok((frame, Some(std::str::from_utf8(task)?))),
+        None => Ok((bytes, None)),
+    }
 }
 impl Plan {
     fn request(self, grant: Grant) -> Request {
@@ -56,8 +124,9 @@ impl Plan {
         }
     }
     fn parse(bytes: &[u8]) -> Result<Self> {
-        let p: Self = canonical(bytes)?;
-        let (_, expected) = route(p.capability)?;
+        let (frame, text) = split(bytes)?;
+        let p: Self = canonical(frame)?;
+        let (_, expected) = route(p.capability, text)?;
         if p.request == [0; 16]
             || p.approval == [0; 16]
             || p.worktree == [0; 32]
@@ -267,11 +336,12 @@ impl Preview {
         permit: &crate::delegation::Permit,
         tool: Tool,
         package: [u8; 32],
+        prompt: Option<&str>,
     ) -> Result<Self> {
         use sha2::{Digest, Sha256};
         if !permit.matches(req)
             || package == [0; 32]
-            || route(req.grant.offer.capability)? != (tool, req.input)
+            || route(req.grant.offer.capability, prompt)? != (tool, req.input)
         {
             return Err("unavailable approval".into());
         }
@@ -317,11 +387,12 @@ pub struct Review {
     pub revision: i64,
     pub capability: Capability,
     pub preview: Preview,
+    pub prompt: Option<String>,
 }
 pub trait Controls {
     fn display(&self, state: Phase);
     fn review(&self, review: Review);
-    fn answer(&self, execution: &str, request: &str, linked: bool, value: u8);
+    fn answer(&self, execution: &str, request: &str, linked: bool, value: String);
     fn change_approved(&self) -> bool;
     fn approved(&self) -> bool;
     fn cancelled(&self) -> bool;
@@ -368,7 +439,14 @@ impl Ledger {
 /// Only the Hub may deliver it and the visible window must consent separately.
 pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>) -> Result<Phase> {
     let plan = Plan::parse(bytes)?;
-    let api = plan.capability == Capability::DshApiCheck;
+    let api = matches!(
+        plan.capability,
+        Capability::DshApiCheck | Capability::DshApiText
+    );
+    let prompt = split(bytes)?.1;
+    let task = text_tool(plan.capability)
+        .map(|t| native::Task::new(t, prompt.unwrap_or_default()))
+        .transpose()?;
     if api != key.is_some() {
         return Err("local API opt-in required".into());
     }
@@ -384,14 +462,15 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>
         return reconcile(&client, &mut desk, &ledger, &r);
     }
     let change = plan.capability == Capability::CodexFilterChange;
-    let trusted = matches!(
-        plan.capability,
-        Capability::CodexNativeCheck
-            | Capability::DshNativeCheck
-            | Capability::DshApiCheck
-            | Capability::AgyNativeCheck
-    );
-    let package = Registry::default().reviewed(route(plan.capability)?.0, true)?;
+    let trusted = task.is_some()
+        || matches!(
+            plan.capability,
+            Capability::CodexNativeCheck
+                | Capability::DshNativeCheck
+                | Capability::DshApiCheck
+                | Capability::AgyNativeCheck
+        );
+    let package = Registry::default().reviewed(route(plan.capability, prompt)?.0, true)?;
     // Keep the approved identity independently of the handle reacquired
     // after exit. The ledger also checks its durable approval proof.
     use sha2::{Digest, Sha256};
@@ -447,7 +526,8 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>
             request: uuid(plan.request),
             revision: plan.target.revision,
             capability: plan.capability,
-            preview: Preview::new(&req, &permit, package.tool(), package.hash())?,
+            preview: Preview::new(&req, &permit, package.tool(), package.hash(), prompt)?,
+            prompt: prompt.map(str::to_owned),
         });
         let poll =
             || permit.confirm_delivery(&req, client.exchange("poll", &g, || !ui.cancelled()));
@@ -500,7 +580,15 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>
                 return Err("not a new native request".into());
             };
             let live = || local.matches(&req) && local.valid() && approved(&req);
-            native::execute(&package, &intent, key, &mut ledger, live, running)?
+            native::execute(
+                &package,
+                &intent,
+                key,
+                task.as_ref(),
+                &mut ledger,
+                live,
+                running,
+            )?
         } else if change {
             codex::supervised(&package, &desk, &mut ledger, &req, approved, running)?
         } else {
@@ -519,15 +607,24 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>
             return Err("result requires reconciliation".into());
         }
         if trusted && returned && !ui.cancelled() && permit.valid() {
-            let (linked, value) = ledger
-                .answer(&req.intent()?)?
-                .ok_or("missing typed answer")?;
-            ui.answer(
-                &uuid(plan.target.execution),
-                &uuid(plan.request),
-                linked,
-                value,
-            );
+            if task.is_some() {
+                ui.answer(
+                    &uuid(plan.target.execution),
+                    &uuid(plan.request),
+                    true,
+                    ledger.full_text(&req.intent()?)?,
+                );
+            } else {
+                let (linked, value) = ledger
+                    .answer(&req.intent()?)?
+                    .ok_or("missing typed answer")?;
+                ui.answer(
+                    &uuid(plan.target.execution),
+                    &uuid(plan.request),
+                    linked,
+                    value.to_string(),
+                );
+            }
         }
         if change && returned && ledger.outcome(&req)? == Phase::Proposed {
             ui.display(Phase::ChangeReview);
@@ -636,16 +733,16 @@ mod tests {
         };
         let permit = desk.accept(grant)?;
         let req = p.request(grant);
-        let preview = Preview::new(&req, &permit, Tool::Dsh, [1; 32])?;
+        let preview = Preview::new(&req, &permit, Tool::Dsh, [1; 32], None)?;
         assert!(preview.accepts(&preview.proof));
-        assert!(Preview::new(&req, &permit, Tool::Codex, [1; 32]).is_err());
+        assert!(Preview::new(&req, &permit, Tool::Codex, [1; 32], None).is_err());
         let mut other = req;
         other.grant.offer.target.device = [9; 16];
-        assert!(Preview::new(&other, &permit, Tool::Dsh, [1; 32]).is_err());
+        assert!(Preview::new(&other, &permit, Tool::Dsh, [1; 32], None).is_err());
         other = req;
         other.input = [99; 32];
-        assert!(Preview::new(&other, &permit, Tool::Dsh, [1; 32]).is_err());
-        assert!(!Preview::new(&req, &permit, Tool::Dsh, [2; 32])?.accepts(&preview.proof));
+        assert!(Preview::new(&other, &permit, Tool::Dsh, [1; 32], None).is_err());
+        assert!(!Preview::new(&req, &permit, Tool::Dsh, [2; 32], None)?.accepts(&preview.proof));
         let mut write = preview.clone();
         write.for_change();
         assert!(!write.accepts(&preview.proof));
@@ -666,7 +763,7 @@ mod tests {
             let d = tempfile::tempdir()?;
             let mut plan = sample();
             plan.capability = capability;
-            plan.input = route(capability)?.1;
+            plan.input = route(capability, None)?.1;
             let mut desk = Desktop::open(d.path(), plan.target)?;
             let issued = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
@@ -680,23 +777,78 @@ mod tests {
             };
             let permit = desk.accept(grant)?;
             let mut req = plan.request(grant);
-            let preview = Preview::new(&req, &permit, tool, [2; 32])?;
+            let preview = Preview::new(&req, &permit, tool, [2; 32], None)?;
             assert_eq!(preview.version, version);
             assert!(proofs.insert(preview.proof.clone()));
             assert!(preview.accepts(&preview.proof));
-            assert!(Preview::new(&req, &permit, Tool::Gemini, [2; 32]).is_err());
+            assert!(Preview::new(&req, &permit, Tool::Gemini, [2; 32], None).is_err());
             req.input = if capability == Capability::DshApiCheck {
                 native::input(Tool::Dsh)?
             } else {
                 native::dsh_api_input()?
             };
-            assert!(Preview::new(&req, &permit, tool, [2; 32]).is_err());
+            assert!(Preview::new(&req, &permit, tool, [2; 32], None).is_err());
             desk.revoke(grant)?;
             assert!(!preview.accepts(&preview.proof));
         }
         Ok(())
     }
 
+    #[test]
+    fn text_preview_binds_exact_prompt_and_tool() -> Result<()> {
+        let text = "first line\nsecond";
+        for capability in [
+            Capability::CodexText,
+            Capability::AgyText,
+            Capability::DshApiText,
+        ] {
+            let d = tempfile::tempdir()?;
+            let mut p = sample();
+            p.capability = capability;
+            let (tool, input) = route(capability, Some(text))?;
+            p.input = input;
+            let mut desk = Desktop::open(d.path(), p.target)?;
+            let issued = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs() as i64;
+            let g = Grant {
+                offer: desk.offer(capability)?,
+                epoch: 1,
+                lease: [22; 16],
+                issued,
+                expires: issued + 60,
+            };
+            let permit = desk.accept(g)?;
+            let req = p.request(g);
+            let preview = Preview::new(&req, &permit, tool, [2; 32], Some(text))?;
+            assert!(preview.accepts(&preview.proof));
+            assert!(
+                Preview::new(&req, &permit, tool, [2; 32], Some("first line\nsecond!")).is_err()
+            );
+            assert!(Preview::new(&req, &permit, tool, [2; 32], None).is_err());
+            assert!(Preview::new(&req, &permit, Tool::Claude, [2; 32], Some(text)).is_err());
+            desk.revoke(g)?;
+            assert!(!preview.accepts(&preview.proof));
+        }
+        Ok(())
+    }
+    #[test]
+    fn text_requires_exact_input_and_profile() -> Result<()> {
+        let mut p = sample();
+        p.capability = Capability::CodexText;
+        p.input = native::Task::new(Tool::Codex, "line\nsecond")?.digest()?;
+        let mut buf = serde_json::to_vec(&p)?;
+        assert!(Plan::parse(&buf).is_err());
+        buf.extend_from_slice(b"\nline\nsecond");
+        Plan::parse(&buf)?;
+        buf.push(b'!');
+        assert!(Plan::parse(&buf).is_err());
+        p.capability = Capability::DshApiText;
+        let mut buf = serde_json::to_vec(&p)?;
+        buf.extend_from_slice(b"\nline\nsecond");
+        assert!(Plan::parse(&buf).is_err());
+        Ok(())
+    }
     #[test]
     fn api_check_is_not_the_account_route() -> Result<()> {
         let mut p = sample();

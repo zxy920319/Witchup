@@ -21,6 +21,7 @@ import LocalMonitor from "./LocalMonitor.vue";
 import SpaceMap from "./SpaceMap.vue";
 import AccessSettings from "./AccessSettings.vue";
 const settings = ref(false);
+import SavedAnswer from "./SavedAnswer.vue";
 import Proposal from "./Proposal.vue";
 const monitoring = ref(false);
 const monitorActive = ref(false);
@@ -264,6 +265,7 @@ onUnmounted(() => {
     <small v-if="stopStatus && !monitoring" role="alert">{{
       stopStatus
     }}</small>
+    <SavedAnswer />
     <button data-access @click="settings = true">
       <ShieldCheck />设备与权限
     </button>

@@ -375,7 +375,7 @@ impl Run<'_> {
                 || isolation.is_some()
                 || !self.image.ends_with("DeepSeek Harness.exe")
                 || !self.args.ends_with(super::harness::native::DSH_ARGS)
-                || self.input != super::harness::native::QUESTION)
+                || !super::harness::native::approved_input(super::Tool::Dsh, self.input))
         {
             return Err("wrong transfer target".into());
         }

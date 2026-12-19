@@ -1,5 +1,6 @@
 //! Durable, single-turn state machine. Local trusted callers only.
 //! No command strings, raw model output, external session IDs or prompts.
+mod answers;
 use crate::{Result, store::control};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
@@ -137,6 +138,10 @@ impl Ledger {
  execution BLOB PRIMARY KEY NOT NULL REFERENCES turns(execution),
  session_tag BLOB CHECK(session_tag IS NULL OR length(session_tag)=32),
  answer INTEGER NOT NULL CHECK(answer BETWEEN 0 AND 255));
+        CREATE TABLE IF NOT EXISTS final_text(
+ execution BLOB PRIMARY KEY NOT NULL REFERENCES turns(execution),
+ session_tag BLOB NOT NULL CHECK(length(session_tag)=32),
+ sealed BLOB NOT NULL CHECK(length(sealed) BETWEEN 1 AND 131072));
         CREATE TABLE IF NOT EXISTS desktop_requests(
         execution BLOB PRIMARY KEY NOT NULL REFERENCES turns(execution),
         frame BLOB NOT NULL CHECK(length(frame) BETWEEN 1 AND 4096));
