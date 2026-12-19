@@ -257,6 +257,32 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let restored = app
         .get_webview_window("main")
         .ok_or("lost restored window")?;
+    // Test only the bundled WebView policy. Use a disposable loopback sink,
+    // never a configured server, and never submit any actual page content.
+    let sink = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    sink.set_nonblocking(true)?;
+    restored.eval(
+        r#"
+        (() => {
+          const origin = 'http://127.0.0.1:TEST_PORT';
+          const blocked = new Set();
+          const observe = e => {
+            if (!e.isTrusted || e.disposition !== 'enforce' ||
+                !e.blockedURI.startsWith(origin + '/')) return;
+            blocked.add(e.effectiveDirective);
+            if (['connect-src', 'img-src'].every(name => blocked.has(name))) {
+              document.body.dataset.egressDenied = 'yes';
+              document.removeEventListener('securitypolicyviolation', observe);
+            }
+          };
+          document.addEventListener('securitypolicyviolation', observe);
+          fetch(origin + '/probe', {method:'POST', credentials:'omit',
+            body:'external-marker-76934'}).catch(() => {});
+          new Image().src = origin + '/pixel';
+        })();
+        "#
+        .replace("TEST_PORT", &sink.local_addr()?.port().to_string()),
+    )?;
     restored.eval(
         r#"
         // Include hidden DOM nodes and attributes such as full path tooltips.
@@ -372,7 +398,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             document.querySelector('main .service button[aria-expanded=false]')?.click();
           } else if (document.querySelector('main .tree tbody tr') &&
                      document.querySelector('main .reserve input')) {
-            if (!document.body.dataset.privateLeak) document.querySelector('[data-monitor-stop]')?.click();
+            if (!document.body.dataset.privateLeak && document.body.dataset.egressDenied)
+              document.querySelector('[data-monitor-stop]')?.click();
           } else if (document.querySelector('[data-tree]')?.textContent.includes('查看一次')) {
             document.querySelector('[data-tree]').click();
           }
@@ -381,6 +408,9 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         state.monitor.lock().unwrap().active().is_none()
     }) {
         return Ok(101);
+    }
+    if !matches!(sink.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock) {
+        return Ok(124);
     }
     // Simulate a renderer lost before its pagehide IPC reaches the host.
     // No JavaScript owns this grant, so only native cleanup can clear it.
