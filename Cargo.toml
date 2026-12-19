@@ -1,0 +1,3 @@
+[workspace]
+members = ["validation/core"]
+resolver = "3"

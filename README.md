@@ -4,7 +4,7 @@ Witchup Desktop is a Windows desktop project for monitoring local services, unde
 
 ## Project status
 
-Repository initialization only. No application, installer or release is available yet.
+The [Windows validation suite](validation/README.md) contains isolated architecture experiments. No application, installer or release is available yet.
 
 ## Design goals
 
