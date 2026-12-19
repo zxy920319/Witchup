@@ -128,6 +128,104 @@ fn client_reconnect_reads_only_the_authorized_snapshot() -> Result<()> {
     );
     Ok(())
 }
+// Re-enter this test as a short-lived peer. The child has only the fixture
+// identifiers, never the ledger path or a serialized grant.
+#[test]
+fn short_lived_peer() -> Result<()> {
+    use serde_json::json;
+    use std::io::{self, Write};
+    let Ok(expect) = std::env::var("WITCHUP_FIXTURE_EXPECT_PHASE") else {
+        return Ok(());
+    };
+    let t = target();
+    let query = json!({"version":1,"operationId":t.execution,"requestId":vec![9;16],"expectedRevision":t.revision,"limit":8});
+    writeln!(io::stdout(), "\nQUERY {query}")?;
+    io::stdout().flush()?;
+    let reply: serde_json::Value = serde_json::from_reader(io::stdin())?;
+    if expect == "denied" {
+        assert_eq!(reply, json!({"error":"denied"}));
+    } else {
+        assert_eq!(reply["operationId"], query["operationId"]);
+        assert_eq!(reply["phase"], expect);
+        assert_eq!(reply.as_object().unwrap().len(), 4);
+        assert_eq!(
+            reply["events"].as_array().unwrap().len(),
+            if expect == "intent" { 1 } else { 2 }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn client_exit_does_not_end_the_operation() -> Result<()> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+    };
+    use witchup_core::client::{Failure, ReadAccess, local_session, progress};
+    let dir = tempfile::tempdir()?;
+    let mut db = Ledger::open(dir.path())?;
+    let host_reader = Ledger::open(dir.path())?;
+    let mut host = Desktop::open(dir.path(), target())?;
+    let grant = issue(host.offer(Capability::CodexProposal)?, 1);
+    host.accept(grant)?;
+    let r = request(grant);
+    let Accepted::New { permit, intent } = host.admit(&mut db, &r, true, |v| v == &r)? else {
+        panic!()
+    };
+    let invoke = |expect: &str, authorized: bool| -> Result<()> {
+        let mut peer = Command::new(std::env::current_exe()?)
+            .args(["--exact", "short_lived_peer", "--nocapture"])
+            .env("WITCHUP_FIXTURE_EXPECT_PHASE", expect)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut reader = BufReader::new(peer.stdout.take().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line)? == 0 {
+                peer.wait()?;
+                return Err("missing query".into());
+            }
+            if line.starts_with("QUERY ") {
+                break;
+            }
+        }
+        let result = progress(&host, &host_reader, &line.as_bytes()[6..], || {
+            let session = local_session(&peer)?;
+            if !authorized {
+                return Err(Failure::Denied);
+            }
+            Ok(ReadAccess {
+                session,
+                target: target(),
+                request: r.request,
+            })
+        });
+        let reply = match result {
+            Ok(page) => serde_json::to_value(page)?,
+            Err(error) => serde_json::json!({"error":error}),
+        };
+        let mut input = peer.stdin.take().unwrap();
+        input.write_all(&serde_json::to_vec(&reply)?)?;
+        drop(input);
+        std::io::copy(&mut reader, &mut std::io::sink())?;
+        assert!(peer.wait()?.success());
+        assert_eq!(local_session(&peer), Err(Failure::Offline));
+        Ok(())
+    };
+    invoke("intent", true)?;
+    assert!(permit.matches(&r));
+    db.record(&intent, Event::Approved, [71; 32], || permit.matches(&r))?;
+    let pending = db.pending(&intent)?;
+    invoke("approved", true)?;
+    invoke("denied", false)?;
+    assert_eq!(pending, db.pending(&intent)?);
+    assert!(permit.matches(&r));
+    Ok(())
+}
+
 fn target() -> Target {
     Target {
         workspace: [1; 16],

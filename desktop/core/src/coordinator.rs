@@ -2,6 +2,8 @@
 //! No command strings, raw model output, external session IDs or prompts.
 mod answers;
 #[cfg(test)]
+mod competing;
+#[cfg(test)]
 mod withdrawal;
 use crate::{Result, store::control};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};

@@ -6,6 +6,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+mod session;
+pub use session::local_session;
 
 /// Never deserialize authorization from the wire. Session identifies the
 /// authenticated OS session, not a short-lived CLI process.
