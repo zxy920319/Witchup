@@ -120,6 +120,156 @@ fn local_proxy_does_not_authorize_forwarding_or_tool_credentials() -> Result<()>
     Ok(())
 }
 #[test]
+fn endpoint_permission_alone_never_sends_a_question() -> Result<()> {
+    let mut selected = home();
+    selected.route.destination = Destination::External([8; 16]);
+    selected.route.approved_external = Some([8; 16]);
+    let now = Instant::now();
+    let session = Explanation::select(selected, cpu(), now, now + Duration::from_secs(60))?;
+    let called = Cell::new(false);
+    let result = session.ask(
+        "without review",
+        || Some(selected),
+        |_| {
+            called.set(true);
+            answer()
+        },
+    );
+    assert!(!called.get(), "destination reused without message approval");
+    assert!(result.is_err());
+    session.ask_reviewed(
+        "first",
+        || Some(selected),
+        |key, input, until| {
+            assert!(key == selected && until == now + Duration::from_secs(60));
+            assert!(input.history.is_empty());
+            assert_eq!(input.question, "first");
+            assert!(matches!(input.facts, Facts::Cpu { samples: 5, .. }));
+            true
+        },
+        |input| {
+            assert_eq!(input.question, "first");
+            answer()
+        },
+    )?;
+    assert!(
+        session
+            .ask(
+                "unreviewed follow-up",
+                || Some(selected),
+                |_| panic!("reused approval")
+            )
+            .is_err()
+    );
+    assert!(
+        session
+            .ask_reviewed(
+                "declined",
+                || Some(selected),
+                |_, input, _| {
+                    assert_eq!(input.history.len(), 1);
+                    assert_eq!(input.history[0].question, "first");
+                    false
+                },
+                |_| panic!("sent after decline")
+            )
+            .is_err()
+    );
+    session.ask_reviewed(
+        "approved follow-up",
+        || Some(selected),
+        |_, _, _| true,
+        |input| {
+            assert_eq!(input.history.len(), 1);
+            assert_eq!(input.history[0].question, "first");
+            answer()
+        },
+    )?;
+    Ok(())
+}
+#[test]
+fn pending_review_cannot_outlive_a_device_switch_or_revocation() -> Result<()> {
+    let mut selected = home();
+    selected.route.destination = Destination::External([8; 16]);
+    selected.route.approved_external = Some([8; 16]);
+    for changed in [
+        None,
+        Some(Selection {
+            device: [9; 16],
+            ..selected
+        }),
+        Some(Selection {
+            grant: [10; 16],
+            ..selected
+        }),
+        Some(selected),
+    ] {
+        let now = Instant::now();
+        let session = Explanation::select(selected, cpu(), now, now + Duration::from_secs(60))?;
+        let current = Cell::new(Some(selected));
+        let reviewed = Cell::new(false);
+        let result = session.ask_reviewed(
+            "pending",
+            || current.get(),
+            |_, _, _| {
+                reviewed.set(true);
+                assert!(
+                    session
+                        .ask_reviewed(
+                            "parallel",
+                            || current.get(),
+                            |_, _, _| panic!("second review"),
+                            |_| panic!()
+                        )
+                        .is_err()
+                );
+                if changed == Some(selected) {
+                    session.clear();
+                } else {
+                    current.set(changed);
+                }
+                true
+            },
+            |_| panic!("late approval sent"),
+        );
+        assert!(reviewed.get() && result.is_err());
+        assert!(
+            session
+                .ask_reviewed(
+                    "retry",
+                    || Some(selected),
+                    |_, _, _| panic!("closed"),
+                    |_| panic!()
+                )
+                .is_err()
+        );
+    }
+    Ok(())
+}
+#[test]
+fn approval_after_the_grant_deadline_never_reaches_inference() -> Result<()> {
+    let mut selected = home();
+    selected.route.destination = Destination::External([8; 16]);
+    selected.route.approved_external = Some([8; 16]);
+    let now = Instant::now();
+    let deadline = now + Duration::from_millis(150);
+    let session = Explanation::select(selected, cpu(), now, deadline)?;
+    let reviewed = Cell::new(false);
+    let result = session.ask_reviewed(
+        "pending",
+        || Some(selected),
+        |_, _, until| {
+            assert_eq!(until, deadline);
+            reviewed.set(true);
+            std::thread::sleep(until.saturating_duration_since(Instant::now()));
+            true
+        },
+        |_| panic!("expired approval sent"),
+    );
+    assert!(reviewed.get() && result.is_err());
+    Ok(())
+}
+#[test]
 fn scoped_external_response_is_discarded_on_route_change() -> Result<()> {
     let base = ModelRoute {
         protocol: Protocol::OpenAiCompatible,
@@ -161,22 +311,31 @@ fn scoped_external_response_is_discarded_on_route_change() -> Result<()> {
         let now = Instant::now();
         let context = Explanation::select(selected, cpu(), now, now + Duration::from_secs(60))?;
         let current = Cell::new(selected);
-        context.ask("first", || Some(selected), |_| answer())?;
+        context.ask_reviewed("first", || Some(selected), |_, _, _| true, |_| answer())?;
+        let sent = Cell::new(false);
         assert!(
             context
-                .ask(
+                .ask_reviewed(
                     "later",
                     || Some(current.get()),
+                    |_, _, _| true,
                     |_| {
+                        sent.set(true);
                         current.set(Selection { route, ..selected });
                         answer()
                     }
                 )
                 .is_err()
         );
+        assert!(sent.get());
         assert!(
             context
-                .ask("retry", || Some(selected), |_| panic!("closed"))
+                .ask_reviewed(
+                    "retry",
+                    || Some(selected),
+                    |_, _, _| panic!("closed"),
+                    |_| panic!("closed")
+                )
                 .is_err()
         );
     }

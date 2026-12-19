@@ -153,6 +153,7 @@ pub struct Exchange {
     pub question: String,
     pub answer: Assessment,
 }
+#[derive(Clone, Copy)]
 pub struct Input<'a> {
     pub facts: Facts,
     pub history: &'a VecDeque<Exchange>,
@@ -231,10 +232,29 @@ impl Explanation {
         }
         Ok(())
     }
+    /// Without an explicit per-message review, only verified local processing
+    /// is permitted. An external route approval alone cannot send dialogue.
     pub fn ask(
         &self,
         question: &str,
         current: impl Fn() -> Option<Selection>,
+        infer: impl FnOnce(Input<'_>) -> Result<Assessment>,
+    ) -> Result<Assessment> {
+        self.ask_reviewed(
+            question,
+            current,
+            |key, _, _| matches!(key.route.destination, Destination::VerifiedLocal),
+            infer,
+        )
+    }
+
+    /// A trusted native host must show the precise selection, contents and
+    /// deadline and obtain a fresh decision. No flag is retained for retries.
+    pub fn ask_reviewed(
+        &self,
+        question: &str,
+        current: impl Fn() -> Option<Selection>,
+        review: impl FnOnce(Selection, Input<'_>, Instant) -> bool,
         infer: impl FnOnce(Input<'_>) -> Result<Assessment>,
     ) -> Result<Assessment> {
         self.check(current())?;
@@ -253,11 +273,21 @@ impl Explanation {
         // Do not hold the state lock during provider I/O. Revocation and
         // close can discard the context while a request is outstanding.
         self.check(current())?;
-        let answer = infer(Input {
+        let input = Input {
             facts,
             history: &history,
             question,
-        });
+        };
+        let approved = review(self.key, input, self.until);
+        // The user can switch devices, withdraw consent or close the view
+        // while the native confirmation is open. Never hold the lock there.
+        self.check(current())?;
+        if !approved {
+            let mut slot = self.state.lock().map_err(|_| "closed")?;
+            slot.as_mut().ok_or("closed")?.busy = false;
+            return Err("message not approved".into());
+        }
+        let answer = infer(input);
         self.check(current())?;
         let mut slot = self.state.lock().map_err(|_| "closed")?;
         let context = slot.as_mut().ok_or("closed")?;
