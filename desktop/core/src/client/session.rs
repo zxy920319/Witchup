@@ -11,7 +11,7 @@ use windows_sys::Win32::{
     System::Threading::{GetCurrentProcess, OpenProcessToken, WaitForSingleObject},
 };
 
-fn identity(process: HANDLE) -> Result<[u8; 16], Failure> {
+pub(super) fn identity(process: HANDLE) -> Result<[u8; 16], Failure> {
     let mut raw = std::ptr::null_mut();
     // SAFETY: process is borrowed for this call. On success we own the
     // query-only token and close it on every return path.

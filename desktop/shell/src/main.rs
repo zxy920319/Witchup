@@ -932,6 +932,18 @@ fn main() {
     let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
         std::process::exit(2)
     };
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--local-summary")
+    {
+        let pid = std::env::args_os()
+            .nth(2)
+            .and_then(|v| v.to_str()?.parse::<u32>().ok());
+        let Some(pid) = pid.filter(|p| *p > 0 && std::env::args_os().len() == 3) else {
+            std::process::exit(2)
+        };
+        std::process::exit(witchup_core::client::summary::run(pid));
+    }
     if std::env::args_os().skip(1).eq(["--client-check"]) {
         std::process::exit(witchup_core::tools::bridge::installation::run());
     }
@@ -1010,6 +1022,11 @@ fn main() {
                 dir,
                 job: Mutex::default(),
             }));
+            let local = Arc::downgrade(app.state::<Arc<Desktop>>().inner());
+            std::thread::spawn(move || {
+                use witchup_core::client::summary;
+                summary::serve(|| Some(summary::reading(&local.upgrade()?.monitor)));
+            });
             // Only a native launcher may select a scoped plan, never the WebView.
             if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
                 proposal::batch::load(app.state::<Arc<Desktop>>().inner().clone())
