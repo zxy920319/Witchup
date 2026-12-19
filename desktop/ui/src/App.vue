@@ -18,6 +18,8 @@ import {
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
 import SpaceMap from "./SpaceMap.vue";
+import AccessSettings from "./AccessSettings.vue";
+const settings = ref(false);
 import Proposal from "./Proposal.vue";
 const monitoring = ref(false);
 const monitorActive = ref(false);
@@ -84,6 +86,7 @@ const startupChecks = {
 const store = useInventory();
 const historyView = ref(false);
 const hash = ref(false);
+const excludePrivate = ref(false);
 const reconcile = ref(false);
 const search = ref<HTMLInputElement>();
 const size = (n: number | null) => {
@@ -146,6 +149,7 @@ watch(
   },
 );
 function keys(e: KeyboardEvent) {
+  if (settings.value) return;
   if (e.ctrlKey && e.key === "f" && !historyView.value && !monitoring.value) {
     e.preventDefault();
     search.value?.focus();
@@ -224,8 +228,16 @@ onUnmounted(() => {
     <small v-if="stopStatus && !monitoring" role="alert">{{
       stopStatus
     }}</small>
-    <small><ShieldCheck />本机只读模式</small>
+    <button data-access @click="settings = true">
+      <ShieldCheck />设备与权限
+    </button>
+    <small>本机只读模式</small>
   </aside>
+  <AccessSettings
+    v-if="settings"
+    @close="settings = false"
+    @refresh="store.refresh"
+  />
   <Proposal
     v-if="store.state.proposal"
     :key="store.state.proposal.request"
@@ -286,7 +298,7 @@ onUnmounted(() => {
         :disabled="
           store.stale || store.busy || store.state.paused || !store.state.ready
         "
-        @click="store.start(hash, hash && reconcile)"
+        @click="store.start(hash, hash && reconcile, excludePrivate)"
       >
         <FolderOpen />{{ store.pending ? "等待选择…" : "选择文件夹" }}
       </button>
@@ -333,6 +345,17 @@ onUnmounted(() => {
         >仅限本次所选目录，跳过受保护文件和硬链接</span
       ></label
     >
+    <label v-if="!historyView">
+      <input
+        type="checkbox"
+        v-model="excludePrivate"
+        :disabled="store.busy"
+        data-exclude-private
+      />
+      排除私密子目录<span
+        >自定义会话位置需手动选择。每次扫描重新选择，取消将放弃本次扫描。</span
+      >
+    </label>
     <label v-if="hash && !historyView">
       <input type="checkbox" v-model="reconcile" :disabled="store.busy" />
       扫描后立即增量复核一次<span

@@ -206,13 +206,19 @@ export const useInventory = defineStore("inventory", () => {
       if (fetchHistory) readingHistory = false;
     }
   }
-  async function start(hash: boolean, reconcile = false) {
+  async function start(
+    hash: boolean,
+    reconcile = false,
+    excludePrivate = false,
+  ) {
     if (stale.value || busy.value || state.value.paused || !state.value.ready)
       return;
     pending.value = true;
     error.value = "";
     try {
-      if (await invoke<boolean>("pick_scan", { hash, reconcile }))
+      if (
+        await invoke<boolean>("pick_scan", { hash, reconcile, excludePrivate })
+      )
         await refresh();
     } catch (e) {
       error.value = String(e);

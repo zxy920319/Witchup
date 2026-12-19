@@ -45,7 +45,9 @@ fn external_sessions_are_outside_scan_and_recovery() -> Result<()> {
         fs::write(root.join(private), marker)?;
     }
     fs::write(root.join("visible"), "data")?;
-    let grant = |hash| Grant::local(root, &[root.join("custom")], hash);
+    let grant = |hash| Grant::inventory(root, state, &[root.join("custom")], hash);
+    assert!(Grant::inventory(root, state, &[root.to_owned()], true).is_err());
+    assert!(Grant::inventory(root, state, &[state.to_owned()], true).is_err());
     assert!(Grant::local(&root.join("custom"), &[root.join("custom")], true).is_err());
     recover(state)?;
     for hash in [false, true] {
@@ -57,6 +59,13 @@ fn external_sessions_are_outside_scan_and_recovery() -> Result<()> {
         assert!(page(state, result.id, marker, 0)?.is_empty());
         recover(state)?;
     }
+    let reconciled = witchup_core::scan_reconciled(state, &image, &grant(true)?, |_| {})?;
+    assert_eq!(reconciled.files, 1);
+    assert_eq!(
+        witchup_core::space_page(state, reconciled.id, "", "", false, 0)?[0].name,
+        "visible"
+    );
+    assert!(witchup_core::model_page(state, reconciled.id, marker, 0)?.is_empty());
     let g = grant(true)?;
     let held = rusqlite::Connection::open(state.join("inventory.db"))?;
     held.execute_batch("BEGIN IMMEDIATE")?;

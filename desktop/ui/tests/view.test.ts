@@ -355,7 +355,16 @@ it("passes no path or command from the webview and refuses paused starts", async
   expect(mock).toHaveBeenCalledWith("pick_scan", {
     hash: false,
     reconcile: false,
+    excludePrivate: false,
   });
+  mock.mockResolvedValueOnce(false);
+  await store.start(true, true, true);
+  expect(mock).toHaveBeenLastCalledWith("pick_scan", {
+    hash: true,
+    reconcile: true,
+    excludePrivate: true,
+  });
+  expect(mock).toHaveBeenCalledTimes(2);
 });
 it("keeps the active partial index separate from the complete baseline and gates reconciliation", async () => {
   const store = useInventory();
@@ -382,6 +391,7 @@ it("keeps the active partial index separate from the complete baseline and gates
   expect(mock).toHaveBeenLastCalledWith("pick_scan", {
     hash: true,
     reconcile: true,
+    excludePrivate: false,
   });
   view.unmount();
 });

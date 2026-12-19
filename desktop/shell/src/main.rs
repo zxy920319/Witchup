@@ -19,6 +19,7 @@ mod smoke;
 
 #[derive(Default)]
 struct Job {
+    pairing: Option<witchup_core::tools::bridge::Pairing>,
     card: Option<proposal::Card>,
     startup_check: Option<Observation>,
     grant: Option<Grant>,
@@ -182,29 +183,56 @@ fn sample_hidden(state: &Arc<Desktop>) {
 }
 #[tauri::command]
 fn stop_local(state: State<Arc<Desktop>>, generation: u64) -> Result<(), ()> {
-    revoke_local(&state, Some(generation))
+    end_subscription(&state, Some(generation), false).map(|_| ())
+}
+#[derive(Serialize)]
+struct AccessStatus {
+    check: Option<Observation>,
+    pairing: Option<witchup_core::tools::bridge::Pairing>,
+    scan: Option<u64>,
+    hashing: bool,
+    monitor: Option<(u64, witchup_core::monitor::Scope)>,
+}
+
+#[tauri::command]
+fn access_status(state: State<Arc<Desktop>>) -> Result<AccessStatus, ()> {
+    let monitor = state.monitor.try_lock().map_err(|_| ())?.subscription();
+    let job = state.job.try_lock().map_err(|_| ())?;
+    Ok(AccessStatus {
+        check: job.startup_check,
+        pairing: job.pairing.clone(),
+        scan: job.active_scan(),
+        hashing: job.grant.as_ref().is_some_and(Grant::allows_hashing),
+        monitor,
+    })
+}
+
+#[tauri::command]
+fn revoke_monitor(state: State<Arc<Desktop>>, generation: u64) -> Result<bool, ()> {
+    end_subscription(&state, Some(generation), true)
 }
 // Match sample_hidden's lock order. Release all locks before notifying the view.
 fn revoke_local(state: &Desktop, expected: Option<u64>) -> Result<(), ()> {
+    end_subscription(state, expected, true).map(|_| ())
+}
+fn end_subscription(state: &Desktop, expected: Option<u64>, notify: bool) -> Result<bool, ()> {
     let (id, channel) = {
         let mut slot = state.background.lock().map_err(|_| ())?;
         let mut local = state.monitor.lock().map_err(|_| ())?;
         let Some(id) = local.active() else {
-            return Ok(());
+            return Ok(false);
         };
         if expected.is_some_and(|generation| generation != id) {
-            return Ok(());
+            return Ok(false);
         }
         slot.take();
         local.stop();
         (id, state.revoked.lock().map_err(|_| ())?.take())
     };
-    if expected.is_none()
-        && let Some(channel) = channel
-    {
+    if notify && let Some(channel) = channel {
         let _ = channel.send(id);
     }
-    Ok(())
+    Ok(true)
 }
 #[derive(Serialize)]
 struct View {
@@ -303,6 +331,7 @@ async fn pick_scan(
     state: State<'_, Arc<Desktop>>,
     hash: bool,
     reconcile: bool,
+    exclude_private: bool,
 ) -> Result<bool, String> {
     // Release builds stay closed until the distribution signature policy is available.
     if !cfg!(debug_assertions) {
@@ -321,8 +350,24 @@ async fn pick_scan(
     else {
         return Ok(false);
     };
-    let grant = Grant::local(folder.path(), std::slice::from_ref(&state.dir), hash)
-        .map_err(|_| "无法读取该位置，或该目录受保护")?;
+    let private = if exclude_private {
+        let Some(items) = rfd::AsyncFileDialog::new()
+            .set_directory(folder.path())
+            .set_title("选择本次排除的私密子目录，可多选。取消将放弃整个扫描")
+            .pick_folders()
+            .await
+        else {
+            return Ok(false);
+        };
+        if items.is_empty() {
+            return Ok(false);
+        }
+        items.iter().map(|item| item.path().to_owned()).collect()
+    } else {
+        Vec::new()
+    };
+    let grant = Grant::inventory(folder.path(), &state.dir, &private, hash)
+        .map_err(|_| "目录不可用或受保护。排除项必须是所选目录内的子目录。")?;
     begin_scan(
         state.inner().clone(),
         image,
@@ -566,13 +611,15 @@ fn main() {
                 std::thread::spawn(move || {
                     use std::io::Read;
                     let mut b = Vec::new();
-                    let observed = if std::io::stdin().take(1025).read_to_end(&mut b).is_ok() {
-                        witchup_core::tools::bridge::observe(&b)
-                    } else {
-                        Observation::Unavailable
-                    };
+                    let (observed, pairing) =
+                        if std::io::stdin().take(1025).read_to_end(&mut b).is_ok() {
+                            witchup_core::tools::bridge::inspect(&b)
+                        } else {
+                            (Observation::Unavailable, None)
+                        };
                     let mut j = d.job.lock().unwrap();
                     j.startup_check = Some(observed);
+                    j.pairing = pairing;
                     j.sequence += 1;
                 });
             }
@@ -639,6 +686,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            access_status,
+            revoke_monitor,
             snapshot,
             proposal::approve_proposal,
             proposal::apply_filter_change,

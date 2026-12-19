@@ -263,7 +263,7 @@ async function start() {
       } else if (generation === id) {
         generation = undefined;
         stop();
-        message.value = "本机监控已从托盘停止，趋势已清空。";
+        message.value = "本机监控已停止，趋势已清空。";
       } else early = id;
     };
     if (

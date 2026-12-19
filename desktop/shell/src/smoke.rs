@@ -231,10 +231,40 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     // Only the channel notification produces this message. A polling fallback
     // must not make the real WebView IPC check pass.
     if !until(|| {
-        let _ = restored.eval("if(document.querySelector('main [role=alert]')?.textContent.includes('从托盘停止') && !document.querySelector('main table')) document.querySelector('[data-monitor-start]')?.click()");
+        let _ = restored.eval("if(document.querySelector('main [role=alert]')?.textContent.includes('本机监控已停止') && !document.querySelector('main table')) document.querySelector('[data-monitor-start]')?.click()");
         sampled()
     }) {
         return Ok(100);
+    }
+    let active = state
+        .monitor
+        .lock()
+        .unwrap()
+        .active()
+        .ok_or("lost subscription")?;
+    if end_subscription(&state, Some(generation), true).map_err(|_| "stale stop")? {
+        return Ok(117);
+    }
+    if !until(|| {
+        let _ = restored.eval(r#"
+          if (!document.querySelector('dialog[open]')) document.querySelector('[data-access]')?.click();
+          else if (document.querySelector('dialog')?.textContent.includes('服务和监听端口'))
+            document.querySelector('[data-revoke-monitor]')?.click();
+        "#);
+        state.monitor.lock().unwrap().active().is_none()
+    }) {
+        return Ok(118);
+    }
+    if !until(|| {
+        let _ = restored.eval(r#"
+          if (document.querySelector('dialog')?.textContent.includes('未开启本机监控')
+              && !document.querySelector('main table'))
+            document.querySelector('dialog header button')?.click();
+          else if (!document.querySelector('dialog')) document.querySelector('[data-monitor-start]')?.click();
+        "#);
+        sampled() && state.monitor.lock().unwrap().active() != Some(active)
+    }) {
+        return Ok(119);
     }
     if !until(|| {
         let _ = restored.eval(

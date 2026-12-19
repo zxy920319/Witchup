@@ -27,10 +27,30 @@ pub enum Observation {
 }
 /// A point-in-time display value only. No operation accepts this as a grant.
 pub fn observe(input: &[u8]) -> Observation {
-    match Binding::parse(input).and_then(|b| b.reconcile()) {
-        Ok(()) => Observation::Matched,
-        Err(e) if e.is::<Mismatch>() => Observation::Mismatch,
-        Err(_) => Observation::Unavailable,
+    inspect(input).0
+}
+
+/// Only a matched startup check may identify the original pairing in settings.
+/// No launch material, session identifier or credentials cross the UI boundary.
+#[derive(Clone, serde::Serialize)]
+pub struct Pairing {
+    device: String,
+    project: String,
+}
+pub fn inspect(input: &[u8]) -> (Observation, Option<Pairing>) {
+    let Ok(b) = Binding::parse(input) else {
+        return (Observation::Unavailable, None);
+    };
+    match b.reconcile() {
+        Ok(()) => (
+            Observation::Matched,
+            Some(Pairing {
+                device: b.device_id,
+                project: b.project_id,
+            }),
+        ),
+        Err(e) if e.is::<Mismatch>() => (Observation::Mismatch, None),
+        Err(_) => (Observation::Unavailable, None),
     }
 }
 

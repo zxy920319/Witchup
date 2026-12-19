@@ -174,6 +174,32 @@ pub struct Grant {
     _exclusion_pins: Arc<Vec<File>>,
 }
 impl Grant {
+    /// User exclusions must be actual subdirectories of this selection.
+    /// Validate pinned canonical identities before the worker can start.
+    pub fn inventory(
+        root: &Path,
+        state: &Path,
+        private_roots: &[PathBuf],
+        hash: bool,
+    ) -> Result<Self> {
+        let excludes = std::iter::once(state.to_owned())
+            .chain(private_roots.iter().cloned())
+            .collect::<Vec<_>>();
+        let grant = Self::local(root, &excludes, hash)?;
+        let base = grant.root.to_string_lossy().to_lowercase();
+        if grant
+            .excludes
+            .iter()
+            .skip(1)
+            .any(|p| !Path::new(p).starts_with(&base))
+        {
+            return Err("outside selected root".into());
+        }
+        Ok(grant)
+    }
+    pub fn allows_hashing(&self) -> bool {
+        self.active() && self.hash
+    }
     fn check_root(&self) -> Result<()> {
         self.check()?;
         let current = open(&self.root, true)?;

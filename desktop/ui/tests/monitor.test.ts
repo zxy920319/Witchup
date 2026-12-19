@@ -102,7 +102,7 @@ it("clears on tray revoke and ignores stale notifications after restart", async 
   };
   revoked.onmessage(7);
   await flushPromises();
-  expect(v.text()).toContain("从托盘停止");
+  expect(v.text()).toContain("本机监控已停止");
   expect(v.text()).not.toContain("123");
   call
     .mockResolvedValueOnce(8)
