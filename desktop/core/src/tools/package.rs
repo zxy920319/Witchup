@@ -114,7 +114,7 @@ const AGY: &str = "e138fae489e8a44b1ea1f77f6c2f33de0b30c5223580ab099f9f657445497
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
-pub(super) fn profile() -> Result<PathBuf> {
+pub(crate) fn profile() -> Result<PathBuf> {
     let mut raw = null_mut();
     unsafe {
         if SHGetKnownFolderPath(&FOLDERID_Profile, 0, null_mut(), &mut raw) != 0 || raw.is_null() {

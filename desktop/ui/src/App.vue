@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import Applications from "./Applications.vue";
 import DeskPanel from "./DeskPanel.vue";
-import { nextTick, ref, onMounted, onUnmounted, watch } from "vue";
+import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
   Activity,
+  Boxes,
   FolderSync,
   ListChecks,
   HardDrive,
@@ -31,11 +33,10 @@ const saved = ref<InstanceType<typeof SavedAnswer>>();
 import FileReview from "./FileReview.vue";
 import Staging from "./Staging.vue";
 import Cleanup from "./Cleanup.vue";
-const cleaning = ref(false);
-const staging = ref(false);
-const tasks = ref(false);
+type Section =
+  "files" | "history" | "monitor" | "staging" | "cleanup" | "apps" | "tasks";
+const section = ref<Section>("files");
 const folders = ref(false);
-const monitoring = ref(false);
 const startupChecks = {
   checking: "正在通过 Client 核对 Hub 执行记录…",
   matched: "启动时已核对 Hub 执行记录。此结果仅供查看。",
@@ -43,7 +44,7 @@ const startupChecks = {
   unavailable: "启动时未能核对 Hub 执行记录。本机盘点仍可使用。",
 };
 const store = useInventory();
-const historyView = ref(false);
+const historyView = computed(() => section.value === "history");
 const hash = ref(false);
 const reconcile = ref(false);
 const panel = ref<InstanceType<typeof DeskPanel>>();
@@ -114,8 +115,7 @@ watch([() => store.models, () => store.minimum], () => {
   void store.load();
 });
 async function showTasks() {
-  tasks.value = true;
-  cleaning.value = staging.value = monitoring.value = false;
+  section.value = "tasks";
   await nextTick();
   document.querySelector<HTMLElement>("[data-tasks]")?.focus();
 }
@@ -221,80 +221,50 @@ onUnmounted(() => {
     </div>
     <p>本机存储</p>
     <button
-      :class="{
-        selected:
-          !historyView && !monitoring && !tasks && !staging && !cleaning,
-      }"
-      @click="
-        historyView = false;
-        monitoring = false;
-        tasks = false;
-        cleaning = false;
-        staging = false;
-      "
+      :class="{ selected: section === 'files' }"
+      @click="section = 'files'"
     >
       <HardDrive />文件盘点
     </button>
     <button
-      :class="{
-        selected: historyView && !monitoring && !tasks && !staging && !cleaning,
-      }"
-      @click="
-        historyView = true;
-        monitoring = false;
-        tasks = false;
-        cleaning = false;
-        staging = false;
-      "
+      :class="{ selected: section === 'history' }"
+      @click="section = 'history'"
     >
       <History />扫描历史
     </button>
     <button
       data-monitor
-      :class="{ selected: monitoring }"
-      @click="
-        monitoring = true;
-        tasks = false;
-        cleaning = false;
-        staging = false;
-      "
+      :class="{ selected: section === 'monitor' }"
+      @click="section = 'monitor'"
     >
       <Activity />本机监控
     </button>
     <button
       data-staging
-      :class="{ selected: staging }"
-      @click="
-        tasks = false;
-        monitoring = false;
-        cleaning = false;
-        staging = true;
-      "
+      :class="{ selected: section === 'staging' }"
+      @click="section = 'staging'"
     >
       <FolderSync />跨卷暂存
     </button>
     <button
       data-cleanup
-      :class="{ selected: cleaning }"
-      @click="
-        tasks = false;
-        monitoring = false;
-        staging = false;
-        cleaning = true;
-      "
+      :class="{ selected: section === 'cleanup' }"
+      @click="section = 'cleanup'"
     >
       <ShieldCheck />清理与恢复
+    </button>
+    <button
+      data-apps
+      :class="{ selected: section === 'apps' }"
+      @click="section = 'apps'"
+    >
+      <Boxes />安装清单
     </button>
     <p>Assistant</p>
     <button
       data-tasks
-      :class="{ selected: tasks }"
-      @click="
-        tasks = true;
-        cleaning = false;
-        staging = false;
-        monitoring = false;
-      "
+      :class="{ selected: section === 'tasks' }"
+      @click="section = 'tasks'"
     >
       <ListChecks />受托任务{{
         store.state.batch?.length ? " · " + store.state.batch.length : ""
@@ -311,17 +281,15 @@ onUnmounted(() => {
     :paused="store.state.paused"
     @refresh="store.refresh"
   />
-  <Cleanup v-if="cleaning" />
-  <Staging v-else-if="staging" />
-  <TaskHistory v-else-if="tasks" @open="saved?.select($event)" />
+  <Applications v-if="section === 'apps'" :size="size" />
+  <Cleanup v-else-if="section === 'cleanup'" />
+  <Staging v-else-if="section === 'staging'" />
+  <TaskHistory v-else-if="section === 'tasks'" @open="saved?.select($event)" />
   <LocalMonitor
-    v-else-if="monitoring"
+    v-else-if="section === 'monitor'"
     v-model:metric="metric"
     v-model:limit="historyLimit"
-    @vault="
-      monitoring = false;
-      historyView = false;
-    "
+    @vault="section = 'files'"
   />
   <main v-else>
     <header>

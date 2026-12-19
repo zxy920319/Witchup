@@ -170,6 +170,7 @@ pub struct Image {
     pub path: PathBuf,
     pub digest: [u8; 32],
 }
+pub mod cache;
 #[path = "cleanup.rs"]
 pub mod cleanup;
 #[derive(Clone)]

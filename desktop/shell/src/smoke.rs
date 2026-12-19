@@ -158,6 +158,28 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     std::fs::create_dir_all(root.join("parent/child"))?;
     std::fs::write(root.join("parent/child/file with spaces"), b"fixture")?;
     let image = worker_image()?;
+    for kind in [
+        witchup_core::cache::Kind::Npm,
+        witchup_core::cache::Kind::Pip,
+        witchup_core::cache::Kind::Uv,
+    ] {
+        let dir = tmp.path().join("cache-sample").join(kind.location());
+        std::fs::create_dir_all(dir.join("nested"))?;
+        std::fs::write(dir.join("nested/sample"), b"fixture")?;
+        std::fs::write(dir.join(".env"), b"private")?;
+        std::fs::hard_link(dir.join(".env"), dir.join("alias"))?;
+        let grant = Grant::local(&dir, &[], false)?;
+        let result = witchup_core::cache::measure(&grant, &image, &|| true)?;
+        if result.files != 1
+            || result.bytes != 7
+            || result.skipped != 2
+            || result.truncated
+            || witchup_core::cache::measure(&grant, &image, &|| false).is_ok()
+            || std::fs::read(dir.join("nested/sample"))? != b"fixture"
+        {
+            return Ok(107);
+        }
+    }
     let g = Grant::local(&root, &[], true)?;
     let first = scan(&state.dir, &image, &g, |_| {})?;
     if first.files != 2 || first.bytes != 14 {
@@ -347,6 +369,13 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         w.url().is_ok_and(|s| s.fragment() == Some("keys"))
     }) {
         return Ok(105);
+    }
+    w.eval("document.querySelector('[data-apps]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('main h1')?.innerText==='安装清单' && document.querySelector('main')?.innerText.includes('读取清单') && !document.querySelector('main table'))location.hash='apps-idle'");
+        w.url().is_ok_and(|s| s.fragment() == Some("apps-idle"))
+    }) {
+        return Ok(106);
     }
     Ok(0)
 }

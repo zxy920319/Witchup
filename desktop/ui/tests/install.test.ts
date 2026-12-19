@@ -2,6 +2,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
+import Applications from "../src/Applications.vue";
 import VolumeSnapshot from "../src/VolumeSnapshot.vue";
 import InstallCheck from "../src/InstallCheck.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -95,4 +96,124 @@ it("clears quota snapshots on timeout and on an unavailable volume", async () =>
     vi.useRealTimers();
     v.unmount();
   }
+});
+it("loads software registrations only by explicit action and keeps system settings separate", async () => {
+  const v = mount(Applications, {
+    props: { size: (n) => String(n ?? "未知") },
+  });
+  const row = {
+    name: "<svg onload=alert()>",
+    version: null,
+    publisher: "Fixture",
+    location: "C:\\Demo",
+    user: true,
+    view32: false,
+    estimated: 1234,
+  };
+  expect(call).not.toHaveBeenCalled();
+  call.mockResolvedValueOnce({
+    partial: true,
+    rows: [
+      row,
+      {
+        ...row,
+        user: false,
+        publisher: null,
+        location: null,
+        estimated: null,
+        name: "Unknown",
+      },
+    ],
+  });
+  await v.get("button").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith("installed");
+  expect(v.findAll("tbody tr")).toHaveLength(2);
+  expect(v.find("tbody svg").exists()).toBe(false);
+  expect(v.text()).toContain("未登记 · 待核对");
+  expect(v.text()).toContain("部分来源");
+  await v.get('[aria-label="登记范围"]').setValue("user");
+  expect(v.text()).not.toContain("Unknown");
+  await v.get("[data-filter]").setValue("Fixture");
+  expect(v.findAll("tbody tr")).toHaveLength(1);
+  await v.get("input[type=checkbox]").setValue(true);
+  expect(v.findAll("tbody tr")).toHaveLength(0);
+  await v.findAll("button")[1].trigger("click");
+  expect(call).toHaveBeenLastCalledWith("app_settings");
+  v.unmount();
+});
+it("discards registry results after the user clears the pending query", async () => {
+  const v = mount(Applications, { props: { size: () => "" } });
+  let finish!: (r: unknown) => void;
+  call.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await v.get("button").trigger("click");
+  await v.findAll("button")[2].trigger("click");
+  finish({ rows: [{ name: "late fixture" }] });
+  await flushPromises();
+  expect(v.text()).not.toContain("late fixture");
+  expect(v.find("section").exists()).toBe(false);
+  v.unmount();
+});
+it("separates process consent and expires counts without polling", async () => {
+  vi.useFakeTimers();
+  const v = mount(Applications, { props: { size: () => "" } });
+  try {
+    call.mockResolvedValueOnce({
+      sampled: true,
+      incomplete: true,
+      rows: [{ name: "fixture", observed: 2 }],
+    });
+    await v.get("[data-usage]").trigger("click");
+    await flushPromises();
+    expect(call).toHaveBeenCalledWith("installed", { usage: true });
+    expect(v.text()).toContain("部分进程不可读");
+    expect(v.findAll("td")[3].text()).toBe("2");
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(v.findAll("td")[3].text()).toBe("已过期");
+    expect(call).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+    v.unmount();
+  }
+});
+it("requests a read-only cache preview without accepting a path or command", async () => {
+  const v = mount(Applications, { props: { size: (n) => String(n) } });
+  for (const kind of ["pip", "uv", "npm"]) {
+    await v.get('[aria-label="缓存工具"]').setValue(kind);
+    expect(v.text()).not.toContain("跳过 2 项");
+    call.mockResolvedValueOnce({
+      files: 3,
+      bytes: 15,
+      skipped: 2,
+      tool_found: false,
+      truncated: false,
+    });
+    await v.get("[data-cache-preview]").trigger("click");
+    await flushPromises();
+    expect(call).toHaveBeenLastCalledWith("cache_preview", { kind });
+    expect(v.text()).toContain("跳过 2 项");
+    expect(v.text()).toContain("未找到工具");
+  }
+  v.unmount();
+});
+it("distinguishes an inaccessible cache from an empty one", async () => {
+  const v = mount(Applications, { props: { size: () => "0" } });
+  call.mockResolvedValueOnce({
+    unavailable: true,
+    tool_found: false,
+    files: 0,
+    bytes: 0,
+    skipped: 0,
+  });
+  await v.get("[data-cache-preview]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("无法统计");
+  expect(v.text()).not.toContain("0 个文件");
+  expect(v.text()).toContain("常用位置未找到工具");
+  v.unmount();
 });

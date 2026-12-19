@@ -74,6 +74,7 @@ pub fn load(d: Arc<Desktop>) {
                 job: Mutex::default(),
                 monitor: Mutex::default(),
                 candidates: Mutex::default(),
+                app_generation: Default::default(),
                 cleanup: Mutex::default(),
             });
             j.batch.push(Slot {

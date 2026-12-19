@@ -22,6 +22,7 @@ fn worker_image() -> witchup_core::Result<Image> {
         None => Err("unsigned build".into()),
     }
 }
+mod applications;
 mod cleanup;
 mod diagnostics;
 mod proposal;
@@ -50,6 +51,7 @@ struct Job {
 struct Desktop {
     cleanup: Mutex<cleanup::Session>,
     monitor: Mutex<Local>,
+    app_generation: std::sync::atomic::AtomicU64,
     candidates: Mutex<witchup_core::tools::Registry>,
     dir: PathBuf,
     job: Mutex<Job>,
@@ -278,6 +280,7 @@ fn main() {
             app.manage(Arc::new(Desktop {
                 monitor: Mutex::default(),
                 candidates: Mutex::default(),
+                app_generation: Default::default(),
                 cleanup: Mutex::default(),
                 dir,
                 job: Mutex::default(),
@@ -454,6 +457,10 @@ fn main() {
             cancel,
             diagnostics::inspect_install,
             diagnostics::selected_capacity,
+            applications::installed,
+            applications::cache_preview,
+            applications::clear_installed,
+            applications::app_settings,
             start_local,
             read_local,
             stop_local
