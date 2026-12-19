@@ -284,6 +284,7 @@ async function start() {
   message.value = "";
   enabled.value = true;
   const token = ++version;
+  let deadline = 0;
   try {
     const revoked = new Channel<number>();
     let early: number | undefined;
@@ -302,13 +303,18 @@ async function start() {
       ["gpu", "read", "write"].includes(metric.value)
     )
       metric.value = "cpu";
-    const g = await invoke<number | null>("start_local", {
-      revoked,
-      scope: {
-        services: services.value,
-        performance: performanceCounters.value,
-      },
-    });
+    const g = await Promise.race([
+      invoke<number | null>("start_local", {
+        revoked,
+        scope: {
+          services: services.value,
+          performance: performanceCounters.value,
+        },
+      }),
+      new Promise<never>((_, reject) => {
+        deadline = window.setTimeout(reject, 6000);
+      }),
+    ]);
     if (token !== version) {
       if (g != null) void release(g);
       return;
@@ -331,6 +337,7 @@ async function start() {
       message.value = "本机计数器暂不可用。";
     }
   } finally {
+    clearTimeout(deadline);
     starting.value = false;
   }
 }

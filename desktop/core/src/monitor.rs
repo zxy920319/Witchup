@@ -74,6 +74,7 @@ pub struct Scope {
 
 #[derive(Default)]
 pub struct Local {
+    reservation: Option<Instant>,
     sampling: std::sync::Weak<()>,
     scope: Scope,
     generation: u64,
@@ -99,7 +100,35 @@ impl Local {
         self.enabled = true;
         self.generation
     }
+    /// A renderer must echo this number from a visible window before
+    /// any foreground or tray probe may use the requested scopes.
+    pub fn reserve(&mut self, scope: Scope) -> Option<u64> {
+        if self.enabled {
+            return None;
+        }
+        self.stop();
+        self.scope = scope;
+        self.reservation = Some(Instant::now() + Duration::from_secs(6));
+        Some(self.generation)
+    }
+    pub fn confirm_read(&mut self, id: u64) -> bool {
+        if self.generation != id {
+            return false;
+        }
+        if let Some(deadline) = self.reservation.take() {
+            if Instant::now() >= deadline {
+                self.stop();
+                return false;
+            }
+            self.enabled = true;
+        }
+        self.enabled
+    }
+    pub fn cancellable(&self) -> Option<u64> {
+        (self.enabled || self.reservation.is_some()).then_some(self.generation)
+    }
     pub fn stop(&mut self) {
+        self.reservation = None;
         self.sampling = Default::default();
         self.scope = Scope::default();
         self.enabled = false;
@@ -302,6 +331,35 @@ impl Local {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lost_start_reply_cannot_enable_tray_sampling_or_supersede_a_live_grant() {
+        let mut local = Local::default();
+        let first = local
+            .reserve(Scope {
+                services: true,
+                performance: true,
+            })
+            .unwrap();
+        assert_eq!(local.cancellable(), Some(first));
+        assert!(local.active().is_none() && local.subscription().is_none());
+        assert!(local.snapshot(first).is_none());
+        let next = local.reserve(Scope::default()).unwrap();
+        assert!(!local.confirm_read(first));
+        local.end(first);
+        assert!(local.confirm_read(next));
+        assert!(local.reserve(Scope::default()).is_none());
+        assert_eq!(local.active(), Some(next));
+        assert!(!local.subscription().unwrap().1.services);
+        local.stop();
+        let expired = local.reserve(Scope::default()).unwrap();
+        local.reservation = Some(Instant::now());
+        assert!(!local.confirm_read(expired));
+        let cancelled = local.reserve(Scope::default()).unwrap();
+        local.end(cancelled);
+        assert!(!local.confirm_read(cancelled));
+        assert!(local.cancellable().is_none());
+    }
+
     #[test]
     fn subscription_shows_only_the_current_scope() {
         let mut local = Local::default();

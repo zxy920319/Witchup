@@ -28,6 +28,8 @@ Model files opens a read-only category filter on the latest completed directory 
 
 Before starting, uncheck either optional group to omit its native queries for this subscription. Basic monitoring keeps CPU, memory, process count, volume capacity and network rates. The service option controls SCM and local listeners. The performance option controls disk throughput, GPU usage and dedicated memory. Stop and start again to change scope. Device authorization and external tool access remain separate.
 
+Starting reserves a generation for six seconds. Sampling begins only when a visible window returns that generation on its first read. A lost start reply cannot enable tray sampling. Stopping cancels a reservation as well as an active subscription.
+
 Open 本次任务活动 on a delegated request to see up to 32 phase changes for that card. Each entry contains an ordinal, local timestamp and phase. A rebuilt view receives the same list. Repeated notifications of the same phase do not add an entry. Activity is memory-only and cannot approve or replay an action. A stalled status snapshot prevents new approvals until the host responds again.
 
 The [native session and result contract](HARNESS-DECISION.md) describes the local approval boundary and the current one-turn verification scope.

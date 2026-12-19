@@ -223,6 +223,29 @@ it("retries only the stopped generation after a lost reply and ignores late fail
   expect(v.text()).not.toContain("停止未确认");
   v.unmount();
 });
+it("never confirms a timed out start, even if its reply arrives during a retry", async () => {
+  vi.useFakeTimers();
+  let finish!: (id: number) => void;
+  call
+    .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    .mockResolvedValueOnce(12)
+    .mockResolvedValueOnce([sample(12)]);
+  const v = mount(LocalMonitor);
+  try {
+    await v.get("[data-monitor-start]").trigger("click");
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(v.text()).toContain("暂不可用");
+    await v.get("[data-monitor-start]").trigger("click");
+    finish(11);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call.mock.calls.filter(([cmd]) => cmd === "read_local")).toEqual([
+      ["read_local", { generation: 12 }],
+    ]);
+    expect(v.find("[data-monitor-stop]").exists()).toBe(true);
+  } finally {
+    v.unmount();
+  }
+});
 it("discards a late reply after revocation", async () => {
   const v = mount(LocalMonitor);
   let done!: (data: unknown) => void;
