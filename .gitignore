@@ -1,0 +1,12 @@
+.witchup/
+.env
+.env.*
+*.key
+*.pem
+*.db
+*.db-*
+*.sqlite*
+node_modules/
+target/
+dist/
+*.log
