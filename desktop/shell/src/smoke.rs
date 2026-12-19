@@ -111,7 +111,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let g = Grant::local(&root, &[], true)?;
     if std::env::args_os().any(|arg| arg == "--tray-lifetime") {
         tray_action(app, "pause");
-        if begin_scan(state.inner().clone(), image, g, |_| {}).is_ok()
+        if begin_scan(state.inner().clone(), image, g, false, |_| {}).is_ok()
             || !history(&state.dir)?.is_empty()
             || state.monitor.lock().unwrap().active() != Some(generation)
         {
@@ -202,6 +202,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     )?;
     if !until(|| {
         let _ = restored.eval(r#"
+          (() => {
           const current = document.querySelector('button[data-scan-row]');
           const back = document.querySelector('[data-back-history]');
           if (current && !document.body.dataset.checkedHistory) current.click();
@@ -210,6 +211,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             back.click();
           } else if (current && current === document.activeElement) document.querySelector('[data-monitor]')?.click();
           else document.querySelector('[data-monitor-start]')?.click();
+          })();
         "#);
         state.monitor.lock().unwrap().active().is_some()
     }) {
@@ -335,6 +337,7 @@ fn rebuild_during_scan(
         state.inner().clone(),
         image,
         Grant::local(root, &[], false)?,
+        false,
         move |s| {
             let _ = progress.try_send((s.id, s.files));
             if s.files == 1 {

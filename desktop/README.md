@@ -2,7 +2,11 @@
 
 ## Read-only inventory and monitoring
 
-From 本机监控, open 文件盘点 or 查看已盘点的模型文件 and select 查看空间分布. The view groups matching paths by immediate child in the latest completed index. Enter a directory to see its children. 返回上级 restores the previous page, keyboard focus and scroll position. Changing the search, category or completed scan resets the view to the inventory root. Each page shows up to 50 entries. Percentages use all matching logical bytes in the current directory, including entries on later pages. Hard links can contribute more than once. These numbers cannot predict space recovered by deleting files. The query accepts relative index keys and never opens a file from the displayed path.
+The Windows copy tests use disposable folders on two different volumes. If the checkout is under a protected directory such as .witchup, set WITCHUP_TEST_SECOND_VOLUME to an existing local scratch directory outside that tree on the second volume. Only the test fixtures use this variable. The production grant checks still apply to both paths.
+
+From 本机监控, open 文件盘点 or 查看已盘点的模型文件 and select 查看空间分布. The view groups matching paths by immediate child in the latest published index. Enter a directory to see its children. 返回上级 restores the previous page, keyboard focus and scroll position. Changing the search, category or scan resets the view to the inventory root. Each page shows up to 50 entries. Percentages use all matching logical bytes in the current directory, including entries on later pages. Hard links can contribute more than once. These numbers cannot predict space recovered by deleting files. The query accepts relative index keys and never opens a file from the displayed path.
+
+In 扫描历史, 查看明细 opens the indexed row with the current filters. 返回扫描历史 restores focus to that scan. If another scan replaces the index, the view identifies the change. A partial index includes only the readable files. The last complete comparison baseline is retained. The optional second pass requires explicit content hashing and uses the same folder grant. Cancelling either pass revokes that grant.
 
 The window sends cancellation for the displayed scan only. Tray cancellation targets the current scan. Slow inventory reads time out independently of task polling. When a monitor stop cannot be confirmed, the interface clears its local readings immediately and offers a retry for the same subscription. The tray can also stop sampling. A delegated task card keeps up to 32 phase changes in memory across window reconstruction. Opening this history cannot replay approvals.
 

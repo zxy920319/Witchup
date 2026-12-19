@@ -1,0 +1,294 @@
+use super::*;
+use crate::Grant;
+use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, GetLastError, INVALID_HANDLE_VALUE};
+
+// CopyFile2 also transfers named streams. Do not copy data outside the proof.
+pub(super) fn single_stream(path: &Path) -> Result<()> {
+    let mut data = WIN32_FIND_STREAM_DATA::default();
+    unsafe {
+        let h = FindFirstStreamW(
+            wide(path).as_ptr(),
+            FindStreamInfoStandard,
+            &mut data as *mut _ as _,
+            0,
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error().into());
+        }
+        let default = data
+            .cStreamName
+            .starts_with(&[58, 58, 36, 68, 65, 84, 65, 0]);
+        let only =
+            FindNextStreamW(h, &mut data as *mut _ as _) == 0 && GetLastError() == ERROR_HANDLE_EOF;
+        FindClose(h);
+        if !default || !only {
+            return Err("unsupported streams".into());
+        }
+    }
+    Ok(())
+}
+
+fn identity(file: &File) -> Result<[u8; 24]> {
+    let mut id = FILE_ID_INFO::default();
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut id).cast(),
+            size_of_val(&id) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    let mut key = [0; 24];
+    key[..8].copy_from_slice(&id.VolumeSerialNumber.to_le_bytes());
+    key[8..].copy_from_slice(&id.FileId.Identifier);
+    Ok(key)
+}
+fn key(path: &Path) -> [u8; 32] {
+    Sha256::digest(path.as_os_str().as_encoded_bytes()).into()
+}
+/// Mint only from two native selections for staging. A scan grant cannot
+/// be supplied as write authority.
+#[derive(Clone)]
+pub struct CopyRoots {
+    source: Grant,
+    target: Grant,
+}
+impl CopyRoots {
+    pub fn select(source: &Path, target: &Path, excludes: &[PathBuf]) -> Result<Self> {
+        for path in [source, target] {
+            if path.components().any(|c| {
+                matches!(
+                    c.as_os_str()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "windows" | "documents" | "inputs" | "outputs" | "snapshots" | "blobs"
+                )
+            }) {
+                return Err("protected root".into());
+            }
+        }
+        Ok(Self {
+            source: Grant::local(source, excludes, true)?,
+            target: Grant::local(target, excludes, true)?,
+        })
+    }
+    pub fn revoke(&self) {
+        self.source.revoke();
+        self.target.revoke();
+    }
+}
+struct Stop<'a>(&'a Grant, &'a Grant, &'a AtomicBool);
+impl Stopped for Stop<'_> {
+    fn stopped(&self) -> bool {
+        self.2.load(Ordering::Acquire) || !self.0.active() || !self.1.active()
+    }
+}
+impl Stop<'_> {
+    fn check(&self) -> Result<()> {
+        if self.stopped() {
+            return Err("cancelled".into());
+        }
+        Ok(())
+    }
+}
+/// Native host only. Fresh grants and preview required even for recovery.
+/// Receipts contain opaque keys only and are never interpreted as paths.
+pub struct CopyPreview {
+    source: Grant,
+    target: Grant,
+    manifest: Manifest,
+    existing: Manifest,
+    plan: [u8; 32],
+    pub files: usize,
+    pub bytes: u64,
+}
+#[derive(Debug, Default)]
+pub struct CopyReceipt {
+    pub copied: usize,
+    pub rechecked: usize,
+}
+impl CopyPreview {
+    pub fn inspect(roots: CopyRoots, cancel: &AtomicBool) -> Result<Self> {
+        let CopyRoots { source, target } = roots;
+        let cancel = &Stop(&source, &target, cancel);
+        cancel.check()?;
+        let a = source.staging_root()?;
+        let b = target.staging_root()?;
+        let mut h = Sha256::new();
+        h.update(b"staging-v1");
+        let mut ids = Vec::new();
+        for p in [a, b] {
+            let id = identity(&open(p, true)?)?;
+            ids.push(id);
+            h.update(id);
+            h.update(key(p));
+        }
+        if ids[0][..8] == ids[1][..8] {
+            return Err("separate volumes required".into());
+        }
+        let manifest = checked_tree(a, cancel)?;
+        let mut bytes = 0u64;
+        let mut files = 0;
+        for (p, item) in &manifest {
+            cancel.check()?;
+            h.update(key(p));
+            h.update(item.identity);
+            h.update(item.modified.to_le_bytes());
+            h.update([u8::from(item.digest.is_some())]);
+            if let Some(d) = item.digest {
+                h.update(d);
+                let _parents = local_directory(a.join(p).parent().ok_or("parent")?)?;
+                bytes = bytes
+                    .checked_add(open(&a.join(p), false)?.metadata()?.len())
+                    .ok_or("overflow")?;
+                files += 1;
+            }
+        }
+        if files == 0 {
+            return Err("no files".into());
+        }
+        let existing = checked_tree(b, cancel)?;
+        if existing
+            .iter()
+            .any(|(p, old)| manifest.get(p).is_none_or(|m| m.digest != old.digest))
+        {
+            return Err("occupied target".into());
+        }
+        Ok(Self {
+            source,
+            target,
+            manifest,
+            existing,
+            plan: h.finalize().into(),
+            bytes,
+            files,
+        })
+    }
+    /// Call after native approval of the preview. Never remove originals, switch
+    /// paths or overwrite partial results. A failed intent needs a new review.
+    pub fn stage(
+        self,
+        state: &Path,
+        cancel: &AtomicBool,
+        mut after: impl FnMut(usize),
+    ) -> Result<CopyReceipt> {
+        let cancel = &Stop(&self.source, &self.target, cancel);
+        cancel.check()?;
+        let a = self.source.staging_root()?;
+        let b = self.target.staging_root()?;
+        let state = fs::canonicalize(state)?;
+        if state.starts_with(a) || state.starts_with(b) {
+            return Err("overlapping state".into());
+        }
+        let db = control(&state)?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS staging_items(plan BLOB NOT NULL,item BLOB NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('queued','intent','verified')),object BLOB,PRIMARY KEY(plan,item))")?;
+        let plan = self.plan;
+        let tx = db.unchecked_transaction()?;
+        let count: usize = tx.query_row(
+            "SELECT count(*) FROM staging_items WHERE plan=?",
+            [plan],
+            |r| r.get(0),
+        )?;
+        if count == 0 && self.existing.is_empty() {
+            for p in self.manifest.keys() {
+                tx.execute(
+                    "INSERT INTO staging_items VALUES(?,?,'queued',NULL)",
+                    params![plan, key(p)],
+                )?;
+            }
+        } else if count != self.manifest.len() {
+            return Err("unknown queue or occupied target".into());
+        }
+        // Refuse the entire preview before writing any earlier sibling if
+        // even one later item is occupied, missing or linked to an old id.
+        for p in self.manifest.keys() {
+            let (phase, object): (String, Option<[u8; 24]>) = tx.query_row(
+                "SELECT phase,object FROM staging_items WHERE plan=? AND item=?",
+                params![plan, key(p)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            match (phase.as_str(), object, self.existing.get(p)) {
+                ("queued", None, None) | ("intent", None, _) => {}
+                ("verified", Some(id), Some(proof)) if proof.identity == id[8..] => {}
+                _ => return Err("queue preflight failed".into()),
+            }
+        }
+        tx.commit()?;
+        if checked_tree(a, cancel)? != self.manifest || checked_tree(b, cancel)? != self.existing {
+            return Err("preview expired".into());
+        }
+        let mut receipt = CopyReceipt::default();
+        // Pin staged directories until verification. A parent substitution must not
+        // redirect a later item even if its leaf name is still absent.
+        let mut pins = Vec::new();
+        for (relative, proof) in &self.manifest {
+            cancel.check()?;
+            let (from, to) = (a.join(relative), b.join(relative));
+            let _source = local_directory(from.parent().ok_or("source")?)?;
+            let _dest = local_directory(to.parent().ok_or("target")?)?;
+            let item = key(relative);
+            let (phase, object): (String, Option<[u8; 24]>) = db.query_row(
+                "SELECT phase,object FROM staging_items WHERE plan=? AND item=?",
+                params![plan, item],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let exists = self.existing.get(relative);
+            if phase == "queued" && exists.is_some() || phase == "verified" && exists.is_none() {
+                return Err("receipt mismatch".into());
+            }
+            let file = proof.digest.is_some();
+            let src = if file {
+                verified_copy_file(&from, proof, true, cancel)?.0
+            } else {
+                open(&from, true)?
+            };
+            if identity(&src)?[8..] != proof.identity {
+                return Err("source replaced".into());
+            }
+            if exists.is_none() {
+                if db.execute("UPDATE staging_items SET phase='intent' WHERE plan=? AND item=? AND phase=? AND object IS NULL",params![plan,item,phase])?!=1{return Err("queue changed".into())}
+                cancel.check()?;
+                if file {
+                    copy(&from, &to, cancel)?;
+                } else {
+                    fs::create_dir(&to)?;
+                }
+            }
+            let dst = if file {
+                verified_copy_file(&to, proof, false, cancel)?.0
+            } else {
+                open(&to, true)?
+            };
+            let observed = identity(&dst)?;
+            if exists.is_some_and(|p| p.identity != observed[8..])
+                || (phase == "verified" && object != Some(observed))
+            {
+                return Err("target replaced".into());
+            }
+            cancel.check()?;
+            if phase!="verified" && db.execute("UPDATE staging_items SET phase='verified',object=? WHERE plan=? AND item=? AND phase='intent'",params![observed,plan,item])?!=1{return Err("receipt conflict".into())}
+            if file {
+                if exists.is_none() {
+                    receipt.copied += 1
+                } else {
+                    receipt.rechecked += 1
+                }
+                after(receipt.copied + receipt.rechecked)
+            } else {
+                pins.push(dst);
+                pins.push(src);
+            }
+        }
+        if checked_tree(a, cancel)? != self.manifest
+            || !same_data(&self.manifest, &checked_tree(b, cancel)?)
+        {
+            return Err("final verification failed".into());
+        }
+        cancel.check()?;
+        Ok(receipt)
+    }
+}

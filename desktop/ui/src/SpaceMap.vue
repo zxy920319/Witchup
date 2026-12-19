@@ -11,6 +11,7 @@ type Entry = {
 };
 const props = defineProps<{
   id: number;
+  partial?: boolean;
   filter: string;
   modelsOnly: boolean;
   size: (n: number) => string;
@@ -122,7 +123,10 @@ const percent = (r: Entry) => (r.total ? (100 * r.bytes) / r.total : 0);
       </div>
       <p v-else-if="!rows.length">没有匹配的文件。</p>
       <template v-else>
-        <strong>本层合计 {{ size(rows[0].total) }}</strong>
+        <strong
+          >{{ partial ? "本层可读文件合计" : "本层合计" }}
+          {{ size(rows[0].total) }}</strong
+        >
         <ol ref="list" :start="offset + 1">
           <li v-for="(row, index) in rows.slice(0, 50)" :key="row.name">
             <button

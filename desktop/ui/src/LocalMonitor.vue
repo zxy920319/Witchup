@@ -480,7 +480,10 @@ const time = (n: number) =>
         <div>
           <h2>本机模型</h2>
           <span>驻留未知 · 推理活动未知 · 未连接模型服务</span>
-          <p v-if="!last">尚无已完成的目录盘点。</p>
+          <p v-if="!last">尚无可查的目录盘点。</p>
+          <p v-else-if="last.status === 'partial'">
+            部分文件离线，仅可查本次已读取的模型文件。
+          </p>
         </div>
         <button
           data-model-files
@@ -499,7 +502,14 @@ const time = (n: number) =>
             {{ time(volume.at_ms) }} </span
           ><span v-else>{{ stale ? "已过期" : "容量未知" }}</span>
           <div v-if="busy">盘点中 · {{ files ?? 0 }} 个文件</div>
-          <div v-else-if="last">最近一次目录盘点 · {{ last.files }} 个文件</div>
+          <div v-else-if="last">
+            {{
+              last.status === "partial"
+                ? "部分离线 · 已读取"
+                : "最近一次目录盘点 ·"
+            }}
+            {{ last.files }} 个文件
+          </div>
         </div>
         <div class="filters">
           <button @click="emit('inventory', true)">扫描历史</button

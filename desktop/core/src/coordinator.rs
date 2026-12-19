@@ -77,6 +77,25 @@ pub struct Baseline {
     pub contents: [u8; 32],
 }
 impl Baseline {
+    pub(crate) fn commitment(self, proposal: [u8; 32]) -> Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for field in [
+            self.workspace,
+            self.branch,
+            self.remote,
+            self.head,
+            self.file,
+            self.contents,
+            proposal,
+        ] {
+            if field == [0; 32] {
+                return Err("missing baseline".into());
+            }
+            h.update(field);
+        }
+        Ok(h.finalize().into())
+    }
     pub fn fingerprint(self) -> [u8; 32] {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
@@ -210,6 +229,9 @@ impl Ledger {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (before, event, after) = step;
+        if event=="verified_change" && !tx.query_row("SELECT EXISTS(SELECT 1 FROM turn_events WHERE execution=? AND kind='result' AND proof=?)",params![k.execution,proof],|r|r.get::<_,bool>(0))?{
+ return Err("unreviewed postimage".into())
+ }
         let (pid, birth) = child.map_or((None, None), |c| (Some(c.pid), Some(c.created)));
         let n=tx.execute("UPDATE turns SET phase=?,pid=coalesce(?,pid),birth=coalesce(?,birth)
         WHERE device=? AND request=? AND execution=? AND snapshot=? AND workspace=? AND digest=? AND lease=? AND expires=? AND expires>unixepoch() AND phase=?",
@@ -246,25 +268,10 @@ impl Ledger {
         proposal: [u8; 32],
         live: impl Fn() -> bool,
     ) -> Result<()> {
-        use sha2::{Digest, Sha256};
         if !live() || approved != current || k.workspace != current.workspace {
             return Err("baseline changed".into());
         }
-        let mut h = Sha256::new();
-        for field in [
-            current.workspace,
-            current.branch,
-            current.remote,
-            current.head,
-            current.file,
-            current.contents,
-            proposal,
-        ] {
-            if field == [0; 32] {
-                return Err("missing baseline".into());
-            }
-            h.update(field);
-        }
+        let proof = current.commitment(proposal)?;
         let matches:bool=self.0.query_row("SELECT count(*)=2 FROM turn_events WHERE execution=? AND ((kind='result' AND proof=?) OR (kind='approved' AND proof=?))",params![k.execution,proposal,approved.fingerprint()],|r|r.get(0))?;
         if !matches {
             return Err("proposal mismatch".into());
@@ -272,7 +279,7 @@ impl Ledger {
         self.advance(
             k,
             ("proposed", "apply_intent", "applying"),
-            h.finalize().into(),
+            proof,
             None,
             &live,
         )?;
@@ -312,6 +319,13 @@ impl Ledger {
     /// Never look up or stop an arbitrary PID. Compare with a retained job handle.
     pub fn owns(&self, k: &Intent, child: Launch) -> Result<bool> {
         Ok(self.0.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE device=? AND request=? AND execution=? AND snapshot=? AND workspace=? AND digest=? AND lease=? AND expires=? AND phase IN ('started','result') AND pid=? AND birth=?)",params![k.device,k.request,k.execution,k.snapshot,k.workspace,k.digest,k.lease,k.expires,child.pid,child.created],|r|r.get(0))?)
+    }
+    pub(crate) fn change_proof(&self, k: &Intent) -> Result<[u8; 32]> {
+        Ok(self.0.query_row(
+            "SELECT proof FROM turn_events WHERE execution=? AND kind='apply_intent'",
+            [k.execution],
+            |r| r.get(0),
+        )?)
     }
     pub fn pending(&self, k: &Intent) -> Result<Vec<(i64, String)>> {
         let mut stmt=self.0.prepare("SELECT seq,kind FROM turn_events JOIN turns USING(execution) WHERE device=? AND request=? AND execution=? AND snapshot=? AND lease=? AND workspace=? AND digest=? AND expires=? AND ack=0 ORDER BY seq LIMIT 100")?;

@@ -1,6 +1,7 @@
 use crate::{
     Result,
     listing::Entries,
+    refresh::{Refresh, Stamp},
     store::{Summary, control, inventory},
 };
 use rusqlite::{OptionalExtension, params};
@@ -174,11 +175,22 @@ pub struct Grant {
     _exclusion_pins: Arc<Vec<File>>,
 }
 impl Grant {
+    fn check_root(&self) -> Result<()> {
+        self.check()?;
+        let current = open(&self.root, true)?;
+        if self.scope_for(&current)? != self.scope()? {
+            return Err(io::Error::from_raw_os_error(1167).into());
+        }
+        Ok(())
+    }
     fn scope(&self) -> Result<Vec<u8>> {
+        self.scope_for(self.pins.last().ok_or("missing scope pin")?)
+    }
+    fn scope_for(&self, root: &File) -> Result<Vec<u8>> {
         let mut info = FILE_ID_INFO::default();
         if unsafe {
             GetFileInformationByHandleEx(
-                self.pins.last().ok_or("missing scope pin")?.as_raw_handle(),
+                root.as_raw_handle(),
                 FileIdInfo,
                 std::ptr::from_mut(&mut info).cast(),
                 std::mem::size_of_val(&info) as u32,
@@ -240,6 +252,20 @@ impl Grant {
             _exclusion_pins: Arc::new(exclusion_pins),
         })
     }
+    pub(super) fn staging_root(&self) -> Result<&Path> {
+        self.check_root()?;
+        let root = self.root.to_string_lossy().to_lowercase();
+        if !self.hash
+            || self.root.parent().is_none()
+            || self
+                .excludes
+                .iter()
+                .any(|e| Path::new(e).starts_with(&root))
+        {
+            return Err("unavailable staging scope".into());
+        }
+        Ok(&self.root)
+    }
     pub fn revoke(&self) {
         self.live.store(false, Ordering::SeqCst)
     }
@@ -255,12 +281,15 @@ impl Grant {
     }
 }
 struct Pending {
+    key: Option<Stamp>,
+    cached: Option<[u8; 32]>,
     request: Request,
     file: File,
     path: PathBuf,
     category: &'static str,
 }
 struct Walker<'a> {
+    refresh: Option<&'a mut Refresh>,
     pending: Vec<Pending>,
     grant: &'a Grant,
     worker: &'a mut Worker,
@@ -274,6 +303,9 @@ impl Walker<'_> {
         if depth > 128 {
             self.summary.errors += 1;
             return Ok(());
+        }
+        if let Some(r) = &mut self.refresh {
+            r.watch(path);
         }
         let listing = match Entries::open(path) {
             Ok(x) => x,
@@ -326,13 +358,20 @@ impl Walker<'_> {
                 continue;
             };
             let category = category(&p);
+            let hash = self.grant.hash && nlinks == 1 && category != "protected";
+            let (key, cached) = match &mut self.refresh {
+                Some(r) if hash => r.observe(&p, &file),
+                _ => (None, None),
+            };
             let req = Request {
                 job: self.summary.id as u64,
                 sequence: self.summary.files + self.pending.len() as u64 + 1,
-                hash: self.grant.hash && nlinks == 1 && category != "protected",
+                hash: hash && cached.is_none(),
             };
             self.pending.push(Pending {
                 request: req,
+                key,
+                cached,
                 file,
                 path: p,
                 category,
@@ -369,13 +408,19 @@ impl Walker<'_> {
                 .strip_prefix(&self.grant.root)?
                 .to_str()
                 .ok_or("invalid path")?;
+            let digest = item.cached.or(result.digest);
+            if let (Some(key), Some(d), Some(r)) = (item.key, digest, &mut self.refresh) {
+                self.summary.usn_checked += 1;
+                self.summary.reused += u64::from(item.cached.is_some());
+                r.remember(item.path.clone(), key, d)
+            }
             insert.execute(params![
                 self.summary.id,
                 relative,
                 result.logical,
                 result.allocated,
                 item.category,
-                result.digest.as_ref().map(|v| v.as_slice())
+                digest.as_ref().map(|v| v.as_slice())
             ])?;
             self.summary.files += 1;
             self.summary.bytes = self
@@ -401,7 +446,7 @@ pub fn scan(
     grant: &Grant,
     mut progress: impl FnMut(&Summary),
 ) -> Result<Summary> {
-    run_scan(dir, image, grant, |s, _| progress(s))
+    run_scan(dir, image, grant, None, |s, _| progress(s))
 }
 pub fn scan_measured(
     dir: &Path,
@@ -409,12 +454,40 @@ pub fn scan_measured(
     grant: &Grant,
     mut sample: impl FnMut(&Summary, Option<(usize, usize)>),
 ) -> Result<Summary> {
-    run_scan(dir, image, grant, |s, w| sample(s, w.working_sets().ok()))
+    run_scan(dir, image, grant, None, |s, w| {
+        sample(s, w.working_sets().ok())
+    })
+}
+/// Repeat the authorized enumeration once to catch changes during hashing.
+/// Only reuse within this call and with an intact first checkpoint.
+pub fn scan_reconciled(
+    dir: &Path,
+    image: &Image,
+    grant: &Grant,
+    mut progress: impl FnMut(&Summary),
+) -> Result<Summary> {
+    if !grant.hash {
+        return Err("content permission required".into());
+    }
+    let mut cache = Refresh::new();
+    let first = run_scan(dir, image, grant, Some(&mut cache), |s, _| progress(s))?;
+    grant.check()?;
+    let valid = first.errors + first.links + first.offline == 0
+        && inventory(dir)?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=? AND files=? AND bytes=?)",
+            params![first.id, first.files, first.bytes],
+            |r| r.get::<_, bool>(0),
+        )?;
+    cache.review();
+    run_scan(dir, image, grant, valid.then_some(&mut cache), |s, _| {
+        progress(s)
+    })
 }
 fn run_scan(
     dir: &Path,
     image: &Image,
     grant: &Grant,
+    refresh: Option<&mut Refresh>,
     mut progress: impl FnMut(&Summary, &Worker),
 ) -> Result<Summary> {
     grant.check()?;
@@ -426,20 +499,22 @@ fn run_scan(
     {
         return Err("database within scope".into());
     }
-    let scope = grant.scope()?;
+
     let c = control(dir)?;
-    let previous = c
-        .query_row(
-            "SELECT id,files,bytes FROM scans JOIN baselines USING(id)
- WHERE status='complete' AND scope=? AND errors=0 AND offline=0 AND links=0
- ORDER BY id DESC LIMIT 1",
-            [&scope],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
     c.execute("INSERT INTO scans(status) VALUES('pending')", [])?;
     let id = c.last_insert_rowid();
     let result = (|| -> Result<Summary> {
+        grant.check_root()?;
+        let scope = grant.scope()?;
+        let previous = c
+            .query_row(
+                "SELECT id,files,bytes FROM scans JOIN baselines USING(id)
+ WHERE status='complete' AND scope=? AND errors=0 AND offline=0 AND links=0
+ ORDER BY id DESC LIMIT 1",
+                [&scope],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
         let mut worker = Worker::spawn(&image.path, image.digest, |l| {
             c.execute(
                 "UPDATE scans SET pid=?,birth=?,status='running' WHERE id=?",
@@ -459,6 +534,7 @@ fn run_scan(
         };
         progress(&summary, &worker);
         Walker {
+            refresh,
             pending: Vec::with_capacity(32),
             grant,
             worker: &mut worker,
@@ -469,6 +545,15 @@ fn run_scan(
         .walk(&grant.root, 0)?;
         grant.check()?;
         worker.finish()?;
+        grant.check_root()?;
+        // An online root with unavailable entries still has a useful
+        // partial listing. It cannot supersede a complete comparison base.
+        summary.status = if summary.offline > 0 {
+            "partial"
+        } else {
+            "complete"
+        }
+        .into();
         tx.execute(
             "INSERT INTO checkpoint VALUES(?,?,?)",
             params![id, summary.files, summary.bytes],
@@ -504,18 +589,31 @@ fn run_scan(
                 params![id, content.changed, content.unverified],
             )?;
         }
-        publication.execute("UPDATE scans SET status='complete',files=?,bytes=?,allocated=?,excluded=?,links=?,offline=?,errors=? WHERE id=?",params![summary.files,summary.bytes,summary.allocated,summary.excluded,summary.links,summary.offline,summary.errors,id])?;
-        grant.check()?;
+        publication.execute(
+            "INSERT INTO scan_reuse VALUES(?,?,?)",
+            params![id, summary.usn_checked, summary.reused],
+        )?;
+        publication.execute("UPDATE scans SET status=?,files=?,bytes=?,allocated=?,excluded=?,links=?,offline=?,errors=? WHERE id=?",params![summary.status,summary.files,summary.bytes,summary.allocated,summary.excluded,summary.links,summary.offline,summary.errors,id])?;
+        grant.check_root()?;
         publication.commit()?;
-        summary.status = "complete".into();
         Ok(summary)
     })();
-    if result.is_err() {
+    if let Err(err) = &result {
         c.execute(
             "UPDATE scans SET status=? WHERE id=?",
             params![
                 if grant.active() {
-                    "interrupted"
+                    if err
+                        .downcast_ref::<io::Error>()
+                        .and_then(io::Error::raw_os_error)
+                        .is_some_and(|e| {
+                            matches!(e, 15 | 21 | 53 | 55 | 64 | 67 | 1110 | 1112 | 1167 | 4350)
+                        })
+                    {
+                        "offline"
+                    } else {
+                        "interrupted"
+                    }
                 } else {
                     "cancelled"
                 },
@@ -524,4 +622,23 @@ fn run_scan(
         )?;
     }
     result
+}
+#[test]
+fn switched_volume_root_fails_before_worker_start() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let original = tempfile::tempdir()?;
+    let replacement = tempfile::tempdir()?;
+    let mut grant = Grant::local(original.path(), &[], true)?;
+    // Simulate the same name now resolving to a different directory object.
+    grant.root = fs::canonicalize(replacement.path())?;
+    let image = Image {
+        path: PathBuf::new(),
+        digest: [0; 32],
+    };
+    assert!(scan(state.path(), &image, &grant, |_| panic!("worker started")).is_err());
+    crate::recover(state.path())?;
+    let h = crate::history(state.path())?;
+    assert_eq!(h[0].status, "offline");
+    assert!(h[0].change.is_none());
+    Ok(())
 }

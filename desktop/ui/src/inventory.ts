@@ -19,6 +19,8 @@ export interface Scan {
   excluded: number;
   links: number;
   offline: number;
+  usn_checked?: number;
+  reused?: number;
   errors: number;
 }
 interface FileItem {
@@ -50,7 +52,9 @@ export const useInventory = defineStore("inventory", () => {
   });
   const history = ref<Scan[]>([]);
   const last = computed(() =>
-    history.value.find((s) => s.status === "complete"),
+    history.value.find(
+      (s) => s.status === "complete" || s.status === "partial",
+    ),
   );
   const files = ref<FileItem[]>([]);
   const more = ref(false);
@@ -198,13 +202,14 @@ export const useInventory = defineStore("inventory", () => {
       if (fetchHistory) readingHistory = false;
     }
   }
-  async function start(hash: boolean) {
+  async function start(hash: boolean, reconcile = false) {
     if (stale.value || busy.value || state.value.paused || !state.value.ready)
       return;
     pending.value = true;
     error.value = "";
     try {
-      if (await invoke<boolean>("pick_scan", { hash })) await refresh();
+      if (await invoke<boolean>("pick_scan", { hash, reconcile }))
+        await refresh();
     } catch (e) {
       error.value = String(e);
     } finally {

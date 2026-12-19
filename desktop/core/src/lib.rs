@@ -6,13 +6,13 @@ pub mod explanation;
 mod listing;
 pub mod migration;
 pub mod monitor;
+mod refresh;
 pub mod review;
 mod scan;
 mod store;
 pub mod tools;
-#[cfg(test)]
-mod transfer;
+pub mod transfer;
 mod unique;
-pub use scan::{Grant, Image, scan, scan_measured};
+pub use scan::{Grant, Image, scan, scan_measured, scan_reconciled};
 pub use store::{Item, SpaceEntry, Summary, history, model_page, page, recover, space_page};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

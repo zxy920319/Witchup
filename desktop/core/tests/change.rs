@@ -202,6 +202,9 @@ fn post_exit_revalidate_then_apply_once() -> Result<()> {
         locks.target.write_all(after)?;
         locks.target.sync_all()?;
         assert_eq!(content(&locks.target)?, k.digest);
+        let mut bad = k.digest;
+        bad[0] ^= 1;
+        assert!(db.record(&k, Event::Applied, bad, allow).is_err());
         db.record(&k, Event::Applied, k.digest, allow)?;
         drop(locks);
         git(&root, &["diff", "--check"])?;

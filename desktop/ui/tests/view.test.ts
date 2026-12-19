@@ -352,7 +352,38 @@ it("passes no path or command from the webview and refuses paused starts", async
   store.state = init;
   mock.mockResolvedValueOnce(false);
   await store.start(false);
-  expect(mock).toHaveBeenCalledWith("pick_scan", { hash: false });
+  expect(mock).toHaveBeenCalledWith("pick_scan", {
+    hash: false,
+    reconcile: false,
+  });
+});
+it("keeps the active partial index separate from the complete baseline and gates reconciliation", async () => {
+  const store = useInventory();
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([
+      { ...summary, id: 2, status: "partial", offline: 1 },
+      summary,
+    ])
+    .mockResolvedValueOnce([row]);
+  const view = mount(App);
+  await flushPromises();
+  expect(view.text()).toContain("已保留上次完整基线");
+  expect(mock).toHaveBeenLastCalledWith(
+    "results",
+    expect.objectContaining({ id: 2 }),
+  );
+  store.stale = true;
+  await store.start(true, true);
+  expect(mock).not.toHaveBeenCalledWith("pick_scan", expect.anything());
+  store.stale = false;
+  mock.mockResolvedValueOnce(false);
+  await store.start(true, true);
+  expect(mock).toHaveBeenLastCalledWith("pick_scan", {
+    hash: true,
+    reconcile: true,
+  });
+  view.unmount();
 });
 it("can cancel while a scan is already running", async () => {
   mock
