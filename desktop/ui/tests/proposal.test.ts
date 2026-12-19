@@ -89,3 +89,23 @@ it("identifies the separate local-only DSH key decision", async () => {
   await view.setProps({ card: { ...card, native: true } });
   expect(view.text()).not.toContain("DEEPSEEK_API_KEY");
 });
+it("renders multiline tasks and results as text",async()=>{
+ const c={...card,native:true,agy:true,prompt:"你好\n<script>test</script>"};
+ const v=mount(Proposal,{props:{card:c,paused:false}});
+ expect(v.get("pre").element.textContent).toBe(c.prompt);
+ expect(v.find("script").exists()).toBe(false);
+ expect(v.text()).not.toContain("算术");
+ await v.setProps({card:{...c,phase:"proposed",answer:" a\n b "}});
+ expect(v.get("pre").element.textContent).toBe(" a\n b ");
+});
+it("only reopens a local answer on request and does not render HTML",async()=>{
+ const Saved=(await import("../src/SavedAnswer.vue")).default;
+ const v=mount(Saved);
+ v.get("dialog").element.showModal=vi.fn();
+ vi.mocked(invoke).mockResolvedValueOnce({answer:"line\n<img>",pending:true,older:true,cursor:[3]});
+ await v.get("[data-saved]").trigger("click"); await flushPromises();
+ expect(invoke).toHaveBeenLastCalledWith("latest_answer",{before:null});
+ expect(v.text()).toContain("回执待同步");
+ expect(v.get("pre").element.textContent).toBe("line\n<img>");
+ expect(v.find("img").exists()).toBe(false);
+});

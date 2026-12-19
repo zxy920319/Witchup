@@ -17,6 +17,26 @@ fn until(test: impl Fn() -> bool) -> bool {
     }
     false
 }
+pub fn directory(tmp: &tempfile::TempDir) -> witchup_core::Result<std::path::PathBuf> {
+    let Ok(id) = std::env::var("WITCHUP_TEST_REOPEN") else {
+        return Ok(tmp.path().join("state"));
+    };
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid smoke scope".into());
+    }
+    let dir = std::env::temp_dir().join(format!("witchup-smoke-{id}"));
+    if std::env::args_os().any(|a| a == "--desktop-proposal") {
+        std::fs::create_dir(&dir)?;
+    } else if !std::env::args_os().any(|a| a == "--restore-test")
+        || !dir.join("witchup.db").is_file()
+    {
+        return Err("missing smoke database".into());
+    }
+    if std::fs::symlink_metadata(&dir)?.file_type().is_symlink() {
+        return Err("redirected smoke root".into());
+    }
+    Ok(dir)
+}
 pub fn start(app: AppHandle, tmp: tempfile::TempDir) {
     thread::spawn(move || {
         let code = exercise(&app, &tmp).unwrap_or(79);
@@ -35,6 +55,29 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(73);
     };
     let state = app.state::<Arc<Desktop>>();
+    if std::env::args_os().any(|a| a == "--restore-test") {
+        let saved =
+            witchup_core::tools::proposal::latest(&state.dir, None)?.ok_or("missing answer")?;
+        if saved.pending
+            || !saved.answer.contains("Orchid")
+            || !saved.answer.contains("Cedar")
+            || !saved.answer.contains('\n')
+        {
+            return Ok(91);
+        }
+        w.eval("document.querySelector('[data-saved]')?.click()")?;
+        return Ok(
+            if until(|| {
+                let _=w.eval("var elSaved = document.querySelector('[data-restored]'); if(elSaved?.textContent.includes('Orchid') && elSaved.textContent.includes('Cedar')) location.hash='verified-local-answer'");
+                w.url()
+                    .is_ok_and(|s| s.fragment() == Some("verified-local-answer"))
+            }) {
+                0
+            } else {
+                92
+            },
+        );
+    }
     if std::env::args_os().any(|a| a == "--desktop-proposal") {
         return proposal_test(&w, &state);
     }

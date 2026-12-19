@@ -75,7 +75,7 @@ impl Workspace {
             Access::DshApi(a)
                 if p.tool() == Tool::Dsh
                     && args == native::DSH_ARGS
-                    && input == native::QUESTION =>
+                    && native::approved_input(Tool::Dsh, input) =>
             {
                 Some(a)
             }
@@ -84,7 +84,9 @@ impl Workspace {
         };
         if login
             && p.tool() != Tool::Codex
-            && !(p.tool() == Tool::Agy && args == native::AGY_ARGS && input == native::AGY_INPUT)
+            && !(p.tool() == Tool::Agy
+                && args == native::AGY_ARGS
+                && native::approved_input(Tool::Agy, input))
             && !(p.tool() == Tool::Dsh && args == native::DSH_ARGS && input == native::QUESTION)
         {
             return Err("unsupported login".into());

@@ -1,4 +1,4 @@
-//! Explicit native trust for exactly one public arithmetic check.
+//! Explicit native trust for one approved text task or public arithmetic check.
 //! Never selectable by an isolated offer, shell string or arbitrary input.
 use super::super::{events, process::Interrupted};
 use super::*;
@@ -91,12 +91,97 @@ pub(in crate::tools) fn commitment(tool: Tool, api: bool) -> Result<[u8; 32]> {
     Ok(h.finalize().into())
 }
 
+const PREFIX: &str = "Single text-only task. No tools, commands, files, web, extensions or side effects. Return only one JSON object with exactly two fields: status (ok or refused) and answer (the complete final string). If unable, unsafe or requiring actions, set status to refused. Task follows:\n";
+pub struct Task {
+    tool: Tool,
+    wire: Vec<u8>,
+}
+impl Task {
+    pub fn new(tool: Tool, text: &str) -> Result<Self> {
+        if !matches!(tool, Tool::Dsh | Tool::Codex | Tool::Agy)
+            || text.len() > 1500
+            || text.trim().is_empty()
+            || text.chars().any(|c| {
+                c.is_control() && !matches!(c, '\n' | '\t')
+                    || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+        {
+            return Err("invalid text task".into());
+        }
+        let prompt = format!("{PREFIX}{text}");
+        let mut wire = if tool == Tool::Agy {
+            serde_json::to_vec(&serde_json::json!({"event":"user","message":{"content":prompt}}))?
+        } else {
+            prompt.into_bytes()
+        };
+        wire.push(b'\n');
+        if wire.len() > 2048 {
+            return Err("encoded input too large".into());
+        }
+        Ok(Self { tool, wire })
+    }
+    pub fn digest(&self) -> Result<[u8; 32]> {
+        let mut h = Sha256::new();
+        h.update(b"witchup-text-v1");
+        h.update(commitment(self.tool, self.tool == Tool::Dsh)?);
+        h.update(&self.wire);
+        Ok(h.finalize().into())
+    }
+}
+pub(in crate::tools) fn approved_input(t: Tool, wire: &[u8]) -> bool {
+    if wire == payload(t) {
+        return true;
+    }
+    let Some(raw) = wire.strip_suffix(b"\n") else {
+        return false;
+    };
+    let frame;
+    let message = if t == Tool::Agy {
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(raw) else {
+            return false;
+        };
+        frame = value;
+        frame["message"]["content"].as_str()
+    } else {
+        std::str::from_utf8(raw).ok()
+    };
+    message
+        .and_then(|m| m.strip_prefix(PREFIX))
+        .and_then(|x| Task::new(t, x).ok())
+        .is_some_and(|q| q.wire == wire)
+}
+fn final_text(s: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Final {
+        status: String,
+        answer: String,
+    }
+    let v: Final = serde_json::from_str(s).ok()?;
+    (v.status == "ok"
+        && !v.answer.trim().is_empty()
+        && v.answer.len() <= 65536
+        && !v.answer.contains('\0'))
+    .then_some(v.answer)
+}
+
+#[cfg(test)]
 fn parse(
     tool: Tool,
     k: &Intent,
     bytes: &[u8],
     code: u32,
 ) -> (Outcome, Option<[u8; 32]>, Option<u8>) {
+    let (o, t, a) = parse_final(tool, k, bytes, code, false);
+    (o, t, a.and_then(|s| s.parse().ok()))
+}
+fn parse_final(
+    tool: Tool,
+    k: &Intent,
+    bytes: &[u8],
+    code: u32,
+    text: bool,
+) -> (Outcome, Option<[u8; 32]>, Option<String>) {
     let mut tag = None;
     let mut answer = None;
     let status = events::assess_turn(
@@ -104,10 +189,11 @@ fn parse(
         bytes,
         code,
         |s| {
-            if s.trim() != "42" {
-                return false;
-            }
-            answer = s.trim().parse::<u8>().ok();
+            answer = if text {
+                final_text(s)
+            } else {
+                (s.trim() == "42").then(|| "42".to_owned())
+            };
             answer.is_some()
         },
         |id| {
@@ -127,13 +213,16 @@ pub(crate) fn execute(
     p: &Package,
     k: &Intent,
     key: Option<LocalInput>,
+    task: Option<&Task>,
     ledger: &mut Ledger,
     live: impl Fn() -> bool,
     running: impl FnOnce(&Ledger) -> Result<()>,
 ) -> Result<bool> {
     let api = key.is_some();
     let tool = p.tool();
-    if api && tool != Tool::Dsh {
+    if task.is_some_and(|q| q.tool != tool || api != (tool == Tool::Dsh))
+        || api && tool != Tool::Dsh
+    {
         return Err("DSH approval mismatch".into());
     }
     let cap = inspect(p)?;
@@ -184,7 +273,7 @@ pub(crate) fn execute(
         p,
         &args,
         key.map_or(Access::Profile, Access::DshApi),
-        payload(tool),
+        task.map_or_else(|| payload(tool), |q| q.wire.as_slice()),
         (
             |child| {
                 let mut db = shared.borrow_mut();
@@ -229,7 +318,7 @@ pub(crate) fn execute(
         }
         other => other?,
     };
-    let (status, tag, value) = parse(tool, k, &out.stdout, out.code);
+    let (status, tag, value) = parse_final(tool, k, &out.stdout, out.code, task.is_some());
     let status = if tool == Tool::Codex {
         diagnostic::review(status, &diagnostic::findings(&out.stdout)?, out.diagnostic)
     } else {
@@ -263,7 +352,12 @@ pub(crate) fn execute(
             out.diagnostic
         );
     }
-    ledger.save_answer(k, tag, value.ok_or("no answer")?, live)?;
+    let value = value.ok_or("no answer")?;
+    if task.is_some() {
+        ledger.save_text(k, tag.ok_or("missing session")?, &value, live)?
+    } else {
+        ledger.save_answer(k, tag, value.parse()?, live)?
+    }
     Ok(true)
 }
 /// Local acceptance run. The same binding and operation can only retrieve
@@ -309,7 +403,7 @@ pub fn verify(
     };
     if fresh {
         let key = api.then(LocalInput::take).transpose()?;
-        execute(p, &k, key, &mut db, live, |_| {
+        execute(p, &k, key, None, &mut db, live, |_| {
             b.reconcile()?;
             started.set(Some(Instant::now()));
             Ok(())
@@ -391,6 +485,64 @@ mod tests {
             parse(Tool::Dsh, &k, &dsh[..dsh.len() - 1], 0).0,
             Outcome::Partial
         );
+    }
+    #[test]
+    fn text_contract_rejects_extra_frames_and_partial_answers() -> Result<()> {
+        for tool in [Tool::Codex, Tool::Dsh, Tool::Agy] {
+            let task = Task::new(tool, "中文\n\"quoted\"")?;
+            assert!(approved_input(tool, &task.wire));
+            assert!(!approved_input(tool, &task.wire.repeat(2)) || tool != Tool::Agy);
+            assert_ne!(task.digest()?, Task::new(tool, "changed")?.digest()?);
+            for bad in [" ", "bad\0", "bad\u{202e}", &"a".repeat(1501)] {
+                assert!(Task::new(tool, bad).is_err())
+            }
+        }
+        for bad in [
+            r#"{"status":"refused","answer":"sorry"}"#,
+            r#"{"status":"ok","answer":"a","answer":"b"}"#,
+            r#"{"status":"ok","answer":"a","reasoning":"x"}"#,
+            "{}",
+            "broken",
+        ] {
+            assert!(final_text(bad).is_none())
+        }
+        assert_eq!(
+            final_text(r#"{"status":"ok","answer":" 中文\nend "}"#).as_deref(),
+            Some(" 中文\nend ")
+        );
+        Ok(())
+    }
+    #[test]
+    fn protected_text_atomic_and_bound() -> Result<()> {
+        let k = intent();
+        let state = tempfile::tempdir()?;
+        let mut db = Ledger::open(state.path())?;
+        db.admit(&k, true, || true)?;
+        db.record(&k, Event::Approved, k.digest, || true)?;
+        db.receipt(
+            &k,
+            witchup_file_worker::Launch { pid: 2, created: 3 },
+            k.digest,
+            || true,
+        )?;
+        let answer = "中文 😀\n<code>  ".repeat(512);
+        let live = Cell::new(true);
+        assert!(
+            db.save_text(&k, [4; 32], &answer, || live.replace(false))
+                .is_err()
+        );
+        assert_eq!(db.pending(&k)?.len(), 3);
+        db.save_text(&k, [4; 32], &answer, || true)?;
+        drop(db);
+        let db = Ledger::open(state.path())?;
+        assert_eq!(db.full_text(&k)?, answer);
+        assert_eq!(db.pending(&k)?.len(), 5);
+        let conn = rusqlite::Connection::open(state.path().join("witchup.db"))?;
+        let sealed: Vec<u8> = conn.query_row("SELECT sealed FROM final_text", [], |r| r.get(0))?;
+        assert!(!sealed.windows(6).any(|w| w == "中文".as_bytes()));
+        conn.execute("UPDATE final_text SET session_tag=zeroblob(32)", [])?;
+        assert!(db.full_text(&k).is_err());
+        Ok(())
     }
     #[test]
     fn local_result_atomic_and_recoverable() -> Result<()> {

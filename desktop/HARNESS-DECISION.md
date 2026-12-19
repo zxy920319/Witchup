@@ -2,7 +2,7 @@
 
 **Accepted direction · ASSISTANT-056**
 
-Desktop Instructions v4 and Spec v3 permit explicit native trust. The preview limits the new desktop offers to a fixed public arithmetic check. Codex, Antigravity CLI and DSH using the separately authorized API path returned verified local answers. The DSH saved-account check failed authentication. Only a scoped session fingerprint and typed answer survive locally. Native resume and arbitrary prompts are unavailable.
+Desktop Instructions v4 and Spec v3 permit explicit native trust. The debug preview separates arithmetic checks from explicitly approved single-turn text tasks. Codex, Antigravity CLI and DSH using the separately authorized API path returned verified local answers. The DSH saved-account check failed authentication. The local ledger holds a scoped session fingerprint and an approved answer. For text tasks Windows user protection covers the complete final string. Reopening an answer does not resume a native conversation.
 
 ## Decision
 

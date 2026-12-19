@@ -17,6 +17,7 @@ import {
 } from "@lucide/vue";
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
+import SavedAnswer from "./SavedAnswer.vue";
 import Proposal from "./Proposal.vue";
 const monitoring = ref(false);
 const startupChecks = {
@@ -156,6 +157,7 @@ onUnmounted(() => {
     <button :class="{ selected: monitoring }" @click="monitoring = true">
       <Activity />本机监控
     </button>
+    <SavedAnswer />
     <small><ShieldCheck />本机只读模式</small>
   </aside>
   <Proposal

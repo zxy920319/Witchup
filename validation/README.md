@@ -44,3 +44,7 @@ Adjust the relative Vault path to a trusted Git checkout containing the pinned r
 | AV13, MN01–04 | Inject dependency outages, stale samples, device changes and independent grants. A real loopback listener accepts a connection without providing a healthy response. No remote service is modified. |
 
 Keep machine-specific evidence and actual release decisions in the project tracker. Rerunning each probe builds fresh state. Do not treat these experiments as a production security boundary.
+
+### Model rules and source policy
+
+Run `python -I -B validation/model_catalog.py ../Witchup-Vault` from the repository root before `cargo test --locked -p witchup-core --lib models::`. T-V39 and T-V40 cover synthetic headers, filename-only suggestions and complete-batch validation. T-V41 uses a fake publisher transport and controlled timestamps. These are in-memory checks. No file-picker import, live refresh, persistent cache or model download is enabled by them.

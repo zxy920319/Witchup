@@ -31,6 +31,65 @@ struct Plan {
     baseline: [u8; 32],
     input: [u8; 32],
 }
+fn text_tool(cap: Capability) -> Option<Tool> {
+    match cap {
+        Capability::CodexText => Some(Tool::Codex),
+        Capability::AgyText => Some(Tool::Agy),
+        Capability::DshApiText => Some(Tool::Dsh),
+        _ => None,
+    }
+}
+/// Reopen only an approved desktop result for this OS user. No new grant,
+/// model invocation or network access. The caller supplies no file path.
+#[derive(Serialize)]
+pub struct Saved {
+    pub cursor: [u8; 16],
+    pub older: bool,
+    pub request: String,
+    pub project: String,
+    pub ticket: String,
+    pub tool: String,
+    pub pending: bool,
+    pub answer: String,
+}
+pub fn latest(dir: &Path, before: Option<[u8; 16]>) -> Result<Option<Saved>> {
+    let db = Ledger::open(dir)?;
+    let Some(id) = db.latest_text(before)? else {
+        return Ok(None);
+    };
+    let bytes = db.desktop_frame(id)?;
+    let req: Request = canonical(&bytes)?;
+    let k = req.intent()?;
+    let cap = req.grant.offer.capability;
+    if k.execution != id {
+        return Err("changed execution".into());
+    }
+    let tool = text_tool(cap).ok_or("invalid text capability")?;
+    let target = req.grant.offer.target;
+    Ok(Some(Saved {
+        cursor: id,
+        older: db.latest_text(Some(id))?.is_some(),
+        request: uuid(k.request),
+        project: uuid(target.project),
+        ticket: uuid(target.ticket),
+        tool: tool.name().to_owned(),
+        pending: !db.pending(&k)?.is_empty(),
+        answer: db.full_text(&k)?,
+    }))
+}
+fn split(bytes: &[u8]) -> Result<(&[u8], Option<&str>)> {
+    if bytes.len() > 6144 {
+        return Err("oversized input".into());
+    }
+    match bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .map(|i| (&bytes[..i], &bytes[i + 1..]))
+    {
+        Some((frame, task)) => Ok((frame, Some(std::str::from_utf8(task)?))),
+        None => Ok((bytes, None)),
+    }
+}
 impl Plan {
     fn request(self, grant: Grant) -> Request {
         Request {
@@ -43,15 +102,23 @@ impl Plan {
         }
     }
     fn parse(bytes: &[u8]) -> Result<Self> {
-        let p: Self = canonical(bytes)?;
-        let expected = match p.capability {
-            Capability::DshProposal => dsh::fixture_digest(),
-            Capability::AgyNativeCheck => native::input(Tool::Agy)?,
-            Capability::CodexNativeCheck => native::input(Tool::Codex)?,
-            Capability::DshApiCheck => native::commitment(Tool::Dsh, true)?,
-            Capability::DshNativeCheck => native::input(Tool::Dsh)?,
-            Capability::CodexFilterChange => codex::input(),
-            _ => return Err("unsupported capability".into()),
+        let (frame, text) = split(bytes)?;
+        let p: Self = canonical(frame)?;
+        let expected = if let Some(tool) = text_tool(p.capability) {
+            native::Task::new(tool, text.ok_or("missing task")?)?.digest()?
+        } else {
+            if text.is_some() {
+                return Err("unexpected input".into());
+            }
+            match p.capability {
+                Capability::DshProposal => dsh::fixture_digest(),
+                Capability::AgyNativeCheck => native::input(Tool::Agy)?,
+                Capability::CodexNativeCheck => native::input(Tool::Codex)?,
+                Capability::DshApiCheck => native::commitment(Tool::Dsh, true)?,
+                Capability::DshNativeCheck => native::input(Tool::Dsh)?,
+                Capability::CodexFilterChange => codex::input(),
+                _ => return Err("unsupported capability".into()),
+            }
         };
         if p.request == [0; 16]
             || p.approval == [0; 16]
@@ -253,8 +320,9 @@ pub trait Controls {
         request: String,
         revision: i64,
         capability: Capability,
+        prompt: Option<&str>,
     );
-    fn answer(&self, request: &str, linked: bool, value: u8);
+    fn answer(&self, request: &str, linked: bool, value: String);
     fn change_approved(&self) -> bool;
     fn approved(&self) -> bool;
     fn cancelled(&self) -> bool;
@@ -301,7 +369,14 @@ impl Ledger {
 /// Only the Hub may deliver it and the visible window must consent separately.
 pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>) -> Result<Phase> {
     let plan = Plan::parse(bytes)?;
-    let api = plan.capability == Capability::DshApiCheck;
+    let api = matches!(
+        plan.capability,
+        Capability::DshApiCheck | Capability::DshApiText
+    );
+    let prompt = split(bytes)?.1;
+    let task = text_tool(plan.capability)
+        .map(|t| native::Task::new(t, prompt.unwrap_or_default()))
+        .transpose()?;
     if api != key.is_some() {
         return Err("local API opt-in required".into());
     }
@@ -317,15 +392,18 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>
         return reconcile(&client, &mut desk, &ledger, &r);
     }
     let change = plan.capability == Capability::CodexFilterChange;
-    let trusted = matches!(
-        plan.capability,
-        Capability::CodexNativeCheck
-            | Capability::DshNativeCheck
-            | Capability::DshApiCheck
-            | Capability::AgyNativeCheck
-    );
+    let trusted = task.is_some()
+        || matches!(
+            plan.capability,
+            Capability::CodexNativeCheck
+                | Capability::DshNativeCheck
+                | Capability::DshApiCheck
+                | Capability::AgyNativeCheck
+        );
     let package = Registry::default().reviewed(
-        if change || plan.capability == Capability::CodexNativeCheck {
+        if let Some(t) = text_tool(plan.capability) {
+            t
+        } else if change || plan.capability == Capability::CodexNativeCheck {
             Tool::Codex
         } else if plan.capability == Capability::AgyNativeCheck {
             Tool::Agy
@@ -388,6 +466,7 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>
             uuid(plan.request),
             plan.target.revision,
             plan.capability,
+            prompt,
         );
         let poll =
             || permit.confirm_delivery(&req, client.exchange("poll", &g, || !ui.cancelled()));
@@ -440,7 +519,15 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>
                 return Err("not a new native request".into());
             };
             let live = || local.matches(&req) && local.valid() && approved(&req);
-            native::execute(&package, &intent, key, &mut ledger, live, running)?
+            native::execute(
+                &package,
+                &intent,
+                key,
+                task.as_ref(),
+                &mut ledger,
+                live,
+                running,
+            )?
         } else if change {
             codex::supervised(&package, &desk, &mut ledger, &req, approved, running)?
         } else {
@@ -459,10 +546,14 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>
             return Err("result requires reconciliation".into());
         }
         if trusted && returned && !ui.cancelled() && permit.valid() {
-            let (linked, value) = ledger
-                .answer(&req.intent()?)?
-                .ok_or("missing typed answer")?;
-            ui.answer(&uuid(plan.request), linked, value);
+            if task.is_some() {
+                ui.answer(&uuid(plan.request), true, ledger.full_text(&req.intent()?)?);
+            } else {
+                let (linked, value) = ledger
+                    .answer(&req.intent()?)?
+                    .ok_or("missing typed answer")?;
+                ui.answer(&uuid(plan.request), linked, value.to_string());
+            }
         }
         if change && returned && ledger.outcome(&req)? == Phase::Proposed {
             ui.display(Phase::ChangeReview);
@@ -553,6 +644,23 @@ mod tests {
             baseline: [12; 32],
             input: dsh::fixture_digest(),
         }
+    }
+    #[test]
+    fn text_requires_exact_input_and_profile() -> Result<()> {
+        let mut p = sample();
+        p.capability = Capability::CodexText;
+        p.input = native::Task::new(Tool::Codex, "line\nsecond")?.digest()?;
+        let mut buf = serde_json::to_vec(&p)?;
+        assert!(Plan::parse(&buf).is_err());
+        buf.extend_from_slice(b"\nline\nsecond");
+        Plan::parse(&buf)?;
+        buf.push(b'!');
+        assert!(Plan::parse(&buf).is_err());
+        p.capability = Capability::DshApiText;
+        let mut buf = serde_json::to_vec(&p)?;
+        buf.extend_from_slice(b"\nline\nsecond");
+        assert!(Plan::parse(&buf).is_err());
+        Ok(())
     }
     #[test]
     fn api_check_is_not_the_account_route() -> Result<()> {

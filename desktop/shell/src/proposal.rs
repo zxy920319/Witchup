@@ -15,7 +15,9 @@ pub struct Card {
     agy: bool,
     dsh_api: bool,
     linked: bool,
-    answer: Option<u8>,
+    answer: Option<String>,
+    prompt: Option<String>,
+    text_task: bool,
     #[serde(skip)]
     change_approved: bool,
     #[serde(skip)]
@@ -39,6 +41,8 @@ impl Card {
             dsh_api: false,
             linked: false,
             answer: None,
+            prompt: None,
+            text_task: false,
             change_approved: false,
             approved: false,
             cancelled: false,
@@ -57,7 +61,14 @@ impl Card {
             } else {
                 "dsh"
             },
-            self.linked && self.answer == Some(42),
+            self.linked
+                && self.answer.as_deref().is_some_and(|s| {
+                    if self.text_task {
+                        !s.trim().is_empty()
+                    } else {
+                        s == "42"
+                    }
+                }),
         ))
     }
     fn approve(&mut self, request: &str) -> bool {
@@ -69,6 +80,7 @@ impl Card {
         {
             return false;
         }
+        self.prompt = None;
         self.approved = true;
         self.phase = Phase::Starting;
         true
@@ -116,6 +128,9 @@ impl Controls for Desktop {
         let mut job = self.job.lock().unwrap();
         if let Some(c) = job.card.as_mut() {
             if !c.cancelled || phase.finished() || phase == Phase::Reconciling {
+                if phase != Phase::Review {
+                    c.prompt = None;
+                }
                 c.phase = phase
             }
             job.sequence += 1
@@ -128,6 +143,7 @@ impl Controls for Desktop {
         request: String,
         revision: i64,
         capability: Capability,
+        prompt: Option<&str>,
     ) {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
@@ -136,26 +152,31 @@ impl Controls for Desktop {
         {
             c.phase = Phase::Review;
             c.project = project;
+            c.text_task = prompt.is_some();
+            c.prompt = prompt.map(str::to_owned);
             c.ticket = ticket;
             c.request = request;
             c.revision = revision;
             c.codex = matches!(
                 capability,
-                Capability::CodexFilterChange | Capability::CodexNativeCheck
+                Capability::CodexFilterChange
+                    | Capability::CodexNativeCheck
+                    | Capability::CodexText
             );
-            c.dsh_api = capability == Capability::DshApiCheck;
-            c.agy = capability == Capability::AgyNativeCheck;
-            c.native = matches!(
-                capability,
-                Capability::CodexNativeCheck
-                    | Capability::DshNativeCheck
-                    | Capability::DshApiCheck
-                    | Capability::AgyNativeCheck
-            );
+            c.dsh_api = matches!(capability, Capability::DshApiCheck | Capability::DshApiText);
+            c.agy = matches!(capability, Capability::AgyNativeCheck | Capability::AgyText);
+            c.native = prompt.is_some()
+                || matches!(
+                    capability,
+                    Capability::CodexNativeCheck
+                        | Capability::DshNativeCheck
+                        | Capability::DshApiCheck
+                        | Capability::AgyNativeCheck
+                );
             j.sequence += 1
         }
     }
-    fn answer(&self, request: &str, linked: bool, value: u8) {
+    fn answer(&self, request: &str, linked: bool, value: String) {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
             && let Some(c) = j.card.as_mut()
@@ -197,7 +218,7 @@ pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::Local
         let (send, recv) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            if std::io::stdin().take(4097).read_to_end(&mut bytes).is_ok() {
+            if std::io::stdin().take(6145).read_to_end(&mut bytes).is_ok() {
                 let _ = send.send(bytes);
             }
         });
@@ -216,6 +237,20 @@ pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::Local
             .unwrap_or(Phase::Unknown);
         d.display(phase);
     });
+}
+#[tauri::command]
+pub fn latest_answer(
+    before: Option<[u8; 16]>,
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<witchup_core::tools::proposal::Saved>, String> {
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || state.job.lock().unwrap().quitting
+    {
+        return Err("unavailable".into());
+    }
+    witchup_core::tools::proposal::latest(&state.dir, before).map_err(|_| "unavailable".to_owned())
 }
 #[tauri::command]
 pub fn sync_stop(

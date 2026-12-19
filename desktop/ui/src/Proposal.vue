@@ -26,7 +26,9 @@ export type Proposal = {
   agy?: boolean;
   dsh_api?: boolean;
   linked?: boolean;
-  answer?: number | null;
+  answer?: string | number | null;
+  text_task?: boolean;
+  prompt?: string | null;
   phase: keyof typeof messages;
   project: string;
   ticket: string;
@@ -75,7 +77,7 @@ async function decide(
     <p v-if="card.phase === 'review' && card.native">
       <template v-if="card.dsh_api">仅本次向 {{ name }} 传入本机 DEEPSEEK_API_KEY，使用官方 api.deepseek.com。启动器只在内存中传递，Hub 不接收密钥。</template>
       <template v-else>原生受信模式将使用本机 {{ name }} 的账号或 API 配置。</template>
-      向模型发送一次 6 × 7 的算术题，可能消耗额度。工具可能具有当前用户的文件和网络权限。此次不授权修改文件，Hub 只接收状态。
+      {{ card.prompt ? "下方任务将发给模型，完整答案按当前 Windows 用户加密保存在本机。" : "向模型发送一次 6 × 7 的算术题。" }}可能消耗额度。工具可能具有当前用户的文件和网络权限。此次不授权修改文件，Hub 只接收状态。
     </p>
     <p v-else-if="card.phase === 'review' && card.codex">
       使用本机 Codex 已有登录，向模型发送一次固定的 Rust 过滤条件编程题。只读运行，不发送项目文件。写入独立工作树前需再次确认。
@@ -84,7 +86,9 @@ async function decide(
       仅运行一次本机验证，使用临时目录、合成身份和本机模型。不会修改项目文件。Hub
       只接收执行状态与回执。
     </p>
-    <p v-if="card.native && card.phase === 'proposed' && card.answer != null">
+    <pre v-if="card.prompt && card.phase === 'review'" class="task-text">{{ card.prompt }}</pre>
+    <pre v-if="(card.text_task || card.prompt) && card.phase === 'proposed'" class="task-text">{{ card.answer }}</pre>
+    <p v-else-if="card.native && card.phase === 'proposed' && card.answer != null">
       本次结果为 {{ card.answer }} · {{ card.linked ? "已关联本次原生会话" : "仅记录执行号，不能续聊" }}
     </p>
     <div v-if="card.codex && !card.native && card.phase === 'change_review'">
@@ -105,7 +109,7 @@ async function decide(
         :disabled="paused || pending"
         @click="decide('approve_proposal')"
       >
-        {{ card.dsh_api ? "授权本次 DSH API 调用" : card.codex && !card.native ? "允许本次只读运行" : "允许本次验证" }}
+        {{ card.dsh_api ? "授权本次 DSH API 调用" : card.codex && !card.native ? "允许本次只读运行" : card.prompt ? "发送本次任务" : "允许本次验证" }}
       </button>
       <button
         data-stop
@@ -161,4 +165,7 @@ async function decide(
 .proposal[data-phase="unknown"] {
   border-left-color: #995621;
 }
+</style>
+<style scoped>
+.task-text {white-space:pre-wrap;overflow-wrap:anywhere;max-height:34vh;overflow:auto;flex-basis:100%;user-select:text;unicode-bidi:plaintext;}
 </style>
