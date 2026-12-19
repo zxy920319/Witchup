@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Read;
 use witchup_core::delegation::Capability;
-use witchup_core::tools::proposal::{Controls, Phase};
+use witchup_core::tools::proposal::{Controls, Phase, Review};
 
 #[derive(Clone, Serialize)]
 struct Activity {
@@ -36,7 +36,9 @@ pub struct Card {
     agy: bool,
     dsh_api: bool,
     linked: bool,
-    answer: Option<u8>,
+    answer: Option<String>,
+    prompt: Option<String>,
+    text_task: bool,
     #[serde(skip)]
     change_approved: bool,
     #[serde(skip)]
@@ -80,6 +82,8 @@ impl Card {
             dsh_api: false,
             linked: false,
             answer: None,
+            prompt: None,
+            text_task: false,
             change_approved: false,
             approved: false,
             cancelled: false,
@@ -93,6 +97,9 @@ impl Card {
             return;
         }
         self.phase = phase;
+        if phase != Phase::Review {
+            self.prompt = None;
+        }
         let number = self.activity.back().map_or(1, |last| last.number + 1);
         if self.activity.len() >= 32 {
             self.activity.pop_front();
@@ -111,10 +118,23 @@ impl Card {
             } else {
                 "dsh"
             },
-            self.linked && self.answer == Some(42),
+            self.linked
+                && self.answer.as_deref().is_some_and(|s| {
+                    if self.text_task {
+                        !s.trim().is_empty()
+                    } else {
+                        s == "42"
+                    }
+                }),
         ))
     }
-    fn attach_answer(&mut self, execution: &str, request: &str, linked: bool, value: u8) -> bool {
+    fn attach_answer(
+        &mut self,
+        execution: &str,
+        request: &str,
+        linked: bool,
+        value: String,
+    ) -> bool {
         if self.phase != Phase::Reconciling
             || !self.native
             || !self.approved
@@ -192,43 +212,41 @@ impl Controls for Desktop {
             job.sequence += 1
         }
     }
-    fn review(
-        &self,
-        project: String,
-        ticket: String,
-        execution: String,
-        request: String,
-        revision: i64,
-        capability: Capability,
-    ) {
+    fn review(&self, review: Review) {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
             && let Some(c) = j.card.as_mut()
             && !c.cancelled
         {
             c.transition(Phase::Review);
-            c.project = project;
-            c.ticket = ticket;
-            c.execution = execution;
-            c.request = request;
-            c.revision = revision;
+            c.project = review.project;
+            c.text_task = review.prompt.is_some();
+            c.prompt = review.prompt;
+            c.ticket = review.ticket;
+            c.execution = review.execution;
+            c.request = review.request;
+            c.revision = review.revision;
+            let capability = review.capability;
             c.codex = matches!(
                 capability,
-                Capability::CodexFilterChange | Capability::CodexNativeCheck
+                Capability::CodexFilterChange
+                    | Capability::CodexNativeCheck
+                    | Capability::CodexText
             );
-            c.dsh_api = capability == Capability::DshApiCheck;
-            c.agy = capability == Capability::AgyNativeCheck;
-            c.native = matches!(
-                capability,
-                Capability::CodexNativeCheck
-                    | Capability::DshNativeCheck
-                    | Capability::DshApiCheck
-                    | Capability::AgyNativeCheck
-            );
+            c.dsh_api = matches!(capability, Capability::DshApiCheck | Capability::DshApiText);
+            c.agy = matches!(capability, Capability::AgyNativeCheck | Capability::AgyText);
+            c.native = c.text_task
+                || matches!(
+                    capability,
+                    Capability::CodexNativeCheck
+                        | Capability::DshNativeCheck
+                        | Capability::DshApiCheck
+                        | Capability::AgyNativeCheck
+                );
             j.sequence += 1
         }
     }
-    fn answer(&self, execution: &str, request: &str, linked: bool, value: u8) {
+    fn answer(&self, execution: &str, request: &str, linked: bool, value: String) {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
             && let Some(c) = j.card.as_mut()
@@ -264,7 +282,7 @@ pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::Local
         let (send, recv) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            if std::io::stdin().take(4097).read_to_end(&mut bytes).is_ok() {
+            if std::io::stdin().take(6145).read_to_end(&mut bytes).is_ok() {
                 let _ = send.send(bytes);
             }
         });
@@ -283,6 +301,30 @@ pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::Local
             .unwrap_or(Phase::Unknown);
         d.display(phase);
     });
+}
+#[tauri::command]
+pub async fn latest_answer(
+    before: Option<[u8; 16]>,
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<witchup_core::tools::proposal::Saved>, String> {
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || state.job.lock().unwrap().quitting
+    {
+        return Err("unavailable".into());
+    }
+    let d = state.inner().clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::tools::proposal::latest(&d.dir, before)
+    })
+    .await
+    .map_err(|_| "unavailable")?
+    .map_err(|_| "unavailable")?;
+    if !window.is_visible().unwrap_or(false) || state.job.lock().unwrap().quitting {
+        return Err("unavailable".into());
+    }
+    Ok(saved)
 }
 #[tauri::command]
 pub fn sync_stop(
@@ -427,17 +469,17 @@ mod tests {
         c.request = "request".into();
         c.native = true;
         c.transition(Phase::Reconciling);
-        assert!(!c.attach_answer("exec", "request", true, 42));
+        assert!(!c.attach_answer("exec", "request", true, "42".into()));
         c.approved = true;
-        assert!(!c.attach_answer("other", "request", true, 42));
-        assert!(!c.attach_answer("exec", "other", true, 42));
+        assert!(!c.attach_answer("other", "request", true, "42".into()));
+        assert!(!c.attach_answer("exec", "other", true, "42".into()));
         c.cancelled = true;
-        assert!(!c.attach_answer("exec", "request", true, 42));
+        assert!(!c.attach_answer("exec", "request", true, "42".into()));
         c.cancelled = false;
-        assert!(c.attach_answer("exec", "request", false, 42));
-        assert!(!c.attach_answer("exec", "request", true, 1));
+        assert!(c.attach_answer("exec", "request", false, "42".into()));
+        assert!(!c.attach_answer("exec", "request", true, "1".into()));
         assert!(!c.linked);
-        assert_eq!(c.answer, Some(42));
+        assert_eq!(c.answer, Some("42".into()));
     }
     #[test]
     fn one_decision_and_no_stale_approval() {

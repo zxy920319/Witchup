@@ -14,7 +14,9 @@ export type Proposal = {
   agy?: boolean;
   dsh_api?: boolean;
   linked?: boolean;
-  answer?: number | null;
+  answer?: string | number | null;
+  text_task?: boolean;
+  prompt?: string | null;
   phase: keyof typeof messages;
   project: string;
   ticket: string;
@@ -96,8 +98,11 @@ async function decide(
       <template v-else
         >原生受信模式将使用本机 {{ name }} 的账号或 API 配置。</template
       >
-      向模型发送一次 6 × 7
-      的算术题，可能消耗额度。工具可能具有当前用户的文件和网络权限。此次不授权修改文件，Hub
+      {{
+        card.prompt
+          ? "下方任务将发给模型，完整答案按当前 Windows 用户加密保存在本机。"
+          : "向模型发送一次 6 × 7 的算术题。"
+      }}可能消耗额度。工具可能具有当前用户的文件和网络权限。此次不授权修改文件，Hub
       只接收状态。
     </p>
     <p v-else-if="card.phase === 'review' && card.codex">
@@ -108,10 +113,31 @@ async function decide(
       仅运行一次本机验证，使用临时目录、合成身份和本机模型。不会修改项目文件。Hub
       只接收执行状态与回执。
     </p>
+    <pre
+      v-if="
+        !stale &&
+        card.execution &&
+        card.native &&
+        card.prompt &&
+        card.phase === 'review'
+      "
+      class="task-text"
+      >{{ card.prompt }}</pre>
+    <pre
+      v-if="
+        !stale &&
+        card.execution &&
+        card.native &&
+        card.text_task &&
+        card.phase === 'proposed'
+      "
+      class="task-text"
+      >{{ card.answer }}</pre>
     <p
       v-if="
         !stale &&
         card.execution &&
+        !card.text_task &&
         card.native &&
         card.phase === 'proposed' &&
         card.answer != null
@@ -155,7 +181,9 @@ async function decide(
             ? "授权本次 DSH API 调用"
             : card.codex && !card.native
               ? "允许本次只读运行"
-              : "允许本次验证"
+              : card.prompt
+                ? "发送本次任务"
+                : "允许本次验证"
         }}
       </button>
       <button
@@ -252,5 +280,16 @@ li span {
 }
 .proposal[data-phase="unknown"] {
   border-left-color: #995621;
+}
+</style>
+<style scoped>
+.task-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 34vh;
+  overflow: auto;
+  flex-basis: 100%;
+  user-select: text;
+  unicode-bidi: plaintext;
 }
 </style>

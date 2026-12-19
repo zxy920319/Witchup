@@ -18,6 +18,7 @@ import {
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
 import SpaceMap from "./SpaceMap.vue";
+import SavedAnswer from "./SavedAnswer.vue";
 import Proposal from "./Proposal.vue";
 const monitoring = ref(false);
 const monitorActive = ref(false);
@@ -224,6 +225,7 @@ onUnmounted(() => {
     <small v-if="stopStatus && !monitoring" role="alert">{{
       stopStatus
     }}</small>
+    <SavedAnswer />
     <small><ShieldCheck />本机只读模式</small>
   </aside>
   <Proposal

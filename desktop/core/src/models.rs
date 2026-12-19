@@ -1,6 +1,8 @@
 //! Model hints use only the authorized relative name and logical length.
 //! Neither a model identity nor a tensor dtype can be proven by a filename.
+pub mod catalog;
 pub mod graph;
+pub mod publishers;
 use regex::Regex;
 use std::{path::Path, sync::LazyLock};
 const MIB: u64 = 1024 * 1024;
