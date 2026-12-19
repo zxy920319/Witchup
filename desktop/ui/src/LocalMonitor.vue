@@ -65,6 +65,11 @@ const range = ref(30);
 const services = ref(true),
   performanceCounters = ref(true);
 const threshold = ref(10);
+const observedAt = ref(0);
+const volumeExpired = computed(() => {
+  const v = latest.value?.volume;
+  return !!v && observedAt.value - v.at_ms >= 60000;
+});
 const volume = computed(() => {
   const row = latest.value,
     v = row?.volume;
@@ -72,7 +77,7 @@ const volume = computed(() => {
     !v ||
     stale.value ||
     v.at_ms > row.at_ms ||
-    row.at_ms - v.at_ms >= 60000 ||
+    volumeExpired.value ||
     !(v.total > 0 && v.free >= 0 && v.free <= v.total)
   )
     return;
@@ -96,7 +101,11 @@ const remaining = computed(() => {
           ? (100 * memory) / total
           : null,
     },
-    { name: "系统盘", value: disk ? (100 * disk.free) / disk.total : null },
+    {
+      name: "系统盘",
+      value: disk ? (100 * disk.free) / disk.total : null,
+      expired: volumeExpired.value,
+    },
   ];
 });
 const metric = ref<
@@ -107,7 +116,7 @@ const expired = computed(
   () =>
     stale.value ||
     (perf.value &&
-      (latest.value.at_ms - perf.value.at_ms > 15000 ||
+      (observedAt.value - perf.value.at_ms >= 15000 ||
         latest.value.at_ms < perf.value.at_ms)),
 );
 const visibleRows = computed(() => rows.value.slice(0, range.value));
@@ -124,7 +133,7 @@ const points = computed(() => {
           !p ||
           p.at_ms <= (series.at(-1)?.at ?? 0) ||
           p.at_ms > row.at_ms ||
-          row.at_ms - p.at_ms > 15000
+          row.at_ms - p.at_ms >= 15000
         )
           continue;
         series.push({
@@ -168,6 +177,26 @@ let version = 0,
   generation: number | undefined,
   timer = 0,
   expiry = 0;
+// Cached probes can expire before their enclosing Win32 sample. Wake only
+// at the next expiry, without requesting extra readings from the host.
+function scheduleExpiry(token: number, sample: Reading) {
+  if (token !== version) return;
+  const now = Date.now();
+  observedAt.value = Math.max(now, sample.at_ms);
+  let next = sample.at_ms + sample.ttl_ms;
+  stale.value = now >= next || now < sample.at_ms - 1000;
+  if (stale.value) return;
+  const { volume, performance, services } = sample;
+  for (const deadline of [
+    volume && volume.at_ms + 60000,
+    performance && performance.at_ms + 15000,
+    services && services.at_ms + services.ttl_ms,
+  ]) {
+    if (deadline && deadline > observedAt.value && deadline < next)
+      next = deadline;
+  }
+  expiry = window.setTimeout(() => scheduleExpiry(token, sample), next - now);
+}
 async function release(g: number) {
   releasing.value = g;
   stopFailed.value = false;
@@ -231,11 +260,8 @@ async function read(token: number, g: number) {
       (!latest.value || sample.at_ms >= latest.value.at_ms)
     ) {
       clearTimeout(expiry);
-      stale.value = false;
       rows.value = history.slice(0, 30);
-      expiry = window.setTimeout(() => {
-        if (token === version) stale.value = true;
-      }, left);
+      scheduleExpiry(token, sample);
     }
     timer = window.setTimeout(() => read(token, g), 2000);
   } catch {
@@ -393,7 +419,8 @@ const time = (n: number) =>
           :key="r.name"
           :class="{ low: r.value != null && r.value < threshold }"
         >
-          {{ r.name }}可用 {{ stale ? "已过期" : percent(r.value) }}
+          {{ r.name }}可用
+          {{ stale || r.expired ? "已过期" : percent(r.value) }}
           <strong v-if="r.value != null && r.value < threshold">
             · 低于 {{ threshold }}%</strong
           >
@@ -480,7 +507,7 @@ const time = (n: number) =>
           source: 'Windows SCM',
           generation: generation!,
         }"
-        :now="latest.at_ms"
+        :now="observedAt"
         :stale="stale"
       />
       <section class="tools storage">
