@@ -102,10 +102,16 @@ async fn results(
     id: i64,
     filter: String,
     offset: u32,
+    models: bool,
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        page(&dir, id, &filter, offset).map_err(|_| "索引不可用，请重新扫描".into())
+        let list = if models {
+            witchup_core::model_page
+        } else {
+            page
+        };
+        list(&dir, id, &filter, offset).map_err(|_| "索引不可用，请重新扫描".into())
     })
     .await
     .map_err(|_| "结果读取中断")?

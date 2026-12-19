@@ -52,6 +52,9 @@ const labels: Record<string, string> = {
   cancelled: "已取消",
   other: "普通文件",
   model: "模型",
+  model_disabled: "已停用",
+  model_partial: "下载未完成",
+  model_blob: "缓存候选",
   temporary: "临时文件",
   protected: "受保护",
 };
@@ -85,6 +88,10 @@ watch(
     debounce = window.setTimeout(() => store.load(), 180);
   },
 );
+watch(() => store.models, () => {
+  clearTimeout(debounce);
+  void store.load();
+});
 function keys(e: KeyboardEvent) {
   if (e.ctrlKey && e.key === "f" && !historyView.value && !monitoring.value) {
     e.preventDefault();
@@ -301,6 +308,7 @@ onUnmounted(() => {
       <section>
         <div class="tools">
           <h2>文件明细</h2>
+          <label><input type="checkbox" v-model="store.models" />模型候选</label>
           <div class="search">
             <Search /><input
               ref="search"
@@ -311,11 +319,13 @@ onUnmounted(() => {
             />
           </div>
         </div>
+        <p v-if="store.models" class="meta">按当前扫描的相对路径、扩展名和大小筛选。精度来自文件名，未解析模型张量。</p>
         <table>
           <thead>
             <tr>
               <th>相对路径</th>
               <th>分类</th>
+              <th v-if="store.models">标注精度</th>
               <th>逻辑大小</th>
               <th>分配空间</th>
             </tr>
@@ -327,7 +337,8 @@ onUnmounted(() => {
                   <Files /><span>{{ file.path }}</span>
                 </div>
               </td>
-              <td>{{ file.duplicate ? "内容重复" : labels[file.category] }}</td>
+              <td>{{ file.duplicate && !store.models ? "内容重复" : labels[file.category] }}</td>
+              <td v-if="store.models">{{ file.precision || "未知" }}</td>
               <td>{{ size(file.bytes) }}</td>
               <td>{{ size(file.allocated) }}</td>
             </tr>

@@ -131,3 +131,16 @@ it.each([
   expect(view.get("header button").attributes("disabled")).toBeUndefined();
   view.unmount();
 });
+it("filters model candidates before pagination and labels filename precision", async () => {
+  const store = useInventory();
+  store.models = true;
+  mock.mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockResolvedValueOnce([{ ...row, category: "model", precision: "q4_k_m" }]);
+  const view = mount(App);
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("results", { id: 1, models: true, offset: 0, filter: "" });
+  expect(view.text()).toContain("精度来自文件名");
+  expect(view.text()).toContain("q4_k_m");
+  view.unmount();
+});

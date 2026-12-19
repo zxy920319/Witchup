@@ -419,7 +419,7 @@ impl Walker<'_> {
                 relative,
                 result.logical,
                 result.allocated,
-                item.category,
+                crate::models::category(Path::new(relative), result.logical, item.category),
                 digest.as_ref().map(|v| v.as_slice())
             ])?;
             self.summary.files += 1;

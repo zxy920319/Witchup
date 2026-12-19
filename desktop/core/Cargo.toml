@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+regex = "1"
 witchup-file-worker = { path = "../file-worker", features = ["runtime-probe"] }
 rusqlite = { version = "0.37", features = ["bundled","backup"] }
 flate2 = "1"

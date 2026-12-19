@@ -25,6 +25,7 @@ interface FileItem {
   bytes: number;
   allocated: number | null;
   category: string;
+  precision?: string | null;
   duplicate: boolean;
 }
 interface Snapshot {
@@ -54,12 +55,14 @@ export const useInventory = defineStore("inventory", () => {
   const more = ref(false);
   const error = ref("");
   const offset = ref(0);
+  const models = ref(false);
   const filter = ref("");
   const pending = ref(false);
   const busy = computed(() => pending.value || state.value.busy);
   let generation = 0;
   async function load(start = 0) {
     const current = ++generation,
+      onlyModels = models.value,
       query = filter.value;
     const id = last.value?.id;
     files.value = [];
@@ -70,11 +73,12 @@ export const useInventory = defineStore("inventory", () => {
       const result = await invoke<FileItem[]>("results", {
         id,
         filter: query,
+        models: onlyModels,
         offset: start,
       });
       if (
         current === generation &&
-        filter.value === query &&
+        models.value === onlyModels && filter.value === query &&
         last.value?.id === id
       ) {
         files.value = result.slice(0, 50);
@@ -82,7 +86,7 @@ export const useInventory = defineStore("inventory", () => {
         error.value = "";
       }
     } catch (e) {
-      if (current === generation && filter.value === query)
+      if (current === generation && models.value === onlyModels && filter.value === query)
         error.value = String(e);
     }
   }
@@ -132,6 +136,7 @@ export const useInventory = defineStore("inventory", () => {
     error,
     offset,
     filter,
+    models,
     busy,
     pending,
     load,
