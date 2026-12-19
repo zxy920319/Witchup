@@ -5,7 +5,7 @@ import type { Proposal } from "./Proposal.vue";
 import { taskMessage } from "./taskStatus";
 import Trend from "./Trend.vue";
 import ProcessTree from "./ProcessTree.vue";
-import ModelStatus from "./ModelStatus.vue";
+import LocalModels from "./LocalModels.vue";
 import ServiceList, { type ServiceSnapshot } from "./ServiceList.vue";
 defineProps<{
   visible?: boolean;
@@ -421,6 +421,7 @@ const time = (n: number) =>
               ? "1 项受托任务 · 进程运行中，进度未知"
               : taskMessage(phase, native)
           }}
+          <a href="#current-task">查看本次受托任务与活动</a>
           ·
         </template>
         外部工具任务活动未知
@@ -525,7 +526,13 @@ const time = (n: number) =>
       <section class="tools storage">
         <div>
           <h2>本机模型</h2>
-          <ModelStatus connection="unconfigured" :now="latest.at_ms" />
+          <LocalModels
+            v-if="visible !== false && !stale && generation != null"
+            :key="generation"
+            :generation="generation"
+            :now="observedAt"
+          />
+          <p v-else>模型状态未知</p>
           <p v-if="!last">尚无可查的目录盘点。</p>
           <p v-else-if="last.status === 'partial'">
             部分文件离线，仅可查本次已读取的模型文件。
@@ -559,7 +566,11 @@ const time = (n: number) =>
         </div>
         <div class="filters">
           <button @click="emit('inventory', true)">扫描历史</button
-          ><button class="outline" @click="emit('inventory', false)">
+          ><button
+            data-inventory
+            class="outline"
+            @click="emit('inventory', false)"
+          >
             文件盘点
           </button>
         </div>

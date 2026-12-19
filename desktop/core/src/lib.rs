@@ -5,6 +5,7 @@ pub mod delegation;
 pub mod explanation;
 mod listing;
 pub mod migration;
+mod model_http;
 pub mod models;
 pub mod monitor;
 mod refresh;
