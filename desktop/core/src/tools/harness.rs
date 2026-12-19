@@ -6,8 +6,11 @@ use super::{
 };
 use crate::Result;
 use std::time::Duration;
+pub mod diagnostic;
+pub mod dsh;
 
 struct Workspace {
+    loopback: Option<u16>,
     _pins: Pins,
     dir: tempfile::TempDir,
 }
@@ -22,7 +25,11 @@ impl Workspace {
             std::fs::create_dir(&path)?;
             pins.dir(&path)?;
         }
-        Ok(Self { _pins: pins, dir })
+        Ok(Self {
+            _pins: pins,
+            dir,
+            loopback: None,
+        })
     }
     fn probe(&self, p: &Package, args: &[&str]) -> Result<Output> {
         self.run(p, args, false, b"", |_| Ok(()), || true)
@@ -64,6 +71,13 @@ impl Workspace {
                     p.script().and_then(|v| v.to_str()).ok_or("entry")?,
                 ]);
                 env.insert("ELECTRON_RUN_AS_NODE".into(), "1".into());
+                if let Some(port) = self.loopback {
+                    env.insert(
+                        "DEEPSEEK_BASE_URL".into(),
+                        format!("http://127.0.0.1:{port}/anthropic"),
+                    );
+                    env.insert("DSH_PERMISSION_MODE".into(), "read-only".into());
+                }
                 "DSH_HOME"
             }
             _ => return Err("unsupported".into()),
@@ -279,7 +293,15 @@ pub enum Evidence {
         events: usize,
         elapsed_ms: u128,
         frames: [usize; 6],
+        notices: Vec<diagnostic::Notice>,
     },
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sample {
+    Literal,
+    Counter,
+    Notices,
+    Confirm,
 }
 /// Local native diagnostic only. The caller must hold separate approval
 /// for this single public literal. No project data can enter this channel.
@@ -288,7 +310,7 @@ pub fn sample(
     b: &Binding,
     ledger: &mut Ledger,
     expires: i64,
-    structured: bool,
+    sample: Sample,
     approved: impl Fn() -> bool,
 ) -> Result<Evidence> {
     let now = || {
@@ -302,26 +324,32 @@ pub fn sample(
     }
     b.reconcile()?;
     let codex = p.tool() == Tool::Codex;
-    if structured && !codex {
+    if sample != Sample::Literal && !codex {
         return Err("unsupported proposal".into());
     }
-    let (args, input, k) = plan(p, b, expires, structured)?;
+    let (args, input, k) = plan(p, b, expires, sample)?;
     if let Some(phase) = ledger.existing(&k)? {
         return Ok(Evidence::Existing(phase));
     }
     run_sample(p, b, ledger, live, args, input, k)
 }
 type Plan = (Vec<&'static str>, &'static [u8], crate::coordinator::Intent);
-fn plan(p: &Package, b: &Binding, expires: i64, structured: bool) -> Result<Plan> {
+fn plan(p: &Package, b: &Binding, expires: i64, sample: Sample) -> Result<Plan> {
     let mut args = if p.tool() == Tool::Codex {
         codex_args()
     } else {
         DSH.to_vec()
     };
-    let input = if structured {
+    let input = if sample != Sample::Literal {
         args.pop();
         args.extend(["--output-schema", r"..\proposal.schema.json", "-"]);
-        b"Return only a JSON proposal for a disposable counter. It starts at 1 and increases by 2. Give the resulting integer in the count field. Do not use tools or perform any action.\n".as_slice()
+        if sample == Sample::Confirm {
+            b"Only return the count of sides of a triangle in the JSON field count. Use no tools, files or external actions.\n".as_slice()
+        } else if sample == Sample::Notices {
+            b"Configuration diagnostic. Count the color channels in RGB. Reply with the integer count in the required JSON field. No tools, files or external actions.\n".as_slice()
+        } else {
+            b"Return only a JSON proposal for a disposable counter. It starts at 1 and increases by 2. Give the resulting integer in the count field. Do not use tools or perform any action.\n".as_slice()
+        }
     } else {
         INPUT
     };
@@ -329,7 +357,7 @@ fn plan(p: &Package, b: &Binding, expires: i64, structured: bool) -> Result<Plan
     hash.update(p.hash());
     hash.update(args.join("\0"));
     hash.update(input);
-    let k = b.fixture(p.tool(), structured, hash.finalize().into(), expires)?;
+    let k = b.fixture(p.tool(), sample, hash.finalize().into(), expires)?;
     Ok((args, input, k))
 }
 /// Send only the locally witnessed, non-applicable counter outcome. The
@@ -338,7 +366,7 @@ pub fn report_counter(p: &Package, b: &Binding, ledger: &Ledger, expires: i64) -
     if p.tool() != Tool::Codex {
         return Err("wrong profile".into());
     }
-    let (_, _, k) = plan(p, b, expires, true)?;
+    let (_, _, k) = plan(p, b, expires, Sample::Counter)?;
     let (seq, ack) = ledger.uncertain(&k, Sha256::digest(b"ProposalWithNotice/Other/0").into())?;
     if ack {
         return Ok(false);
@@ -426,8 +454,20 @@ fn run_sample(
     {
         outcome = Outcome::Unknown;
     }
-    let proof = Sha256::digest(format!("{:?}/{:?}/{}", outcome, out.diagnostic, out.code)).into();
-    if outcome == Outcome::Proposal {
+    let notices = diagnostic::findings(&out.stdout)?;
+    if codex && structured {
+        outcome = diagnostic::review(outcome, &notices, out.diagnostic)
+    }
+    let proof = if outcome == Outcome::VerifiedSample {
+        Sha256::digest(format!(
+            "{outcome:?}/{notices:?}/{:?}/{}",
+            out.diagnostic, out.code
+        ))
+        .into()
+    } else {
+        Sha256::digest(format!("{:?}/{:?}/{}", outcome, out.diagnostic, out.code)).into()
+    };
+    if matches!(outcome, Outcome::Proposal | Outcome::VerifiedSample) {
         ledger.record(&k, Event::Result, proof, live)?;
         ledger.record(
             &k,
@@ -445,5 +485,6 @@ fn run_sample(
         events: ledger.pending(&k)?.len(),
         elapsed_ms,
         frames: super::events::counts(&out.stdout),
+        notices,
     })
 }

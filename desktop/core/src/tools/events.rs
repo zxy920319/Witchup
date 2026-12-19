@@ -6,6 +6,7 @@ use serde_json::Value;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Proposal,
+    VerifiedSample,
     ProposalWithNotice,
     PolicyNotice,
     Denied,
@@ -152,7 +153,7 @@ pub(super) fn assess(tool: Tool, bytes: &[u8], code: u32, structured: bool) -> O
                 if v["reason"]["kind"] != "completed" {
                     return Denied;
                 }
-                if v["answer"] != ANSWER {
+                if v.get("answer").is_some() || v["text"] != ANSWER {
                     return WrongAnswer;
                 }
                 step = 4
@@ -188,9 +189,13 @@ mod tests {
         );
         let dsh = concat!(
             "{\"type\":\"session\",\"sessionId\":\"local\"}\n",
-            "{\"type\":\"final\",\"sessionId\":\"local\",\"reason\":{\"kind\":\"completed\"},\"answer\":\"WITCHUP_PROPOSAL_01\"}\n"
+            "{\"type\":\"final\",\"sessionId\":\"local\",\"reason\":{\"kind\":\"completed\"},\"text\":\"WITCHUP_PROPOSAL_01\"}\n"
         );
         let counter = codex.replace(ANSWER, r#"{\"count\":3}"#);
+        assert_eq!(
+            assess(Tool::Dsh, dsh.replace("text", "answer").as_bytes(), 0),
+            WrongAnswer
+        );
         let parse = |s: &str| super::assess(Tool::Codex, s.as_bytes(), 0, true);
         assert_eq!(parse(&counter), Proposal);
         assert_eq!(parse(&counter.replace(":3}", ":4}")), WrongAnswer);

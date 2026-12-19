@@ -198,7 +198,7 @@ impl Binding {
     pub(super) fn fixture(
         &self,
         tool: super::Tool,
-        structured: bool,
+        sample: super::harness::Sample,
         digest: [u8; 32],
         expires: i64,
     ) -> Result<crate::coordinator::Intent> {
@@ -210,10 +210,11 @@ impl Binding {
         };
         let op = format!(
             "{}/{}/{}/{}/{:?}",
-            if structured {
-                "count-proposal"
-            } else {
-                "native-sample"
+            match sample {
+                super::harness::Sample::Counter => "count-proposal",
+                super::harness::Sample::Notices => "notice-audit",
+                super::harness::Sample::Confirm => "notice-template-confirmation",
+                super::harness::Sample::Literal => "native-sample",
             },
             self.project_id,
             self.ticket_id,

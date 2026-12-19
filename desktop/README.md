@@ -76,3 +76,9 @@ Duplicate JSON keys cause rejection before projection in the Client, native even
 ### Optional startup check
 
 Only a trusted native caller in the existing Agent context should launch the debug desktop with `--check-active`. Send the same bounded JSON binding as the bridge example on standard input, then close the pipe. A running instance only opens its window. Normal launches make no Client request. The startup check queries once, outside the UI thread, and the window gets a point-in-time status without identities or other task details. No task control is granted. Failure leaves local inventory available.
+
+### Pinned CLI diagnostics
+
+For Codex 0.175.0, the fixed numeric sample can distinguish the exact development notice for skipping host skills and the exact warning that Code Mode will fail closed. Template hashes are tied to the release. The native configuration path is checked in memory. An explicit direct-tools fallback, different message, extra notice, invalid result, operation event or terminal error cannot pass this exception. A verified sample has no write or delivery authority. Previous unresolved requests remain unresolved.
+
+Run `cargo run --locked -p witchup-core --example profiles -- --dsh-local` for the installed DSH 0.3.0-rc.2 contract. It requires the reviewed bundle, creates an empty profile and synthetic credential, and points its Messages route at a temporary IPv4 loopback responder. The gateway and remote access service are both disabled. A request advertising tools or including the credential marker in its body is rejected. The pinned release uses final.text. This checks native Headless configuration and protocol only. No real account, externally hosted model or comprehensive Windows read isolation is attested.

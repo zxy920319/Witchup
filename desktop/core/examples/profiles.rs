@@ -14,14 +14,26 @@ fn main() -> witchup_core::Result<()> {
         return Err("unproven protection".into());
     }
     let r = Registry::default();
+    if std::env::args().nth(1).as_deref() == Some("--dsh-local") {
+        let package = r.reviewed(Tool::Dsh, true)?;
+        let report = witchup_core::tools::harness::dsh::rehearse(&package)?;
+        println!("{report:?}");
+        if !report.passed() {
+            return Err("DSH contract unverified".into());
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--approved-literal") {
         use std::io::Read;
         use witchup_core::{
             coordinator::Ledger,
-            tools::{bridge::Binding, harness::sample},
+            tools::{
+                bridge::Binding,
+                harness::{Sample, sample},
+            },
         };
         let tool = match std::env::args().nth(2).as_deref() {
-            Some("codex" | "counter" | "report-counter") => Tool::Codex,
+            Some("codex" | "counter" | "report-counter" | "notices" | "confirm") => Tool::Codex,
             Some("dsh-negative") => Tool::Dsh,
             _ => return Err("unsupported".into()),
         };
@@ -51,11 +63,27 @@ fn main() -> witchup_core::Result<()> {
             &binding,
             &mut db,
             expires,
-            std::env::args().nth(2).as_deref() == Some("counter"),
+            match std::env::args().nth(2).as_deref() {
+                Some("notices") => Sample::Notices,
+                Some("confirm") => Sample::Confirm,
+                Some("counter") => Sample::Counter,
+                _ => Sample::Literal,
+            },
             permit,
         )?;
         println!("{tool:?} {evidence:?}");
         use witchup_core::tools::harness::{Evidence, Outcome};
+        if matches!(
+            evidence,
+            Evidence::Observed {
+                outcome: Outcome::VerifiedSample,
+                exit: 0,
+                ..
+            }
+        ) {
+            println!("fixed sample verified with notices; application disabled");
+            return Ok(());
+        }
         if !matches!(
             evidence,
             Evidence::Observed {
