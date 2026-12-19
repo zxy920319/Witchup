@@ -1,0 +1,201 @@
+//! Transport-independent, synthetic authority and real desktop database.
+use std::time::{SystemTime, UNIX_EPOCH};
+use witchup_core::{
+    Result,
+    coordinator::{Event, Ledger},
+    delegation::*,
+};
+fn target() -> Target {
+    Target {
+        workspace: [1; 16],
+        project: [2; 16],
+        device: [3; 16],
+        operator: [4; 16],
+        ticket: [5; 16],
+        execution: [6; 16],
+        snapshot: [7; 16],
+        revision: 15,
+    }
+}
+fn issue(offer: Offer, epoch: u8) -> Grant {
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    Grant {
+        offer,
+        lease: [epoch; 16],
+        epoch: epoch as i64,
+        issued: t,
+        expires: t + 60,
+    }
+}
+fn request(grant: Grant) -> Request {
+    Request {
+        grant,
+        request: [9; 16],
+        approval: [10; 16],
+        worktree: [11; 32],
+        baseline: [12; 32],
+        input: [13; 32],
+    }
+}
+#[test]
+fn desktop_reconnect_fences_older_authority() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let dir = d.path();
+    let mut ledger = Ledger::open(dir)?;
+    let mut desktop = Desktop::open(dir, target())?;
+    assert!(Desktop::open(dir, target()).is_err());
+    let first = issue(desktop.offer(Capability::Snapshot)?, 1);
+    let read = desktop.accept(first)?;
+    assert_eq!(desktop.snapshot(first)?, target());
+    assert!(
+        desktop
+            .admit(&mut ledger, &request(first), true, |_| true)
+            .is_err()
+    );
+    desktop.disconnect()?;
+    assert!(!read.valid());
+    assert!(desktop.snapshot(first).is_err());
+    let offer = desktop.offer(Capability::CodexProposal)?;
+    assert!(desktop.accept(first).is_err());
+    assert!(desktop.accept(issue(offer, 1)).is_err());
+    let second = issue(offer, 2);
+    {
+        let mut bad = second;
+        bad.offer.target.project = [8; 16];
+        assert!(desktop.accept(bad).is_err());
+        bad = second;
+        bad.offer.target.operator = [8; 16];
+        assert!(desktop.accept(bad).is_err());
+        bad = second;
+        bad.offer.capability = Capability::DshProposal;
+        assert!(desktop.accept(bad).is_err());
+        bad = second;
+        bad.expires = bad.issued;
+        assert!(desktop.accept(bad).is_err());
+        bad = second;
+        bad.expires = bad.issued + 121;
+        assert!(desktop.accept(bad).is_err());
+    }
+    let watch = desktop.accept(second)?;
+    assert!(desktop.snapshot(second).is_err());
+    assert!(desktop.revoke(first).is_err());
+    assert!(watch.valid());
+    let req = request(second);
+    let allow = |r: &Request| r == &req;
+    assert!(desktop.admit(&mut ledger, &req, true, |_| false).is_err());
+    assert!(matches!(
+        desktop.admit(&mut ledger, &req, false, allow)?,
+        Accepted::Wait
+    ));
+    let Accepted::New { permit, intent } = desktop.admit(&mut ledger, &req, true, allow)? else {
+        panic!()
+    };
+    assert_eq!(intent.lease, 2);
+    assert_ne!(intent.lease, second.offer.target.revision);
+    assert!(
+        matches!(desktop.admit(&mut ledger,&req,true,allow)?,Accepted::Existing(phase) if phase=="intent")
+    );
+    let changed = Request {
+        input: [44; 32],
+        ..req
+    };
+    assert!(
+        desktop
+            .admit(&mut ledger, &changed, true, |_| true)
+            .is_err()
+    );
+    ledger.record(&intent, Event::Approved, [71; 32], || permit.matches(&req))?;
+    desktop.revoke(second)?;
+    assert!(!permit.valid() && !watch.valid());
+    assert!(
+        ledger
+            .receipt(
+                &intent,
+                witchup_file_worker::Launch { pid: 1, created: 1 },
+                [66; 32],
+                || permit.matches(&req)
+            )
+            .is_err()
+    );
+    drop(desktop);
+    let mut after = Desktop::open(dir, target())?;
+    let new = after.offer(Capability::CodexProposal)?;
+    assert!(after.accept(second).is_err());
+    assert!(after.accept(issue(new, 2)).is_err());
+    let third = issue(new, 3);
+    let permit = after.accept(third)?;
+    assert!(after.admit(&mut ledger, &req, true, allow).is_err());
+    assert!(
+        after
+            .admit(&mut ledger, &request(third), true, |_| true)
+            .is_err()
+    );
+    drop(after);
+    assert!(!permit.valid());
+    Ok(())
+}
+#[test]
+fn recovery_grant_cannot_relaunch_or_ack_a_different_request() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut ledger = Ledger::open(d.path())?;
+    let mut desk = Desktop::open(d.path(), target())?;
+    let g = issue(desk.offer(Capability::DshProposal)?, 7);
+    desk.accept(g)?;
+    let req = request(g);
+    assert!(matches!(
+        desk.admit(&mut ledger, &req, true, |_| true)?,
+        Accepted::New { .. }
+    ));
+    let old = desk.pending(&ledger, &req)?.remove(0);
+    drop(desk);
+    let mut desk = Desktop::open(d.path(), target())?;
+    let mut bad = req;
+    bad.grant.offer.target.project = [80; 16];
+    assert!(desk.reconcile_offer(&bad).is_err());
+    let fresh = issue(desk.reconcile_offer(&req)?, 8);
+    desk.accept(fresh)?;
+    assert!(desk.snapshot(fresh).is_err());
+    assert!(desk.admit(&mut ledger, &req, true, |_| true).is_err());
+    assert!(
+        desk.admit(&mut ledger, &request(fresh), true, |_| true)
+            .is_err()
+    );
+    assert!(desk.acknowledge(&ledger, &req, &old).is_err());
+    assert!(desk.pending(&ledger, &bad).is_err());
+    bad = req;
+    bad.approval = [55; 16];
+    assert!(desk.pending(&ledger, &bad).is_err());
+    let ack = desk.pending(&ledger, &req)?.remove(0);
+    assert_eq!((ack.source_epoch, ack.epoch), (7, 8));
+    desk.acknowledge(&ledger, &req, &ack)?;
+    assert!(desk.acknowledge(&ledger, &req, &ack).is_err());
+    Ok(())
+}
+#[test]
+fn routes_reject_operation_smuggling() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut desk = Desktop::open(d.path(), target())?;
+    let req = request(issue(desk.offer(Capability::Snapshot)?, 1));
+    let mut v = serde_json::to_value(req)?;
+    assert_eq!(Request::parse(&serde_json::to_vec(&v)?)?, req);
+    for name in [
+        "write",
+        "command",
+        "push",
+        "lease_override",
+        "token",
+        "profile",
+        "approved",
+    ] {
+        v[name] = true.into();
+        assert!(Request::parse(&serde_json::to_vec(&v)?).is_err());
+        v.as_object_mut().unwrap().remove(name);
+    }
+    v["grant"]["offer"]["capability"] = "push".into();
+    assert!(Request::parse(&serde_json::to_vec(&v)?).is_err());
+    assert!(Request::parse(&[0; 4097]).is_err());
+    Ok(())
+}

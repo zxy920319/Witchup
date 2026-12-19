@@ -76,6 +76,9 @@ impl Report {
     }
 }
 fn accept(mut s: TcpStream, wire: &mut Wire) -> Result<()> {
+    // Windows can inherit the nonblocking state of the listening socket.
+    // Apply bounded blocking I/O even when the sender splits the headers.
+    s.set_nonblocking(false)?;
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut buf = Vec::new();
@@ -152,6 +155,13 @@ fn accept(mut s: TcpStream, wire: &mut Wire) -> Result<()> {
     }
 }
 pub fn rehearse(p: &Package) -> Result<Report> {
+    isolated(p, |_| Ok(()), || true)
+}
+fn isolated(
+    p: &Package,
+    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    live: impl Fn() -> bool,
+) -> Result<Report> {
     if p.tool() != Tool::Dsh {
         return Err("wrong profile".into());
     }
@@ -192,14 +202,9 @@ pub fn rehearse(p: &Package) -> Result<Report> {
             Ok(wire)
         });
         let start = Instant::now();
-        let out = w.run(
-            p,
-            DSH,
-            false,
-            super::INPUT,
-            |_| Ok(()),
-            || start.elapsed() < Duration::from_secs(22),
-        );
+        let out = w.run(p, DSH, false, super::INPUT, record, || {
+            live() && start.elapsed() < Duration::from_secs(22)
+        });
         end.store(true, Ordering::Release);
         let wire = server.join().map_err(|_| "fixture thread")??;
         Ok((wire, out?))
@@ -214,6 +219,73 @@ pub fn rehearse(p: &Package) -> Result<Report> {
     })
 }
 
+use crate::{
+    coordinator::{Event, Ledger},
+    delegation::{Accepted, Capability, Desktop, Request},
+};
+/// This adapter only grants the no-effect local fixture. No live model or
+/// other workspace is reachable, even with a fully valid lease.
+pub fn fixture_digest() -> [u8; 32] {
+    Sha256::digest(super::INPUT).into()
+}
+pub fn delegated_fixture(
+    p: &Package,
+    desktop: &Desktop,
+    ledger: &mut Ledger,
+    r: &Request,
+    approval: impl Fn(&Request) -> bool,
+) -> Result<Option<Report>> {
+    if p.tool() != Tool::Dsh
+        || r.grant.offer.capability != Capability::DshProposal
+        || r.input != fixture_digest()
+        || r.baseline != p.hash()
+    {
+        return Err("unbound fixture".into());
+    }
+    let (permit, intent) = match desktop.admit(ledger, r, true, &approval)? {
+        Accepted::New { permit, intent } => (permit, intent),
+        Accepted::Existing(_) => return Ok(None),
+        Accepted::Wait => return Err("busy".into()),
+    };
+    let live = || permit.matches(r) && approval(r);
+    ledger.record(&intent, Event::Approved, intent.digest, live)?;
+    let report = isolated(
+        p,
+        |child| {
+            ledger.receipt(&intent, child, p.hash(), live)?;
+            if !ledger.owns(&intent, child)? {
+                return Err("receipt lost".into());
+            }
+            Ok(())
+        },
+        live,
+    )?;
+    if !live() {
+        return Err("late result".into());
+    }
+    if report.passed() {
+        ledger.record(
+            &intent,
+            Event::Result,
+            Sha256::digest(b"synthetic response").into(),
+            live,
+        )?;
+        ledger.record(
+            &intent,
+            Event::Exited,
+            Sha256::digest(report.exit.to_le_bytes()).into(),
+            live,
+        )?;
+    } else {
+        ledger.record(
+            &intent,
+            Event::Unknown,
+            Sha256::digest(b"unverified").into(),
+            live,
+        )?;
+    }
+    Ok(Some(report))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +329,35 @@ mod tests {
         ] {
             assert!(rows.contains(&format!("- id: {id}\n  disabled: true\n")))
         }
+    }
+}
+
+#[cfg(test)]
+mod split_request {
+    use super::*;
+    #[test]
+    fn delayed_header_after_accept() -> Result<()> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        let (s, _) = listener.accept()?;
+        s.set_nonblocking(true)?;
+        let t = std::thread::spawn(move || -> Result<()> {
+            client.write_all(b"POST /anthropic/v1/messages HTTP/1.1\r\n")?;
+            std::thread::sleep(Duration::from_millis(100));
+            write!(
+                client,
+                "x-api-key: {MARKER}\r\ncontent-length: 2\r\n\r\n{{}}"
+            )?;
+            let mut response = String::new();
+            client.read_to_string(&mut response)?;
+            assert!(response.starts_with("HTTP/1.1 200"));
+            Ok(())
+        });
+        let mut wire = Wire::default();
+        accept(s, &mut wire)?;
+        t.join().unwrap()?;
+        assert_eq!(wire.requests, 1);
+        Ok(())
     }
 }

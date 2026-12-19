@@ -396,7 +396,7 @@ impl Package {
     pub fn tool(&self) -> Tool {
         self.tool
     }
-    pub(super) fn hash(&self) -> [u8; 32] {
+    pub fn hash(&self) -> [u8; 32] {
         let hex = if self.tool == Tool::Codex {
             CODEX
         } else {
