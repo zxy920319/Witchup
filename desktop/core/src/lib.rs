@@ -8,6 +8,6 @@ mod scan;
 mod store;
 #[cfg(test)]
 mod transfer;
-pub use scan::{Grant, Image, scan};
+pub use scan::{Grant, Image, scan, scan_measured};
 pub use store::{Item, Summary, history, page, recover};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

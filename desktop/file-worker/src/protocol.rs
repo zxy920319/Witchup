@@ -39,19 +39,55 @@ impl Request {
     }
 }
 impl Worker {
-    /// One outstanding request. Discard the worker on any IO or protocol error.
+    /// Discard the worker on any IO or protocol error.
     pub fn inspect(
         &mut self,
         req: Request,
         file: &File,
         live: impl Fn() -> bool,
     ) -> io::Result<Response> {
+        self.inspect_batch(&[(req, file)], live)?
+            .pop()
+            .ok_or_else(invalid)
+    }
+    /// One bounded batch in flight. All handles are reduced individually.
+    /// The caller must drop this job on error, including a partial reply.
+    pub fn inspect_batch(
+        &mut self,
+        items: &[(Request, &File)],
+        live: impl Fn() -> bool,
+    ) -> io::Result<Vec<Response>> {
+        if items.is_empty()
+            || items.len() > 32
+            || items
+                .windows(2)
+                .any(|p| p[0].0.job != p[1].0.job || p[0].0.sequence >= p[1].0.sequence)
+        {
+            return Err(invalid());
+        }
+        let mut wire = Vec::with_capacity(32 * items.len());
+        for &(req, file) in items {
+            if !live() {
+                self.stop()?;
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let mut msg = req.frame();
+            msg[24..].copy_from_slice(&self.share_read(file, req.hash)?.to_le_bytes());
+            wire.extend_from_slice(&msg);
+        }
         if !live() {
+            self.stop()?;
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let mut msg = req.frame();
-        msg[24..].copy_from_slice(&self.share_read(file, req.hash)?.to_le_bytes());
-        self.input.write_all(&msg)?;
+        self.input.write_all(&wire)?;
+        let mut replies = Vec::with_capacity(items.len());
+        for &(req, file) in items {
+            replies.push(self.receive(req, file, &live)?);
+        }
+        Ok(replies)
+    }
+    fn receive(&self, req: Request, file: &File, live: &impl Fn() -> bool) -> io::Result<Response> {
+        let msg = req.frame();
         let start = Instant::now();
         let mut reply = [0; 72];
         loop {
@@ -85,7 +121,7 @@ impl Worker {
             }
             std::thread::sleep(Duration::from_micros(100));
         }
-        self.output.read_exact(&mut reply)?;
+        (&self.output).read_exact(&mut reply)?;
         if reply[..24] != msg[..24] || !live() {
             return Err(invalid());
         }

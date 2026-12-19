@@ -69,6 +69,35 @@ def desktop(root, old, standard):
     print("isolated desktop",values)
     assert values==[old["summary"][1],old["summary"][0],standard,old["protected"],old["duplicates"]*2,1,1,1]
 
+def profile():
+    from witchup_vault import CDrive
+    import time, hashlib
+    class Counters(ctypes.Structure):
+        _fields_ = [("size",ctypes.c_uint32), ("faults",ctypes.c_uint32),
+                    ("peak",ctypes.c_size_t), ("working",ctypes.c_size_t),
+                    ("other",ctypes.c_size_t*6)]
+    with tempfile.TemporaryDirectory(prefix="probe057-") as temp:
+        root=Path(temp)
+        for i in range(512):
+            (root/str(i)).write_bytes(i.to_bytes(4,"little")*16384)
+        for trial in range(3):
+            for mode in ("meta","hash"):
+                samples=[]
+                def observe(path,stats):
+                    if mode=="hash":
+                        with open(path,"rb") as f:
+                            hashlib.file_digest(f,"sha256")
+                    samples.append(time.perf_counter())
+                start=time.perf_counter()
+                old=CDrive.collect(str(root),observe)
+                duration=time.perf_counter()-start
+                assert old["summary"][:2]==[33554432,512] and len(samples)==512
+                mem=Counters()
+                ok=kernel.K32GetProcessMemoryInfo(ctypes.c_void_p(-1),ctypes.byref(mem),ctypes.sizeof(mem))
+                assert ok
+                print(f"legacy {trial} {mode} scan_ms={duration*1000:.2f} files_s={512/duration:.1f} end_ws_mib={mem.working/1048576:.2f}",flush=True)
+            subprocess.run([SCAN.with_name("profile.exe")],cwd=root,check=True)
+
 def main(repo):
     with tempfile.TemporaryDirectory() as dist:
         package=Path(dist)/"witchup_vault"
@@ -78,6 +107,9 @@ def main(repo):
             source=subprocess.check_output(["git","-C",repo,"show",f"{REV}:witchup_vault/{module}.py"])
             (package/f"{module}.py").write_bytes(source)
         sys.path.insert(0,dist)
+        if "--profile" in sys.argv:
+            profile()
+            return
         for base in [None,Path("target").resolve()]:
             extended = "\\\\?\\" + str(base or tempfile.gettempdir())
             with tempfile.TemporaryDirectory(prefix="probe057-",dir=extended) as tmp:
@@ -111,4 +143,5 @@ def privacy():
 
 if __name__=="__main__":
     main(sys.argv[1])
-    privacy()
+    if "--profile" not in sys.argv:
+        privacy()

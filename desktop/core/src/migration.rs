@@ -50,6 +50,7 @@ fn scoped_path(value: &str) -> bool {
         })
 }
 fn document(path: &Path) -> Result<Vec<u8>> {
+    let _parents = crate::scan::local_directory(path.parent().ok_or("missing source directory")?)?;
     let f = crate::scan::open(path, false)?;
     if crate::scan::links(&f)? != 1 || f.metadata()?.len() > 4 * 1024 * 1024 {
         return Err("unsupported legacy document".into());
@@ -73,6 +74,8 @@ impl Freeze {
         if source == [0; 16] || !path.is_absolute() {
             return Err("unbound source".into());
         }
+        let _parents =
+            crate::scan::local_directory(path.parent().ok_or("missing source directory")?)?;
         let pin = File::options()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)

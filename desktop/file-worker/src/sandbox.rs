@@ -386,6 +386,26 @@ impl Worker {
             Ok(child)
         }
     }
+    /// Simultaneous working set sample for the host and the one owned child.
+    /// No system process enumeration, PID lookup or command-line collection.
+    pub fn working_sets(&self) -> io::Result<(usize, usize)> {
+        use windows_sys::Win32::System::ProcessStatus::*;
+        fn sample(h: HANDLE) -> io::Result<usize> {
+            let mut stats = PROCESS_MEMORY_COUNTERS::default();
+            unsafe {
+                check(K32GetProcessMemoryInfo(
+                    h,
+                    &mut stats,
+                    size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                ))?
+            }
+            Ok(stats.WorkingSetSize)
+        }
+        Ok((
+            sample(unsafe { GetCurrentProcess() })?,
+            sample(self.process.as_raw_handle())?,
+        ))
+    }
     pub fn wait(&self, ms: u32) -> io::Result<u32> {
         unsafe {
             match WaitForSingleObject(self.process.as_raw_handle(), ms) {

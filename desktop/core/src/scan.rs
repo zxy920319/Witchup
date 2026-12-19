@@ -110,6 +110,38 @@ pub(crate) fn links(file: &File) -> io::Result<u32> {
     }
     Ok(info.NumberOfLinks)
 }
+/// Reject UNC and device paths before any canonicalization, and reject mapped
+/// network drives before opening them. Keep parents pinned while resolving.
+pub(crate) fn local_directory(path: &Path) -> Result<Vec<File>> {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Err("local path required".into());
+    };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+        return Err("local drive required".into());
+    };
+    if !path.is_absolute()
+        || path.components().any(|c| {
+            matches!(c, Component::ParentDir)
+                || matches!(c,Component::Normal(s) if s.to_string_lossy().contains(':'))
+        })
+    {
+        return Err("unsupported path".into());
+    }
+    let root = [drive as u16, 58, 92, 0];
+    if !matches!(
+        unsafe { GetDriveTypeW(root.as_ptr()) },
+        DRIVE_FIXED | DRIVE_REMOVABLE
+    ) {
+        return Err("unsupported volume".into());
+    }
+    let mut pins = Vec::new();
+    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        pins.push(open(ancestor, true)?);
+    }
+    Ok(pins)
+}
 pub struct Image {
     pub path: PathBuf,
     pub digest: [u8; 32],
@@ -120,14 +152,15 @@ pub struct Grant {
     excludes: Vec<String>,
     live: Arc<AtomicBool>,
     hash: bool,
-    _pin: Arc<File>,
+    pins: Arc<Vec<File>>,
+    _exclusion_pins: Arc<Vec<File>>,
 }
 impl Grant {
     fn scope(&self) -> Result<Vec<u8>> {
         let mut info = FILE_ID_INFO::default();
         if unsafe {
             GetFileInformationByHandleEx(
-                self._pin.as_raw_handle(),
+                self.pins.last().ok_or("missing scope pin")?.as_raw_handle(),
                 FileIdInfo,
                 std::ptr::from_mut(&mut info).cast(),
                 std::mem::size_of_val(&info) as u32,
@@ -155,6 +188,7 @@ impl Grant {
         {
             return Err("private or relative root".into());
         }
+        let pins = Arc::new(local_directory(root)?);
         let root = fs::canonicalize(root)?;
         if !root.to_string_lossy().starts_with(r"\\?\")
             || root.to_string_lossy().starts_with(r"\\?\UNC\")
@@ -164,23 +198,27 @@ impl Grant {
         {
             return Err("unsupported root".into());
         }
+        let mut exclusion_pins = Vec::new();
         let excludes = excludes
             .iter()
-            .map(|p| fs::canonicalize(p).map(|p| p.to_string_lossy().to_lowercase()))
-            .collect::<io::Result<Vec<_>>>()?;
+            .map(|p| -> Result<String> {
+                exclusion_pins.extend(local_directory(p)?);
+                Ok(fs::canonicalize(p)?.to_string_lossy().to_lowercase())
+            })
+            .collect::<Result<Vec<_>>>()?;
         if excludes
             .iter()
             .any(|s| Path::new(&root.to_string_lossy().to_lowercase()).starts_with(s))
         {
             return Err("excluded root".into());
         }
-        let pin = Arc::new(open(&root, true)?);
         Ok(Self {
             root,
             excludes,
             live: Arc::new(AtomicBool::new(true)),
             hash,
-            _pin: pin,
+            pins,
+            _exclusion_pins: Arc::new(exclusion_pins),
         })
     }
     pub fn revoke(&self) {
@@ -197,12 +235,19 @@ impl Grant {
         }
     }
 }
+struct Pending {
+    request: Request,
+    file: File,
+    path: PathBuf,
+    category: &'static str,
+}
 struct Walker<'a> {
+    pending: Vec<Pending>,
     grant: &'a Grant,
     worker: &'a mut Worker,
     db: &'a rusqlite::Transaction<'a>,
     summary: &'a mut Summary,
-    progress: &'a mut dyn FnMut(&Summary),
+    progress: &'a mut dyn FnMut(&Summary, &Worker),
 }
 impl Walker<'_> {
     fn walk(&mut self, path: &Path, depth: u16) -> Result<()> {
@@ -264,26 +309,55 @@ impl Walker<'_> {
             let category = category(&p);
             let req = Request {
                 job: self.summary.id as u64,
-                sequence: self.summary.files + 1,
+                sequence: self.summary.files + self.pending.len() as u64 + 1,
                 hash: self.grant.hash && nlinks == 1 && category != "protected",
             };
-            let result = self.worker.inspect(req, &file, || self.grant.active())?;
+            self.pending.push(Pending {
+                request: req,
+                file,
+                path: p,
+                category,
+            });
+            // Return the first progress event promptly. Then submit up to
+            // 32 files, stopping at progress boundaries for cancellation.
+            if self.summary.files == 0
+                || (self.summary.files + self.pending.len() as u64).is_multiple_of(32)
+            {
+                self.flush()?
+            }
+        }
+        if depth == 0 {
+            self.flush()?
+        }
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let inputs: Vec<_> = self.pending.iter().map(|p| (p.request, &p.file)).collect();
+        let replies = self.worker.inspect_batch(&inputs, || self.grant.active())?;
+        if replies.len() != self.pending.len() {
+            return Err("incomplete batch".into());
+        }
+        let mut insert = self
+            .db
+            .prepare_cached("INSERT INTO entries VALUES(?,?,?,?,?,?)")?;
+        for (item, result) in self.pending.drain(..).zip(replies) {
             self.grant.check()?;
-            let relative = p
+            let relative = item
+                .path
                 .strip_prefix(&self.grant.root)?
                 .to_str()
                 .ok_or("invalid path")?;
-            self.db.execute(
-                "INSERT INTO entries VALUES(?,?,?,?,?,?)",
-                params![
-                    self.summary.id,
-                    relative,
-                    result.logical,
-                    result.allocated,
-                    category,
-                    result.digest.as_ref().map(|v| v.as_slice())
-                ],
-            )?;
+            insert.execute(params![
+                self.summary.id,
+                relative,
+                result.logical,
+                result.allocated,
+                item.category,
+                result.digest.as_ref().map(|v| v.as_slice())
+            ])?;
             self.summary.files += 1;
             self.summary.bytes = self
                 .summary
@@ -296,7 +370,7 @@ impl Walker<'_> {
                 .zip(result.allocated)
                 .and_then(|(a, b)| a.checked_add(b));
             if self.summary.files == 1 || self.summary.files.is_multiple_of(32) {
-                (self.progress)(self.summary)
+                (self.progress)(self.summary, self.worker)
             }
         }
         Ok(())
@@ -307,6 +381,22 @@ pub fn scan(
     image: &Image,
     grant: &Grant,
     mut progress: impl FnMut(&Summary),
+) -> Result<Summary> {
+    run_scan(dir, image, grant, |s, _| progress(s))
+}
+pub fn scan_measured(
+    dir: &Path,
+    image: &Image,
+    grant: &Grant,
+    mut sample: impl FnMut(&Summary, Option<(usize, usize)>),
+) -> Result<Summary> {
+    run_scan(dir, image, grant, |s, w| sample(s, w.working_sets().ok()))
+}
+fn run_scan(
+    dir: &Path,
+    image: &Image,
+    grant: &Grant,
+    mut progress: impl FnMut(&Summary, &Worker),
 ) -> Result<Summary> {
     grant.check()?;
     let storage = fs::canonicalize(dir)?;
@@ -345,8 +435,9 @@ pub fn scan(
             allocated: Some(0),
             ..Default::default()
         };
-        progress(&summary);
+        progress(&summary, &worker);
         Walker {
+            pending: Vec::with_capacity(32),
             grant,
             worker: &mut worker,
             db: &tx,

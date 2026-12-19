@@ -7,6 +7,15 @@ fn external_sessions_are_outside_scan_and_recovery() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let data = tempfile::tempdir()?;
     let root = data.path();
+    for denied in [
+        r"\\invalid.invalid\share",
+        r"\\?\UNC\invalid.invalid\share",
+        r"\\.\PhysicalDrive0",
+    ] {
+        let path = std::path::Path::new(denied);
+        assert!(Grant::local(path, &[], false).is_err());
+        assert!(Grant::local(root, &[path.to_owned()], false).is_err());
+    }
     let state = dir.path();
     let path = std::env::current_exe()?
         .ancestors()
@@ -31,7 +40,9 @@ fn external_sessions_are_outside_scan_and_recovery() -> Result<()> {
     assert!(Grant::local(&root.join("custom"), &[root.join("custom")], true).is_err());
     recover(state)?;
     for hash in [false, true] {
-        let result = scan(state, &image, &grant(hash)?, |_| {})?;
+        let scoped = grant(hash)?;
+        assert!(fs::rename(root.join("custom"), root.join("renamed")).is_err());
+        let result = scan(state, &image, &scoped, |_| {})?;
         assert_eq!((result.files, result.excluded, result.bytes), (1, 4, 4));
         assert_eq!(page(state, result.id, "", 0)?[0].path, "visible");
         assert!(page(state, result.id, marker, 0)?.is_empty());

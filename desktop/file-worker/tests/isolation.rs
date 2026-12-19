@@ -88,5 +88,56 @@ fn main() -> io::Result<()> {
     );
     assert_ne!(worker.wait(5000)?, 0);
     println!("PASS incompatible frame and in-flight revocation");
+    let mut worker = Worker::spawn(exe, hash, |_| Ok(()))?;
+    let mut files = Vec::new();
+    for i in 0u8..32 {
+        let p = tmp.path().join(i.to_string());
+        fs::write(&p, vec![i; i as usize + 1])?;
+        files.push(File::open(p)?);
+    }
+    let items: Vec<_> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            (
+                Request {
+                    job: 12,
+                    sequence: i as u64 + 1,
+                    hash: i % 2 == 0,
+                },
+                f,
+            )
+        })
+        .collect();
+    let mut invalid = items.clone();
+    invalid.push(items[0]);
+    assert!(worker.inspect_batch(&invalid, || true).is_err());
+    invalid.truncate(2);
+    invalid[1].0.job = 13;
+    assert!(worker.inspect_batch(&invalid, || true).is_err());
+    invalid[1] = invalid[0];
+    assert!(worker.inspect_batch(&invalid, || true).is_err());
+    let replies = worker.inspect_batch(&items, || true)?;
+    assert_eq!(replies.len(), 32);
+    for (i, r) in replies.iter().enumerate() {
+        assert_eq!(r.logical, i as u64 + 1);
+        assert_eq!(
+            r.digest,
+            (i % 2 == 0).then(|| Sha256::digest(vec![i as u8; i + 1]).into())
+        );
+    }
+    worker.finish()?;
+    let mut worker = Worker::spawn(exe, hash, |_| Ok(()))?;
+    let checks = std::cell::Cell::new(0);
+    assert!(
+        worker
+            .inspect_batch(&items, || {
+                checks.set(checks.get() + 1);
+                checks.get() < 35
+            })
+            .is_err()
+    );
+    assert_ne!(worker.wait(5000)?, 0);
+    println!("PASS bounded mixed batch, mismatched job, duplicate sequence and mid-batch revoke");
     Ok(())
 }

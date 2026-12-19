@@ -106,7 +106,7 @@ fn visit(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, [u8; 32]>) -> Resu
 /// The caller separately attests completion. No persisted registration.
 pub struct Selection {
     root: PathBuf,
-    _pin: File,
+    _pins: Vec<File>,
 }
 #[derive(PartialEq, Eq)]
 pub struct Preview {
@@ -123,7 +123,7 @@ impl Selection {
         {
             return Err("selection required".into());
         }
-        let pin = open(path, true)?;
+        let pins = crate::scan::local_directory(path)?;
         let root = path.canonicalize()?;
         let s = root.to_str().ok_or("unknown path")?;
         if !s.starts_with(r"\\?\")
@@ -134,7 +134,7 @@ impl Selection {
         {
             return Err("outside local scope".into());
         }
-        Ok(Self { root, _pin: pin })
+        Ok(Self { root, _pins: pins })
     }
     pub fn preview(&self, facts: GitFacts) -> Result<Preview> {
         let oid = |s: &str| {
