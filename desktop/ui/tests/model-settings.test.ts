@@ -74,6 +74,80 @@ it("rejects inline secrets before IPC and never echoes host errors or retries a 
   });
   expect(v.text()).toContain("未确认更改");
   expect(v.text()).not.toContain("sensitive diagnostic");
+  expect(v.text()).not.toContain("已保存 · 版本");
+  expect(v.find("[data-save-profile]").exists()).toBe(false);
+  expect(v.find("[data-clear-profile]").exists()).toBe(false);
   expect(call).toHaveBeenCalledTimes(2);
   v.unmount();
+});
+it("keeps disallowed endpoint paths and embedded key-like values out of IPC", async () => {
+  call.mockResolvedValueOnce({ revision: 2, preference: profile });
+  const v = mount(ModelSettings);
+  try {
+    await v.get("[data-model-settings]").trigger("click");
+    await flushPromises();
+    for (const endpoint of [
+      "https://model.invalid/sk-test",
+      "https://model.invalid/v1/../api",
+      "http://model.invalid/api",
+      "https://model.invalid:0",
+      "http://127.1:8000",
+      "https://model.invalid/api?token=sample",
+    ]) {
+      await v.get("[data-endpoint]").setValue(endpoint);
+      await v.get("[data-save-profile]").trigger("click");
+      expect(call).toHaveBeenCalledTimes(1);
+    }
+    await v.get("[data-endpoint]").setValue(profile.endpoint);
+    await v.get("[data-model]").setValue("org/sk-test");
+    await v.get("[data-save-profile]").trigger("click");
+    expect(call).toHaveBeenCalledTimes(1);
+  } finally {
+    v.unmount();
+  }
+});
+it("clears a rejected stored profile only at its observed revision", async () => {
+  call
+    .mockResolvedValueOnce({ invalid: true, preference: null, revision: 7 })
+    .mockResolvedValueOnce({ ...empty, revision: 8 });
+  const v = mount(ModelSettings);
+  await v.get("[data-model-settings]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("原配置未通过检查");
+  expect((v.get("[data-endpoint]").element as HTMLInputElement).value).toBe("");
+  await v.get("[data-clear-profile]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("model_settings_update", {
+    purpose: "explain",
+    expected: 7,
+    edit: { action: "clear" },
+  });
+  expect(v.find("[data-clear-profile]").exists()).toBe(false);
+  v.unmount();
+});
+it("requires a fresh read after a lost write reply and ignores a late result", async () => {
+  vi.useFakeTimers();
+  let finish!: (value: unknown) => void;
+  call
+    .mockResolvedValueOnce({ revision: 1, preference: profile })
+    .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    .mockResolvedValueOnce({ revision: 3, preference: null });
+  const v = mount(ModelSettings);
+  try {
+    await v.get("[data-model-settings]").trigger("click");
+    await vi.advanceTimersByTimeAsync(1);
+    await v.get("[data-save-profile]").trigger("click");
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(v.text()).toContain("未确认更改");
+    expect(v.find("[data-clear-profile]").exists()).toBe(false);
+    await v.get("[data-read-profile]").trigger("click");
+    await vi.advanceTimersByTimeAsync(1);
+    finish({ revision: 2, preference: profile });
+    await vi.advanceTimersByTimeAsync(1);
+    expect((v.get("[data-model]").element as HTMLInputElement).value).toBe("");
+    expect(call).toHaveBeenCalledTimes(3);
+  } finally {
+    v.unmount();
+    vi.useRealTimers();
+  }
 });

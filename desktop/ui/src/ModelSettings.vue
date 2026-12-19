@@ -8,7 +8,11 @@ type Preference = {
   timeout_seconds: number;
   credential: "anonymous" | "protected_slot";
 };
-type Saved = { revision: number; preference: Preference | null };
+type Saved = {
+  revision: number;
+  preference: Preference | null;
+  invalid: boolean;
+};
 const purpose = ref<"explain" | "ticket_review">("explain");
 const blank = (): Preference => ({
   protocol: "ollama",
@@ -30,6 +34,27 @@ function toggle() {
   expanded.value = !expanded.value;
   if (expanded.value && !saved.value) void sync("read");
 }
+// Reject credentials and noncanonical routes before IPC. The native store
+// independently enforces the same endpoint rules.
+function supportedEndpoint(value: string) {
+  if (!value || value.length > 512 || /[^\x21-\x7e]|[@?#\\%]/.test(value))
+    return false;
+  try {
+    const url = new URL(value);
+    const local =
+      url.hostname === "localhost" ||
+      url.hostname === "[::1]" ||
+      /^127(?:\.\d{1,3}){3}$/.test(url.hostname);
+    return (
+      (url.protocol === "https:" || (url.protocol === "http:" && local)) &&
+      url.port !== "0" &&
+      (url.href === value || url.href === value + "/") &&
+      ["/", "/v1", "/v1/", "/api", "/api/"].includes(url.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
 async function sync(action: "read" | "save" | "clear") {
   if (busy.value) return;
   const expected = saved.value?.revision;
@@ -42,9 +67,8 @@ async function sync(action: "read" | "save" | "clear") {
   if (
     action === "save" &&
     (!/^[a-z0-9._:/-]{1,160}$/i.test(preference.model) ||
-      /^sk-/i.test(preference.model) ||
-      !preference.endpoint ||
-      /[@?#\\%\s]/.test(preference.endpoint) ||
+      /(^|[/:])sk-/i.test(preference.model) ||
+      !supportedEndpoint(preference.endpoint) ||
       !Number.isInteger(preference.timeout_seconds) ||
       preference.timeout_seconds < 1 ||
       preference.timeout_seconds > 300)
@@ -84,11 +108,14 @@ async function sync(action: "read" | "save" | "clear") {
           ? "配置已保存在本机，尚未验证连接。"
           : "已清除本机配置。";
   } catch {
-    if (token === attempt)
+    if (token === attempt) {
+      saved.value = undefined;
+      draft.value = blank();
       message.value =
         action === "read"
           ? "配置读取失败，请重试。"
-          : "未确认更改。请检查地址格式，重新读取后核对本机版本。";
+          : "未确认更改。请重新读取后核对本机版本。";
+    }
   } finally {
     clearTimeout(deadline);
     if (token === attempt) busy.value = false;
@@ -118,7 +145,10 @@ async function sync(action: "read" | "save" | "clear") {
             <option value="ticket_review">工单审核</option>
           </select></label
         >
-        <span>{{
+        <span v-if="saved?.invalid" role="alert"
+          >原配置未通过检查，内容已隐藏。请清除或重新填写。</span
+        >
+        <span v-else>{{
           saved?.preference
             ? "已保存 · 版本 " + saved.revision
             : "尚无已确认配置"
@@ -183,7 +213,7 @@ async function sync(action: "read" | "save" | "clear") {
             重新读取
           </button>
           <button
-            v-if="saved?.preference"
+            v-if="saved?.preference || saved?.invalid"
             data-clear-profile
             @click="sync('clear')"
           >

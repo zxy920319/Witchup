@@ -66,7 +66,11 @@ impl Preference {
         if !(1..=300).contains(&self.timeout_seconds)
             || self.model.is_empty()
             || self.model.len() > 160
-            || self.model.to_ascii_lowercase().starts_with("sk-")
+            || self.model.split(['/', ':']).any(|segment| {
+                segment
+                    .get(..3)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("sk-"))
+            })
             || !self
                 .model
                 .bytes()
@@ -81,6 +85,7 @@ impl Preference {
 #[derive(Serialize)]
 pub struct Saved {
     revision: u32,
+    invalid: bool,
     preference: Option<Preference>,
 }
 
@@ -104,14 +109,14 @@ pub fn read(dir: &Path, purpose: Use) -> Result<Saved> {
         )
         .optional()?
         .unwrap_or((0, None));
+    // Keep an unreadable profile clearable without serializing its content.
     let preference = raw
-        .map(|s| serde_json::from_str::<Preference>(&s))
-        .transpose()?;
-    if let Some(p) = &preference {
-        p.validate()?;
-    }
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Preference>(s).ok())
+        .filter(|p| p.validate().is_ok());
     Ok(Saved {
         revision,
+        invalid: raw.is_some() && preference.is_none(),
         preference,
     })
 }
@@ -144,6 +149,7 @@ pub fn update(
     }
     Ok(Saved {
         revision,
+        invalid: false,
         preference,
     })
 }
@@ -176,6 +182,26 @@ mod tests {
         assert_eq!(read(path, Use::Explain)?.revision, 2);
         Ok(())
     }
+    #[test]
+    fn invalid_legacy_values_are_hidden_and_clearable_by_revision() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let mut bad = sample("https://model.invalid");
+        bad.model = "org/SK-private-test".into();
+        let raw = serde_json::to_string(&bad)?;
+        assert!(update(path, Use::Explain, 0, Some(bad)).is_err());
+        let db = open(path)?;
+        db.execute("INSERT INTO model_preferences VALUES('explain',7,?)", [raw])?;
+        let saved = read(path, Use::Explain)?;
+        assert!(saved.invalid && saved.preference.is_none());
+        assert!(!serde_json::to_string(&saved)?.contains("private-test"));
+        assert!(update(path, Use::Explain, 6, None).is_err());
+        update(path, Use::Explain, saved.revision, None)?;
+        let cleared = read(path, Use::Explain)?;
+        assert!(!cleared.invalid && cleared.revision == 8 && cleared.preference.is_none());
+        Ok(())
+    }
+
     #[test]
     fn endpoints_do_not_accept_inline_credentials_or_unsafe_schemes() -> Result<()> {
         for s in [
