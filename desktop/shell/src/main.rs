@@ -36,6 +36,7 @@ struct Job {
 }
 struct Desktop {
     tree_query: Mutex<()>,
+    model_query: Mutex<()>,
     rebuilding: std::sync::atomic::AtomicBool,
     monitor: Mutex<Local>,
     revoked: Mutex<Option<tauri::ipc::Channel<u64>>>,
@@ -144,6 +145,23 @@ fn start_local(
     let id = local.reserve(scope)?;
     *channel = Some(revoked);
     Some(id)
+}
+#[tauri::command]
+async fn local_residents(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    generation: u64,
+) -> Result<witchup_core::monitor::ollama::Resident, &'static str> {
+    let desktop = app.state::<Arc<Desktop>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move ||{
+        let _one=desktop.model_query.try_lock().map_err(|_|"busy")?;
+        let active=||window.label()=="main" && window.is_visible().unwrap_or(false)
+            && desktop.monitor.lock().ok().and_then(|m|m.active())==Some(generation);
+        if !active() || rfd::MessageDialog::new().set_title("本机模型状态")
+            .set_description("仅本次读取 http://127.0.0.1:11434/api/ps，显示驻留模型名称。不会发送文件、问题或凭据。")
+            .set_buttons(rfd::MessageButtons::OkCancel).show()!=rfd::MessageDialogResult::Ok{return Err("denied")}
+        witchup_core::monitor::ollama::read(active).ok_or("offline")
+    }).await.map_err(|_|"offline")?
 }
 #[tauri::command]
 async fn read_local(
@@ -778,6 +796,7 @@ fn main() {
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
                 tree_query: Mutex::default(),
+                model_query: Mutex::default(),
                 rebuilding: Default::default(),
                 monitor: Mutex::default(),
                 revoked: Mutex::default(),
@@ -894,6 +913,7 @@ fn main() {
             cancel,
             start_local,
             read_local,
+            local_residents,
             desktop_tree,
             stop_local
         ])

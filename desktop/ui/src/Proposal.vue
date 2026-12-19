@@ -107,7 +107,13 @@ async function decide(
 }
 </script>
 <template>
-  <section class="proposal" aria-label="本次受托任务" :data-phase="card.phase">
+  <section
+    id="current-task"
+    tabindex="-1"
+    class="proposal"
+    aria-label="本次受托任务"
+    :data-phase="card.phase"
+  >
     <div class="summary">
       <ShieldCheck /><strong
         >受托任务 · {{ card.ticket ? name : "核对中" }}</strong

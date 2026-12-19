@@ -3,6 +3,7 @@
 use serde::Serialize;
 mod counters;
 mod listeners;
+pub mod ollama;
 mod performance;
 mod services;
 pub mod tree;

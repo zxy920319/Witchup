@@ -104,7 +104,7 @@ it("keeps the metric, range and file filter through a round trip, with one activ
       view.get("figure svg path:nth-child(2)").attributes("d").match(/M/g),
     ).toHaveLength(2);
     expect(view.text()).toContain("8.0 / 16.0 GiB");
-    const jump = view.get(".storage button.outline");
+    const jump = view.get("[data-inventory]");
     (jump.element as HTMLButtonElement).focus();
     await jump.trigger("click");
     await flushPromises();
