@@ -1,9 +1,32 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([string]$WixArchive, [switch]$Rehearsal, [switch]$DownloadWix)
+param([string]$WixArchive, [switch]$Rehearsal, [switch]$DownloadWix,
+      [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$previousWorker = $env:WITCHUP_PACKAGE_WORKER
+if ($Rehearsal) {
+    if ($SignerThumbprint -or $TimestampServer -or $SignTool) { throw 'Rehearsal does not sign' }
+} else {
+    if ($SignerThumbprint -notmatch '^[a-fA-F0-9]{40}$' -or !$TimestampServer -or
+        !$TimestampServer.IsAbsoluteUri -or $TimestampServer.Scheme -notin 'http','https' -or
+        !$SignTool -or ![IO.Path]::IsPathFullyQualified($SignTool)) {
+        throw 'Release requires SignerThumbprint, TimestampServer and an absolute SDK SignTool path'
+    }
+    $sdk = Get-AuthenticodeSignature -LiteralPath $SignTool
+    if ($sdk.Status -ne 'Valid' -or $sdk.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+        throw 'Expected Microsoft-signed SDK tool'
+    }
+}
+function Set-PackageSignature([string]$Path) {
+    if ($Rehearsal) { return }
+    & $SignTool sign /sha1 $SignerThumbprint /fd SHA256 /tr $TimestampServer.AbsoluteUri /td SHA256 $Path
+    if ($LASTEXITCODE) { throw 'Signing failed' }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
+        $signature.SignerCertificate.Thumbprint -ne $SignerThumbprint) { throw 'Unexpected signer or timestamp' }
+}
 Push-Location (Join-Path $PSScriptRoot '../..')
 try {
     $source = git rev-parse HEAD
@@ -33,14 +56,19 @@ try {
     if ($LASTEXITCODE) {throw 'UI build failed'}
     cargo build --offline --locked --release -p witchup-file-worker
     if ($LASTEXITCODE) {throw 'Worker build failed'}
+    $env:WITCHUP_PACKAGE_WORKER = Join-Path $payload 'witchup-file-worker.exe'
+    Copy-Item -LiteralPath target/release/witchup-file-worker.exe -Destination $payload
+    Set-PackageSignature $env:WITCHUP_PACKAGE_WORKER
     cargo build --offline --locked --release -p witchup-desktop
     if ($LASTEXITCODE) {throw 'Desktop build failed'}
+    Copy-Item -LiteralPath target/release/witchup-desktop.exe -Destination $payload
+    Set-PackageSignature (Join-Path $payload 'witchup-desktop.exe')
     if ((git rev-parse HEAD) -ne $source -or (git status --porcelain)) {throw 'Source changed during build'}
     $version = (Get-Content desktop/shell/tauri.conf.json -Raw | ConvertFrom-Json).version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid MSI version' }
     $files = foreach ($name in 'witchup-desktop.exe','witchup-file-worker.exe') {
-        $path = Join-Path $PWD "target/release/$name"
-        $sig = Get-AuthenticodeSignature -FilePath $path
+        $path = Join-Path $payload $name
+        $sig = Get-AuthenticodeSignature -LiteralPath $path
         if (!$Rehearsal -and $sig.Status -ne 'Valid') { throw "Untrusted $name" }
         $bytes = [IO.File]::ReadAllBytes($path)
         $pe = [BitConverter]::ToInt32($bytes,60)
@@ -52,7 +80,7 @@ try {
                 throw "Build path found in $name. Rebuild with remapped paths."
             }
         }
-        $file = Copy-Item -LiteralPath $path -Destination $payload -PassThru
+        $file = Get-Item -LiteralPath $path
         [ordered]@{
             path=$name; architecture='x86_64'; version=$version; source_commit=$source
             sha256=(Get-FileHash -LiteralPath $file.FullName).Hash; signature=$sig.Status.ToString()
@@ -86,8 +114,10 @@ try {
     if ($LASTEXITCODE) {throw 'WiX compilation failed'}
     & "$tools/light.exe" -nologo -ext WixUIExtension -cultures:en-us -spdb -out $msi $obj
     if ($LASTEXITCODE) {throw 'WiX link failed'}
+    Set-PackageSignature $msi
     Write-Output $msi
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
+    $env:WITCHUP_PACKAGE_WORKER = $previousWorker
     Pop-Location
 }

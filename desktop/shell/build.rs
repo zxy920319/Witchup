@@ -2,10 +2,14 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf};
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    println!("cargo:rerun-if-env-changed=WITCHUP_PACKAGE_WORKER");
+    let default_worker = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
         .join(env::var("PROFILE").unwrap())
         .join("witchup-file-worker.exe");
+    let path = env::var_os("WITCHUP_PACKAGE_WORKER")
+        .map(PathBuf::from)
+        .unwrap_or(default_worker);
     println!("cargo:rerun-if-changed={}", path.display());
     let hash = fs::read(&path)
         .ok()

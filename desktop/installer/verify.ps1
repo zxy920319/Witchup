@@ -1,10 +1,20 @@
 #requires -Version 7.2
 # Only run against local output from package.ps1, never an untrusted installer.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Msi)
+param([Parameter(Mandatory)][string]$Msi, [string]$SignerThumbprint)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
+function Test-PackageSigner([string]$Path) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
+        $sig.SignerCertificate.Thumbprint -ne $SignerThumbprint) { throw 'Package signature mismatch' }
+}
+if ($SignerThumbprint) {
+    Test-PackageSigner $Msi
+} elseif (!$Msi.EndsWith('-rehearsal.msi')) {
+    throw 'Supply the expected release SignerThumbprint'
+}
 $out = Split-Path -Parent $Msi
 $payload = Join-Path $out 'payload'
 $root = Join-Path $out ('自检 空间 ' + [guid]::NewGuid().ToString('N'))
@@ -23,8 +33,16 @@ foreach ($file in $files) {
 }
 $manifest = Get-Content -LiteralPath (Join-Path $dir 'components.json') -Raw | ConvertFrom-Json
 if ($manifest.components.Count -ne 2 -or $manifest.source_commit -notmatch '^[a-f0-9]{40}$') { throw 'Invalid inventory' }
+if ($manifest.rehearsal -ne (![bool]$SignerThumbprint)) { throw 'Wrong distribution mode' }
+if (Compare-Object $manifest.components.path @('witchup-desktop.exe','witchup-file-worker.exe') -CaseSensitive) {
+    throw 'Unexpected inventory paths'
+}
 foreach ($component in $manifest.components) {
     $path = Join-Path $dir $component.path
+    if ($SignerThumbprint) {
+        Test-PackageSigner $path
+        if ($component.signer -ne $SignerThumbprint) { throw 'Unexpected inventory signer' }
+    }
     if ($component.sha256 -ne (Get-FileHash -LiteralPath $path).Hash -or
         $component.signature -ne (Get-AuthenticodeSignature -FilePath $path).Status.ToString()) {
         throw 'Invalid component metadata'
