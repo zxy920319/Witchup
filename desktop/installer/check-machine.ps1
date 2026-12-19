@@ -90,6 +90,7 @@ if ($Stage -eq 'Installed') {
         $values.Manifest -ne $Version -or !(Test-Path -LiteralPath $shortcut -PathType Leaf)) {
         throw 'Installed version, location or shortcut mismatch'
     }
+    & (Join-Path $PSScriptRoot 'check-shortcut.ps1') $shortcut $dir
     foreach ($name in $files) {
         $file = Join-Path $dir $name
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $name" }

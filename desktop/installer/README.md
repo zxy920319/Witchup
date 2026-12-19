@@ -48,7 +48,9 @@ On the Windows build machine run `python -I validation/client.py` from the repos
 
 ## Clean-machine checkpoints
 
-Copy check-machine.ps1 separately to the disposable test machine. Use 64-bit Windows PowerShell 5.1 or PowerShell 7 under the same test account throughout. Keep the baseline outside the installation directory. The script only reads state and emits JSON. It never starts installed executables or calls install, repair or uninstall.
+Copy check-machine.ps1 and check-shortcut.ps1 together to the disposable test machine. Use 64-bit Windows PowerShell 5.1 or PowerShell 7 under the same test account throughout. Keep the baseline outside the installation directory. The scripts only read state and emit JSON. They never start installed executables or call install, repair or uninstall.
+
+Run `./test-layout.ps1 -Msi $msi -Version $version` with PowerShell 7.2 or newer for offline regression. It verifies the original and rejects five modified temporary copies covering the shortcut target, arguments, working directory, component attributes and host file ownership. These checks do not exercise Windows Installer rollback.
 
 ```powershell
 $dir = Join-Path $env:LOCALAPPDATA 'Witchup test installation'
