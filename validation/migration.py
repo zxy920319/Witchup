@@ -255,14 +255,33 @@ def main():
                                     review=str(root / ("review-" + "a" * 64 + ".dpapi")), exclusions=[])
                         for source in plan["sources"][:2]:
                             source["hold"] = str(root / ".witchup-vault-hold")
-                        result = subprocess.run([desktop, "--migration-preflight"], cwd=root,
-                                                input=json.dumps(plan).encode(), capture_output=True, timeout=60)
-                        report = json.loads(result.stdout)
-                        assert result.returncode == 30 and report["cutover"] is False, report
+                        def preflight(selection, expected=30):
+                            result = subprocess.run([desktop, "--migration-preflight"], cwd=root,
+                                                    input=json.dumps(selection).encode(), capture_output=True, timeout=60)
+                            assert b"excluded-marker" not in result.stdout + result.stderr
+                            data = json.loads(result.stdout)
+                            assert result.returncode == expected and data["cutover"] is False, data
+                            return data
+
+                        report = preflight(plan)
                         assert (report["rows"], report["pending"], report["aliases"]) == (47, 21, 1)
                         assert report["failed"] == report["missing"] == 0 and report["restore_verified"]
                         assert report["holds"] == dict(verified=1, missing=0, changed=0, unexpected=0, unchecked=0)
-                        assert b"excluded-marker" not in result.stdout + result.stderr
+                        offline = dict(plan, sources=plan["sources"][:-1] +
+                                       [dict(role="public", root=str(root / "absent-volume"))])
+                        preflight(offline, 31)
+                        # Mutate only the alternate synthetic hold, leaving the original intact.
+                        alternate = root / ".disksense-hold"
+                        alternate.mkdir()
+                        fault = dict(plan, sources=[dict(s, hold=str(alternate)) if s["role"] == "vault" else s
+                                                    for s in plan["sources"]])
+                        assert preflight(fault)["holds"]["missing"] == 1
+                        (alternate / "item").write_bytes(b"changed")
+                        assert preflight(fault)["holds"]["changed"] == 1
+                        assert (alternate / "item").read_bytes() == b"changed"
+                        assert (root / ".witchup-vault-hold" / "item").read_bytes() == b"fixture"
+                        assert preflight(plan) == report
+                        print("PASS packaged unavailable source, missing and changed hold, repeat after recovery")
                         print("PASS packaged preflight, 47 rows, 21 pending, duplicate root collapsed, no switch")
                     subprocess.run([probe], cwd=root, check=True)
                     recover(root, project, sealed)
