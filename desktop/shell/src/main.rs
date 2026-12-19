@@ -116,9 +116,16 @@ async fn read_local(
         return Some(Vec::new());
     }
     let desktop = app.state::<Arc<Desktop>>().inner().clone();
-    tauri::async_runtime::spawn_blocking(move || desktop.monitor.lock().ok()?.snapshot(generation))
-        .await
-        .ok()?
+    let worker = desktop.clone();
+    let history = tauri::async_runtime::spawn_blocking(move || {
+        Local::sample_shared(&worker.monitor, generation)
+    })
+    .await
+    .ok()??;
+    if !window.is_visible().ok()? {
+        return Some(Vec::new());
+    }
+    (desktop.monitor.lock().ok()?.active() == Some(generation)).then_some(history)
 }
 #[derive(Serialize)]
 struct TreeReading {
@@ -181,10 +188,7 @@ fn sample_hidden(state: &Arc<Desktop>) {
                 rx.recv_timeout(std::time::Duration::from_secs(10))
             {
                 let Some(desktop) = weak.upgrade() else { break };
-                let Ok(mut local) = desktop.monitor.lock() else {
-                    break;
-                };
-                if local.read(id).is_none() {
+                if Local::sample_shared(&desktop.monitor, id).is_none() {
                     break;
                 }
             }

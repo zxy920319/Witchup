@@ -9,6 +9,7 @@ pub mod tree;
 use counters::{Network, Volume};
 use services::Services;
 use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::{
     Foundation::FILETIME,
@@ -73,6 +74,7 @@ pub struct Scope {
 
 #[derive(Default)]
 pub struct Local {
+    sampling: std::sync::Weak<()>,
     scope: Scope,
     generation: u64,
     enabled: bool,
@@ -98,6 +100,7 @@ impl Local {
         self.generation
     }
     pub fn stop(&mut self) {
+        self.sampling = Default::default();
         self.scope = Scope::default();
         self.enabled = false;
         self.generation = self.generation.wrapping_add(1);
@@ -130,23 +133,88 @@ impl Local {
             self.stop()
         }
     }
+    // The host must be able to revoke while Windows is answering a counter query.
+    pub fn sample_shared(local: &Mutex<Self>, generation: u64) -> Option<Vec<Reading>> {
+        Self::collect_shared(local, generation, Raw::collect)
+    }
+
+    fn collect_shared(
+        local: &Mutex<Self>,
+        generation: u64,
+        collect: impl FnOnce(Instant, bool, &dyn Fn() -> bool) -> Option<Raw>,
+    ) -> Option<Vec<Reading>> {
+        let now = Instant::now();
+        // The worker owns this token until return (including early errors).
+        // A restart drops only the old generation's weak reference.
+        let token = std::sync::Arc::new(());
+        let volume_due = {
+            let mut state = local.lock().ok()?;
+            if state.active() != Some(generation) {
+                return None;
+            }
+            if state.fresh(now) || state.sampling.upgrade().is_some() {
+                return state.history(generation);
+            }
+            state.sampling = std::sync::Arc::downgrade(&token);
+            state.volume_due(now)
+        };
+        let active = || local.lock().is_ok_and(|s| s.active() == Some(generation));
+        let raw = collect(now, volume_due, &active)?;
+        let mut state = local.lock().ok()?;
+        if state.active() != Some(generation) {
+            return None;
+        }
+        // A foreground request can overtake the last hidden-window sample.
+        if !state.fresh(now) && now.elapsed() < SAMPLE_TTL {
+            state.publish(generation, now, raw);
+        }
+        state.history(generation)
+    }
+    fn fresh(&self, now: Instant) -> bool {
+        self.cached
+            .is_some_and(|(then, _)| now.saturating_duration_since(then) < Duration::from_secs(1))
+    }
+    fn volume_due(&self, now: Instant) -> bool {
+        self.volume
+            .is_none_or(|(then, _)| now.saturating_duration_since(then) >= Duration::from_secs(30))
+    }
     pub fn read(&mut self, generation: u64) -> Option<Reading> {
         if !self.enabled || generation != self.generation {
             return None;
         }
         let now = Instant::now();
-        if let Some((then, reading)) = self.cached {
-            let elapsed = now.duration_since(then);
-            if elapsed < Duration::from_secs(1) {
-                return Some(reading);
-            }
-            if elapsed > Duration::from_secs(15) {
-                self.previous = None
-            }
+        if self.fresh(now) {
+            return self.cached.map(|(_, r)| r);
         }
+        let raw = Raw::collect(now, self.volume_due(now), &|| true)?;
+        if now.elapsed() >= SAMPLE_TTL {
+            return None;
+        }
+        Some(self.publish(generation, now, raw))
+    }
+}
+const SAMPLE_TTL: Duration = Duration::from_secs(6);
+struct Raw {
+    at_ms: u64,
+    current: Option<Cpu>,
+    available_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+    process_count: Option<u32>,
+    network: Option<Network>,
+    volume: Option<Option<Volume>>,
+}
+impl Raw {
+    fn collect(now: Instant, volume_due: bool, active: &dyn Fn() -> bool) -> Option<Self> {
+        if !active() {
+            return None;
+        }
+        let at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis()
+            .try_into()
+            .ok()?;
         let current = Cpu::sample();
-        let cpu_percent = current.zip(self.previous).and_then(|(a, b)| a.since(b));
-        self.previous = current;
         let mut mem = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
@@ -161,17 +229,42 @@ impl Local {
                 std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
             )
         } != 0;
+        if !active() {
+            return None;
+        }
         let network = Network::sample(now);
+        if !active() {
+            return None;
+        }
+        Some(Self {
+            at_ms,
+            current,
+            network,
+            volume: volume_due.then(Volume::sample),
+            available_bytes: ok.then_some(mem.ullAvailPhys),
+            total_bytes: ok.then_some(mem.ullTotalPhys),
+            process_count: got.then_some(info.ProcessCount),
+        })
+    }
+}
+impl Local {
+    fn publish(&mut self, generation: u64, now: Instant, raw: Raw) -> Reading {
+        if self
+            .cached
+            .is_some_and(|(then, _)| now.duration_since(then) > Duration::from_secs(15))
+        {
+            self.previous = None;
+        }
+        let cpu_percent = raw.current.zip(self.previous).and_then(|(a, b)| a.since(b));
+        self.previous = raw.current;
+        let network = raw.network;
         let rates = network
             .as_ref()
             .zip(self.network.as_ref())
             .and_then(|(new, old)| new.since(old));
         self.network = network;
-        if self
-            .volume
-            .is_none_or(|(then, _)| now.duration_since(then) >= Duration::from_secs(30))
-        {
-            self.volume = Some((now, Volume::sample()));
+        if let Some(volume) = raw.volume {
+            self.volume = Some((now, volume));
         }
         let reading = Reading {
             generation,
@@ -192,22 +285,17 @@ impl Local {
             send_bps: rates.map(|r| r.1),
             device: "local",
             source: "Win32",
-            at_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .ok()?
-                .as_millis()
-                .try_into()
-                .ok()?,
-            ttl_ms: 6000,
+            at_ms: raw.at_ms,
+            ttl_ms: SAMPLE_TTL.as_millis() as u64,
             cpu_percent,
-            available_bytes: ok.then_some(mem.ullAvailPhys),
-            total_bytes: ok.then_some(mem.ullTotalPhys),
-            process_count: got.then_some(info.ProcessCount),
+            available_bytes: raw.available_bytes,
+            total_bytes: raw.total_bytes,
+            process_count: raw.process_count,
         };
         self.cached = Some((now, reading));
         self.history.push_front(reading);
         self.history.truncate(30);
-        Some(reading)
+        reading
     }
 }
 
@@ -269,6 +357,53 @@ mod tests {
             Some(75.0)
         );
     }
+    #[test]
+    fn stalled_counter_does_not_block_revoke_or_repopulate_a_new_grant() {
+        let local = Mutex::new(Local::default());
+        let old = local.lock().unwrap().start();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (resume, blocked) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let shared = &local;
+            let task = scope.spawn(move || {
+                Local::collect_shared(shared, old, |now, due, active| {
+                    let raw = Raw::collect(now, due, active)?;
+                    entered.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                    assert!(!active());
+                    Some(raw)
+                })
+            });
+            waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+            let concurrent =
+                Local::collect_shared(&local, old, |_, _, _| panic!("duplicate probe"));
+            assert!(concurrent.unwrap().is_empty());
+            let next = {
+                let mut state = local.try_lock().expect("query held the grant lock");
+                state.end(old);
+                state.start_with(Scope::default())
+            };
+            assert!(Local::sample_shared(&local, old).is_none());
+            let current = Local::sample_shared(&local, next).unwrap();
+            assert_eq!(current.len(), 1);
+            resume.send(()).unwrap();
+            assert!(task.join().unwrap().is_none());
+            let state = local.lock().unwrap();
+            let rows = state.history(next).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].generation, next);
+            assert!(rows[0].services.is_none() && rows[0].performance.is_none());
+        });
+    }
+
+    #[test]
+    fn interrupted_sample_releases_the_slot_for_the_same_grant() {
+        let local = Mutex::new(Local::default());
+        let id = local.lock().unwrap().start_with(Scope::default());
+        assert!(Local::collect_shared(&local, id, |_, _, _| None).is_none());
+        assert_eq!(Local::sample_shared(&local, id).unwrap().len(), 1);
+    }
+
     #[test]
     fn history_is_bounded_and_scoped_to_one_grant() {
         let mut local = Local::default();
