@@ -35,6 +35,15 @@ fn external_sessions_are_outside_scan_and_recovery() -> Result<()> {
         assert!(Grant::local(&session, &[], true).is_err());
     }
     fs::write(root.join("history.jsonl"), marker)?;
+    for private in [
+        ".credentials.yaml",
+        "credentials.YML",
+        "vault.sqlite3-wal",
+        "index.db-shm",
+        "state.sqlite-journal",
+    ] {
+        fs::write(root.join(private), marker)?;
+    }
     fs::write(root.join("visible"), "data")?;
     let grant = |hash| Grant::local(root, &[root.join("custom")], hash);
     assert!(Grant::local(&root.join("custom"), &[root.join("custom")], true).is_err());
@@ -43,7 +52,7 @@ fn external_sessions_are_outside_scan_and_recovery() -> Result<()> {
         let scoped = grant(hash)?;
         assert!(fs::rename(root.join("custom"), root.join("renamed")).is_err());
         let result = scan(state, &image, &scoped, |_| {})?;
-        assert_eq!((result.files, result.excluded, result.bytes), (1, 4, 4));
+        assert_eq!((result.files, result.excluded, result.bytes), (1, 9, 4));
         assert_eq!(page(state, result.id, "", 0)?[0].path, "visible");
         assert!(page(state, result.id, marker, 0)?.is_empty());
         recover(state)?;

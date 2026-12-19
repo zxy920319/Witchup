@@ -46,6 +46,24 @@ pub(super) fn counts(bytes: &[u8]) -> [usize; 6] {
     totals
 }
 pub(super) fn assess(tool: Tool, bytes: &[u8], code: u32, structured: bool) -> Outcome {
+    assess_message(tool, bytes, code, |s| {
+        if !structured {
+            return s == ANSWER;
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ProposalValue {
+            count: u8,
+        }
+        serde_json::from_str::<ProposalValue>(s).is_ok_and(|p| p.count == 3)
+    })
+}
+pub(super) fn assess_message(
+    tool: Tool,
+    bytes: &[u8],
+    code: u32,
+    mut accept: impl FnMut(&str) -> bool,
+) -> Outcome {
     use Outcome::*;
     if bytes.len() > 1024 * 1024 {
         return Oversized;
@@ -119,18 +137,7 @@ pub(super) fn assess(tool: Tool, bytes: &[u8], code: u32, structured: bool) -> O
             }
             (Tool::Codex, 1, "turn.started") => step = 2,
             (Tool::Codex, 2, "item.completed") if v["item"]["type"] == "agent_message" => {
-                let accepted = if structured {
-                    #[derive(serde::Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct ProposalValue {
-                        count: u8,
-                    }
-                    v["item"]["text"].as_str().is_some_and(|s| {
-                        serde_json::from_str::<ProposalValue>(s).is_ok_and(|p| p.count == 3)
-                    })
-                } else {
-                    v["item"]["text"] == ANSWER
-                };
+                let accepted = v["item"]["text"].as_str().is_some_and(&mut accept);
                 if !accepted {
                     return WrongAnswer;
                 }

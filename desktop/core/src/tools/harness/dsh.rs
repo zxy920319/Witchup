@@ -1,15 +1,14 @@
 //! Fixed local-only Headless integration harness. Both the synthetic managed
 //! credential and the Messages endpoint exist only for this invocation.
-use super::{DSH, Diagnostic, Outcome, Package, Result, Tool, Workspace, assess};
+use super::{Diagnostic, Outcome, Package, Result, Tool, assess};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     time::{Duration, Instant},
 };
-const MARKER: &str = "witchup-local-synthetic-credential";
+pub(in crate::tools) const MARKER: &str = "witchup-local-synthetic-credential";
 const DISABLE: &[&str] = &[
     "tool-plugin-manager",
     "tool-bash",
@@ -39,7 +38,7 @@ const DISABLE: &[&str] = &[
     "session-telemetry-otel",
     "session-title-llm",
 ];
-fn patch(port: u16) -> String {
+pub(in crate::tools) fn patch(port: u16) -> String {
     let mut rows = format!(
         "- id: credentials\n  disabled: false\n- id: authorization\n  disabled: false\n- id: deepseek-account\n  disabled: false\n- id: llm-deepseek\n  config:\n    baseURL: 'http://127.0.0.1:{port}/anthropic'\n"
     );
@@ -49,7 +48,7 @@ fn patch(port: u16) -> String {
     rows
 }
 #[derive(Debug, Default)]
-struct Wire {
+pub(in crate::tools) struct Wire {
     managed: bool,
     tools: usize,
     requests: usize,
@@ -154,6 +153,37 @@ fn accept(mut s: TcpStream, wire: &mut Wire) -> Result<()> {
         return Ok(());
     }
 }
+// An isolated fixture can request exactly the public sample. Reconstruct the
+// request locally. No child-selected URL, headers or data enter the socket.
+pub(in crate::tools) fn fixture_reply() -> Result<(Wire, Vec<u8>)> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    let (server, peer) = listener.accept()?;
+    if peer != client.local_addr()? {
+        return Err("unexpected model peer".into());
+    }
+    drop(listener);
+    client.set_write_timeout(Some(Duration::from_secs(2)))?;
+    client.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let data=json!({"messages":[{"role":"user","content":std::str::from_utf8(super::INPUT)?.trim()}],"tools":[]}).to_string();
+    write!(
+        client,
+        "POST /anthropic/v1/messages HTTP/1.1\r\nx-api-key: {MARKER}\r\ncontent-length: {}\r\n\r\n{data}",
+        data.len()
+    )?;
+    let mut wire = Wire::default();
+    accept(server, &mut wire)?;
+    if !wire.managed || wire.requests != 1 || wire.exposed || wire.tools != 0 {
+        return Err("unconfirmed model".into());
+    }
+    let mut reply = Vec::new();
+    client.take(8193).read_to_end(&mut reply)?;
+    if reply.len() > 8192 || !reply.starts_with(b"HTTP/1.1 200 OK\r\n") {
+        return Err("bad model reply".into());
+    }
+    Ok((wire, reply))
+}
+
 pub fn rehearse(p: &Package) -> Result<Report> {
     isolated(p, |_| Ok(()), || true, || Ok(()))
 }
@@ -166,63 +196,8 @@ fn isolated(
     if p.tool() != Tool::Dsh {
         return Err("wrong profile".into());
     }
-    let mut w = Workspace::new()?;
-    let root = w.dir.path().join("cli");
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    listener.set_nonblocking(true)?;
-    w.loopback = Some(listener.local_addr()?.port());
-    let dir = root.join("profiles/headless");
-    fs::create_dir_all(&dir)?;
-    let overlay = dir.join("cordis.patch.yml");
-    let data = patch(listener.local_addr()?.port());
-    fs::write(&overlay, &data)?;
-    let _hold =
-        super::Pins::default().file(&overlay, &format!("{:x}", Sha256::digest(data.as_bytes())))?;
-    let synthetic = root.join(".credentials.yaml");
-    let content = format!("version: 1\nrefs:\n  DEEPSEEK_API_KEY: {MARKER}\n");
-    fs::write(&synthetic, &content)?;
-    let _credential_hold = super::Pins::default().file(
-        &synthetic,
-        &format!("{:x}", Sha256::digest(content.as_bytes())),
-    )?;
-    let end = std::sync::atomic::AtomicBool::new(false);
-    let (wire, out) = std::thread::scope(|scope| -> Result<_> {
-        use std::sync::atomic::Ordering;
-        let server = scope.spawn(|| -> Result<Wire> {
-            let mut wire = Wire::default();
-            let start = Instant::now();
-            while !end.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(20) {
-                match listener.accept() {
-                    Ok((s, _)) => {
-                        accept(s, &mut wire)?;
-                        break;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(10))
-                    }
-                    Err(_) => return Err("loopback".into()),
-                }
-            }
-            Ok(wire)
-        });
-        let start = Instant::now();
-        let out = w.observed(
-            p,
-            DSH,
-            false,
-            super::INPUT,
-            (
-                record,
-                || live() && start.elapsed() < Duration::from_secs(22),
-                running,
-            ),
-        );
-        end.store(true, Ordering::Release);
-        let wire = server.join().map_err(|_| "fixture thread")?;
-        let out = out?;
-        Ok((wire?, out))
-    })?;
-    let unchanged = fs::read_dir(w.dir.path().join("work"))?.next().is_none();
+    let (wire, out, unchanged) =
+        super::super::process::channel::isolated(p, record, live, running)?;
     Ok(Report {
         wire,
         outcome: assess(Tool::Dsh, &out.stdout, out.code, false),

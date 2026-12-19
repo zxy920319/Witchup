@@ -23,6 +23,12 @@ pub struct Change {
     pub removed: u64,
     pub resized: u64,
     pub delta: i64,
+    pub same_size: Option<SameSize>,
+}
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct SameSize {
+    pub changed: u64,
+    pub unverified: u64,
 }
 fn change_at(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Change>> {
     let Some(added) = r.get::<_, Option<u64>>(10)? else {
@@ -33,28 +39,59 @@ fn change_at(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Change>> {
         removed: r.get(11)?,
         resized: r.get(12)?,
         delta: r.get(13)?,
+        same_size: match (r.get::<_, Option<u64>>(14)?, r.get::<_, Option<u64>>(15)?) {
+            (Some(changed), Some(unverified)) => Some(SameSize {
+                changed,
+                unverified,
+            }),
+            _ => None,
+        },
     }))
 }
 pub(crate) fn difference(
     tx: &rusqlite::Transaction<'_>,
-    previous: i64,
+    (previous, files, total): (i64, u64, u64),
     now: i64,
 ) -> Result<Option<Change>> {
+    // Missing or truncated inventory must not turn into apparent growth.
+    // A successful full scan can still publish a new baseline without a delta.
     let Some(bytes) = tx
         .query_row(
-            "SELECT b.bytes-a.bytes FROM checkpoint a,checkpoint b WHERE a.run=? AND b.run=?",
-            params![previous, now],
+            "SELECT b.bytes-a.bytes FROM checkpoint a,checkpoint b
+             WHERE a.run=?1 AND b.run=?2 AND a.files=?3 AND a.bytes=?4
+             AND (SELECT count(*)=?3 AND count(bytes)=?3 AND coalesce(sum(bytes),0)=?4
+                  FROM entries WHERE run=?1)",
+            params![previous, now, files, total],
             |r| r.get(0),
         )
         .optional()?
     else {
         return Ok(None);
     };
-    let changed = tx.query_row(
-        "SELECT count(*) FROM entries a JOIN entries b USING(path)
- WHERE a.run=?1 AND b.run=?2 AND a.bytes<>b.bytes",
+    // Missing hashes (including protected and hard-linked files) cannot
+    // establish content equality. Never reread a file to fill the gap.
+    let (resized, same_size) = tx.query_row(
+        "WITH pairs AS (
+           SELECT a.bytes=b.bytes AS equal_size,
+             typeof(a.digest)='blob' AND length(a.digest)=32 AND
+             typeof(b.digest)='blob' AND length(b.digest)=32 AS comparable,
+             a.digest<>b.digest AS different
+           FROM entries a JOIN entries b USING(path)
+           WHERE a.run=?1 AND b.run=?2)
+         SELECT count(*) FILTER(WHERE NOT equal_size),
+                count(*) FILTER(WHERE equal_size AND comparable AND different),
+                count(*) FILTER(WHERE equal_size AND NOT comparable)
+         FROM pairs",
         params![previous, now],
-        |r| r.get(0),
+        |r| {
+            Ok((
+                r.get(0)?,
+                SameSize {
+                    changed: r.get(1)?,
+                    unverified: r.get(2)?,
+                },
+            ))
+        },
     )?;
     let unique = |a, b| {
         tx.query_row(
@@ -67,7 +104,8 @@ pub(crate) fn difference(
     Ok(Some(Change {
         added: unique(now, previous)?,
         removed: unique(previous, now)?,
-        resized: changed,
+        resized,
+        same_size: Some(same_size),
         delta: bytes,
     }))
 }
@@ -87,7 +125,8 @@ pub(crate) fn control(dir: &Path) -> Result<Connection> {
  status TEXT NOT NULL,pid INTEGER,birth INTEGER,files INTEGER DEFAULT 0,bytes INTEGER DEFAULT 0,allocated INTEGER,
  excluded INTEGER DEFAULT 0,links INTEGER DEFAULT 0,offline INTEGER DEFAULT 0,errors INTEGER DEFAULT 0);
  CREATE TABLE IF NOT EXISTS baselines(id INTEGER PRIMARY KEY,scope BLOB NOT NULL,
- added INTEGER,removed INTEGER,resized INTEGER,delta INTEGER);")?;
+ added INTEGER,removed INTEGER,resized INTEGER,delta INTEGER);
+ CREATE TABLE IF NOT EXISTS same_size_deltas(id INTEGER PRIMARY KEY,changed INTEGER NOT NULL,unverified INTEGER NOT NULL);")?;
     Ok(c)
 }
 pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
@@ -96,12 +135,24 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
  CREATE TABLE IF NOT EXISTS entries(run INTEGER,path TEXT,bytes INTEGER,allocated INTEGER,category TEXT,digest BLOB,PRIMARY KEY(run,path));
  CREATE INDEX IF NOT EXISTS by_size ON entries(run,bytes DESC,path);
  CREATE INDEX IF NOT EXISTS by_digest ON entries(run,digest);
- CREATE TABLE IF NOT EXISTS checkpoint(run INTEGER PRIMARY KEY,files INTEGER,bytes INTEGER);")?;
+ CREATE TABLE IF NOT EXISTS checkpoint(run INTEGER PRIMARY KEY,files INTEGER,bytes INTEGER);
+ -- Publish the checkpoint last. A later edit invalidates the affected
+ -- snapshot even when its row count and total size stay unchanged.
+ CREATE TRIGGER IF NOT EXISTS invalidate_insert AFTER INSERT ON entries BEGIN
+   DELETE FROM checkpoint WHERE run=NEW.run;
+ END;
+ CREATE TRIGGER IF NOT EXISTS invalidate_delete AFTER DELETE ON entries BEGIN
+   DELETE FROM checkpoint WHERE run=OLD.run;
+ END;
+ CREATE TRIGGER IF NOT EXISTS invalidate_update AFTER UPDATE ON entries BEGIN
+   DELETE FROM checkpoint WHERE run=OLD.run OR run=NEW.run;
+ END;")?;
     Ok(c)
 }
 pub fn history(dir: &Path) -> Result<Vec<Summary>> {
     let c = control(dir)?;
-    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta FROM scans LEFT JOIN baselines USING(id) ORDER BY id DESC LIMIT 50")?;
+    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified
+        FROM scans LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
     Ok(stmt
         .query_map([], |r| {
             Ok(Summary {
@@ -155,25 +206,34 @@ fn filtered_page(
     offset: u32,
     models_only: bool,
 ) -> Result<Vec<Item>> {
-    if filter.len() > 512 {
-        return Err("filter too long".into());
+    if filter.len() > 512 || filter.contains('\0') {
+        return Err("invalid filter".into());
     }
     let c = control(dir)?;
     let idx = inventory(dir)?;
     let valid = c
         .query_row(
-            "SELECT id FROM scans WHERE status='complete' ORDER BY id DESC LIMIT 1",
+            "SELECT id,files,bytes FROM scans WHERE status='complete' ORDER BY id DESC LIMIT 1",
             [],
-            |r| r.get::<_, i64>(0),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, u64>(2)?,
+                ))
+            },
         )
         .optional()?;
-    if valid != Some(id) {
+    let Some((latest, files, bytes)) = valid else {
+        return Err("snapshot expired".into());
+    };
+    if latest != id {
         return Err("snapshot expired".into());
     }
     let tx = idx.unchecked_transaction()?;
     if !tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=?)",
-        [id],
+        "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=? AND files=? AND bytes=?)",
+        params![id, files, bytes],
         |r| r.get::<_, bool>(0),
     )? {
         return Err("rebuild required".into());
@@ -194,4 +254,73 @@ fn filtered_page(
         })
     })?
     .collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn published_index_rejects_edits_until_rebuilt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        control(dir.path())?.execute(
+            "INSERT INTO scans(id,status,files,bytes) VALUES(1,'complete',1,5)",
+            [],
+        )?;
+        let db = inventory(dir.path())?;
+        db.execute_batch(
+            "INSERT INTO entries VALUES(2,'owned',5,5,'other',NULL);
+                          INSERT INTO checkpoint VALUES(2,1,5);",
+        )?;
+        for edit in [
+            "UPDATE entries SET path='b' WHERE run=1",
+            "UPDATE entries SET digest=x'ff' WHERE run=1",
+            "DELETE FROM entries WHERE run=1",
+            "INSERT INTO entries VALUES(1,'extra',0,0,'other',NULL)",
+        ] {
+            db.execute_batch(
+                "DELETE FROM entries WHERE run=1;
+                              INSERT INTO entries VALUES(1,'a',5,5,'other',NULL);
+                              INSERT INTO checkpoint VALUES(1,1,5);",
+            )?;
+            assert_eq!(page(dir.path(), 1, "", 0)?.len(), 1);
+            db.execute(edit, [])?;
+            assert!(page(dir.path(), 1, "", 0).is_err());
+            assert!(difference(&db.unchecked_transaction()?, (1, 1, 5), 2)?.is_none());
+            assert_eq!(
+                db.query_row("SELECT run FROM checkpoint", [], |r| r.get::<_, i64>(0))?,
+                2
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn incomplete_baseline_does_not_report_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        control(dir.path())?.execute(
+            "INSERT INTO scans(id,status,files,bytes) VALUES(1,'complete',1,5)",
+            [],
+        )?;
+        let mut db = inventory(dir.path())?;
+        db.execute_batch(
+            "INSERT INTO entries(run,path,bytes,category) VALUES(1,'a',5,'other'),(2,'a',7,'other');
+        INSERT INTO checkpoint VALUES(1,1,5),(2,1,7);",
+        )?;
+        assert_eq!(page(dir.path(), 1, "", 0)?.len(), 1);
+        for damage in [
+            "DELETE FROM entries WHERE run=1",
+            "UPDATE entries SET bytes=6 WHERE run=1",
+            "UPDATE entries SET bytes=NULL WHERE run=1",
+            "DELETE FROM checkpoint WHERE run=1",
+            "UPDATE checkpoint SET files=2 WHERE run=1",
+        ] {
+            let tx = db.transaction()?;
+            assert_eq!(difference(&tx, (1, 1, 5), 2)?.unwrap().delta, 2);
+            tx.execute(damage, [])?;
+            assert!(difference(&tx, (1, 1, 5), 2)?.is_none());
+            tx.rollback()?;
+        }
+        db.execute("UPDATE checkpoint SET bytes=6 WHERE run=1", [])?;
+        assert!(page(dir.path(), 1, "", 0).is_err());
+        Ok(())
+    }
 }

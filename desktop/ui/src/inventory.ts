@@ -5,7 +5,13 @@ import { invoke } from "@tauri-apps/api/core";
 export interface Scan {
   id: number;
   started: number;
-  change?: { added: number; removed: number; resized: number; delta: number };
+  change?: {
+    added: number;
+    removed: number;
+    resized: number;
+    delta: number;
+    same_size?: { changed: number; unverified: number } | null;
+  };
   status: string;
   files: number;
   bytes: number;

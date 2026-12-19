@@ -228,6 +228,7 @@ fn header_anchor(path: &Path) -> Result<String> {
 pub(super) struct Pins {
     dirs: BTreeMap<PathBuf, File>,
     files: Vec<File>,
+    origins: Vec<(PathBuf, String)>,
     redirects: Vec<(PathBuf, PathBuf, File)>,
 }
 fn attrs(path: &Path) -> io::Result<File> {
@@ -321,6 +322,7 @@ impl Pins {
         }
         f.rewind()?;
         self.files.push(f.try_clone()?);
+        self.origins.push((path.to_owned(), digest.to_owned()));
         Ok(f)
     }
 }
@@ -333,6 +335,41 @@ pub struct Package {
     entry: Option<PathBuf>,
 }
 impl Package {
+    pub(super) fn stage(&self, dir: &Path, live: impl Fn() -> bool) -> Result<Self> {
+        if self.tool != Tool::Dsh {
+            return Err("unexpected tool".into());
+        }
+        let root = self.image.parent().ok_or("installation")?;
+        let mut pins = Pins::default();
+        pins.dir(dir)?;
+        for ((path, digest), mut source) in self.pins.origins.iter().zip(&self.pins.files) {
+            if !live() {
+                return Err("withdrawn during staging".into());
+            }
+            if digest == WRAPPER {
+                continue;
+            }
+            let dest = dir.join(path.strip_prefix(root)?);
+            let parent = dest.parent().ok_or("file parent")?;
+            fs::create_dir_all(parent)?;
+            pins.dir(parent)?;
+            source.rewind()?;
+            io::copy(&mut source, &mut File::create_new(&dest)?)?;
+            let copied = pins.file(&dest, digest)?;
+            if digest == HOST {
+                signed(&dest, &copied)?
+            }
+        }
+        if pins.files.len() + 1 != self.pinned_files() {
+            return Err("incomplete staging".into());
+        }
+        Ok(Self {
+            pins,
+            tool: self.tool,
+            image: dir.join(self.image.strip_prefix(root)?),
+            entry: Some(dir.join(self.script().ok_or("entry")?.strip_prefix(root)?)),
+        })
+    }
     pub fn verify(tool: Tool) -> Result<Self> {
         let home = profile()?;
         let programs = home.join(r"AppData\Local\Programs");

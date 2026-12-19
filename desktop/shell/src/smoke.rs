@@ -359,6 +359,7 @@ fn proposal_test(w: &tauri::WebviewWindow, d: &Desktop) -> witchup_core::Result<
     use witchup_core::tools::proposal::Phase;
     let mode = std::env::var("WITCHUP_TEST_WINDOW")?;
     let expected = match mode.as_str() {
+        "success" if std::env::var_os("WITCHUP_TEST_CODEX_BASELINE").is_some() => Phase::Applied,
         "success" => Phase::Proposed,
         "decline" => Phase::Declined,
         "local" | "remote" | "offline" => Phase::Stopped,
@@ -377,6 +378,11 @@ fn proposal_test(w: &tauri::WebviewWindow, d: &Desktop) -> witchup_core::Result<
             }
             Phase::Review => {
                 w.eval("document.querySelector('[data-phase=review] [data-approve]')?.click()")?
+            }
+            Phase::ChangeReview if expected == Phase::Applied => {
+                w.eval(
+                    "document.querySelector('[data-phase=change_review] [data-apply]')?.click()",
+                )?;
             }
             Phase::Running => {
                 running = true;

@@ -21,6 +21,9 @@ use windows_sys::Win32::{
     },
 };
 use witchup_file_worker::Launch;
+pub(super) mod channel;
+#[cfg(test)]
+mod lpac;
 
 pub(super) fn environment(home: &Path) -> Result<BTreeMap<String, String>> {
     let mut env = BTreeMap::new();
@@ -285,6 +288,15 @@ impl Run<'_> {
         live: impl Fn() -> bool,
         running: impl FnOnce() -> Result<()>,
     ) -> Result<Output> {
+        self.launch(record, live, running, None)
+    }
+    fn launch(
+        self,
+        record: impl FnOnce(Launch) -> Result<()>,
+        live: impl Fn() -> bool,
+        running: impl FnOnce() -> Result<()>,
+        isolation: Option<&witchup_file_worker::RuntimeProbe>,
+    ) -> Result<Output> {
         if !live()
             || self.input.len() > 2048
             || !self.cwd.is_absolute()
@@ -326,7 +338,11 @@ impl Run<'_> {
         ];
         let jobs = [job.0.as_raw_handle()];
         let child_policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
-        let mut attrs = Attributes::new(2 + u32::from(self.single_process))?;
+        let count = 2 + u32::from(self.single_process);
+        let caps = isolation.map(|i| i.capabilities());
+        let policy=windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
+        let count = count + 2 * u32::from(caps.is_some());
+        let mut attrs = Attributes::new(count)?;
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of_val(&startup) as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -344,6 +360,16 @@ impl Run<'_> {
             }
             attrs.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
             attrs.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+            if let Some(caps) = &caps {
+                if !self.single_process {
+                    return Err("single process required".into());
+                }
+                attrs.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, caps)?;
+                attrs.add(
+                    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                    &policy,
+                )?;
+            }
             if self.single_process {
                 attrs.add(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child_policy)?;
             }
@@ -378,6 +404,11 @@ impl Run<'_> {
         let result = (|| -> Result<Output> {
             let h = process.as_raw_handle();
             let id = identity(h, jobs[0], pi.dwProcessId, self.image)?;
+            if let Some(i) = isolation
+                && i.check(&process, &job.0)? != id.created
+            {
+                return Err("unbound LPAC".into());
+            }
             if self.single_process {
                 let mut policy = PROCESS_MITIGATION_CHILD_PROCESS_POLICY::default();
                 unsafe {
@@ -403,9 +434,17 @@ impl Run<'_> {
             if !live() {
                 return Err("revoked".into());
             }
+            if let Err(e) = running() {
+                if !live() {
+                    return Err(Interrupted(id).into());
+                }
+                return Err(e);
+            }
+            if !live() {
+                return Err(Interrupted(id).into());
+            }
             send.write_all(self.input)?;
             drop(send);
-            running()?;
             let mut stdout = Vec::new();
             let mut bytes = 0;
             let mut diagnostics = 0;

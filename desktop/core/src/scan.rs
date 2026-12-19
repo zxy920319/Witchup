@@ -3,7 +3,7 @@ use crate::{
     listing::Entries,
     store::{Summary, control, inventory},
 };
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -48,6 +48,11 @@ pub(crate) fn private(name: &str) -> bool {
             | "session_index.jsonl"
             | "history.jsonl"
             | "credentials.json"
+            | "credentials.yml"
+            | "credentials.yaml"
+            | ".credentials.yaml"
+            | ".credentials.yml"
+            | ".credentials.json"
             | "credentials"
             | "token"
             | "stored_tokens"
@@ -61,6 +66,19 @@ pub(crate) fn private(name: &str) -> bool {
             | "inventory.db"
     ) || s == ".env"
         || s.starts_with(".env.")
+        || [
+            ".db-wal",
+            ".db-shm",
+            ".db-journal",
+            ".sqlite-wal",
+            ".sqlite-shm",
+            ".sqlite-journal",
+            ".sqlite3-wal",
+            ".sqlite3-shm",
+            ".sqlite3-journal",
+        ]
+        .iter()
+        .any(|suffix| s.ends_with(suffix))
         || [".pem", ".key", ".dpapi"].iter().any(|x| s.ends_with(x))
 }
 fn category(path: &Path) -> &'static str {
@@ -170,7 +188,8 @@ impl Grant {
             return Err(io::Error::last_os_error().into());
         }
         let mut hash = Sha256::new();
-        hash.update(b"inventory-v1");
+        // A stricter exclusion policy must not appear as deleted user data.
+        hash.update(b"inventory-v2");
         hash.update(info.VolumeSerialNumber.to_le_bytes());
         hash.update(info.FileId.Identifier);
         for path in &self.excludes {
@@ -409,12 +428,15 @@ fn run_scan(
     }
     let scope = grant.scope()?;
     let c = control(dir)?;
-    let previous = c.query_row(
-        "SELECT coalesce(max(id),0) FROM scans JOIN baselines USING(id)
- WHERE status='complete' AND scope=? AND errors=0 AND offline=0 AND links=0",
-        [&scope],
-        |r| r.get::<_, i64>(0),
-    )?;
+    let previous = c
+        .query_row(
+            "SELECT id,files,bytes FROM scans JOIN baselines USING(id)
+ WHERE status='complete' AND scope=? AND errors=0 AND offline=0 AND links=0
+ ORDER BY id DESC LIMIT 1",
+            [&scope],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
     c.execute("INSERT INTO scans(status) VALUES('pending')", [])?;
     let id = c.last_insert_rowid();
     let result = (|| -> Result<Summary> {
@@ -451,7 +473,11 @@ fn run_scan(
             "INSERT INTO checkpoint VALUES(?,?,?)",
             params![id, summary.files, summary.bytes],
         )?;
-        if previous > 0 && summary.errors == 0 && summary.offline == 0 && summary.links == 0 {
+        if let Some(previous) = previous
+            && summary.errors == 0
+            && summary.offline == 0
+            && summary.links == 0
+        {
             summary.change = crate::store::difference(&tx, previous, id)?;
         }
         grant.check()?;
@@ -472,6 +498,12 @@ fn run_scan(
                 ch.map(|v| v.delta)
             ],
         )?;
+        if let Some(content) = ch.and_then(|c| c.same_size.as_ref()) {
+            publication.execute(
+                "INSERT INTO same_size_deltas(id,changed,unverified) VALUES(?,?,?)",
+                params![id, content.changed, content.unverified],
+            )?;
+        }
         publication.execute("UPDATE scans SET status='complete',files=?,bytes=?,allocated=?,excluded=?,links=?,offline=?,errors=? WHERE id=?",params![summary.files,summary.bytes,summary.allocated,summary.excluded,summary.links,summary.offline,summary.errors,id])?;
         grant.check()?;
         publication.commit()?;

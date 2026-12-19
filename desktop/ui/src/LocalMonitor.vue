@@ -325,7 +325,7 @@ const time = (n: number) =>
           >Desktop ·
           {{
             phase === "running"
-              ? "1 项受托任务 · DSH 进程运行中，进度未知"
+              ? "1 项受托任务 · 进程运行中，进度未知"
               : taskStatus[phase]
           }}
           ·
