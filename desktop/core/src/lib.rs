@@ -1,8 +1,11 @@
 //! Window-independent inventory, policy and persistence.
 #![cfg(windows)]
 mod listing;
+pub mod review;
 mod scan;
 mod store;
+#[cfg(test)]
+mod transfer;
 pub use scan::{Grant, Image, scan};
 pub use store::{Item, Summary, history, page, recover};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

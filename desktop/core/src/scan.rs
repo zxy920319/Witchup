@@ -23,12 +23,15 @@ use witchup_file_worker::{Request, Worker};
 
 const BLOCK: u32 =
     FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
-fn private(name: &str) -> bool {
+pub(crate) fn private(name: &str) -> bool {
     let s = name.trim_end_matches([' ', '.']).to_ascii_lowercase();
     matches!(
         s.as_str(),
         ".codex"
             | ".dsh"
+            | ".codex-internal"
+            | ".codex-home"
+            | ".dsh-home"
             | ".claude"
             | ".gemini"
             | ".opencode"
@@ -42,7 +45,17 @@ fn private(name: &str) -> bool {
             | ".disksense-hold"
             | "sessions"
             | "archived_sessions"
+            | "session_index.jsonl"
+            | "history.jsonl"
             | "credentials.json"
+            | "credentials"
+            | "token"
+            | "stored_tokens"
+            | ".npmrc"
+            | ".netrc"
+            | ".kube"
+            | ".azure"
+            | ".docker"
             | "auth.json"
             | "witchup.db"
             | "inventory.db"
@@ -64,7 +77,7 @@ fn category(path: &Path) -> &'static str {
         _ => "other",
     }
 }
-fn open(path: &Path, dir: bool) -> io::Result<File> {
+pub(crate) fn open(path: &Path, dir: bool) -> io::Result<File> {
     let flags = FILE_FLAG_OPEN_REPARSE_POINT | if dir { FILE_FLAG_BACKUP_SEMANTICS } else { 0 };
     let file = File::options()
         .read(true)
@@ -82,7 +95,7 @@ fn open(path: &Path, dir: bool) -> io::Result<File> {
     }
     Ok(file)
 }
-fn links(file: &File) -> io::Result<u32> {
+pub(crate) fn links(file: &File) -> io::Result<u32> {
     let mut info = FILE_STANDARD_INFO::default();
     if unsafe {
         GetFileInformationByHandleEx(

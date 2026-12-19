@@ -29,3 +29,5 @@ To run the optional desktop smoke test, close the preview first. Run `cargo run 
 - The preview does not install services, migrate daily data, delete files or dispatch tools. No cloud provider, account or remote connection is needed for inventory. Network paths and volume-wide USN enumeration remain unavailable in this strict traversal.
 
 For the legacy comparison, build both probes with `cargo build --locked --example scan --example compare`. Follow the [fixture prerequisites](../validation/README.md) and add `--desktop` to the comparison command.
+
+The copy rehearsal requires the system temporary directory and the repository's target directory on separate local NTFS volumes. It uses disposable cache directories only. It checks CopyFile2, source and destination manifests, Junction creation, interruption and recovery from persisted records. There is no live switch command. The post-completion review tests use Git for Windows and generated repositories only. The review library expects trusted local Git and occupancy evidence and grants no removal authority.
