@@ -15,6 +15,7 @@ defineProps<{
 }>();
 const emit = defineEmits<{
   active: [boolean];
+  stopping: [string, boolean];
   inventory: [boolean, boolean?];
 }>();
 defineExpose({ stop });
@@ -46,7 +47,19 @@ const latest = computed(() => rows.value[0]);
 const enabled = ref(false),
   message = ref(""),
   stale = ref(false);
-watch(enabled, (value) => emit("active", value));
+const starting = ref(false);
+const releasing = ref<number>();
+const stopFailed = ref(false);
+const stopStatus = computed(() => {
+  if (enabled.value) return "";
+  if (stopFailed.value) return "停止未确认，请重试或从托盘停止本机监控。";
+  return starting.value || releasing.value !== undefined ? "等待停止确认" : "";
+});
+watch(stopStatus, (value) => emit("stopping", value, stopFailed.value));
+watch(
+  () => enabled.value || !!stopStatus.value,
+  (value) => emit("active", value),
+);
 const range = ref(30);
 const services = ref(true),
   performanceCounters = ref(true);
@@ -154,12 +167,29 @@ let version = 0,
   generation: number | undefined,
   timer = 0,
   expiry = 0;
-function release(g: number) {
-  void invoke("stop_local", { generation: g }).catch(() => {
-    message.value = "无法确认停止，请从托盘退出 Witchup。";
-  });
+async function release(g: number) {
+  releasing.value = g;
+  stopFailed.value = false;
+  let deadline = 0;
+  try {
+    await Promise.race([
+      invoke("stop_local", { generation: g }),
+      new Promise<never>((_, reject) => {
+        deadline = window.setTimeout(reject, 6000);
+      }),
+    ]);
+    if (releasing.value === g) releasing.value = undefined;
+  } catch {
+    if (releasing.value === g) stopFailed.value = true;
+  } finally {
+    clearTimeout(deadline);
+  }
 }
 function stop() {
+  if (releasing.value !== undefined) {
+    if (stopFailed.value) void release(releasing.value);
+    return;
+  }
   ++version;
   threshold.value = 10;
   enabled.value = false;
@@ -167,7 +197,7 @@ function stop() {
   stale.value = false;
   clearTimeout(timer);
   clearTimeout(expiry);
-  if (generation !== undefined) release(generation);
+  if (generation !== undefined) void release(generation);
   generation = undefined;
 }
 async function read(token: number, g: number) {
@@ -211,7 +241,8 @@ async function read(token: number, g: number) {
   }
 }
 async function start() {
-  if (enabled.value) return;
+  if (enabled.value || stopStatus.value) return;
+  starting.value = true;
   message.value = "";
   enabled.value = true;
   const token = ++version;
@@ -219,7 +250,10 @@ async function start() {
     const revoked = new Channel<number>();
     let early: number | undefined;
     revoked.onmessage = (id) => {
-      if (generation === id) {
+      if (releasing.value === id) {
+        releasing.value = undefined;
+        stopFailed.value = false;
+      } else if (generation === id) {
         generation = undefined;
         stop();
         message.value = "本机监控已从托盘停止，趋势已清空。";
@@ -238,7 +272,7 @@ async function start() {
       },
     });
     if (token !== version) {
-      if (g != null) release(g);
+      if (g != null) void release(g);
       return;
     }
     if (g == null) {
@@ -247,16 +281,19 @@ async function start() {
       return;
     }
     generation = g;
+    starting.value = false;
     if (early === g) {
       revoked.onmessage(g);
       return;
     }
-    if (!document.hidden) await read(token, g);
+    if (!document.hidden) void read(token, g);
   } catch {
     if (token === version) {
       stop();
       message.value = "本机计数器暂不可用。";
     }
+  } finally {
+    starting.value = false;
   }
 }
 function visibility() {
@@ -274,7 +311,7 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener("visibilitychange", visibility);
   window.removeEventListener("pagehide", stop);
-  stop();
+  if (enabled.value) stop();
 });
 const percent = (n: number | null) =>
   n === null ? "未知" : n.toFixed(1) + "%";
@@ -295,11 +332,22 @@ const time = (n: number) =>
       <button data-monitor-stop class="outline" v-if="enabled" @click="stop">
         <Square />停止并清空
       </button>
+      <button
+        v-else-if="stopStatus"
+        data-retry-stop
+        class="outline"
+        :disabled="!stopFailed"
+        @click="stop"
+      >
+        {{ stopFailed ? "重试停止" : stopStatus }}
+      </button>
       <button data-monitor-start class="primary" v-else @click="start">
         <Activity />开启本次监控
       </button>
     </header>
-    <div role="alert" v-if="message" class="alert">{{ message }}</div>
+    <div role="alert" v-if="stopStatus || message" class="alert">
+      {{ stopStatus || message }}
+    </div>
     <template v-if="latest">
       <div class="stats">
         <div>
@@ -487,7 +535,15 @@ const time = (n: number) =>
     </template>
     <section v-else class="empty">
       <Activity />
-      <h2>{{ enabled ? "正在读取本机计数" : "尚未开启监控" }}</h2>
+      <h2>
+        {{
+          enabled
+            ? "正在读取本机计数"
+            : stopStatus
+              ? "本机趋势已清空"
+              : "尚未开启监控"
+        }}
+      </h2>
       <span>基础监控读取 CPU、内存、进程总数、系统盘容量和物理网卡流量。</span>
       <fieldset :disabled="enabled">
         <legend>本次附加读数</legend>

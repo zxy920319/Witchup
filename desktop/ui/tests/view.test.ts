@@ -126,8 +126,17 @@ it("keeps the metric, range and file filter through a round trip, with one activ
       mock.mock.calls.filter(([cmd]) => cmd === "start_local"),
     ).toHaveLength(1);
     await jump.trigger("click");
+    mock.mockRejectedValueOnce(new Error("offline"));
     await view.findAll("aside button")[3].trigger("click");
     await flushPromises();
+    expect(view.get("aside [role=alert]").text()).toContain("停止未确认");
+    expect(view.find("figure").exists()).toBe(false);
+    await view.findAll("aside button")[3].trigger("click");
+    await flushPromises();
+    expect(view.find("aside [role=alert]").exists()).toBe(false);
+    expect(
+      mock.mock.calls.filter(([cmd]) => cmd === "stop_local"),
+    ).toHaveLength(2);
     expect(mock).toHaveBeenCalledWith("stop_local", { generation: 7 });
     expect(view.find("figure").exists()).toBe(false);
   } finally {

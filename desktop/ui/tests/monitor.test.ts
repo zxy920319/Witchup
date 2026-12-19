@@ -183,6 +183,32 @@ it("collects only after opt-in and clears the local view", async () => {
   expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 1 });
   v.unmount();
 });
+it("retries only the stopped generation after a lost reply and ignores late failures", async () => {
+  vi.useFakeTimers();
+  const v = mount(LocalMonitor);
+  let reject!: () => void;
+  call
+    .mockResolvedValueOnce(10)
+    .mockResolvedValueOnce([])
+    .mockImplementationOnce(() => new Promise((_, fail) => (reject = fail)))
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(11)
+    .mockResolvedValueOnce([]);
+  await v.get("button").trigger("click");
+  await vi.advanceTimersByTimeAsync(0);
+  await v.get("button").trigger("click");
+  expect(v.get("[data-retry-stop]").attributes("disabled")).toBeDefined();
+  await vi.advanceTimersByTimeAsync(6100);
+  await v.get("[data-retry-stop]").trigger("click");
+  expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 10 });
+  await vi.advanceTimersByTimeAsync(0);
+  await v.get("[data-monitor-start]").trigger("click");
+  reject();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(v.find("[data-monitor-stop]").exists()).toBe(true);
+  expect(v.text()).not.toContain("停止未确认");
+  v.unmount();
+});
 it("discards a late reply after revocation", async () => {
   const v = mount(LocalMonitor);
   let done!: (data: unknown) => void;

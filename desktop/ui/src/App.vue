@@ -20,6 +20,12 @@ import LocalMonitor from "./LocalMonitor.vue";
 import Proposal from "./Proposal.vue";
 const monitoring = ref(false);
 const monitorActive = ref(false);
+const stopStatus = ref("");
+const retryStop = ref(false);
+function updateStop(status: string, retry: boolean) {
+  stopStatus.value = status;
+  retryStop.value = retry;
+}
 const monitor = ref<InstanceType<typeof LocalMonitor>>();
 let returnPoint: { top: number; focus: HTMLElement | null } | null = null;
 function openInventory(history: boolean, modelsOnly = false) {
@@ -173,9 +179,10 @@ onUnmounted(() => {
     <button data-monitor :class="{ selected: monitoring }" @click="openMonitor">
       <Activity />本机监控
     </button>
-    <button v-if="monitorActive && !monitoring" @click="monitor?.stop()">
-      <Square />停止监控并清空
+    <button v-if="monitorActive && !monitoring" :disabled="!!stopStatus && !retryStop" @click="monitor?.stop()">
+      <Square />{{ retryStop ? "重试停止监控" : stopStatus || "停止监控并清空" }}
     </button>
+    <small v-if="stopStatus && !monitoring" role="alert">{{ stopStatus }}</small>
     <small><ShieldCheck />本机只读模式</small>
   </aside>
   <Proposal
@@ -192,6 +199,7 @@ onUnmounted(() => {
     ref="monitor"
     :visible="monitoring"
     @active="monitorActive = $event"
+    @stopping="updateStop"
     @inventory="openInventory"
     :busy="!store.stale && store.state.busy"
     :files="store.state.progress?.files"
