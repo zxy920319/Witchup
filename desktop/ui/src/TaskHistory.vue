@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from "vue";
+import InstallCheck from "./InstallCheck.vue";
 import Batch from "./Batch.vue";
 import Schedule from "./Schedule.vue";
 import { useInventory } from "./inventory";
@@ -120,11 +121,13 @@ onMounted(refresh);
         <RefreshCw />刷新
       </button>
     </header>
+    <InstallCheck />
     <Batch v-if="inventory.state.batch?.length" /><Schedule v-else />
     <section>
       <div class="tools">
         <div class="search">
           <Search /><input
+            data-filter
             type="search"
             aria-label="搜索受托任务"
             v-model="query"

@@ -399,6 +399,37 @@ impl Grant {
             _exclusion_pins: Arc::new(exclusion_pins),
         })
     }
+    /// One point-in-time quota reading. Never enumerate the directory.
+    pub fn capacity(&self) -> Result<(char, u64, u64)> {
+        use std::{
+            os::windows::ffi::OsStrExt,
+            path::{Component, Prefix},
+        };
+        self.check_root()?;
+        let Some(Component::Prefix(prefix)) = self.root.components().next() else {
+            return Err("unsupported volume".into());
+        };
+        let Prefix::VerbatimDisk(letter) = prefix.kind() else {
+            return Err("unsupported volume".into());
+        };
+        let mut path: Vec<u16> = self.root.as_os_str().encode_wide().collect();
+        if path.last() != Some(&(b'\\' as u16)) {
+            path.push(b'\\' as u16);
+        }
+        path.push(0);
+        let (mut free, mut total) = (0, 0);
+        if unsafe {
+            GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
+        } == 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        self.check_root()?;
+        if total == 0 || free > total {
+            return Err("inconsistent capacity".into());
+        }
+        Ok((letter.to_ascii_uppercase() as char, total, free))
+    }
     pub(super) fn staging_root(&self) -> Result<&Path> {
         self.check_root()?;
         let root = self.root.to_string_lossy().to_lowercase();
@@ -846,8 +877,11 @@ fn switched_volume_root_fails_before_worker_start() -> Result<()> {
     let original = tempfile::tempdir()?;
     let replacement = tempfile::tempdir()?;
     let mut grant = Grant::local(original.path(), &[], true)?;
+    let (_, total, free) = grant.capacity()?;
+    assert!(free <= total && total > 0);
     // Simulate the same name now resolving to a different directory object.
     grant.root = fs::canonicalize(replacement.path())?;
+    assert!(grant.capacity().is_err());
     let image = Image {
         path: PathBuf::new(),
         digest: [0; 32],

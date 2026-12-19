@@ -23,6 +23,7 @@ fn worker_image() -> witchup_core::Result<Image> {
     }
 }
 mod cleanup;
+mod diagnostics;
 mod proposal;
 #[cfg(feature = "smoke")]
 mod smoke;
@@ -49,6 +50,7 @@ struct Job {
 struct Desktop {
     cleanup: Mutex<cleanup::Session>,
     monitor: Mutex<Local>,
+    candidates: Mutex<witchup_core::tools::Registry>,
     dir: PathBuf,
     job: Mutex<Job>,
 }
@@ -275,6 +277,7 @@ fn main() {
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
                 monitor: Mutex::default(),
+                candidates: Mutex::default(),
                 cleanup: Mutex::default(),
                 dir,
                 job: Mutex::default(),
@@ -449,6 +452,8 @@ fn main() {
             proposal::selected_answer,
             pick_scan,
             cancel,
+            diagnostics::inspect_install,
+            diagnostics::selected_capacity,
             start_local,
             read_local,
             stop_local

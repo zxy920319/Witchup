@@ -234,7 +234,7 @@ it("filters receipts locally and decrypts only an explicitly opened result", asy
     ]);
   const view = mount(App);
   await flushPromises();
-  view.get("dialog").element.showModal = vi.fn();
+  view.get('dialog[aria-labelledby="saved-title"]').element.showModal = vi.fn();
   await view.get("[data-tasks]").trigger("click");
   await flushPromises();
   expect(mock.mock.calls.map(([n]) => n)).toEqual([
@@ -877,4 +877,58 @@ it("retains monitor filters only and requires a fresh opt-in after visiting Vaul
   ).toBe("10");
   expect(v.text()).not.toContain("执行中 1");
   v.unmount();
+});
+it("keeps keyboard navigation scoped to the current panel and restores focus", async () => {
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockResolvedValueOnce([row, { ...row, path: "second.txt", entry: 2 }]);
+  const v = mount(App, { attachTo: document.body });
+  await flushPromises();
+  try {
+    const dialog = v.get('dialog[aria-labelledby="desk-title"]')
+      .element as HTMLDialogElement;
+    dialog.showModal = () => {
+      dialog.open = true;
+      dialog.querySelector("button")?.focus();
+    };
+    dialog.close = () => {
+      dialog.open = false;
+      dialog.dispatchEvent(new Event("close"));
+    };
+    const send = async (key: string, options: KeyboardEventInit = {}) => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key, cancelable: true, ...options }),
+      );
+      await flushPromises();
+    };
+    await send("f", { ctrlKey: true });
+    const input = v.get("[data-filter]");
+    expect(document.activeElement).toBe(input.element);
+    await input.setValue("demo");
+    for (const [key, mods, title] of [
+      ["F1", {}, "键盘快捷键"],
+      ["Home", { altKey: true }, "设备收件箱"],
+      ["E", { ctrlKey: true, shiftKey: true }, "执行与权限"],
+    ] as const) {
+      await send(key, mods);
+      expect(dialog.open).toBe(true);
+      expect(dialog.querySelector("h2")?.textContent).toBe(title);
+      await send("Escape");
+      expect(useInventory().filter).toBe("demo");
+      dialog.close();
+      expect(document.activeElement).toBe(input.element);
+    }
+    await send("Escape");
+    expect(useInventory().filter).toBe("");
+    const rows = v.findAll("td summary");
+    (rows[0].element as HTMLElement).focus();
+    await send("ArrowDown");
+    expect(document.activeElement).toBe(rows[1].element);
+    await rows[1].trigger("click");
+    await send("Escape");
+    expect(rows[1].element.closest("details")?.open).toBe(false);
+  } finally {
+    v.unmount();
+  }
 });

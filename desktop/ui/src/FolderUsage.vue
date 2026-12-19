@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { nextTick, ref, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Folder, ArrowUp } from "@lucide/vue";
 const props = defineProps<{ id: number; size: (n: number) => string }>();
@@ -9,8 +9,11 @@ const rows = ref<Row[]>([]),
   offset = ref(0),
   loading = ref(false),
   failed = ref(false);
+const section = ref<HTMLElement>();
 let generation = 0;
 async function load(path: string, start = 0) {
+  const focused = document.activeElement;
+  const navigate = !!section.value?.contains(focused);
   const turn = ++generation;
   prefix.value = path;
   offset.value = start;
@@ -27,15 +30,29 @@ async function load(path: string, start = 0) {
   } catch {
     if (turn === generation) failed.value = true;
   } finally {
-    if (turn === generation) loading.value = false;
+    if (turn === generation) {
+      loading.value = false;
+      await nextTick();
+      if (
+        navigate &&
+        turn === generation &&
+        (document.activeElement === document.body ||
+          document.activeElement === focused)
+      )
+        (
+          section.value?.querySelector<HTMLElement>("[data-child]") ??
+          section.value?.querySelector<HTMLElement>("[data-parent]:enabled")
+        )?.focus();
+    }
   }
 }
 onMounted(() => load(""));
 </script>
 <template>
-  <section>
+  <section ref="section">
     <div class="tools">
       <button
+        data-parent
         :disabled="!prefix"
         @click="
           load(

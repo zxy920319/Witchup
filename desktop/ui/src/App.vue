@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from "vue";
+import DeskPanel from "./DeskPanel.vue";
+import { nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
   Activity,
   FolderSync,
@@ -45,7 +46,7 @@ const store = useInventory();
 const historyView = ref(false);
 const hash = ref(false);
 const reconcile = ref(false);
-const search = ref<HTMLInputElement>();
+const panel = ref<InstanceType<typeof DeskPanel>>();
 const size = (n: number | null) => {
   if (n === null) return "未知";
   const index =
@@ -112,31 +113,82 @@ watch([() => store.models, () => store.minimum], () => {
   clearTimeout(debounce);
   void store.load();
 });
+async function showTasks() {
+  tasks.value = true;
+  cleaning.value = staging.value = monitoring.value = false;
+  await nextTick();
+  document.querySelector<HTMLElement>("[data-tasks]")?.focus();
+}
 function keys(e: KeyboardEvent) {
-  if (e.altKey && e.key === "Home") {
-    cleaning.value = false;
-    staging.value = false;
-    tasks.value = false;
-    folders.value = false;
+  if (
+    !panel.value?.$el.isConnected ||
+    e.defaultPrevented ||
+    e.isComposing ||
+    e.metaKey ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  const plain = !e.altKey && !e.ctrlKey && !e.shiftKey;
+  const page =
+    plain && e.key === "F1"
+      ? "help"
+      : e.altKey && !e.ctrlKey && !e.shiftKey && e.key === "Home"
+        ? "inbox"
+        : e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === "e"
+          ? "access"
+          : null;
+  if (page) {
+    e.preventDefault();
+    if (!e.repeat) panel.value?.open(page);
+    return;
   }
-  if (tasks.value || staging.value || cleaning.value) return;
+  const filter = document.querySelector<HTMLInputElement>(
+    "main input[data-filter]",
+  );
   if (
     e.ctrlKey &&
-    e.key === "f" &&
-    !folders.value &&
-    !historyView.value &&
-    !monitoring.value
+    !e.altKey &&
+    !e.shiftKey &&
+    e.key.toLowerCase() === "f" &&
+    filter
   ) {
     e.preventDefault();
-    search.value?.focus();
+    filter.focus();
+    filter.select();
+    return;
   }
-  if (e.altKey && e.key === "Home") {
-    historyView.value = false;
-    monitoring.value = false;
+  if (!plain) return;
+  const focus = document.activeElement;
+  if (e.key === "Escape" && filter && focus === filter) {
+    e.preventDefault();
+    filter.value = "";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    return;
   }
-  if (e.key === "Escape" && !monitoring.value) {
-    store.filter = "";
-    search.value?.blur();
+  const details = focus?.closest<HTMLDetailsElement>(
+    "main td details[open],main details.install[open]",
+  );
+  if (e.key === "Escape" && details) {
+    e.preventDefault();
+    details.open = false;
+    details.querySelector("summary")?.focus();
+    return;
+  }
+  if (!focus?.matches("main [data-child],main td details summary")) return;
+  if (e.key === "Backspace" && focus.matches("[data-child]")) {
+    e.preventDefault();
+    document.querySelector<HTMLButtonElement>("[data-parent]")?.click();
+    return;
+  }
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const list = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        "main [data-child],main td details summary",
+      ),
+    );
+    const index = list.findIndex((node) => node === focus);
+    e.preventDefault();
+    list[index + (e.key === "ArrowUp" ? -1 : 1)]?.focus();
   }
 }
 onMounted(() => {
@@ -249,7 +301,9 @@ onUnmounted(() => {
       }}
     </button>
     <SavedAnswer ref="saved" />
-    <small><ShieldCheck />文件操作需授权</small>
+    <button class="panel-link" @click="panel?.open('inbox')">设备收件箱</button>
+    <button @click="panel?.open('help')">快捷键 · F1</button>
+    <button @click="panel?.open('access')"><ShieldCheck />执行与权限</button>
   </aside>
   <Proposal
     v-if="store.state.proposal"
@@ -445,7 +499,7 @@ onUnmounted(() => {
           >
           <div class="search">
             <Search /><input
-              ref="search"
+              data-filter
               v-model="store.filter"
               type="search"
               placeholder="搜索相对路径"
@@ -521,4 +575,5 @@ onUnmounted(() => {
       <span>文件保留在原位置。关闭窗口后，扫描会在托盘中继续。</span>
     </section>
   </main>
+  <DeskPanel ref="panel" @tasks="showTasks" />
 </template>

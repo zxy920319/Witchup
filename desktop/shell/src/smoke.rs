@@ -294,6 +294,60 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(103);
     }
+    w.eval("document.querySelector('[data-tasks]')?.click()")?;
+    if !until(|| {
+        let _ = w.eval(
+            r#"(() => {
+            const panel=document.querySelector('details.install');
+            if(!panel)return;
+            const choice=panel.querySelector('select');
+            const buttons=panel.querySelectorAll('button');
+            if(!panel.open){
+                panel.open=true;
+                choice.value='gemini';
+                choice.dispatchEvent(new Event('change'));
+                buttons[0].click();
+            }else if(panel.innerText.includes('安装状态未知')){
+                buttons[2].click();
+            }else if(panel.innerText.includes('尚未选择候选文件')){
+                location.hash='tool-check';
+            }
+        })()"#,
+        );
+        w.url().is_ok_and(|s| s.fragment() == Some("tool-check"))
+    }) {
+        return Ok(104);
+    }
+    if !until(|| {
+        let _ = w.eval(r#"(() => {
+            const field=document.querySelector('[data-filter]');
+            const dialog=document.querySelector('dialog[aria-labelledby=desk-title]');
+            const key=(key,mods={})=>window.dispatchEvent(new KeyboardEvent('keydown',{key,cancelable:true,...mods}));
+            if(!field||!dialog)return;
+            if(location.hash==='#tool-check'){
+                key('f',{ctrlKey:true});
+                if(document.activeElement!==field)return;
+                field.value='fixture';field.dispatchEvent(new Event('input',{bubbles:true}));
+                key('F1');location.hash='help';
+            }else if(dialog.open){
+                const title=dialog.querySelector('h2').textContent;
+                const expected={'#help':'键盘快捷键','#inbox':'设备收件箱','#permissions':'执行与权限'};
+                if(expected[location.hash]===title&&field.value==='fixture')
+                    dialog.querySelector('button').click();
+            }else if(document.activeElement===field){
+                if(location.hash==='#help'){
+                    key('Home',{altKey:true});location.hash='inbox';
+                }else if(location.hash==='#inbox'){
+                    key('E',{ctrlKey:true,shiftKey:true});location.hash='permissions';
+                }else if(location.hash==='#permissions'){
+                    key('Escape');if(!field.value)location.hash='keys';
+                }
+            }
+        })()"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("keys"))
+    }) {
+        return Ok(105);
+    }
     Ok(0)
 }
 

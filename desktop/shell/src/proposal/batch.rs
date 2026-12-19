@@ -73,6 +73,7 @@ pub fn load(d: Arc<Desktop>) {
                 dir: d.dir.clone(),
                 job: Mutex::default(),
                 monitor: Mutex::default(),
+                candidates: Mutex::default(),
                 cleanup: Mutex::default(),
             });
             j.batch.push(Slot {
