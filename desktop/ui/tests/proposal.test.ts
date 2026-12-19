@@ -11,6 +11,26 @@ const card = {
   request: "r",
   revision: 9,
 };
+it("shows only the current execution without exposing transport identifiers or promising resume", async () => {
+  const view = mount(Proposal, {
+    props: {
+      card: {
+        ...card,
+        execution: "run-7",
+        request: "transport-secret",
+        phase: "running",
+      },
+      paused: false,
+    },
+  });
+  expect(view.text()).toContain("执行号 run-7");
+  expect(view.text()).not.toContain("transport-secret");
+  expect(view.text()).toContain("不支持续聊");
+  await view.setProps({ stale: true });
+  expect(view.text()).not.toContain("run-7");
+  expect(view.find("[data-stop]").exists()).toBe(true);
+  view.unmount();
+});
 it("sends only the selected request, never starts without approval", async () => {
   const view = mount(Proposal, { props: { card, paused: true } });
   expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();

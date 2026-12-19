@@ -15,6 +15,7 @@ export type Proposal = {
   ticket: string;
   revision: number;
   request: string;
+  execution?: string;
 };
 const props = defineProps<{
   card: Proposal;
@@ -64,14 +65,17 @@ async function decide(
             : messages[card.phase]
       }}</span>
     </div>
-    <div v-if="card.ticket" class="binding">
+    <div v-if="card.ticket && !stale" class="binding">
       <span>项目 {{ card.project }}</span
       ><span>工单 {{ card.ticket }} · 版本 {{ card.revision }}</span
-      ><span>请求 {{ card.request }}</span>
+      ><span v-if="card.execution" data-execution
+        >执行号 {{ card.execution }}</span
+      >
+      <span>无可用原生会话引用 · 仅跟踪本轮，不支持续聊</span>
     </div>
     <p v-if="card.phase === 'review' && card.codex">
       使用本机 Codex 已有登录，向模型发送一次固定的 Rust
-      过滤条件编程题。只读运行，不发送项目文件。写入独立工作树前需再次确认。
+      过滤条件编程题。工具自行鉴权，可能拥有当前用户的文件与网络权限。写入独立工作树前需再次确认。
     </p>
     <p v-else-if="card.phase === 'review'">
       仅运行一次本机验证，使用临时目录、合成身份和本机模型。不会修改项目文件。Hub
@@ -136,7 +140,7 @@ async function decide(
     <p v-if="failed" role="alert">
       操作未确认，请核对最新状态。也可以从托盘停止任务。
     </p>
-    <details v-if="card.activity?.length">
+    <details v-if="!stale && card.activity?.length">
       <summary>本次任务活动 · {{ card.activity.length }} 条</summary>
       <p v-if="card.activity[0].number > 1">仅显示最近 32 条状态变化。</p>
       <ol :start="card.activity[0].number">
