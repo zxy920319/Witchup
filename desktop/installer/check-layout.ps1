@@ -12,8 +12,12 @@ function Read-MsiRows([string]$Sql, [int]$Columns) {
         while ($row = $view.Fetch()) {
             @(for ($i=1; $i -le $Columns; $i++) { $row.StringData($i) }) -join '|'
         }
-    } finally { [void]$view.Close() }
+    } finally {
+        [void]$view.Close()
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+    }
 }
+function Test-Layout {
 $family = '{ECA12882-FCC1-4D25-BA99-425069625DCC}'
 $props = Read-MsiRows 'SELECT `Property`, `Value` FROM `Property`' 2
 if ($props -notcontains "ProductVersion|$Version" -or $props -notcontains "UpgradeCode|$family") {
@@ -51,4 +55,12 @@ if (Compare-Object $registry @("$key|InstallLocation|[INSTALLFOLDER]","$key|Work
 $tables = Read-MsiRows 'SELECT `Name` FROM `_Tables`' 1
 foreach ($table in 'Environment','ServiceInstall','ServiceControl') {
     if ($tables -contains $table) { throw "Unexpected installer table $table" }
+}
+}
+try {
+    Test-Layout
+} finally {
+    # SignTool needs an exclusive handle immediately after the table checks.
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($engine)
 }
