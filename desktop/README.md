@@ -24,6 +24,14 @@ Start the preview with `target/debug/witchup-desktop.exe`. Use a disposable fold
 
 To run the optional desktop smoke test, close the preview first. Run `cargo run --locked -p witchup-desktop --features smoke`. This build opens a real webview, checks the IPC handshake and tray, hides the window, scans synthetic data, launches a second instance and exits. Rebuild without the smoke feature for interactive use.
 
+### Signed Worker rehearsal
+
+For a signed development build, provide both build-time pins as 64 hexadecimal digits from a reviewed signing record. `WITCHUP_WORKER_IMAGE_SHA256` covers the final signed Worker file. `WITCHUP_WORKER_CERT_SHA256` covers the primary publisher's DER certificate. A missing partner, zero digest or malformed pin fails the build. Keep private keys in the signing provider and keep machine-specific pins out of the repository.
+
+Build the desktop with `--features smoke` and place a copy of the desktop binary alongside the separately signed `witchup-file-worker.exe` in a disposable directory. Run the copied desktop with `--verify-worker` first. Exit 0 requires the exact file, Windows Authenticode trust and a matching primary publisher. Exit 86 means verification failed or the build lacks a publisher pin. This mode does not start the Worker. Run the same smoke binary without arguments to exercise the isolated scan. An untrusted signer, a different publisher pin and a changed file must each fail verification. The launcher checks the digest again on the locked copy before execution.
+
+The app never installs trust anchors. This exercise leaves distribution and release dispatch closed. Clear both build variables and rebuild the ordinary preview after testing.
+
 ## Boundaries
 
 - The webview requests a native picker. It cannot provide a scan path or executable. A selection authorizes one traversal. Known private roots, offline entries, links and sensitive file names are skipped. Unknown custom locations need explicit exclusions at the core boundary. Keep private data outside test roots.

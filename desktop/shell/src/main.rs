@@ -13,6 +13,15 @@ use witchup_core::monitor::{Local, Reading};
 use witchup_core::tools::bridge::Observation;
 use witchup_core::{Grant, Image, Item, Summary, history, recover, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
+fn worker_image() -> witchup_core::Result<Image> {
+    let path = std::env::current_exe()?.with_file_name("witchup-file-worker.exe");
+    let digest = PIN.ok_or("worker unavailable")?;
+    match WORKER_CERT {
+        Some(cert) => witchup_core::tools::package::signed_worker(&path, digest, cert),
+        None if cfg!(debug_assertions) => Ok(Image { path, digest }),
+        None => Err("unsigned build".into()),
+    }
+}
 mod cleanup;
 mod proposal;
 #[cfg(feature = "smoke")]
@@ -160,12 +169,7 @@ async fn pick_scan(
     if !cfg!(debug_assertions) {
         return Err("尚未验证发布签名".into());
     }
-    let image = Image {
-        path: std::env::current_exe()
-            .map_err(|_| "无法定位程序")?
-            .with_file_name("witchup-file-worker.exe"),
-        digest: PIN.ok_or("缺少匹配的文件组件")?,
-    };
+    let image = worker_image().map_err(|_| "文件组件缺失、版本不匹配或签名未受信任")?;
     let Some(folder) = rfd::AsyncFileDialog::new()
         .set_title("选择本次允许扫描的本地目录")
         .pick_folder()
@@ -225,7 +229,23 @@ fn show(app: &AppHandle) {
         let _ = w.set_focus();
     }
 }
+fn startup_guidance(version: Option<&str>) -> &'static str {
+    if version.is_none_or(|v| v.trim().is_empty()) {
+        "无法检测到可用的 Microsoft Edge WebView2 运行时。请从微软官方渠道安装或修复 WebView2 Evergreen Runtime，再重新打开 Witchup。"
+    } else {
+        "已检测到 WebView2 运行时。请检查本机数据目录是否可读写，以及 WebView2 能否正常启动。"
+    }
+}
+
 fn main() {
+    #[cfg(feature = "smoke")]
+    if std::env::args_os().skip(1).eq(["--verify-worker"]) {
+        std::process::exit(if WORKER_CERT.is_some() && worker_image().is_ok() {
+            0
+        } else {
+            86
+        })
+    }
     let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
         std::process::exit(2)
     };
@@ -435,7 +455,20 @@ fn main() {
     if result.is_err() {
         rfd::MessageDialog::new()
             .set_title("Witchup 无法启动")
-            .set_description("请检查 WebView2 运行时及本机数据目录是否可用。")
+            .set_description(startup_guidance(tauri::webview_version().ok().as_deref()))
             .show();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn runtime_guidance_works_without_a_webview() {
+        for value in [None, Some("  ")] {
+            assert!(super::startup_guidance(value).contains("安装或修复 WebView2"));
+        }
+        let detected = super::startup_guidance(Some("123.0.0.0"));
+        assert!(detected.contains("数据目录"));
+        assert!(!detected.contains("安装或修复"));
     }
 }

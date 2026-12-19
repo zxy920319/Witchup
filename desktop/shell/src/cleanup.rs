@@ -18,12 +18,7 @@ fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
     !j.quitting && !j.paused && j.grant.is_none() && j.copy_stop.is_none() && !j.delegated()
 }
 fn image() -> Result<Image, String> {
-    Ok(Image {
-        path: std::env::current_exe()
-            .map_err(|_| "missing host")?
-            .with_file_name("witchup-file-worker.exe"),
-        digest: PIN.ok_or("missing worker")?,
-    })
+    worker_image().map_err(|_| "unverified worker".to_owned())
 }
 fn confirm_deletion(window: &tauri::WebviewWindow, message: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;

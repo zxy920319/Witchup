@@ -157,10 +157,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     std::fs::write(root.join("visible"), b"fixture")?;
     std::fs::create_dir_all(root.join("parent/child"))?;
     std::fs::write(root.join("parent/child/file with spaces"), b"fixture")?;
-    let image = Image {
-        path: std::env::current_exe()?.with_file_name("witchup-file-worker.exe"),
-        digest: PIN.ok_or("no worker")?,
-    };
+    let image = worker_image()?;
     let g = Grant::local(&root, &[], true)?;
     let first = scan(&state.dir, &image, &g, |_| {})?;
     if first.files != 2 || first.bytes != 14 {
