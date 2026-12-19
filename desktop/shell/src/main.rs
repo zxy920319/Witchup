@@ -44,6 +44,12 @@ struct Desktop {
     job: Mutex<Job>,
 }
 impl Job {
+    fn expire_pairing(&mut self) {
+        if self.pairing.as_ref().is_some_and(|p| p.expired()) {
+            self.invalidate_binding();
+            self.startup_check = Some(Observation::Expired);
+        }
+    }
     fn invalidate_binding(&mut self) -> u64 {
         if self.startup_check.is_some() {
             self.binding_epoch += 1;
@@ -63,6 +69,7 @@ impl Job {
         if !self.quitting && epoch == self.binding_epoch {
             self.startup_check = Some(result.0);
             self.pairing = result.1;
+            self.expire_pairing();
         }
         self.sequence += 1;
     }
@@ -290,7 +297,8 @@ async fn model_settings_update(
 #[tauri::command]
 fn access_status(state: State<Arc<Desktop>>) -> Result<AccessStatus, ()> {
     let monitor = state.monitor.try_lock().map_err(|_| ())?.subscription();
-    let job = state.job.try_lock().map_err(|_| ())?;
+    let mut job = state.job.try_lock().map_err(|_| ())?;
+    job.expire_pairing();
     Ok(AccessStatus {
         sequence: job.sequence,
         can_recheck: job.binding.is_some() && !job.inspecting,
@@ -378,7 +386,8 @@ struct View {
 
 #[tauri::command]
 fn snapshot(state: State<Arc<Desktop>>) -> View {
-    let job = state.job.lock().unwrap();
+    let mut job = state.job.lock().unwrap();
+    job.expire_pairing();
     #[cfg(feature = "smoke")]
     if job.startup_check != Some(Observation::Checking) {
         if let Some(s) = &job.last {

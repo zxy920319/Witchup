@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 url = "2"
+time = { version = "0.3", features = ["parsing"] }
 regex = "1"
 witchup-file-worker = { path = "../file-worker", features = ["runtime-probe"] }
 rusqlite = { version = "0.37", features = ["bundled","backup"] }

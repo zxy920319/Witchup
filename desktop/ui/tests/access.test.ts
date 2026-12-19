@@ -17,6 +17,7 @@ const active = {
     execution_start: true,
     vault_manage: null,
     checked_at: 123456,
+    expires_at: null,
   },
   scan: 17,
   hashing: false,
@@ -35,6 +36,30 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
   vi.useRealTimers();
+});
+it("drops a timed grant even during a stalled refresh and rejects a late copy", async () => {
+  vi.setSystemTime(new Date(100000));
+  const timed = { ...active, pairing: { ...active.pairing, expires_at: 103 } };
+  let late!: (v: unknown) => void;
+  call
+    .mockResolvedValueOnce(timed)
+    .mockImplementationOnce(() => new Promise((resolve) => (late = resolve)));
+  const v = mount(Access);
+  try {
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(v.text()).toContain("授权有效至");
+    expect(v.text()).toContain("device-a");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(v.text()).toContain("原授权已到期");
+    expect(v.text()).not.toContain("device-a");
+    late(timed);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(v.text()).not.toContain("hub.invalid");
+    expect(v.find("[data-recheck]").exists()).toBe(true);
+    expect(v.find("[data-revoke-monitor]").exists()).toBe(true);
+  } finally {
+    v.unmount();
+  }
 });
 it("masks cached grants across reconnect while allowing local revocation", async () => {
   call

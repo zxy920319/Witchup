@@ -125,7 +125,9 @@ Duplicate JSON keys cause rejection before projection in the Client, native even
 
 ### Optional startup check
 
-The native bridge checks `projects --access` for exactly one unified connection matching the requested device and project. It accepts a canonical HTTPS origin and a non-expiring grant managed by that device. The first successful execution check pins the origin and grant ID in memory for that binding. Rechecks reject a different source or replacement grant. Settings display the origin but never receive the grant ID or connection list. A new process establishes its own first match.
+The native bridge checks `projects --access` for exactly one unified connection matching the requested device and project. It requires a canonical HTTPS origin and a grant managed by that device. The first successful execution check pins the origin and grant ID in memory for that binding. Rechecks reject a different source or replacement grant. Settings display the origin but never receive the grant ID or connection list. A new process establishes its own first match.
+
+Timed grants are display-only. The host checks the RFC 3339 deadline before and after the context read and when returning a snapshot. Settings independently clear the pairing at the deadline, including during stalled polls. The bridge still requires the non-expiring grant profile for reconciliation and progress writes.
 
 WebView offline notifications clear the displayed pairing and invalidate pending Client responses. After an online notification, a visible window can check the original binding again. If the check was still busy or the window was hidden, use 重新核对原绑定. Connectivity notifications never authorize a task. Local scan cancellation and monitor revocation remain available. In a smoke build, adding `--recheck` to `--check-active` exercises the settings button and, for a matched binding, simulates offline and online notifications around a real read-only Client check. This leaves the machine's network connection unchanged.
 

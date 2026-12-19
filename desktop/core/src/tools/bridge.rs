@@ -17,10 +17,41 @@ impl std::fmt::Display for Mismatch {
 }
 impl std::error::Error for Mismatch {}
 
+#[derive(Debug)]
+struct Expired;
+impl std::fmt::Display for Expired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("grant expired")
+    }
+}
+impl std::error::Error for Expired {}
+
+enum Purpose {
+    Display,
+    Reconcile,
+    Report(String),
+}
+fn deadline(raw: &str, purpose: &Purpose, now: i64) -> Result<Option<i64>> {
+    if raw == "9999-12-31T00:00:00Z" {
+        return Ok(None);
+    }
+    let end = time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
+        .map_err(|_| "invalid grant expiry")?
+        .unix_timestamp();
+    if end <= now {
+        return Err(Expired.into());
+    }
+    if !matches!(purpose, Purpose::Display) {
+        return Err("limited grant is display-only".into());
+    }
+    Ok(Some(end))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Observation {
     Checking,
+    Expired,
     Matched,
     Mismatch,
     Unavailable,
@@ -41,6 +72,13 @@ pub struct Pairing {
     pub execution_start: Option<bool>,
     pub vault_manage: Option<bool>,
     pub checked_at: u64,
+    pub expires_at: Option<i64>,
+}
+impl Pairing {
+    pub fn expired(&self) -> bool {
+        self.expires_at
+            .is_some_and(|end| time::OffsetDateTime::now_utc().unix_timestamp() >= end)
+    }
 }
 pub fn inspect(input: &[u8]) -> (Observation, Option<Pairing>) {
     let Ok(b) = Binding::parse(input) else {
@@ -50,8 +88,10 @@ pub fn inspect(input: &[u8]) -> (Observation, Option<Pairing>) {
 }
 impl Binding {
     pub fn inspect(&self) -> (Observation, Option<Pairing>) {
-        match self.exchange(None) {
+        match self.exchange(Purpose::Display) {
+            Ok(pairing) if pairing.expired() => (Observation::Expired, None),
             Ok(pairing) => (Observation::Matched, Some(pairing)),
+            Err(e) if e.is::<Expired>() => (Observation::Expired, None),
             Err(e) if e.is::<Mismatch>() => (Observation::Mismatch, None),
             Err(_) => (Observation::Unavailable, None),
         }
@@ -147,12 +187,11 @@ impl Binding {
         if self.identity.get().is_some_and(|(_, id)| id != grant) {
             return Err(Mismatch.into());
         }
-        // Only this observed non-expiring grant profile is supported here.
         if c["access_pending"] == false
             && c["unified_device"] == true
             && c["project_scopes"]["read"] == true
             && c["project_scopes"]["execution:report"] == true
-            && c["expires_at"] == "9999-12-31T00:00:00Z"
+            && c["expires_at"].is_string()
         {
             Ok(grant.to_owned())
         } else {
@@ -178,7 +217,7 @@ impl Binding {
     }
     /// Read-only, from a trusted native host. A match never grants execution.
     pub fn reconcile(&self) -> Result<()> {
-        self.exchange(None).map(drop)
+        self.exchange(Purpose::Reconcile).map(drop)
     }
     pub(super) fn report_counter(&self, request: [u8; 16]) -> Result<()> {
         let mut id = request;
@@ -193,9 +232,9 @@ impl Binding {
             &raw[16..20],
             &raw[20..]
         );
-        self.exchange(Some(key)).map(drop)
+        self.exchange(Purpose::Report(key)).map(drop)
     }
-    fn exchange(&self, report: Option<String>) -> Result<Pairing> {
+    fn exchange(&self, purpose: Purpose) -> Result<Pairing> {
         let home = profile()?;
         let image = home.join(r".local\bin\witchup.exe");
         let mut pins = Pins::default();
@@ -245,18 +284,28 @@ impl Binding {
         let checked_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
+        let expires_at = deadline(
+            status["context"]["expires_at"]
+                .as_str()
+                .ok_or("missing expiry")?,
+            &purpose,
+            checked_at.try_into()?,
+        )?;
         if !self.current(&query(
             "context",
             &serde_json::to_vec(&json!({"ticket_id":self.ticket_id}))?,
         )?) {
             return Err(Mismatch.into());
         }
+        if expires_at.is_some_and(|end| time::OffsetDateTime::now_utc().unix_timestamp() >= end) {
+            return Err(Expired.into());
+        }
         // Concurrent clones must also agree before any progress write.
         let identity = (origin.clone(), grant);
         if self.identity.get_or_init(|| identity.clone()) != &identity {
             return Err(Mismatch.into());
         }
-        if let Some(key) = report {
+        if let Purpose::Report(key) = purpose {
             let payload = json!({"ticket_id":self.ticket_id,"snapshot_id":self.snapshot_id,"execution_id":self.execution_id,"row_version":self.row_version,"request_id":key,
                 "summary":"AC-8 / AC-23 本机 Rust Coordinator → Client → Hub 进度联调。Codex 只读单轮已返回符合约束的合成计数提案，退出 0，收到非终止性诊断事件。保留 unknown，未授权应用或交付，不重跑。此报告仅确认阶段进度，不代表业务验收。"});
             let v = query("report", &serde_json::to_vec(&payload)?)?;
@@ -277,6 +326,7 @@ impl Binding {
             device: self.device_id.clone(),
             project: self.project_id.clone(),
             checked_at,
+            expires_at,
             memory_read: c["memory_read"].as_bool(),
             execution_start: c["project_scopes"]["execution:start"].as_bool(),
             vault_manage: c["project_scopes"]["vault:manage"].as_bool(),
@@ -413,6 +463,24 @@ mod tests {
             assert!(!b.status(&other).unwrap_err().is::<Mismatch>());
         }
         b.status(&status)?;
+        Ok(())
+    }
+    #[test]
+    fn finite_grants_are_display_only_and_expire_at_the_boundary() -> Result<()> {
+        let raw = "1970-01-01T01:01:00+01:00";
+        assert_eq!(deadline(raw, &Purpose::Display, 59)?, Some(60));
+        for now in [60, 61] {
+            assert!(
+                deadline(raw, &Purpose::Display, now)
+                    .unwrap_err()
+                    .is::<Expired>()
+            );
+        }
+        for purpose in [Purpose::Reconcile, Purpose::Report(String::new())] {
+            assert!(deadline(raw, &purpose, 59).is_err());
+            assert_eq!(deadline("9999-12-31T00:00:00Z", &purpose, 59)?, None);
+        }
+        assert!(deadline("2030-01-01T00:00:00", &Purpose::Display, 59).is_err());
         Ok(())
     }
     #[test]

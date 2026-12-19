@@ -81,6 +81,7 @@ function openMonitor() {
 }
 const startupChecks = {
   checking: "正在通过 Client 核对 Hub 执行记录…",
+  expired: "Hub 授权已到期，请在设备与权限中重新核对。",
   matched: "已核对 Hub 执行记录。此结果仅供查看。",
   mismatch: "绑定或执行记录与 Hub 不一致，未接管任务。",
   unavailable: "未能核对 Hub 执行记录。本机盘点仍可使用。",

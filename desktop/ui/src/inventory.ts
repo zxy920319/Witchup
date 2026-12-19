@@ -34,7 +34,8 @@ interface FileItem {
 interface Snapshot {
   scan_generation?: number | null;
   proposal?: import("./Proposal.vue").Proposal | null;
-  startup_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
+  startup_check?:
+    "checking" | "matched" | "expired" | "mismatch" | "unavailable" | null;
   sequence: number;
   paused: boolean;
   busy: boolean;

@@ -6,7 +6,7 @@ import { X } from "@lucide/vue";
 import ModelSettings from "./ModelSettings.vue";
 type Status = {
   sequence: number;
-  check: "checking" | "matched" | "mismatch" | "unavailable" | null;
+  check: "checking" | "matched" | "expired" | "mismatch" | "unavailable" | null;
   can_recheck: boolean;
   pairing: {
     origin: string;
@@ -16,6 +16,7 @@ type Status = {
     execution_start: boolean | null;
     vault_manage: boolean | null;
     checked_at: number;
+    expires_at: number | null;
   } | null;
   scan: number | null;
   hashing: boolean;
@@ -35,6 +36,7 @@ const unavailable = ref(false);
 const message = ref("");
 const checks = {
   checking: "正在核对启动绑定",
+  expired: "原授权已到期，请向 Hub 核对授权。",
   matched: "原绑定已匹配，仅供核对。操作前仍需重新验证。",
   mismatch: "绑定冲突，未切换设备或项目。请用原配对重新连接。",
   unavailable: "无法核对原绑定，请检查 Client 与 Hub 连接。",
@@ -89,6 +91,20 @@ async function bounded<T>(request: Promise<T>) {
     clearTimeout(deadline);
   }
 }
+let expiryTimer = 0;
+function checkExpiry() {
+  clearTimeout(expiryTimer);
+  const current = status.value;
+  if (current?.check !== "matched") return;
+  const end = current.pairing?.expires_at;
+  if (end === null) return;
+  const left = (end ?? 0) * 1000 - Date.now();
+  if (!Number.isSafeInteger(left) || left <= 0) {
+    status.value = { ...current, check: "expired", pairing: null };
+    return;
+  }
+  expiryTimer = window.setTimeout(checkExpiry, Math.min(left, 2147483647));
+}
 async function update() {
   const token = ++epoch;
   clearTimeout(timer);
@@ -96,6 +112,7 @@ async function update() {
     const next = await bounded(invoke<Status>("access_status"));
     if (token !== epoch) return;
     status.value = next;
+    checkExpiry();
     unavailable.value = false;
   } catch {
     if (token !== epoch) return;
@@ -127,10 +144,13 @@ async function revoke(action: "cancel" | "revoke_monitor", generation: number) {
   }
 }
 onMounted(() => {
+  document.addEventListener("visibilitychange", checkExpiry);
   panel.value?.showModal();
   void update();
 });
 onUnmounted(() => {
+  document.removeEventListener("visibilitychange", checkExpiry);
+  clearTimeout(expiryTimer);
   ++epoch;
   clearTimeout(timer);
   panel.value?.close();
@@ -180,7 +200,15 @@ onUnmounted(() => {
           {{
             new Date(status.pairing.checked_at * 1000).toLocaleString("zh-CN")
           }}
-          · Client 回读为长期授权。撤销请前往 Hub 设备授权。
+          ·
+          {{
+            status.pairing.expires_at === null
+              ? "Client 回读为长期授权"
+              : "授权有效至 " +
+                new Date(status.pairing.expires_at * 1000).toLocaleString(
+                  "zh-CN",
+                )
+          }}。撤销请前往 Hub 设备授权。
         </p>
         <p>
           启动项目执行 {{ label(status.pairing.execution_start) }} · Memory 读取
