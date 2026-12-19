@@ -132,6 +132,56 @@ pub(super) fn profile() -> Result<PathBuf> {
     }
 }
 pub(crate) fn signed(path: &Path, file: &File) -> Result<()> {
+    verify_signature(path, file, None)
+}
+
+// Inspect the primary publisher while the verified WinTrust state is live.
+// The SHA-1 thumbprint is the certificate identifier in the MSI inventory.
+// File integrity is checked independently with SHA-256.
+fn publisher_matches(data: &WINTRUST_DATA, expected: &str) -> bool {
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_SHA1_HASH_PROP_ID, CertGetCertificateContextProperty,
+    };
+    if data.hWVTStateData.is_null() || expected.len() != 40 {
+        return false;
+    }
+    let mut digest = [0u8; 20];
+    let mut size = digest.len() as u32;
+    unsafe {
+        let provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+        if provider.is_null() {
+            return false;
+        }
+        let Some(signer) = WTHelperGetProvSignerFromChain(provider, 0, 0, 0).as_ref() else {
+            return false;
+        };
+        if signer.csCertChain == 0 || signer.pasCertChain.is_null() {
+            return false;
+        }
+        let cert = (*signer.pasCertChain).pCert;
+        if cert.is_null()
+            || CertGetCertificateContextProperty(
+                cert,
+                CERT_SHA1_HASH_PROP_ID,
+                digest.as_mut_ptr().cast(),
+                &mut size,
+            ) == 0
+            || size != 20
+        {
+            return false;
+        }
+    }
+    digest
+        .iter()
+        .zip(expected.as_bytes().as_chunks::<2>().0)
+        .all(|(byte, pair)| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+                == Some(*byte)
+        })
+}
+pub(crate) fn verify_signature(path: &Path, file: &File, publisher: Option<&str>) -> Result<()> {
     let name = wide(path);
     let mut item = WINTRUST_FILE_INFO {
         cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -157,6 +207,7 @@ pub(crate) fn signed(path: &Path, file: &File) -> Result<()> {
             std::ptr::from_mut(&mut data).cast(),
         )
     };
+    let matched = rc == 0 && publisher.is_none_or(|expected| publisher_matches(&data, expected));
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     unsafe {
         WinVerifyTrust(
@@ -167,6 +218,9 @@ pub(crate) fn signed(path: &Path, file: &File) -> Result<()> {
     };
     if rc != 0 {
         return Err(format!("Authenticode rejected {rc:#x}").into());
+    }
+    if !matched {
+        return Err("unexpected publisher".into());
     }
     Ok(())
 }

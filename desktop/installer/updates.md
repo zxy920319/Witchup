@@ -1,0 +1,40 @@
+# Local component comparison
+
+The **组件版本** section of **设备与权限** opens a native folder picker on a verified installation. Select a local directory containing the extracted host, Worker and components.json. Desktop compares it to its own directory, checks its own running version and embedded Worker pin, and reports changed components. The directory selection does not establish a release source. The UI leaves new versions deferred while release evidence and task state remain unknown.
+
+The headless `witchup-desktop.exe --update-check` accepts one JSON object on stdin, at most 16 KiB. Supply independent expected SHA-256 digests of the two inventory files from verified packages. Never use an untrusted download as its own release reference.
+
+```powershell
+@{
+    current = @{directory=$current; manifest_sha256=$currentDigest}
+    target = @{directory=$target; manifest_sha256=$targetDigest}
+    pending = @{scans=0; transfers=0; holds=0; delegations=0; approvals=0; receipts=0; unknown=$false}
+} | ConvertTo-Json -Compress -Depth 4 | & $desktop --update-check
+```
+
+Exit 50 rejects unreadable, incomplete or unverifiable inputs. Exit 0 means the comparison ran. The decision never authorizes switching. This command does not download, start a candidate, grant tool permissions, stop work or replay receipts. Caller-supplied counts are diagnostic only.
+
+| Evidence | Decision or next check |
+|---|---|
+| Same version, revision and identical executable hashes | no_update |
+| Same version with changed files, or a new version with unchanged files | conflicting_version |
+| Different signer or internal versus release | review_source |
+| Older target | rollback_review |
+| Only the Worker changed | worker_requires_matching_host |
+| Activity, pending approvals, outstanding receipts, unknown or omitted task state | defer |
+| New host, with or without a new Worker, idle sample | staged_self_check_required |
+| Wrong x64 PE, protocol other than WF01, digest failure, missing file or actual WinTrust publisher mismatch | verification_failed |
+
+## Reproduce the signed fixture matrix
+
+Use the two previously verified 051 lab payloads in ascending version order. The test driver runs only copies of the supplied lab binaries. Verify their source and supply the recorded inventory digests before running it. Do not pass an arbitrary download.
+
+```powershell
+cargo build --locked --offline -p witchup-file-worker
+cargo build --locked --offline -p witchup-core --example update_check
+python -I validation/update.py target/debug/examples/update_check.exe $current $target $currentDigest $targetDigest
+```
+
+The same driver accepts the built desktop binary as its first argument. It checks both runtime versions, restricted PATH, valid pairs and a mixed pair of signed components. The mixed host rejects the wrong Worker with code 21 even when both signatures are valid and metadata has been rewritten to describe those bytes. The driver also changes a binary and recomputes its digest to exercise signature rejection.
+
+Remaining gates include independent release authorization, live coordinator state, UI and database compatibility, post-switch health, external tool inventory, safe receipt reconciliation and rollback after new writes. Keep both versions and the current data when effects are unknown. Do not reinstall the old database, restore grants or retry a task to infer its outcome.

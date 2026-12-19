@@ -17,6 +17,7 @@ mod store;
 pub mod tools;
 pub mod transfer;
 mod unique;
+pub mod update;
 pub use scan::cleanup;
 pub use scan::{Grant, Image, scan, scan_measured, scan_reconciled};
 pub use store::{

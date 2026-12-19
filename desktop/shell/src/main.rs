@@ -356,6 +356,31 @@ struct AccessStatus {
 }
 
 #[tauri::command]
+async fn preview_update(window: tauri::WebviewWindow) -> Result<Option<impl Serialize>, ()> {
+    let visible = || window.label() == "main" && window.is_visible().unwrap_or(false);
+    if !visible() || VERIFIED.get() != Some(&true) {
+        return Err(());
+    }
+    let pin = PIN.ok_or(())?;
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("选择包含 components.json 的本地版本目录")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    if !visible() {
+        return Err(());
+    }
+    let dir = folder.path().to_owned();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::update::preview(dir, env!("CARGO_PKG_VERSION"), pin).map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())??;
+    visible().then_some(Some(report)).ok_or(())
+}
+#[tauri::command]
 async fn model_settings_read(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
@@ -871,6 +896,9 @@ fn main() {
     if std::env::args_os().skip(1).eq(["--client-check"]) {
         std::process::exit(witchup_core::tools::bridge::installation::run());
     }
+    if std::env::args_os().skip(1).eq(["--update-check"]) {
+        std::process::exit(witchup_core::update::run());
+    }
     if std::env::args_os().skip(1).eq(["--migration-preflight"]) {
         std::process::exit(witchup_core::migration::preflight::run());
     }
@@ -1057,6 +1085,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            preview_update,
             access_status,
             model_settings_read,
             model_settings_update,
