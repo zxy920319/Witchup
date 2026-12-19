@@ -186,6 +186,41 @@ it("expires a stalled task snapshot, retains local stop and accepts a fresh same
     vi.useRealTimers();
   }
 });
+it.each(["scans", "results"])(
+  "keeps polling during a stalled %s read and ignores late rows",
+  async (stalled) => {
+    vi.useFakeTimers();
+    let finish!: (rows: unknown[]) => void;
+    let attempts = 0;
+    let snapshots = 0;
+    mock.mockImplementation(async (name) => {
+      if (name === "snapshot") {
+        snapshots++;
+        return init;
+      }
+      if (name === stalled && ++attempts === 1)
+        return new Promise((resolve) => (finish = resolve));
+      return name === "scans" ? [summary] : [row];
+    });
+    const view = mount(App);
+    const store = useInventory();
+    try {
+      await vi.advanceTimersByTimeAsync(5300);
+      expect(snapshots).toBeGreaterThan(2);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(attempts).toBe(2);
+      finish([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.stale).toBe(false);
+      expect(store.files).toEqual([row]);
+      expect(store.error).toBe("");
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  },
+);
 it("keeps same-size changes separate from unknown content", async () => {
   const change = {
     added: 0,
@@ -283,14 +318,12 @@ it("never retries a late cancellation against a replacement scan", async () => {
   await store.cancel();
   expect(mock).not.toHaveBeenCalled();
   store.state.scan_generation = 1;
-  mock
-    .mockResolvedValueOnce(false)
-    .mockResolvedValueOnce({
-      ...init,
-      busy: true,
-      scan_generation: 3,
-      sequence: 3,
-    });
+  mock.mockResolvedValueOnce(false).mockResolvedValueOnce({
+    ...init,
+    busy: true,
+    scan_generation: 3,
+    sequence: 3,
+  });
   await store.cancel();
   expect(mock.mock.calls.map(([name]) => name)).toEqual(["cancel", "snapshot"]);
   expect(store.state.scan_generation).toBe(3);

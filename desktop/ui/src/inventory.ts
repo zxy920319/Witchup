@@ -68,26 +68,32 @@ export const useInventory = defineStore("inventory", () => {
   let generation = 0;
   let retryPage = false;
   let retryHistory = false;
-  let historyRequest = 0;
   let refreshError = "";
   const stale = ref(false);
   let freshness = 0,
     issued = 0,
     settled = 0;
   onScopeDispose(() => clearTimeout(freshness));
-  async function snapshot() {
-    const serial = ++issued;
+  async function read<T>(request: Promise<T>, label: string) {
     let timer = 0;
     try {
-      const next = await Promise.race([
-        invoke<Snapshot>("snapshot"),
+      return await Promise.race([
+        request,
         new Promise<never>((_, reject) => {
           timer = window.setTimeout(
-            () => reject(new Error("本机状态查询超时")),
+            () => reject(new Error(label + "查询超时")),
             6000,
           );
         }),
       ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function snapshot() {
+    const serial = ++issued;
+    try {
+      const next = await read(invoke<Snapshot>("snapshot"), "本机状态");
       if (serial < settled || next.sequence < state.value.sequence) return;
       settled = serial;
       stale.value = false;
@@ -101,8 +107,6 @@ export const useInventory = defineStore("inventory", () => {
       settled = serial;
       stale.value = true;
       throw error;
-    } finally {
-      clearTimeout(timer);
     }
   }
   async function load(start = 0) {
@@ -115,12 +119,15 @@ export const useInventory = defineStore("inventory", () => {
     offset.value = start;
     if (!id) return;
     try {
-      const result = await invoke<FileItem[]>("results", {
-        id,
-        filter: query,
-        modelsOnly: modelsOnly.value,
-        offset: start,
-      });
+      const result = await read(
+        invoke<FileItem[]>("results", {
+          id,
+          filter: query,
+          modelsOnly: modelsOnly.value,
+          offset: start,
+        }),
+        "文件列表",
+      );
       if (
         current === generation &&
         filter.value === query &&
@@ -141,8 +148,8 @@ export const useInventory = defineStore("inventory", () => {
       }
     }
   }
-  async function refresh() {
-    let request: number | undefined;
+  let readingHistory = false;
+  async function refresh(background = false) {
     try {
       const next = await snapshot();
       if (!next) return;
@@ -150,12 +157,26 @@ export const useInventory = defineStore("inventory", () => {
       if (next.sequence < previous.sequence) return;
       const changed = next.sequence > previous.sequence;
       if (changed) state.value = next;
-      if (retryHistory || (changed && (previous.sequence < 0 || !next.busy))) {
-        request = ++historyRequest;
+      const needsHistory = changed && (previous.sequence < 0 || !next.busy);
+      if (readingHistory) {
+        retryHistory ||= needsHistory;
+        return;
+      }
+      const update = refreshInventory(next, needsHistory);
+      if (!background) await update;
+    } catch (e) {
+      refreshError = String(e);
+      error.value = refreshError;
+    }
+  }
+  async function refreshInventory(next: Snapshot, needsHistory: boolean) {
+    const fetchHistory = retryHistory || needsHistory;
+    try {
+      if (fetchHistory) {
+        readingHistory = true;
         retryHistory = false;
         const id = last.value?.id;
-        const rows = await invoke<Scan[]>("scans");
-        if (request !== historyRequest) return;
+        const rows = await read(invoke<Scan[]>("scans"), "盘点历史");
         if (state.value.sequence !== next.sequence) {
           retryHistory = true;
           return;
@@ -170,12 +191,11 @@ export const useInventory = defineStore("inventory", () => {
       refreshError = "";
       if (retryPage) await load(offset.value);
     } catch (e) {
-      if (request !== undefined) {
-        if (request !== historyRequest) return;
-        retryHistory = true;
-      }
+      if (fetchHistory) retryHistory = true;
       refreshError = String(e);
       error.value = refreshError;
+    } finally {
+      if (fetchHistory) readingHistory = false;
     }
   }
   async function start(hash: boolean) {

@@ -82,7 +82,7 @@ let timer = 0,
   debounce = 0,
   active = true;
 async function tick() {
-  await store.refresh();
+  await store.refresh(true);
   if (active)
     timer = window.setTimeout(
       tick,
