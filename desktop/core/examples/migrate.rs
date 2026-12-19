@@ -28,6 +28,8 @@ fn main() -> Result<()> {
     }
     let mut stage = Stage::create()?;
     assert_eq!(stage.count()?, 0);
+    let key = "a".repeat(64);
+    let journal = format!("review-{key}.dpapi");
     for pass in 0..3 {
         for (n, (name, kind, total, pending)) in [
             ("timeline.sqlite", Kind::Timeline, 2, 0),
@@ -51,6 +53,7 @@ fn main() -> Result<()> {
             ("internal/win32-x64.json", Kind::Manifest, 1, 0),
             ("internal/job.json", Kind::Development, 1, 1),
             ("internal/home.json", Kind::Home, 1, 1),
+            (journal.as_str(), Kind::Review, 1, 1),
         ]
         .into_iter()
         .enumerate()
@@ -83,9 +86,30 @@ fn main() -> Result<()> {
                 assert_eq!((c.imported, c.pending, c.duplicate), (0, 0, total))
             }
         }
-        assert_eq!((stage.count()?, stage.pending()?), (38, 14));
-        println!("stage pass {pass}: 38 rows, 14 unresolved, switch disabled");
+        assert_eq!((stage.count()?, stage.pending()?), (39, 15));
+        println!("stage pass {pass}: 39 rows, 15 unresolved, switch disabled");
     }
+    let sealed = stage.archived([22; 16], "D12", &key)?.unwrap();
+    assert!(sealed == fs::read(dir.join(&journal))?);
+    let backup = dir.join("rollback");
+    fs::create_dir(&backup)?;
+    let mismatched = backup.join(format!("review-{}.dpapi", "b".repeat(64)));
+    fs::write(&mismatched, &sealed)?;
+    let mut broken = sealed.clone();
+    *broken.last_mut().unwrap() ^= 1;
+    let copy = backup.join(&journal);
+    fs::write(&copy, &broken)?;
+    let mut rejected = Stage::create()?;
+    for path in [&mismatched, &copy] {
+        assert!(
+            rejected
+                .import(&mut freeze, path, [22; 16], Kind::Review, || true)
+                .is_err()
+        );
+        assert_eq!(rejected.count()?, 0);
+    }
+    fs::write(&copy, &sealed)?;
+    println!("PASS D12 encrypted bytes preserved, mismatch and damage frozen");
     for (first, variant, provider) in [(12, "public", "openai"), (17, "internal", "ollama")] {
         for (i, d) in ["D13", "D16", "D17", "D19", "D21"].into_iter().enumerate() {
             let raw = stage
@@ -142,7 +166,11 @@ fn main() -> Result<()> {
     let scoped = serde_json::from_slice::<serde_json::Value>(&project)?;
     assert_eq!(scoped["version"], 2);
     assert_eq!(scoped["archived"], true);
-    assert!(dir.join("测试 project").is_dir());
+    let project_dir = dir.parent().unwrap().join(format!(
+        "{} 测试 project",
+        dir.file_name().unwrap().to_str().unwrap()
+    ));
+    assert!(project_dir.is_dir());
     let activity = freeze.snapshot(&dir.join("activity.sqlite"), [5; 16])?;
     for (state, sent) in [("requested", 1), ("revoked", 0)] {
         let key: String =
@@ -184,10 +212,7 @@ fn main() -> Result<()> {
         );
     }
     for variant in ["a", "b"] {
-        let location = dir
-            .join("测试 project")
-            .join(variant)
-            .join("same.safetensors");
+        let location = project_dir.join(variant).join("same.safetensors");
         assert_eq!(
             stage
                 .archived([9; 16], "D06", location.to_str().unwrap())?
@@ -200,7 +225,8 @@ fn main() -> Result<()> {
             .archived(
                 [10; 16],
                 "D07",
-                dir.join("测试 project/work")
+                project_dir
+                    .join("work")
                     .components()
                     .collect::<std::path::PathBuf>()
                     .to_str()
@@ -246,7 +272,7 @@ fn main() -> Result<()> {
     )?;
     assert_eq!(
         (conflict.source, conflict.failed, stage.count()?),
-        (2, 2, 38)
+        (2, 2, 39)
     );
     assert!(stage.archived([2; 16], "D03", "new")?.is_none());
     assert_eq!(

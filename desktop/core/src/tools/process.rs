@@ -14,7 +14,11 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    System::{JobObjects::*, Pipes::PeekNamedPipe, Threading::*},
+    System::{
+        JobObjects::*, Pipes::PeekNamedPipe,
+        SystemServices::PROCESS_MITIGATION_CHILD_PROCESS_POLICY, Threading::*,
+        WindowsProgramming::PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
+    },
 };
 use witchup_file_worker::Launch;
 
@@ -49,10 +53,10 @@ fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
 }
 struct Attributes(Vec<usize>);
 impl Attributes {
-    fn new() -> Result<Self> {
+    fn new(count: u32) -> Result<Self> {
         let mut size = 0;
         unsafe {
-            InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size);
+            InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size);
         }
         if size == 0 {
             return Err("attribute list".into());
@@ -61,7 +65,7 @@ impl Attributes {
         unsafe {
             ok(InitializeProcThreadAttributeList(
                 data.as_mut_ptr().cast(),
-                2,
+                count,
                 0,
                 &mut size,
             ))?
@@ -90,7 +94,7 @@ impl Drop for Attributes {
 }
 struct OwnedJob(OwnedHandle);
 impl OwnedJob {
-    fn new() -> Result<Self> {
+    fn new(single_process: bool) -> Result<Self> {
         unsafe {
             let h = CreateJobObjectW(null(), null());
             if h.is_null() {
@@ -100,7 +104,7 @@ impl OwnedJob {
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             limits.BasicLimitInformation.LimitFlags =
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-            limits.BasicLimitInformation.ActiveProcessLimit = 16;
+            limits.BasicLimitInformation.ActiveProcessLimit = if single_process { 1 } else { 16 };
             ok(SetInformationJobObject(
                 h,
                 JobObjectExtendedLimitInformation,
@@ -171,6 +175,7 @@ fn identity(h: HANDLE, job: HANDLE, pid: u32, path: &Path) -> Result<Launch> {
     })
 }
 pub(super) struct Run<'a> {
+    pub single_process: bool,
     pub image: &'a Path,
     pub args: &'a [&'a str],
     pub cwd: &'a Path,
@@ -294,7 +299,7 @@ impl Run<'_> {
             env.extend(wide(format!("{k}={v}")))
         }
         env.push(0);
-        let job = OwnedJob::new()?;
+        let job = OwnedJob::new(self.single_process)?;
         let (stdin, mut send) = io::pipe()?;
         let (mut output, stdout) = io::pipe()?;
         let (mut diagnostic, stderr) = io::pipe()?;
@@ -304,7 +309,8 @@ impl Run<'_> {
             stderr.as_raw_handle(),
         ];
         let jobs = [job.0.as_raw_handle()];
-        let mut attrs = Attributes::new()?;
+        let child_policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+        let mut attrs = Attributes::new(2 + u32::from(self.single_process))?;
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of_val(&startup) as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -322,7 +328,17 @@ impl Run<'_> {
             }
             attrs.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
             attrs.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+            if self.single_process {
+                attrs.add(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child_policy)?;
+            }
             startup.lpAttributeList = attrs.0.as_mut_ptr().cast();
+            // A hidden console can create an additional console host. For
+            // strict jobs only inherited pipes are needed.
+            let console = if self.single_process {
+                DETACHED_PROCESS
+            } else {
+                CREATE_NO_WINDOW
+            };
             ok(CreateProcessW(
                 wide(self.image).as_ptr(),
                 cmd.as_mut_ptr(),
@@ -330,7 +346,7 @@ impl Run<'_> {
                 null(),
                 1,
                 CREATE_SUSPENDED
-                    | CREATE_NO_WINDOW
+                    | console
                     | CREATE_UNICODE_ENVIRONMENT
                     | EXTENDED_STARTUPINFO_PRESENT,
                 env.as_ptr().cast(),
@@ -346,6 +362,20 @@ impl Run<'_> {
         let result = (|| -> Result<Output> {
             let h = process.as_raw_handle();
             let id = identity(h, jobs[0], pi.dwProcessId, self.image)?;
+            if self.single_process {
+                let mut policy = PROCESS_MITIGATION_CHILD_PROCESS_POLICY::default();
+                unsafe {
+                    ok(GetProcessMitigationPolicy(
+                        h,
+                        ProcessChildProcessPolicy,
+                        std::ptr::from_mut(&mut policy).cast(),
+                        size_of_val(&policy),
+                    ))?;
+                    if policy.Anonymous.Flags != PROCESS_CREATION_CHILD_PROCESS_RESTRICTED {
+                        return Err("unconfirmed child restriction".into());
+                    }
+                }
+            }
             record(id)?;
             if !live() || identity(h, jobs[0], pi.dwProcessId, self.image)? != id {
                 return Err("launch veto".into());
@@ -427,6 +457,17 @@ mod tests {
             "block" => std::thread::sleep(Duration::from_secs(8)),
             "overflow" => print!("{}", "a".repeat(1024 * 1024 + 1)),
             "ok" => println!("received"),
+            "child" => {
+                let attempt = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--list"])
+                    .output();
+                let error = attempt.unwrap_err();
+                println!("child refused {:?}", error.raw_os_error());
+                assert_eq!(
+                    error.raw_os_error(),
+                    Some(ERROR_CHILD_PROCESS_BLOCKED as i32)
+                );
+            }
             _ => panic!(),
         }
     }
@@ -437,6 +478,7 @@ mod tests {
         let mut env = environment(cwd.path())?;
         env.insert("WITCHUP_JOB_FIXTURE".into(), "1".into());
         let run = |input, ms| Run {
+            single_process: true,
             image: &exe,
             args: &["--exact", "tools::process::tests::fixture", "--nocapture"],
             input,
@@ -451,6 +493,11 @@ mod tests {
             },
             || true,
         )?;
+        assert_eq!(
+            out.code, 0,
+            "synthetic exit {:#x} diagnostics {}",
+            out.code, out.diagnostics
+        );
         let s = String::from_utf8(out.stdout)?;
         assert!(
             s.contains("received")
@@ -458,6 +505,10 @@ mod tests {
                 && out.diagnostics > 0
                 && out.code == 0
         );
+        let denied = run(b"child", 5000).execute(|_| Ok(()), || true)?;
+        let output = String::from_utf8(denied.stdout)?;
+        assert_eq!(denied.code, 0, "{output}");
+        assert!(output.contains("child refused"));
         let err = run(b"overflow", 5000)
             .execute(|_| Ok(()), || true)
             .err()

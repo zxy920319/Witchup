@@ -90,6 +90,7 @@ impl Workspace {
         }
         argv.extend_from_slice(args);
         Run {
+            single_process: p.tool() == Tool::Dsh,
             image: p.executable(),
             env,
             args: &argv,

@@ -42,7 +42,7 @@ The offline `installed` example accepts six pairs of locally selected executable
 
 ## Legacy staging rehearsal
 
-Use the three pinned Git repositories as read-only source references, with Python and Node available for their fixture code. Pass the Vault, public Assistant and internal Assistant repository paths in that order. From the repository root run
+Use the three pinned Git repositories as read-only source references. The driver needs Windows Python with pywin32 and Node for the legacy fixture code. Pass the Vault, public Assistant and internal Assistant repository paths in that order. From the repository root run
 
 ```powershell
 cargo build --locked --example migrate
@@ -69,7 +69,9 @@ The parser accepts a single terminal sequence and checks the expected literal or
 
 ### Migration coverage and recovery
 
-The two disposable datasets now include review-provider preferences, optional Home references, prior installation and repository identities, model benchmarks, worktree totals, inspection settings and background jobs. Each uses five physical SQLite sources and sixteen JSON documents. The driver expects 38 rows (24 archived, 14 pending) and no additional rows on either repeated import. Provider keys, private session data, live endpoints and automatic actions are excluded. The tests hold exclusive locks on five synthetic private files. A separate unit test interrupts a disk-backed SQLite transaction and reopens the fixture three times. The desktop preview still has no live importer or cutover switch.
+The two disposable datasets include review-provider preferences, optional Home references, prior installation and repository identities, model benchmarks, worktree totals, inspection settings and background jobs. Each uses five physical SQLite sources, sixteen JSON documents and one encrypted edit journal. The driver expects 39 rows (24 archived, 15 pending) and no additional rows on either repeated import. Provider keys, private session data, live endpoints and automatic actions are excluded. The tests hold exclusive locks on five synthetic private files. A separate unit test interrupts a disk-backed SQLite transaction and reopens the fixture three times. The desktop preview still has no live importer or cutover switch.
+
+The original Vault writes a synthetic CurrentUser journal. Rust checks the batch identifier, state and bounds, stages the original ciphertext as pending and refuses a damaged or mismatched journal. The driver sends a byte-identical copy through the old rollback routine inside a disposable project. It checks a changed destination, recovery from the interrupted state, exact UTF-8 bytes and a second rollback. The original journal must remain unchanged. This test grants no write authority to the importer.
 
 Duplicate JSON keys cause rejection before projection in the Client, native event parser and staged documents. A one-shot diagnostic that does not return a new clean proposal now exits unsuccessfully, including cases with a zero tool exit code and advisory items. Reporting an unresolved observation does not authorize applying it.
 
@@ -82,6 +84,8 @@ Only a trusted native caller in the existing Agent context should launch the deb
 For Codex 0.175.0, the fixed numeric sample can distinguish the exact development notice for skipping host skills and the exact warning that Code Mode will fail closed. Template hashes are tied to the release. The native configuration path is checked in memory. An explicit direct-tools fallback, different message, extra notice, invalid result, operation event or terminal error cannot pass this exception. A verified sample has no write or delivery authority. Previous unresolved requests remain unresolved.
 
 Run `cargo run --locked -p witchup-core --example profiles -- --dsh-local` for the installed DSH 0.3.0-rc.2 contract. It requires the reviewed bundle, creates an empty profile and synthetic credential, and points its Messages route at a temporary IPv4 loopback responder. The gateway and remote access service are both disabled. A request advertising tools or including the credential marker in its body is rejected. The pinned release uses final.text. This checks native Headless configuration and protocol only. No real account, externally hosted model or comprehensive Windows read isolation is attested.
+
+DSH also runs with a one-process job and the Windows child-process restriction. The supervisor reads the mitigation back while the process is suspended. The test binary attempts a second copy of itself under that policy and requires Windows error 367. The profile uses inherited pipes with no console. These controls do not restrict in-process file reads or network connections. Keep real-account dispatch unavailable until those boundaries can be enforced.
 
 ### Desktop delegation rehearsal
 

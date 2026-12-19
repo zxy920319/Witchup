@@ -145,6 +145,7 @@ impl Binding {
         );
         let query = |op: &str, input: &[u8]| -> Result<Value> {
             let result = Run {
+                single_process: false,
                 image: &image,
                 cwd: cwd.path(),
                 env: env.clone(),

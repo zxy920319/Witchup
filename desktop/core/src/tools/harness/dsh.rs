@@ -177,9 +177,12 @@ fn isolated(
     fs::write(&overlay, &data)?;
     let _hold =
         super::Pins::default().file(&overlay, &format!("{:x}", Sha256::digest(data.as_bytes())))?;
-    fs::write(
-        root.join(".credentials.yaml"),
-        format!("version: 1\nrefs:\n  DEEPSEEK_API_KEY: {MARKER}\n"),
+    let synthetic = root.join(".credentials.yaml");
+    let content = format!("version: 1\nrefs:\n  DEEPSEEK_API_KEY: {MARKER}\n");
+    fs::write(&synthetic, &content)?;
+    let _credential_hold = super::Pins::default().file(
+        &synthetic,
+        &format!("{:x}", Sha256::digest(content.as_bytes())),
     )?;
     let end = std::sync::atomic::AtomicBool::new(false);
     let (wire, out) = std::thread::scope(|scope| -> Result<_> {

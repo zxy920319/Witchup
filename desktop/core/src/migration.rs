@@ -11,6 +11,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{collections::BTreeMap, fs::File, io::Read, os::windows::io::AsRawHandle, path::Path};
 use windows_sys::Win32::Storage::FileSystem::*;
 type PhysicalId = (u64, [u8; 16]);
+mod preimage;
 struct Frozen {
     origin: [u8; 16],
     db: Connection,
@@ -36,6 +37,7 @@ pub enum Kind {
     Manifest,
     Development,
     Home,
+    Review,
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,7 +233,7 @@ fn scoped_path(value: &str) -> bool {
                 || crate::scan::private(&c.as_os_str().to_string_lossy())
         })
 }
-fn document(path: &Path) -> Result<Vec<u8>> {
+fn bounded_source(path: &Path) -> Result<Vec<u8>> {
     let _parents = crate::scan::local_directory(path.parent().ok_or("missing source directory")?)?;
     let f = crate::scan::open(path, false)?;
     if crate::scan::links(&f)? != 1 || f.metadata()?.len() > 4 * 1024 * 1024 {
@@ -242,6 +244,10 @@ fn document(path: &Path) -> Result<Vec<u8>> {
     if bytes.len() > 4 * 1024 * 1024 {
         return Err("oversized document".into());
     }
+    Ok(bytes)
+}
+fn document(path: &Path) -> Result<Vec<u8>> {
+    let bytes = bounded_source(path)?;
     crate::unique::check(&bytes)?;
     Ok(bytes)
 }
@@ -496,6 +502,12 @@ impl Stage {
             Ok(())
         };
         match kind {
+            Kind::Review => {
+                let (key, ciphertext) = preimage::read(path)?;
+                // Retain original encryption and batch state. No rollback
+                // authority transfers and no decrypted payload enters SQLite.
+                add("D12", key, ciphertext, true)?;
+            }
             Kind::Installation
             | Kind::Provider
             | Kind::Manifest

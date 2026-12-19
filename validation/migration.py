@@ -65,12 +65,11 @@ def assistant(repo, rev, dest):
                     "assert load(pathlib.Path('home.json')) is not None"], cwd=dest, check=True)
 
 
-def vault(dest):
+def vault(dest, project):
     from witchup_vault import engine, ops, core, business, sync
     ops.ROOT = dest
     core.DATA = dest
     dest.mkdir(exist_ok=True)
-    project = dest / "测试 project"
     project.mkdir()
     req = dict(project="fixture", root=str(project), version=0)
     assert business.dispatch("project_save", req)["project"]["version"] == 1
@@ -134,6 +133,56 @@ def vault(dest):
         f.write_bytes(b"excluded-marker")
 
 
+def review(project):
+    # Only the disposable project below is used. Exercise original serialization,
+    # CurrentUser protection and metadata, without enabling a legacy dispatcher.
+    from witchup_vault import edits
+    path = project / "example.txt"
+    path.write_bytes("旧版\r\n".encode())
+    old = edits.read(project, path.name)
+    new = "新版\r\n"
+    key = "a" * 64
+    record = dict(id=key, project="fixture", version=1, state="applied",
+                  root=edits.identity(project), created=1, nonce="b" * 32,
+                  files=[dict(old, new=new, after=edits.sha(new.encode()))])
+    path.write_bytes(new.encode())
+    edits.persist(record)
+    assert edits.load(key) == record
+    return edits.journal(key).read_bytes()
+
+
+def recover(root, project, sealed):
+    from witchup_vault import edits, ops
+    path = project / "example.txt"
+    key = "a" * 64
+    source = edits.journal(key)
+    ops.ROOT = root / "rollback"
+    try:
+        assert edits.journal(key).read_bytes() == sealed
+        batch = edits.load(key)
+        assert batch["root"] == edits.identity(project) and batch["state"] == "applied"
+        after = path.read_bytes()
+        assert after == "新版\r\n".encode()
+        path.write_bytes(b"conflict")
+        try:
+            edits.rollback(project, batch)
+            raise AssertionError("unexpected overwrite")
+        except FileExistsError:
+            assert edits.load(key)["state"] == "recovering"
+            assert path.read_bytes() == b"conflict"
+        path.write_bytes(after)
+        edits.rollback(project, edits.load(key))
+        assert edits.load(key)["state"] == "rolled_back"
+        assert path.read_bytes() == "旧版\r\n".encode()
+        identity = ops.proof(path)
+        edits.rollback(project, edits.load(key))
+        assert ops.proof(path) == identity
+        assert source.read_bytes() == sealed
+        print("PASS original Vault rollback on staged copy, conflict retained, repeated restore unchanged")
+    finally:
+        ops.ROOT = root
+
+
 def main():
     vault_repo, public_repo, internal_repo = sys.argv[1:4]
     probe = Path("target/debug/examples/migrate.exe").resolve()
@@ -142,7 +191,8 @@ def main():
         pkg.mkdir()
         (pkg / "__init__.py").touch()
         for module in ("CDrive", "DiskCare", "engine", "locking", "ops", "advice",
-                       "sync", "business", "core", "catalog", "lifecycle"):
+                       "sync", "business", "core", "catalog", "lifecycle",
+                       "edits", "execution", "device"):
             p = module + ".py"
             (pkg / p).write_bytes(git(vault_repo, "show", VAULT + ":witchup_vault/" + p))
         sys.path.insert(0, base)
@@ -152,7 +202,10 @@ def main():
         for sample in ("first", "second"):
             root = Path(base) / sample
             root.mkdir()
-            vault(root)
+            # The legacy editor must refuse writing inside its own data root.
+            project = Path(base) / (sample + " 测试 project")
+            vault(root, project)
+            sealed = review(project)
             (root / "alias.sqlite").hardlink_to(root / "timeline.sqlite")
             assistant(public_repo, PUBLIC, root / "public")
             assistant(internal_repo, INTERNAL, root / "internal")
@@ -167,6 +220,7 @@ def main():
                 if "--baseline" not in sys.argv:
                     (root / "synthetic-only").write_bytes(b"migration fixture v1")
                     subprocess.run([probe], cwd=root, check=True)
+                    recover(root, project, sealed)
                 assert db.execute("SELECT COUNT(*) FROM rules").fetchone() == (2,)
 
 
