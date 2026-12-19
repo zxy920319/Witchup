@@ -241,7 +241,15 @@ impl Phase {
 }
 pub trait Controls {
     fn display(&self, state: Phase);
-    fn review(&self, project: String, ticket: String, request: String, revision: i64, codex: bool);
+    fn review(
+        &self,
+        project: String,
+        ticket: String,
+        execution: String,
+        request: String,
+        revision: i64,
+        codex: bool,
+    );
     fn change_approved(&self) -> bool;
     fn approved(&self) -> bool;
     fn cancelled(&self) -> bool;
@@ -353,6 +361,7 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
         ui.review(
             uuid(plan.target.project),
             uuid(plan.target.ticket),
+            uuid(plan.target.execution),
             uuid(plan.request),
             plan.target.revision,
             change,

@@ -27,6 +27,7 @@ pub struct Card {
     activity: std::collections::VecDeque<Activity>,
     project: String,
     ticket: String,
+    execution: String,
     request: String,
     revision: i64,
     codex: bool,
@@ -45,6 +46,7 @@ impl Card {
         let mut card = Self::new();
         card.ticket = "DEMO-1".into();
         card.request = "fixture".into();
+        card.execution = "demo-run".into();
         for phase in [
             Phase::Review,
             Phase::Starting,
@@ -63,6 +65,7 @@ impl Card {
             activity: std::collections::VecDeque::from([Activity::new(1, Phase::Checking)]),
             project: String::new(),
             ticket: String::new(),
+            execution: String::new(),
             request: String::new(),
             revision: 0,
             codex: false,
@@ -145,7 +148,15 @@ impl Controls for Desktop {
             job.sequence += 1
         }
     }
-    fn review(&self, project: String, ticket: String, request: String, revision: i64, codex: bool) {
+    fn review(
+        &self,
+        project: String,
+        ticket: String,
+        execution: String,
+        request: String,
+        revision: i64,
+        codex: bool,
+    ) {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
             && let Some(c) = j.card.as_mut()
@@ -154,6 +165,7 @@ impl Controls for Desktop {
             c.transition(Phase::Review);
             c.project = project;
             c.ticket = ticket;
+            c.execution = execution;
             c.request = request;
             c.revision = revision;
             c.codex = codex;

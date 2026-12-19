@@ -194,6 +194,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         r#"
         const activity = document.querySelector('.proposal[data-phase=unknown] details');
         if (activity && activity.querySelectorAll('li').length === 6 &&
+            document.querySelector('[data-execution]')?.textContent.includes('demo-run') &&
+            !document.querySelector('.proposal').textContent.includes('fixture') &&
             !document.querySelector('.proposal button')) {
             activity.querySelector('summary')?.click();
             if (activity.open) document.querySelector('aside button:nth-of-type(2)')?.click();
