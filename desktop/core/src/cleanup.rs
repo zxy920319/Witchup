@@ -342,6 +342,7 @@ impl Preview {
         let p = relative_path(&self.grant, &row.relative)?;
         let parent = p.parent().ok_or("parent")?;
         let _pins = local_directory(parent)?;
+        crate::coordinator::Ledger::require_idle(dir, &_pins)?;
         let c = database(dir)?;
         if rules(&c)? != self.rs {
             return Err("rules changed".into());
@@ -471,6 +472,7 @@ fn restore_one(dir: &Path, root: &Path, id: i64, image: &Image) -> Result<()> {
     let p = relative_path(&grant, &name)?;
     let folder = p.parent().ok_or("no parent")?.join(".witchup-vault-hold");
     let _pins = local_directory(&folder)?;
+    crate::coordinator::Ledger::require_idle(dir, &_pins)?;
     let src = folder.join(format!("{token}.hold"));
     if src.try_exists()? {
         let f = verified(image, &src, &name, stamp, digest)?;

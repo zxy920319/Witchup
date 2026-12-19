@@ -14,6 +14,7 @@ type Task = {
   request: string;
   tool: string;
   phase: string;
+  checkout?: "reserved" | "released" | null;
   started: number;
   pending: number;
   events: [string, number, boolean][];
@@ -175,6 +176,13 @@ onMounted(refresh);
           >
           <details>
             <summary>工单 {{ t.ticket }}</summary>
+            <p v-if="t.checkout">
+              {{
+                t.checkout === "released"
+                  ? "已释放受托占用，保留工作树和分支"
+                  : "工作树已登记，待核对回执与租约，禁止回收"
+              }}
+            </p>
             项目 {{ t.project }}<br />请求 {{ t.request }}
             <ol>
               <li v-for="[kind, at, ack] in t.events" :key="kind">

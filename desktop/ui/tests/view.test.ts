@@ -306,6 +306,13 @@ it("requests native staging without paths and renders the verified receipt", asy
   await v.get("[data-stage-cache]").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("stage_copy", { cache: true });
+  await v.get("[data-shared-cache]").setValue(true);
+  await v.get("[data-stage-cache]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("stage_copy", {
+    cache: true,
+    shared: true,
+  });
   v.unmount();
 });
 it("requires local setup before asking for dispatch, without sending the plan", async () => {
@@ -717,6 +724,7 @@ it("only queries an explicit pull and clears evidence on changes", async () => {
     if (op === "remote_delivery")
       return {
         ticket: "fixture",
+        hub_ticket: "TEST-1",
         state: "merged",
         target: "main",
         head: "abc",
@@ -736,7 +744,22 @@ it("only queries an explicit pull and clears evidence on changes", async () => {
   expect(mock).toHaveBeenCalledWith("remote_delivery", { url });
   expect(v.text()).toContain("目标分支已包含合并提交");
   expect(v.text()).toContain("匹配本机交付工单 fixture");
+  await v.get("[data-hub-key]").setValue("test-1");
+  expect(v.text()).not.toContain("匹配本机交付工单 fixture");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("remote_delivery", {
+    url,
+    ticket: "TEST-1",
+  });
+  expect(v.text()).toContain("Hub 当前交付已匹配 TEST-1");
   await v.get("[data-pr-link]").setValue("");
   expect(v.text()).not.toContain("目标分支已包含合并提交");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("remote_delivery", {
+    url: "",
+    ticket: "TEST-1",
+  });
   v.unmount();
 });

@@ -390,19 +390,34 @@ pub async fn remote_delivery(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     url: String,
+    ticket: Option<String>,
 ) -> Result<Option<witchup_core::review::RemoteEvidence>, String> {
     let d = state.inner().clone();
     if url.len() > 300 || !check(&window, &d) {
         return Err("invalid".into());
     }
-    let request = witchup_core::review::PullRequest::parse(&url).map_err(|_| "invalid")?;
+    use witchup_core::review::PullRequest;
     tauri::async_runtime::spawn_blocking(move||{
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         let live=||check(&window,&d);
         let pin=GH_PIN.ok_or("missing")?;
+        let url=if url.is_empty(){
+            let key=ticket.as_deref().ok_or("invalid")?;
+            let project=witchup_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
+            if !live()||!confirm(format!("只读查询项目 {project} 的工单 {key}，查找当前交付对应的唯一 PR？访问 GitHub 前将再次确认。")){return Ok(None)}
+            PullRequest::discover(key,live).map_err(|_|"no_unique_pull")?
+        }else{url};
+        let request=PullRequest::parse(&url).map_err(|_|"invalid")?;
         let prompt=format!("允许本次使用已安装的 GitHub CLI 联网只读查询以下 PR 及其目标分支的提交关系？\n{url}\n同时比对本机工单交付回执，不改变工单状态。不发送本地路径、分支、文件或提交编号。");
+        let prompt=if let Some(key)=&ticket{
+            let project=witchup_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
+            format!("允许使用本机 Witchup Client 只读查询项目 {project} 的工单 {key} 交付记录，并联网核对 GitHub PR {url}？只显示匹配状态，不上传文件或提交完成。")
+        }else{prompt};
         if !live()||!confirm(prompt){return Ok(None)}
-        let evidence=request.delivery(pin,&d.dir,live).map_err(|_|"unknown")?;
+        let evidence=match ticket{
+            Some(key)=>request.hub_delivery(pin,&key,live),
+            None=>request.delivery(pin,&d.dir,live)
+        }.map_err(|_|"unknown")?;
         if !live(){return Err("revoked".to_string())}
         Ok(Some(evidence))
     }).await.map_err(|_|"interrupted")?

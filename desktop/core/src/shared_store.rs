@@ -16,12 +16,12 @@ impl Selection {
     }
 }
 #[derive(Default)]
-pub(super) struct Store {
+pub(crate) struct Store {
     entries: BTreeMap<[u8; 24], PathBuf>,
     seen: usize,
 }
 impl Store {
-    pub(super) fn collect(
+    pub(crate) fn collect(
         root: Option<&Path>,
         dir: &Path,
         live: &dyn Fn() -> bool,
@@ -60,7 +60,7 @@ impl Store {
         }
         Ok(())
     }
-    pub(super) fn verify(&self, path: &Path, f: File) -> Result<(File, Vec<File>)> {
+    pub(crate) fn verify(&self, path: &Path, f: File) -> Result<(File, Vec<File>)> {
         let identity = id(&f)?;
         let other = self.entries.get(&identity).ok_or("missing store alias")?;
         drop(f);

@@ -433,7 +433,7 @@ fn offline_dependencies() -> Result<()> {
             }
             plan.apply(&|| true)?;
         }
-        if mode == "copy" {
+        {
             use witchup_core::transfer::{CopyPreview, CopyRoots};
             let other = tempfile::tempdir_in(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -446,22 +446,26 @@ fn offline_dependencies() -> Result<()> {
                 .path()
                 .join(if tool == "uv" { "cache" } else { "store" });
             let stop = std::sync::atomic::AtomicBool::new(false);
-            // Never copy uv's nested Git marker or pnpm's live SQLite index.
+            // Ordinary staging must still reject package-specific metadata.
             let original = a;
             let replacement = other.path();
             assert!(
                 CopyPreview::inspect(CopyRoots::select(&original, replacement, &[])?, &stop)
                     .is_err()
             );
-            let data = if tool == "uv" {
-                "archive-v0"
-            } else {
-                "v11/files"
+            let inspect = || {
+                let roots = CopyRoots::select(&original, replacement, &[])?;
+                if mode == "hardlink" {
+                    let dep = root.join(if tool == "uv" {
+                        ".venv"
+                    } else {
+                        "node_modules"
+                    });
+                    CopyPreview::shared_cache(roots, &dep, ledger.path(), &stop)
+                } else {
+                    CopyPreview::cache(roots, &stop)
+                }
             };
-            let a = original.join(data);
-            let dest = replacement.join(data);
-            fs::create_dir_all(&dest)?;
-            let inspect = || CopyPreview::inspect(CopyRoots::select(&a, &dest, &[])?, &stop);
             let receipt = inspect()?.stage_cache(ledger.path(), &stop, |_| {}, || true)?;
             for target in [true, false] {
                 let plan = inspect()?;
@@ -516,6 +520,41 @@ fn offline_dependencies() -> Result<()> {
                 })?));
                 println!("tool={tool} cache files={} target={target}", receipt.copied);
             }
+            // After both direction checks, use the migrated copy independently.
+            // Neither the old cache nor an installed dependency is in this profile.
+            let fresh = tempfile::Builder::new().prefix("probe057-").tempdir()?;
+            let fixture = if tool == "uv" {
+                vec!["uv.lock", "pyproject.toml", "demo_pkg-1.0-py3-none-any.whl"]
+            } else {
+                vec!["package.json", "pnpm-lock.yaml", "fixture.tgz"]
+            };
+            for name in fixture {
+                fs::copy(root.join(name), fresh.path().join(name))?;
+            }
+            let output = Command::new("python")
+                .args(["-I"])
+                .arg(&script)
+                .arg(tool)
+                .arg(&exe)
+                .arg(replacement)
+                .arg("reuse")
+                .current_dir(fresh.path())
+                .output()?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let module = if tool == "uv" {
+                ".venv/Lib/site-packages/demo_pkg.py"
+            } else {
+                "node_modules/demo-pkg/index.js"
+            };
+            assert_eq!(
+                fs::read(root.join(module))?,
+                fs::read(fresh.path().join(module))?
+            );
+            println!("tool={tool} independent offline install matched");
         }
         let mut cmd = if tool == "uv" {
             let mut c = Command::new(root.join(".venv/Scripts/python.exe"));
@@ -814,10 +853,70 @@ fn cache_route_restart_and_rollback() -> Result<()> {
         assert_eq!(inspect()?.cache_on_target(dir)?, direction);
         assert!(plan.switch_cache(dir, &stop, direction, || true).is_err());
     }
+    // The previous UI used ordinary staging before switching a cache.
+    inspect()?.switch_cache(dir, &stop, true, || true)?;
+    let upgraded = CopyPreview::cache(CopyRoots::select(a, b, &[])?, &stop)?;
+    assert!(upgraded.cache_on_target(dir)?);
+    upgraded.switch_cache(dir, &stop, false, || true)?;
+    assert!(!inspect()?.cache_on_target(dir)?);
     fs::rename(b.join("store/item"), b.join("old"))?;
     fs::write(b.join("store/item"), b"cached")?;
     fs::remove_file(b.join("old"))?;
     assert!(plan.switch_cache(dir, &stop, true, || true).is_err());
     assert_eq!(fs::read(a.join("store/item"))?, b"cached");
+    Ok(())
+}
+
+#[test]
+fn no_cache_exception_outside_verified_scope() -> Result<()> {
+    use std::sync::atomic::AtomicBool;
+    use witchup_core::transfer::{CopyPreview, CopyRoots};
+    let temp = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dest = tempfile::tempdir_in(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("target"),
+    )?;
+    let src = temp.path().join("cache");
+    let dep = temp.path().join(".venv");
+    let alias = dep.join("item");
+    let item = src.join("archive-v0/item");
+    fs::create_dir_all(src.join("archive-v0"))?;
+    fs::create_dir(&dep)?;
+    fs::write(&item, b"data")?;
+    fs::hard_link(&item, &alias)?;
+    let stop = AtomicBool::new(false);
+    let roots = || CopyRoots::select(&src, dest.path(), &[]);
+    let inspect = || CopyPreview::shared_cache(roots()?, &dep, state.path(), &stop);
+    assert!(CopyPreview::cache(roots()?, &stop).is_err());
+    let preview = inspect()?;
+    fs::hard_link(&item, temp.path().join("outside"))?;
+    assert!(inspect().is_err());
+    assert!(
+        preview
+            .stage_cache(state.path(), &stop, |_| {}, || true)
+            .is_err()
+    );
+    assert!(dest.path().read_dir()?.next().is_none());
+    fs::remove_file(temp.path().join("outside"))?;
+    fs::create_dir(src.join("sdists-v11"))?;
+    fs::write(src.join("sdists-v11/.git"), b"gitdir: outside")?;
+    assert!(inspect().is_err());
+    fs::write(src.join("sdists-v11/.git"), b"")?;
+    fs::create_dir(src.join("v11"))?;
+    let index = src.join("v11/index.db");
+    fs::write(&index, [0u8; 1024])?;
+    assert!(inspect().is_err());
+    fs::remove_file(&index)?;
+    let db = rusqlite::Connection::open(&index)?;
+    db.execute_batch("CREATE TABLE unrelated(a)")?;
+    drop(db);
+    assert!(inspect().is_err());
+    fs::write(src.join("v11/index.db-wal"), b"active")?;
+    assert!(inspect().is_err());
+    assert_eq!(fs::read(alias)?, b"data");
     Ok(())
 }

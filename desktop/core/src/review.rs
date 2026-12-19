@@ -37,7 +37,7 @@ mod estimate;
 pub use estimate::Estimate;
 #[path = "dependencies.rs"]
 mod dependencies;
-pub(crate) use dependencies::CheckoutPair;
+pub(crate) use dependencies::{CheckoutPair, SharedStore};
 pub(crate) fn checkout_file(p: &Path) -> Result<File> {
     let f = dependencies::exclusive(p)?;
     if !f.metadata()?.is_file() {
@@ -47,6 +47,13 @@ pub(crate) fn checkout_file(p: &Path) -> Result<File> {
 }
 pub use dependencies::{DependencyPlan, LocalDelivery, SpaceChange};
 struct Identity(u64, [u8; 16]);
+pub(crate) fn checkout_identity(f: &File) -> Result<[u8; 32]> {
+    let Identity(volume, file) = identity(f)?;
+    let mut h = Sha256::new();
+    h.update(volume.to_le_bytes());
+    h.update(file);
+    Ok(h.finalize().into())
+}
 fn identity(f: &File) -> Result<Identity> {
     let mut id = FILE_ID_INFO::default();
     if unsafe {

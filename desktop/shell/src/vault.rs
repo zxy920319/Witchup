@@ -130,13 +130,16 @@ pub fn cancel_copy(state: State<Arc<Desktop>>) {
 pub async fn stage_copy(
     checkout: Option<bool>,
     cache: Option<bool>,
+    shared: Option<bool>,
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
     if !visible(&window) {
         return Err("窗口不可用".into());
     }
-    if cache == Some(true) && checkout == Some(true) {
+    if (shared == Some(true) && cache != Some(true))
+        || (cache == Some(true) && checkout == Some(true))
+    {
         return Err("模式冲突".into());
     }
     let stop = Arc::new(AtomicBool::new(false));
@@ -184,7 +187,17 @@ pub async fn stage_copy(
         active.update(|s| s.phase = "cancelled");
         return Ok(());
     };
-    let main = if linked {
+    let main = if shared == Some(true) {
+        if !visible(&window) || stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let Some(dep) = pick("仅选择允许核对硬链接的 .venv 或 node_modules 目录").await
+        else {
+            active.update(|s| s.phase = "cancelled");
+            return Ok(());
+        };
+        Some(dep)
+    } else if linked {
         let Some(main) = pick("选择这两棵工作树所属的主仓库").await else {
             active.update(|s| s.phase = "cancelled");
             return Ok(());
@@ -254,7 +267,11 @@ fn run_stage(
 
     let Ok(plan) =
         CopyRoots::select(a, b, std::slice::from_ref(&active.0.dir)).and_then(|r| match main {
+            Some(dependency) if cache => {
+                CopyPreview::shared_cache(r, dependency, &active.0.dir, &stop)
+            }
             Some(repo) => CopyPreview::checkouts(r, repo, &active.0.dir, &stop),
+            None if cache => CopyPreview::cache(r, &stop),
             None => CopyPreview::inspect(r, &stop),
         })
     else {
@@ -286,8 +303,11 @@ fn run_stage(
         } else {
             "复制、复核后切换到目标目录"
         };
+        let dep = main
+            .map(|p| format!("仅核对共享文件身份 {}\n", p.display()))
+            .unwrap_or_default();
         format!(
-            "共享缓存演练 · 请确认已停止所有写入。{mode}。仅修改桌面演练配置，保留两份缓存，不更改工具设置。\n源 {}\n目标 {}\n{} 个文件，{} 字节",
+            "{dep}共享缓存演练 · 请确认已停止所有写入。{mode}。仅修改桌面演练配置，保留两份缓存，不更改工具设置。pnpm 项目链接仅留在源端。\n源 {}\n目标 {}\n{} 个文件，{} 字节",
             a.display(),
             b.display(),
             plan.files,
@@ -329,11 +349,12 @@ fn run_stage(
 
 #[cfg(feature = "smoke")]
 pub fn rehearsal(d: Arc<Desktop>, source: &std::path::Path, target: &std::path::Path) -> bool {
+    let cache_dir = tempfile::tempdir_in(target.parent().unwrap()).unwrap();
     for (allow, expected, copied, rechecked) in [
         (false, "cancelled", 0, 0),
         (true, "verified", 1, 0),
         (true, "verified", 0, 1),
-        (true, "cache_target", 0, 1),
+        (true, "cache_target", 1, 0),
         (true, "cache_source", 0, 0),
         (true, "verified", 0, 1),
     ] {
@@ -347,7 +368,11 @@ pub fn rehearsal(d: Arc<Desktop>, source: &std::path::Path, target: &std::path::
             Active(d.clone()),
             stop,
             source,
-            target,
+            if expected.starts_with("cache_") {
+                cache_dir.path()
+            } else {
+                target
+            },
             (None, expected.starts_with("cache_")),
             || true,
             |s| allow && s.contains("1 个文件"),

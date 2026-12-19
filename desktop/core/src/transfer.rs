@@ -129,6 +129,7 @@ pub(crate) fn junction(path: &Path, target: &Path) -> Result<()> {
 
 #[derive(PartialEq, Debug, Clone)]
 struct Proof {
+    shared: bool,
     identity: [u8; 16],
     modified: u64,
     digest: Option<[u8; 32]>,
@@ -140,12 +141,24 @@ fn tree(root: &Path) -> Result<Manifest> {
 }
 #[cfg(test)]
 fn checked_tree(root: &Path, cancel: &impl Stopped) -> Result<Manifest> {
-    tree_manifest(root, cancel, None)
+    tree_manifest(root, cancel, None, CacheScope::Off)
+}
+#[derive(Clone, Copy)]
+enum CacheScope<'a> {
+    Off,
+    Source(Option<&'a crate::review::SharedStore>),
+    Destination,
+}
+impl CacheScope<'_> {
+    fn enabled(self, cache: bool) -> Self {
+        if cache { self } else { Self::Off }
+    }
 }
 fn tree_manifest(
     root: &Path,
     cancel: &impl Stopped,
     pair: Option<&crate::review::CheckoutPair>,
+    scope: CacheScope,
 ) -> Result<Manifest> {
     if let Some(pair) = pair {
         pair.check()?;
@@ -156,6 +169,7 @@ fn tree_manifest(
         out: &mut Manifest,
         cancel: &impl Stopped,
         linked: bool,
+        scope: CacheScope,
     ) -> Result<()> {
         if rel.components().count() > 128 {
             return Err("too deep".into());
@@ -176,25 +190,41 @@ fn tree_manifest(
                 return Err("submodule".into());
             }
             let p = rel.join(&name);
-            if private(s)
+            let cache = !matches!(scope, CacheScope::Off);
+            let uv = cache && p == Path::new("sdists-v11/.git");
+            let index = cache && p == Path::new("v11/index.db");
+            if (private(s) && !uv)
                 || s.contains(':')
                 || s.ends_with(['.', ' '])
                 || matches!(
                     s.to_ascii_lowercase().as_str(),
                     "inputs" | "outputs" | "documents" | "windows" | "snapshots" | "blobs"
                 )
-                || matches!(
-                    p.extension()
-                        .and_then(|v| v.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "sqlite" | "sqlite3" | "db" | "sys" | "vhdx"
-                )
+                || (!index
+                    && matches!(
+                        p.extension()
+                            .and_then(|v| v.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .as_str(),
+                        "sqlite" | "sqlite3" | "db" | "sys" | "vhdx"
+                    ))
             {
                 return Err("protected path".into());
             }
             let m = e.metadata()?;
+            // pnpm records consumers using directory symlinks. Never follow,
+            // copy or recreate them. Reject every link at the destination.
+            if matches!(scope, CacheScope::Source(_))
+                && rel == Path::new("v11/projects")
+                && s.len() == 32
+                && s.bytes().all(|v| v.is_ascii_hexdigit())
+                && m.file_type().is_symlink()
+                && m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0
+                && fs::symlink_metadata(root.join("v11/index.db"))?.is_file()
+            {
+                continue;
+            }
             if m.file_attributes()
                 & (FILE_ATTRIBUTE_REPARSE_POINT
                     | FILE_ATTRIBUTE_OFFLINE
@@ -223,13 +253,28 @@ fn tree_manifest(
             {
                 return Err(io::Error::last_os_error().into());
             }
+            if uv && (m.is_dir() || f.metadata()?.len() != 0) {
+                return Err("invalid uv guard".into());
+            }
+            if index {
+                queue::verify_index(&e.path(), &f)?;
+            }
+            let shared = !m.is_dir() && links(&f)? != 1;
             let digest = if m.is_dir() {
-                visit(root, &p, out, cancel, linked)?;
+                visit(root, &p, out, cancel, linked, scope)?;
                 None
             } else {
-                if links(&f)? != 1 {
-                    return Err("shared file".into());
-                }
+                let _alias = if shared {
+                    let CacheScope::Source(Some(store)) = scope else {
+                        return Err("shared file".into());
+                    };
+                    if !p.starts_with("archive-v0") && !p.starts_with("v11/files") {
+                        return Err("unexpected shared metadata".into());
+                    }
+                    Some(store.verify(&e.path(), f.try_clone()?)?)
+                } else {
+                    None
+                };
                 let mut sha = Sha256::new();
                 queue::single_stream(&e.path())?;
                 let mut buf = vec![0; 65536];
@@ -249,6 +294,7 @@ fn tree_manifest(
             out.insert(
                 p,
                 Proof {
+                    shared,
                     identity: info.FileId.Identifier,
                     modified: f.metadata()?.last_write_time(),
                     digest,
@@ -258,7 +304,7 @@ fn tree_manifest(
         Ok(())
     }
     let mut out = Manifest::new();
-    visit(root, Path::new(""), &mut out, cancel, pair.is_some())?;
+    visit(root, Path::new(""), &mut out, cancel, pair.is_some(), scope)?;
     Ok(out)
 }
 fn same_data(left: &Manifest, right: &Manifest) -> bool {
@@ -277,7 +323,7 @@ fn verified_copy_file(
 ) -> Result<(File, [u8; 32])> {
     let mut f = open(path, false)?;
     let meta = f.metadata()?;
-    if links(&f)? != 1
+    if links(&f)? != if source && proof.shared { 2 } else { 1 }
         || meta.file_attributes() & (FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_SYSTEM) != 0
     {
         return Err("unsupported copy source".into());
@@ -464,6 +510,7 @@ mod rehearsal {
                 original.insert(
                     PathBuf::from(row.get::<_, String>(0)?),
                     Proof {
+                        shared: false,
                         identity: row.get(1)?,
                         modified: row.get(2)?,
                         digest: row.get(3)?,

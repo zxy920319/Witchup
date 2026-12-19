@@ -5,7 +5,7 @@ from pathlib import Path
 root = Path.cwd()
 assert root.name.startswith("probe057-")
 tool, exe, state, mode = sys.argv[1:]
-assert mode in {'copy', 'hardlink'}
+assert mode in {'copy', 'hardlink', 'reuse'}
 exe, state = Path(exe), Path(state)
 assert exe.is_absolute() and exe.name.lower() == tool + ".exe"
 assert tool in {"pnpm", "uv"} and state.is_dir()
@@ -17,6 +17,19 @@ env.update(PATH=str(Path(sys.executable).parent), UV_OFFLINE="1", UV_NO_CONFIG="
            npm_config_manage_package_manager_versions="false", CI="1")
 def run(*args):
     subprocess.run([exe,*args],env=env,check=True,timeout=60)
+
+if mode=="reuse":
+    # The caller supplies only the disposable migrated store and generated
+    # package/lock inputs. Keep home and installer scratch outside the store.
+    assert state.is_absolute() and root.drive != state.drive
+    env.update({k:str(root) for k in ("USERPROFILE","HOME","APPDATA","LOCALAPPDATA","TEMP","TMP","PNPM_HOME")})
+    if tool=="uv":
+        env["UV_CACHE_DIR"]=str(state)
+        run("sync","--offline","--frozen","--no-install-project","--no-build","--link-mode","copy","--python",sys.executable)
+    else:
+        run("install","--offline","--ignore-scripts","--store-dir",str(state),
+            "--package-import-method=copy","--config.node-linker=hoisted","--frozen-lockfile")
+    sys.exit(0)
 
 if tool=="uv":
     filename="demo_pkg-1.0-py3-none-any.whl"

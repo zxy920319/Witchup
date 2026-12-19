@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 const GH: &str = r"C:\Program Files\GitHub CLI\gh.exe";
-const PR: &str = "[.number,.base.repo.full_name,.base.ref,.head.sha,.merged,.merge_commit_sha,.state,.draft] | @json";
+const PR: &str = "[.number,.base.repo.full_name,.base.ref,.head.sha,.merged,.merge_commit_sha,.state,.draft,.base.repo.id,.head.repo.id,.head.ref] | @json";
 
 pub struct PullRequest {
     repo: String,
@@ -17,6 +17,13 @@ pub struct PullRequest {
 #[derive(serde::Serialize)]
 pub struct RemoteEvidence {
     pub ticket: Option<String>,
+    pub hub_ticket: Option<String>,
+    #[serde(skip)]
+    pub(crate) repo_id: u64,
+    #[serde(skip)]
+    pub(crate) source_id: u64,
+    #[serde(skip)]
+    pub(crate) source: String,
     pub state: &'static str,
     pub target: String,
     pub head: String,
@@ -95,6 +102,63 @@ impl PullRequest {
         }
         self.associate(dir, &mut evidence)?;
         Ok(evidence)
+    }
+    /// A unique delivery is a locator only. Ask again before contacting
+    /// GitHub and revalidate the trace during verification.
+    pub fn discover(key: &str, live: impl Fn() -> bool) -> Result<String> {
+        let (repo, trace) = crate::tools::proposal::evidence::trace(key, &live)?;
+        let mut current = trace["Deliveries"]
+            .as_array()
+            .ok_or("no deliveries")?
+            .iter()
+            .filter(|v| v["Current"] == true);
+        let git = &current.next().ok_or("missing delivery")?["Git"];
+        let [item] = git["Merges"].as_array().ok_or("missing pulls")?.as_slice() else {
+            return Err("select one pull".into());
+        };
+        if !live()
+            || current.next().is_some()
+            || git["Repository"] != repo["id"]
+            || git["BindingRevision"] != repo["revision"]
+        {
+            return Err("unbound repository".into());
+        }
+        let name = repo["name"].as_str().ok_or("missing repository")?;
+        let number = item["pr"].as_u64().ok_or("missing number")?;
+        let url = format!("https://github.com/{name}/pull/{number}");
+        Self::parse(&url)?;
+        Ok(url)
+    }
+    pub fn hub_delivery(
+        &self,
+        pin: [u8; 32],
+        key: &str,
+        live: impl Fn() -> bool,
+    ) -> Result<RemoteEvidence> {
+        use crate::tools::proposal::evidence;
+        let (repo, trace) = evidence::trace(key, &live)?;
+        if !repo["name"]
+            .as_str()
+            .is_some_and(|v| v.eq_ignore_ascii_case(&self.repo))
+        {
+            return Err("wrong repository".into());
+        }
+        let mut remote = self.lookup(pin, &live)?;
+        if live() && evidence::matches(&repo, &trace, self.number, &remote) {
+            let (now, current) = evidence::trace(key, &live)?;
+            if !live()
+                || repo["id"] != now["id"]
+                || repo["name"] != now["name"]
+                || repo["revision"] != now["revision"]
+                || trace["Ticket"] != current["Ticket"]
+                || trace["Deliveries"] != current["Deliveries"]
+                || !evidence::matches(&now, &current, self.number, &remote)
+            {
+                return Err("delivery changed".into());
+            }
+            remote.hub_ticket = Some(key.to_owned());
+        }
+        Ok(remote)
     }
     pub fn lookup(&self, pin: [u8; 32], live: impl Fn() -> bool) -> Result<RemoteEvidence> {
         if !cfg!(debug_assertions) || !live() {
@@ -192,8 +256,11 @@ impl PullRequest {
             Option<String>,
             String,
             bool,
+            u64,
+            Option<u64>,
+            String,
         );
-        let (id, repo, target, head, merged, merge, status, draft): Fields =
+        let (id, repo, target, head, merged, merge, status, draft,repo_id,source_id,source): Fields =
             serde_json::from_str(&first)?;
         if id != self.number
             || !repo.eq_ignore_ascii_case(&self.repo)
@@ -237,6 +304,10 @@ impl PullRequest {
             None
         };
         Ok(RemoteEvidence {
+            hub_ticket: None,
+            repo_id,
+            source_id: source_id.unwrap_or_default(),
+            source,
             ticket: None,
             state,
             target,
@@ -273,7 +344,10 @@ mod tests {
                     true,
                     "2".repeat(40),
                     "closed",
-                    false
+                    false,
+                    1,
+                    1,
+                    "feature"
                 ])
                 .to_string());
             }
@@ -299,6 +373,10 @@ mod tests {
         let head = "1".repeat(40);
         let (commit, pr) = p.publication_proofs("main", &head)?;
         let mut e = RemoteEvidence {
+            hub_ticket: None,
+            repo_id: 1,
+            source_id: 1,
+            source: "feature".into(),
             ticket: None,
             state: "merged",
             target: "main".into(),
@@ -365,6 +443,50 @@ mod tests {
             assert!(e.ticket.is_none());
             e.head = head.clone();
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "explicit read-only Hub and GitHub verification"]
+    fn read_known_delivery() -> Result<()> {
+        let key = std::env::var("WITCHUP_TEST_TICKET")?;
+        let url = std::env::var("WITCHUP_TEST_PR")?;
+        assert!(PullRequest::discover(&key, || false).is_err());
+        let resolved = PullRequest::discover(&key, || true)?;
+        assert_eq!(resolved, url);
+        let p = PullRequest::parse(&resolved)?;
+        let pin = Sha256::digest(fs::read(GH)?).into();
+        let e = p.hub_delivery(pin, &key, || true)?;
+        assert_eq!(e.hub_ticket.as_deref(), Some(key.as_str()));
+        let (repo, mut trace) = crate::tools::proposal::evidence::trace(&key, || true)?;
+        for path in [
+            "/Deliveries/0/Git/BindingRevision",
+            "/Deliveries/0/Git/Repository",
+            "/Deliveries/0/Git/Branch",
+            "/Deliveries/0/Git/Target",
+            "/Deliveries/0/Git/Merges/0/head",
+            "/Deliveries/0/Git/Merges/0/result",
+            "/Deliveries/0/Git/Snapshot",
+            "/Deliveries/0/Execution",
+            "/Deliveries/0/Digest",
+        ] {
+            let mut changed = trace.clone();
+            *changed.pointer_mut(path).ok_or("missing field")? = serde_json::Value::Null;
+            assert!(!crate::tools::proposal::evidence::matches(
+                &repo, &changed, p.number, &e
+            ));
+        }
+        let d = &mut trace["Deliveries"][0];
+        d["Current"] = false.into();
+        assert!(!crate::tools::proposal::evidence::matches(
+            &repo, &trace, p.number, &e
+        ));
+        let draft = PullRequest::parse(&std::env::var("WITCHUP_TEST_DRAFT")?)?.hub_delivery(
+            pin,
+            &key,
+            || true,
+        )?;
+        assert_eq!(draft.state, "draft");
+        assert!(draft.hub_ticket.is_none());
         Ok(())
     }
     #[test]

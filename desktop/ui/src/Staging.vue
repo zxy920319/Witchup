@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useInventory } from "./inventory";
 const store = useInventory(),
+  shared = ref(false),
   pending = ref(false),
   error = ref("");
 const copy = computed(() => store.state.copy);
@@ -27,7 +28,11 @@ async function action(stop: boolean, checkout = false, cache = false) {
   error.value = "";
   if (!stop) pending.value = true;
   try {
-    if (cache) await invoke("stage_copy", { cache: true });
+    if (cache)
+      await invoke(
+        "stage_copy",
+        shared.value ? { cache: true, shared: true } : { cache: true },
+      );
     else if (checkout) await invoke("stage_copy", { checkout: true });
     else await invoke(stop ? "cancel_copy" : "stage_copy");
     await store.refresh();
@@ -86,7 +91,20 @@ async function action(stop: boolean, checkout = false, cache = false) {
     <section>
       <h2>共享缓存迁移演练</h2>
       <p>
-        先停止使用缓存，选择源和另一卷的空目录。仅支持普通文件，遇到硬链接会停止。验证后切换桌面演练配置，保留原缓存和工具设置。回退时按原顺序重选两个目录。
+        先停止使用缓存，选择源和另一卷的空目录。支持 uv 空标记和已关闭的 pnpm
+        v11
+        索引。项目链接保留在源端，遇到未核实的硬链接或活动日志会停止。验证后切换桌面演练配置，保留原缓存和工具设置。回退时按原顺序重选两个目录。
+      </p>
+      <label
+        ><input
+          type="checkbox"
+          data-shared-cache
+          v-model="shared"
+          :disabled="busy || pending"
+        />另选 .venv 或 node_modules 核对硬链接</label
+      >
+      <p v-if="shared">
+        仅接受两端身份一致且只有两个链接的包文件。目标为独立副本，原依赖保持不变。回退时需再次选择同一依赖目录。
       </p>
       <button
         data-stage-cache

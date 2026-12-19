@@ -52,9 +52,10 @@ const dependencyMessage = ref("");
 const useStore = ref(false);
 const delivery = ref("");
 const pullUrl = ref(""),
+  hubKey = ref(""),
   remote = ref(""),
   localHead = ref("");
-watch(pullUrl, () => (remote.value = ""));
+watch([pullUrl, hubKey], () => (remote.value = ""));
 watch(delivery, () => {
   if (!delivery.value) {
     localHead.value = "";
@@ -62,20 +63,32 @@ watch(delivery, () => {
   }
 });
 async function checkRemote() {
-  if (busy.value || inventory.busy || !pullUrl.value.trim()) return;
+  if (
+    busy.value ||
+    inventory.busy ||
+    (!pullUrl.value.trim() && !hubKey.value.trim())
+  )
+    return;
   busy.value = true;
   remote.value = "";
   const url = pullUrl.value.trim();
+  const ticket = hubKey.value.trim().toUpperCase();
   try {
     const result = await invoke<{
       state: string;
       ticket: string | null;
+      hub_ticket?: string | null;
       head: string;
       target: string;
       merge: string | null;
       included: boolean | null;
-    } | null>("remote_delivery", { url });
-    if (!active || url !== pullUrl.value.trim()) return;
+    } | null>("remote_delivery", ticket ? { url, ticket } : { url });
+    if (
+      !active ||
+      url !== pullUrl.value.trim() ||
+      ticket !== hubKey.value.trim().toUpperCase()
+    )
+      return;
     if (!result) {
       remote.value = "已取消查询。";
       return;
@@ -102,10 +115,19 @@ async function checkRemote() {
       result.target,
       proof,
       local,
-      result.ticket ? `匹配本机交付工单 ${result.ticket}` : "未关联唯一工单",
+      ticket
+        ? result.hub_ticket === ticket
+          ? `Hub 当前交付已匹配 ${ticket}`
+          : "未匹配 Hub 当前交付"
+        : result.ticket
+          ? `匹配本机交付工单 ${result.ticket}`
+          : "未关联唯一工单",
     ].join(" · ");
-  } catch {
-    remote.value = "无法确认，请检查 GitHub PR 链接、CLI 登录与网络。";
+  } catch (reason) {
+    remote.value =
+      reason === "no_unique_pull"
+        ? "未查到唯一的当前交付，请检查绑定或同时填写要核对的 PR 链接。"
+        : "无法确认，请检查 PR 链接、工单号、客户端绑定与网络。";
   } finally {
     busy.value = false;
   }
@@ -516,7 +538,8 @@ async function act(action: string, id = 0) {
       <p role="status" v-if="delivery">{{ delivery }}</p>
       <h3>远端合并核对</h3>
       <p>
-        仅在确认后通过 GitHub CLI 查询。结果只对应输入的 PR，不授权回收目录。
+        只填工单号可查找当前交付的唯一 PR。若有多个
+        PR，请同时填写链接。只填链接则核对远端与本机回执。查询结果不授权回收目录。
       </p>
       <div class="tools">
         <input
@@ -529,9 +552,20 @@ async function act(action: string, id = 0) {
           :disabled="busy"
           maxlength="300"
         />
+        <input
+          data-hub-key
+          aria-label="Hub 工单号"
+          v-model="hubKey"
+          maxlength="60"
+          placeholder="可选 · Hub 工单号"
+          :disabled="busy"
+          autocomplete="off"
+        />
         <button
           data-remote-delivery
-          :disabled="busy || inventory.busy || !pullUrl.trim()"
+          :disabled="
+            busy || inventory.busy || (!pullUrl.trim() && !hubKey.trim())
+          "
           @click="checkRemote"
         >
           确认联网核对…

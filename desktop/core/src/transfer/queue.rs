@@ -98,6 +98,8 @@ impl Stop<'_> {
 /// Native host only. Fresh grants and preview required even for recovery.
 /// Receipts contain opaque keys only and are never interpreted as paths.
 pub struct CopyPreview {
+    cache: bool,
+    aliases: Option<(Grant, crate::review::SharedStore)>,
     pair: Option<crate::review::CheckoutPair>,
     source: Grant,
     target: Grant,
@@ -115,7 +117,38 @@ pub struct CopyReceipt {
 }
 impl CopyPreview {
     pub fn inspect(roots: CopyRoots, cancel: &AtomicBool) -> Result<Self> {
-        Self::inspect_bound(roots, cancel, None)
+        Self::inspect_bound(roots, cancel, None, false, None)
+    }
+    pub fn cache(roots: CopyRoots, cancel: &AtomicBool) -> Result<Self> {
+        Self::inspect_bound(roots, cancel, None, true, None)
+    }
+    pub fn shared_cache(
+        roots: CopyRoots,
+        dependency: &Path,
+        state: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        let grant = Grant::local(dependency, &[state.to_owned()], true)?;
+        let dep = grant.staging_root()?;
+        if !matches!(
+            dep.file_name().and_then(|v| v.to_str()),
+            Some(".venv" | "node_modules")
+        ) {
+            return Err("select a dependency directory".into());
+        }
+        let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        for root in [roots.source.staging_root()?, roots.target.staging_root()?] {
+            if fold(root).starts_with(fold(dep)) || fold(dep).starts_with(fold(root)) {
+                return Err("overlapping dependency".into());
+            }
+        }
+        let store = crate::review::SharedStore::collect(Some(dep), state, &|| {
+            !cancel.load(Ordering::Acquire)
+                && grant.active()
+                && roots.source.active()
+                && roots.target.active()
+        })?;
+        Self::inspect_bound(roots, cancel, None, true, Some((grant, store)))
     }
     pub fn checkouts(
         roots: CopyRoots,
@@ -132,12 +165,14 @@ impl CopyPreview {
             main,
             state,
         )?;
-        Self::inspect_bound(roots, cancel, Some(pair))
+        Self::inspect_bound(roots, cancel, Some(pair), false, None)
     }
     fn inspect_bound(
         roots: CopyRoots,
         cancel: &AtomicBool,
         pair: Option<crate::review::CheckoutPair>,
+        cache: bool,
+        aliases: Option<(Grant, crate::review::SharedStore)>,
     ) -> Result<Self> {
         let CopyRoots { source, target } = roots;
         let cancel = &Stop(&source, &target, cancel);
@@ -150,6 +185,14 @@ impl CopyPreview {
             h.update(b"linked-checkout");
             h.update(p.binding)
         }
+        // Preserve the v1 queue and rollback keys for ordinary offline caches.
+        // Only a separately granted dependency needs an extra binding.
+        if let Some((grant, _)) = &aliases {
+            let dep = grant.staging_root()?;
+            h.update(b"shared-dependency-v1");
+            h.update(key(dep));
+            h.update(identity(&open(dep, true)?)?);
+        }
         let mut ids = Vec::new();
         for p in [a, b] {
             let id = identity(&open(p, true)?)?;
@@ -160,13 +203,21 @@ impl CopyPreview {
         if ids[0][..8] == ids[1][..8] {
             return Err("separate volumes required".into());
         }
-        let manifest = tree_manifest(a, cancel, pair.as_ref())?;
+        let manifest = tree_manifest(
+            a,
+            cancel,
+            pair.as_ref(),
+            CacheScope::Source(aliases.as_ref().map(|v| &v.1)).enabled(cache),
+        )?;
         let mut bytes = 0u64;
         let mut files = 0;
         for (p, item) in &manifest {
             cancel.check()?;
             h.update(key(p));
             h.update(item.identity);
+            if item.shared {
+                h.update(b"two-links")
+            }
             h.update(item.modified.to_le_bytes());
             h.update([u8::from(item.digest.is_some())]);
             if let Some(d) = item.digest {
@@ -181,7 +232,12 @@ impl CopyPreview {
         if files == 0 {
             return Err("no files".into());
         }
-        let existing = tree_manifest(b, cancel, pair.as_ref())?;
+        let existing = tree_manifest(
+            b,
+            cancel,
+            pair.as_ref(),
+            CacheScope::Destination.enabled(cache),
+        )?;
         if existing
             .iter()
             .any(|(p, old)| manifest.get(p).is_none_or(|m| m.digest != old.digest))
@@ -200,6 +256,8 @@ impl CopyPreview {
         }
         Ok(Self {
             remaining,
+            aliases,
+            cache,
             pair,
             source,
             target,
@@ -218,6 +276,9 @@ impl CopyPreview {
         cancel: &AtomicBool,
         after: impl FnMut(usize),
     ) -> Result<CopyReceipt> {
+        if self.cache {
+            return Err("cache confirmation required".into());
+        }
         self.copy_items(state, cancel, after)
     }
     pub fn stage_cache(
@@ -272,6 +333,9 @@ impl CopyPreview {
         if let Some(p) = &self.pair {
             p.review(&state)?;
         }
+        for root in [a, b] {
+            crate::coordinator::Ledger::require_idle(&state, &local_directory(root)?)?
+        }
         let db = control(&state)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS staging_items(plan BLOB NOT NULL,item BLOB NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('queued','intent','verified')),object BLOB,PRIMARY KEY(plan,item))")?;
         let plan = self.plan;
@@ -306,8 +370,18 @@ impl CopyPreview {
             }
         }
         tx.commit()?;
-        if tree_manifest(a, cancel, self.pair.as_ref())? != self.manifest
-            || tree_manifest(b, cancel, self.pair.as_ref())? != self.existing
+        if tree_manifest(
+            a,
+            cancel,
+            self.pair.as_ref(),
+            CacheScope::Source(self.aliases.as_ref().map(|v| &v.1)).enabled(self.cache),
+        )? != self.manifest
+            || tree_manifest(
+                b,
+                cancel,
+                self.pair.as_ref(),
+                CacheScope::Destination.enabled(self.cache),
+            )? != self.existing
         {
             return Err("preview expired".into());
         }
@@ -338,6 +412,13 @@ impl CopyPreview {
                 verified_copy_file(&from, proof, true, cancel)?.0
             } else {
                 open(&from, true)?
+            };
+            let _alias = if proof.shared {
+                let (grant, store) = self.aliases.as_ref().ok_or("missing shared binding")?;
+                grant.staging_root()?;
+                Some(store.verify(&from, src.try_clone()?)?)
+            } else {
+                None
             };
             if identity(&src)?[8..] != proof.identity {
                 return Err("source replaced".into());
@@ -376,10 +457,20 @@ impl CopyPreview {
                 pins.push(src);
             }
         }
-        if tree_manifest(a, cancel, self.pair.as_ref())? != self.manifest
+        if tree_manifest(
+            a,
+            cancel,
+            self.pair.as_ref(),
+            CacheScope::Source(self.aliases.as_ref().map(|v| &v.1)).enabled(self.cache),
+        )? != self.manifest
             || !same_data(
                 &self.manifest,
-                &tree_manifest(b, cancel, self.pair.as_ref())?,
+                &tree_manifest(
+                    b,
+                    cancel,
+                    self.pair.as_ref(),
+                    CacheScope::Destination.enabled(self.cache),
+                )?,
             )
         {
             return Err("final verification failed".into());
@@ -401,6 +492,9 @@ impl CopyPreview {
         let state = fs::canonicalize(state)?;
         if self.pair.is_some() || state.starts_with(a) || state.starts_with(b) {
             return Err("invalid cache roots".into());
+        }
+        for root in [a, b] {
+            crate::coordinator::Ledger::require_idle(&state, &local_directory(root)?)?
         }
         let db = control(&state)?;
         db.execute_batch(
@@ -442,10 +536,17 @@ impl CopyPreview {
         let a = self.source.staging_root()?;
         let b = self.target.staging_root()?;
         let (mut db, source) = self.cache_db(state)?;
-        if !live() || tree_manifest(a, cancel, None)? != self.manifest {
+        if !live()
+            || tree_manifest(
+                a,
+                cancel,
+                None,
+                CacheScope::Source(self.aliases.as_ref().map(|v| &v.1)).enabled(self.cache),
+            )? != self.manifest
+        {
             return Err("source changed".into());
         }
-        let target = tree_manifest(b, cancel, None)?;
+        let target = tree_manifest(b, cancel, None, CacheScope::Destination.enabled(self.cache))?;
         if !same_data(&self.manifest, &target) {
             return Err("cache mismatch".into());
         }
@@ -477,8 +578,14 @@ impl CopyPreview {
         }
         if Self::route(&tx, source, self.plan)? != to_target
             || !live()
-            || tree_manifest(b, cancel, None)? != target
-            || tree_manifest(a, cancel, None)? != self.manifest
+            || tree_manifest(b, cancel, None, CacheScope::Destination.enabled(self.cache))?
+                != target
+            || tree_manifest(
+                a,
+                cancel,
+                None,
+                CacheScope::Source(self.aliases.as_ref().map(|v| &v.1)).enabled(self.cache),
+            )? != self.manifest
             || !live()
         {
             return Err("route verification".into());
@@ -487,4 +594,40 @@ impl CopyPreview {
         tx.commit()?;
         Ok(())
     }
+}
+
+// The sole database accepted in cache mode is a closed pnpm v11 index.
+// The caller holds its non-writable, non-replaceable file and parent handles.
+// Use immutable mode so SQLite cannot create journals or recover a live DB.
+pub(super) fn verify_index(path: &Path, file: &File) -> Result<()> {
+    use rusqlite::{Connection, OpenFlags};
+    if file.metadata()?.is_dir()
+        || links(file)? != 1
+        || !(512..=134217728).contains(&file.metadata()?.len())
+    {
+        return Err("invalid package index".into());
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut side = path.as_os_str().to_owned();
+        side.push(suffix);
+        if !matches!(fs::symlink_metadata(&side),Err(e) if e.kind()==io::ErrorKind::NotFound) {
+            return Err("live index".into());
+        }
+    }
+    let raw = path.to_str().ok_or("index path")?;
+    let local = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    if local.contains(['?', '#', '%']) {
+        return Err("ambiguous path".into());
+    }
+    let uri = format!("file:///{}?mode=ro&immutable=1", local.replace('\\', "/"));
+    let db = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY")?;
+    let valid:bool=db.query_row("SELECT count(*)=2 AND sum(name IN ('package_index','package_index_alias'))=2 FROM sqlite_schema WHERE type='table'",[],|r|r.get(0))?;
+    if !valid || db.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))? != "ok" {
+        return Err("invalid index".into());
+    }
+    Ok(())
 }

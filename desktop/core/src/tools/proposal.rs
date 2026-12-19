@@ -1,5 +1,6 @@
 //! Native Desktop connector. The WebView never selects an executable, profile,
 //! request, tool input or transport endpoint.
+pub(crate) mod evidence;
 pub use super::process::dsh_env::{LocalInput, desktop_startup};
 use super::{
     Registry, Tool,
@@ -12,6 +13,7 @@ use crate::{
     coordinator::Ledger,
     delegation::{Capability, Desktop, Grant, Receipt, Request, Target},
 };
+pub use evidence::evidence_project;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     cell::Cell,
@@ -92,6 +94,7 @@ pub struct TaskRow {
     request: String,
     tool: &'static str,
     phase: String,
+    checkout: Option<&'static str>,
     started: i64,
     pending: usize,
     events: Vec<(String, i64, bool)>,
@@ -156,6 +159,7 @@ pub fn recent(dir: &Path) -> Result<Vec<TaskRow>> {
             }
             Ok(TaskRow {
                 cursor,
+                checkout: db.checkout_state(cursor)?,
                 project: uuid(target.project),
                 ticket: uuid(target.ticket),
                 request: uuid(k.request),
@@ -419,13 +423,13 @@ impl Client {
         }
         Ok(())
     }
-    fn withdraw(&self, desk: &mut Desktop, g: Grant) -> Result<()> {
+    fn withdraw(&self, desk: &mut Desktop, g: Grant) -> Result<Status> {
         desk.disconnect()?;
         let s: Status = canonical(&self.exchange("withdraw", &g, || true)?)?;
         if s.available || s.epoch != g.epoch {
             return Err("unconfirmed withdrawal".into());
         }
-        Ok(())
+        Ok(s)
     }
     fn reserve_change(
         &self,
@@ -513,13 +517,27 @@ pub trait Controls {
     fn approved(&self) -> bool;
     fn cancelled(&self) -> bool;
 }
+fn release_confirmed(ledger: &Ledger, req: &Request, status: &Status) -> Result<()> {
+    if status.phase != "verified_change"
+        || status.available
+        || status.cancel_requested
+        || status.sequence <= 0
+        || status.epoch < req.grant.epoch
+    {
+        return Err("unconfirmed change withdrawal".into());
+    }
+    ledger.release_checkout(req, status.sequence)
+}
 fn reconcile(client: &Client, desk: &mut Desktop, ledger: &Ledger, r: &Request) -> Result<Phase> {
     let offer = desk.reconcile_offer(r)?;
     let g: Grant = canonical(&client.exchange("offer", &offer, || true)?)?;
     desk.accept(g)?;
     let result = client.flush(desk, ledger, r);
-    client.withdraw(desk, g)?;
+    let status = client.withdraw(desk, g)?;
     result?;
+    if ledger.checkout_state(r.intent()?.execution)? == Some("reserved") {
+        release_confirmed(ledger, r, &status)?;
+    }
     ledger.outcome(r)
 }
 /// Explicit stop reconciliation cannot admit a request, even if the ledger
@@ -781,6 +799,7 @@ fn run_checked(
             if !poll() || !live() {
                 return Err("withdrawn before write".into());
             }
+            ledger.register_checkout(&req, tree.baseline, after, live)?;
             let digest = tree.write(live)?;
             ledger.record(&intent, crate::coordinator::Event::Applied, digest, live)?;
             client.flush(&desk, &ledger, &req)?;
@@ -814,7 +833,10 @@ fn run_checked(
             );
         }
     }
-    withdrawal?;
+    let status = withdrawal?;
+    if change && work.is_ok() && ledger.existing(&req.intent()?)?.as_deref() == Some("applied") {
+        release_confirmed(&ledger, &req, &status)?;
+    }
     work
 }
 
@@ -888,6 +910,127 @@ mod tests {
         p.capability = Capability::DshApiCheck;
         p.input = native::commitment(Tool::Dsh, true)?;
         assert!(Schedule::parse(format!("-\n{}", serde_json::to_string(&p)?).as_bytes()).is_err());
+        Ok(())
+    }
+    #[test]
+    fn checkout_registration_and_confirmed_release() -> Result<()> {
+        use crate::{
+            coordinator::{Baseline, Event},
+            delegation::Offer,
+        };
+        let checkout = tempfile::tempdir()?;
+        let nested = checkout.path().join("nested");
+        std::fs::create_dir(&nested)?;
+        let parents = crate::scan::local_directory(&nested)?;
+        let base = Baseline {
+            workspace: crate::review::checkout_identity(&crate::scan::open(
+                checkout.path(),
+                true,
+            )?)?,
+            branch: [22; 32],
+            remote: [23; 32],
+            head: [24; 32],
+            file: [25; 32],
+            contents: [26; 32],
+        };
+        let dir = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(dir.path())?;
+        let db = crate::store::control(dir.path())?;
+        let after = [27; 32];
+        let mut requests = vec![];
+        for id in [31, 32] {
+            let mut p = sample();
+            p.target.execution = [id; 16];
+            p.request = [id; 16];
+            p.worktree = [id; 32];
+            p.capability = Capability::CodexFilterChange;
+            p.baseline = base.fingerprint();
+            let req = p.request(Grant {
+                offer: Offer {
+                    version: 1,
+                    target: p.target,
+                    challenge: [8; 16],
+                    capability: p.capability,
+                },
+                lease: [9; 16],
+                epoch: 1,
+                issued: 1,
+                expires: i64::MAX,
+            });
+            let k = req.intent()?;
+            ledger.admit_bound(&k, true, || true, Some(&serde_json::to_vec(&req)?))?;
+            let bound = Baseline {
+                workspace: req.worktree,
+                ..base
+            };
+            ledger.record(&k, Event::Approved, bound.fingerprint(), || true)?;
+            db.execute(
+                "UPDATE turns SET phase='started' WHERE execution=?",
+                [k.execution],
+            )?;
+            ledger.record(&k, Event::Result, after, || true)?;
+            ledger.record(&k, Event::Exited, [1; 32], || true)?;
+            ledger.prepare_change(&k, bound, bound, after, || true)?;
+            assert!(
+                ledger
+                    .register_checkout(&req, base, after, || true)
+                    .is_err()
+            );
+            for (seq, _) in ledger.pending(&k)? {
+                ledger.acknowledge(&k, seq)?
+            }
+            assert!(
+                ledger
+                    .register_checkout(&req, base, after, || false)
+                    .is_err()
+            );
+            assert!(
+                ledger
+                    .register_checkout(
+                        &req,
+                        Baseline {
+                            workspace: [1; 32],
+                            ..base
+                        },
+                        after,
+                        || true
+                    )
+                    .is_err()
+            );
+            assert_eq!(
+                ledger.register_checkout(&req, base, after, || true).is_ok(),
+                id == 31
+            );
+            requests.push(req);
+        }
+        let req = &requests[0];
+        let k = req.intent()?;
+        drop(ledger);
+        let mut ledger = Ledger::open(dir.path())?;
+        assert_eq!(ledger.checkout_state(k.execution)?, Some("reserved"));
+        assert!(Ledger::require_idle(dir.path(), &parents).is_err());
+        ledger.record(&k, Event::Applied, after, || true)?;
+        let seq = ledger.pending(&k)?[0].0;
+        let mut status = Status {
+            phase: "verified_change".into(),
+            epoch: 1,
+            available: false,
+            cancel_requested: false,
+            sequence: seq,
+        };
+        assert!(release_confirmed(&ledger, req, &status).is_err());
+        ledger.acknowledge(&k, seq)?;
+        status.sequence += 1;
+        assert!(release_confirmed(&ledger, req, &status).is_err());
+        status.sequence = seq;
+        status.available = true;
+        assert!(release_confirmed(&ledger, req, &status).is_err());
+        status.available = false;
+        release_confirmed(&ledger, req, &status)?;
+        assert_eq!(ledger.checkout_state(k.execution)?, Some("released"));
+        Ledger::require_idle(dir.path(), &parents)?;
+        assert!(release_confirmed(&ledger, req, &status).is_err());
+        ledger.register_checkout(&requests[1], base, after, || true)?;
         Ok(())
     }
     #[test]

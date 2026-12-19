@@ -10,10 +10,7 @@ use sha2::Digest;
 use std::{
     fs::File,
     io::{Read, Seek, Write},
-    os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    },
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     process::Command,
 };
@@ -24,27 +21,7 @@ const REF: &str = "refs/heads/codex/assistant-056-codex-turn";
 const REMOTE: &str = "https://github.com/zxy920319/Witchup.git";
 const FILE: &str = "desktop/core/src/store.rs";
 const OLD: &str = "if filter.len() > 512 {\n        return Err(\"filter too long\".into());";
-fn identity(f: &File) -> Result<[u8; 32]> {
-    let mut id = FILE_ID_INFO::default();
-    if unsafe {
-        GetFileInformationByHandleEx(
-            f.as_raw_handle(),
-            FileIdInfo,
-            std::ptr::from_mut(&mut id).cast(),
-            size_of_val(&id) as u32,
-        )
-    } == 0
-    {
-        return Err("unavailable identity".into());
-    }
-    Ok(hash(
-        [
-            id.VolumeSerialNumber.to_le_bytes().as_slice(),
-            &id.FileId.Identifier,
-        ]
-        .concat(),
-    ))
-}
+use crate::review::checkout_identity as identity;
 fn read(mut f: &File) -> Result<Vec<u8>> {
     f.rewind()?;
     let mut data = Vec::new();

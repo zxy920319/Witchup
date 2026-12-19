@@ -106,6 +106,7 @@ impl Disposal {
             .ok_or("parent")?
             .join(".witchup-vault-hold");
         let _pins = local_directory(&folder)?;
+        crate::coordinator::Ledger::require_idle(&self.dir, &_pins)?;
         let path = folder.join(format!("{}.hold", m.token));
         let f = verified(image, &path, &m.name, m.stamp, m.digest)?;
         crate::transfer::single_stream(&path)?;

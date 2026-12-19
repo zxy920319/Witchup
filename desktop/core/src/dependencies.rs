@@ -13,10 +13,12 @@ mod compact_hold;
 #[path = "shared_store.rs"]
 mod shared_store;
 pub use compact_hold::SpaceChange;
+pub(crate) use shared_store::Store as SharedStore;
 fn check_scope(dir: &Path, root: &Path, main: &Path) -> Result<()> {
     let mut exclusions = cleanup::exclusions(dir)?;
     exclusions.push(dir.canonicalize()?);
     for p in [root, main] {
+        crate::coordinator::Ledger::require_idle(dir, &local_directory(p)?)?;
         let folded = PathBuf::from(p.to_string_lossy().to_lowercase());
         if p.parent().and_then(Path::parent).is_none()
             || exclusions.iter().any(|e| {

@@ -1,6 +1,7 @@
 //! Durable, single-turn state machine. Local trusted callers only.
 //! No command strings, raw model output, external session IDs or prompts.
 mod answers;
+mod checkout;
 use crate::{Result, store::control};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
@@ -152,6 +153,7 @@ impl Ledger {
         kind TEXT NOT NULL,proof BLOB,ack INTEGER NOT NULL DEFAULT 0,
         at INTEGER DEFAULT(unixepoch()),UNIQUE(execution,kind));",
         )?;
+        Self::checkout_schema(&c)?;
         Ok(Self(c))
     }
     // Only the validated, typed result reaches storage. Publish the result,
