@@ -38,6 +38,16 @@ it("reconciles an offline stop without a fresh approval", async () => {
   await flushPromises();
   expect(invoke).toHaveBeenLastCalledWith("sync_stop", { request: "r" });
 });
+it("blocks approval on stale state but retains the request-bound stop", async () => {
+  vi.mocked(invoke).mockClear();
+  const view = mount(Proposal, { props: { card, paused: false, stale: true } });
+  expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
+  await view.get("[data-approve]").trigger("click");
+  expect(invoke).not.toHaveBeenCalled();
+  await view.get("[data-stop]").trigger("click");
+  expect(invoke).toHaveBeenCalledWith("stop_proposal", { request: "r" });
+  view.unmount();
+});
 it("never labels an unconfirmed exit successful", () => {
   const view = mount(Proposal, {
     props: { card: { ...card, phase: "unknown" }, paused: false },

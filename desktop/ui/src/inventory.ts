@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface Scan {
@@ -63,6 +63,41 @@ export const useInventory = defineStore("inventory", () => {
   let retryHistory = false;
   let historyRequest = 0;
   let refreshError = "";
+  const stale = ref(false);
+  let freshness = 0,
+    issued = 0,
+    settled = 0;
+  onScopeDispose(() => clearTimeout(freshness));
+  async function snapshot() {
+    const serial = ++issued;
+    let timer = 0;
+    try {
+      const next = await Promise.race([
+        invoke<Snapshot>("snapshot"),
+        new Promise<never>((_, reject) => {
+          timer = window.setTimeout(
+            () => reject(new Error("本机状态查询超时")),
+            6000,
+          );
+        }),
+      ]);
+      if (serial < settled || next.sequence < state.value.sequence) return;
+      settled = serial;
+      stale.value = false;
+      clearTimeout(freshness);
+      freshness = window.setTimeout(() => {
+        stale.value = true;
+      }, 6000);
+      return next;
+    } catch (error) {
+      if (serial < settled) return;
+      settled = serial;
+      stale.value = true;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   async function load(start = 0) {
     const current = ++generation,
       query = filter.value;
@@ -102,7 +137,8 @@ export const useInventory = defineStore("inventory", () => {
   async function refresh() {
     let request: number | undefined;
     try {
-      const next = await invoke<Snapshot>("snapshot");
+      const next = await snapshot();
+      if (!next) return;
       const previous = state.value;
       if (next.sequence < previous.sequence) return;
       const changed = next.sequence > previous.sequence;
@@ -136,7 +172,8 @@ export const useInventory = defineStore("inventory", () => {
     }
   }
   async function start(hash: boolean) {
-    if (busy.value || state.value.paused || !state.value.ready) return;
+    if (stale.value || busy.value || state.value.paused || !state.value.ready)
+      return;
     pending.value = true;
     error.value = "";
     try {
@@ -157,6 +194,7 @@ export const useInventory = defineStore("inventory", () => {
   }
   return {
     state,
+    stale,
     history,
     last,
     files,

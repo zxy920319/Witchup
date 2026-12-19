@@ -152,6 +152,40 @@ it("refreshes after a scan and navigates to local history", async () => {
   expect(view.text()).toContain("已完成");
   view.unmount();
 });
+it("expires a stalled task snapshot, retains local stop and accepts a fresh same-sequence reply", async () => {
+  vi.useFakeTimers();
+  const snapshot = {
+    ...init,
+    proposal: {
+      phase: "running",
+      project: "p",
+      ticket: "test",
+      revision: 1,
+      request: "r",
+    },
+  };
+  mock
+    .mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce([])
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValueOnce(snapshot);
+  const view = mount(App);
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    expect(view.text()).toContain("DSH 正在运行");
+    // The last good reading expires at 6s. The next poll starts at 250ms
+    // and times out at 6250ms, before the successful retry at 6500ms.
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(view.text()).not.toContain("DSH 正在运行");
+    expect(view.text()).toContain("任务状态未知");
+    expect(view.get("[data-stop]").attributes("disabled")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(420);
+    expect(view.text()).toContain("DSH 正在运行");
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
 it("keeps stale pages out when a filter changes", async () => {
   const store = useInventory();
   store.history = [summary];

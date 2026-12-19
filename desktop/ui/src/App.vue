@@ -179,6 +179,8 @@ onUnmounted(() => {
   </aside>
   <Proposal
     v-if="store.state.proposal"
+    :key="store.state.proposal.request"
+    :stale="store.stale"
     :card="store.state.proposal"
     :paused="store.state.paused"
     @refresh="store.refresh"
@@ -190,9 +192,9 @@ onUnmounted(() => {
     :visible="monitoring"
     @active="monitorActive = $event"
     @inventory="openInventory"
-    :busy="store.state.busy"
+    :busy="!store.stale && store.state.busy"
     :files="store.state.progress?.files"
-    :phase="store.state.proposal?.phase"
+    :phase="store.stale ? undefined : store.state.proposal?.phase"
     :last="store.last"
   />
   <main v-if="!monitoring">
@@ -216,7 +218,9 @@ onUnmounted(() => {
       <button
         v-else
         class="primary"
-        :disabled="store.busy || store.state.paused || !store.state.ready"
+        :disabled="
+          store.stale || store.busy || store.state.paused || !store.state.ready
+        "
         @click="store.start(hash)"
       >
         <FolderOpen />{{ store.pending ? "等待选择…" : "选择文件夹" }}
@@ -248,7 +252,10 @@ onUnmounted(() => {
             : "文件组件未验证，扫描暂不可用。")
       }}
     </div>
-    <div class="notice" v-if="store.state.busy" role="status">
+    <div class="notice" v-if="store.stale" role="status">
+      本机任务状态未知，等待重新核对。历史记录仍可查看。
+    </div>
+    <div class="notice" v-else-if="store.state.busy" role="status">
       <progress />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
       {{ size(store.state.progress?.bytes || 0) }}
     </div>

@@ -10,14 +10,23 @@ export type Proposal = {
   revision: number;
   request: string;
 };
-const props = defineProps<{ card: Proposal; paused: boolean }>();
+const props = defineProps<{
+  card: Proposal;
+  paused: boolean;
+  stale?: boolean;
+}>();
 const emit = defineEmits<{ refresh: [] }>();
 const pending = ref(false),
   failed = ref(false);
 async function decide(
   action: "approve_proposal" | "stop_proposal" | "sync_stop",
 ) {
-  if (pending.value) return;
+  if (
+    pending.value ||
+    (props.stale && action !== "stop_proposal") ||
+    (props.paused && action === "approve_proposal")
+  )
+    return;
   pending.value = true;
   failed.value = false;
   try {
@@ -37,7 +46,9 @@ async function decide(
   <section class="proposal" aria-label="本次受托任务" :data-phase="card.phase">
     <div class="summary">
       <ShieldCheck /><strong>受托任务 · DSH</strong
-      ><span role="status">{{ messages[card.phase] }}</span>
+      ><span role="status">{{
+        stale ? "任务状态未知，等待重新核对。" : messages[card.phase]
+      }}</span>
     </div>
     <div v-if="card.ticket" class="binding">
       <span>项目 {{ card.project }}</span
@@ -56,7 +67,7 @@ async function decide(
         v-if="card.phase === 'review'"
         data-approve
         class="primary"
-        :disabled="paused || pending"
+        :disabled="paused || pending || stale"
         @click="decide('approve_proposal')"
       >
         允许本次验证
@@ -76,7 +87,7 @@ async function decide(
       v-if="card.phase === 'stopped_pending'"
       class="outline"
       data-sync
-      :disabled="pending"
+      :disabled="pending || stale"
       @click="decide('sync_stop')"
     >
       核对停止回执
