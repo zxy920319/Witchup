@@ -159,8 +159,8 @@ pub fn recover(dir: &Path) -> Result<()> {
     Ok(())
 }
 pub fn page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>> {
-    if filter.len() > 512 {
-        return Err("filter too long".into());
+    if filter.len() > 512 || filter.contains('\0') {
+        return Err("invalid filter".into());
     }
     let c = control(dir)?;
     let idx = inventory(dir)?;
