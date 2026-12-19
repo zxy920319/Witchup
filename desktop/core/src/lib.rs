@@ -1,5 +1,6 @@
 //! Window-independent inventory, policy and persistence.
 #![cfg(windows)]
+pub mod coordinator;
 mod listing;
 pub mod review;
 mod scan;

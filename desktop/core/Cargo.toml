@@ -17,3 +17,7 @@ tempfile = "3"
 [[test]]
 name = "fault"
 harness = false
+
+[[test]]
+name = "round"
+harness = false

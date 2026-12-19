@@ -122,6 +122,7 @@ pub fn history(dir: &Path) -> Result<Vec<Summary>> {
 }
 /// Run once, after acquiring the single-instance lock. Never relaunch old work.
 pub fn recover(dir: &Path) -> Result<()> {
+    crate::coordinator::Ledger::open(dir)?.interrupt_unfinished()?;
     let c = control(dir)?;
     c.execute(
         "UPDATE scans SET status='interrupted' WHERE status IN ('pending','running')",
