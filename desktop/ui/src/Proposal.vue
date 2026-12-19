@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ShieldCheck, Square } from "@lucide/vue";
 const messages = {
@@ -22,6 +22,11 @@ const messages = {
 };
 export type Proposal = {
   codex?: boolean;
+  native?: boolean;
+  agy?: boolean;
+  dsh_api?: boolean;
+  linked?: boolean;
+  answer?: number | null;
   phase: keyof typeof messages;
   project: string;
   ticket: string;
@@ -29,6 +34,11 @@ export type Proposal = {
   request: string;
 };
 const props = defineProps<{ card: Proposal; paused: boolean }>();
+const name = computed(() => {
+  const c = props.card;
+  if (!c.native) return c.codex ? "Codex" : "DSH";
+  return c.codex ? "Codex 0.175.0" : c.agy ? "Antigravity CLI 1.5.26" : "DSH 0.3.0-rc.2";
+});
 const emit = defineEmits<{ refresh: [] }>();
 const pending = ref(false),
   failed = ref(false);
@@ -54,22 +64,30 @@ async function decide(
 <template>
   <section class="proposal" aria-label="本次受托任务" :data-phase="card.phase">
     <div class="summary">
-      <ShieldCheck /><strong>受托任务 · {{ card.ticket ? (card.codex ? "Codex" : "DSH") : "核对中" }}</strong
-      ><span role="status">{{ messages[card.phase] }}</span>
+      <ShieldCheck /><strong>受托任务 · {{ card.ticket ? name : "核对中" }}</strong
+      ><span role="status">{{ card.native && card.phase === 'proposed' ? '已向 Hub 发送完成回执' : messages[card.phase] }}</span>
     </div>
     <div v-if="card.ticket" class="binding">
       <span>项目 {{ card.project }}</span
       ><span>工单 {{ card.ticket }} · 版本 {{ card.revision }}</span
       ><span>请求 {{ card.request }}</span>
     </div>
-    <p v-if="card.phase === 'review' && card.codex">
+    <p v-if="card.phase === 'review' && card.native">
+      <template v-if="card.dsh_api">仅本次向 {{ name }} 传入本机 DEEPSEEK_API_KEY，使用官方 api.deepseek.com。启动器只在内存中传递，Hub 不接收密钥。</template>
+      <template v-else>原生受信模式将使用本机 {{ name }} 的账号或 API 配置。</template>
+      向模型发送一次 6 × 7 的算术题，可能消耗额度。工具可能具有当前用户的文件和网络权限。此次不授权修改文件，Hub 只接收状态。
+    </p>
+    <p v-else-if="card.phase === 'review' && card.codex">
       使用本机 Codex 已有登录，向模型发送一次固定的 Rust 过滤条件编程题。只读运行，不发送项目文件。写入独立工作树前需再次确认。
     </p>
     <p v-else-if="card.phase === 'review'">
       仅运行一次本机验证，使用临时目录、合成身份和本机模型。不会修改项目文件。Hub
       只接收执行状态与回执。
     </p>
-    <div v-if="card.codex && card.phase === 'change_review'">
+    <p v-if="card.native && card.phase === 'proposed' && card.answer != null">
+      本次结果为 {{ card.answer }} · {{ card.linked ? "已关联本次原生会话" : "仅记录执行号，不能续聊" }}
+    </p>
+    <div v-if="card.codex && !card.native && card.phase === 'change_review'">
       <p>仅在分支 codex/assistant-056-codex-turn 修改 desktop/core/src/store.rs。分页查询将拒绝嵌入空字符的过滤词，并提示过滤条件无效。</p>
       <code>filter.len() &gt; 512 || filter.contains('\0')</code>
     </div>
@@ -87,7 +105,7 @@ async function decide(
         :disabled="paused || pending"
         @click="decide('approve_proposal')"
       >
-        {{ card.codex ? "允许本次只读运行" : "允许本次验证" }}
+        {{ card.dsh_api ? "授权本次 DSH API 调用" : card.codex && !card.native ? "允许本次只读运行" : "允许本次验证" }}
       </button>
       <button
         data-stop

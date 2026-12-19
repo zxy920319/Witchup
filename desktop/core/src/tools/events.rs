@@ -1,5 +1,6 @@
-//! Parse only the two pinned one-shot schemas. All text stays private.
+//! Parse bounded one-shot records. Parsing never authorizes launch. All text stays private.
 //! A tool event is outside this fixture's grant even if it succeeded.
+mod other;
 use super::Tool;
 use serde_json::Value;
 
@@ -62,7 +63,16 @@ pub(super) fn assess_message(
     tool: Tool,
     bytes: &[u8],
     code: u32,
+    accept: impl FnMut(&str) -> bool,
+) -> Outcome {
+    assess_turn(tool, bytes, code, accept, |_| {})
+}
+pub(super) fn assess_turn(
+    tool: Tool,
+    bytes: &[u8],
+    code: u32,
     mut accept: impl FnMut(&str) -> bool,
+    mut session: impl FnMut(&str),
 ) -> Outcome {
     use Outcome::*;
     if bytes.len() > 1024 * 1024 {
@@ -74,6 +84,9 @@ pub(super) fn assess_message(
     let Ok(data) = std::str::from_utf8(bytes) else {
         return InvalidUtf8;
     };
+    if matches!(tool, Tool::Claude | Tool::Gemini | Tool::OpenCode) {
+        return other::replay(tool, data, code, accept, session);
+    }
     let mut step = 0;
     let mut advisory = false;
     let mut id = String::new();
@@ -93,9 +106,13 @@ pub(super) fn assess_message(
         if v.get("truncated").is_some_and(|x| x != false) {
             return Partial;
         }
-        let Some(kind) = v["type"].as_str() else {
+        let field = if tool == Tool::Agy { "event" } else { "type" };
+        let Some(kind) = v[field].as_str() else {
             return Malformed;
         };
+        if tool == Tool::Codex && step != 0 && v.get("thread_id").is_some_and(|x| x != &id) {
+            return Unknown;
+        }
         match (tool, step, kind) {
             (Tool::Codex, _, "item.completed") if v["item"]["type"] == "error" => {
                 // This release also uses error *items* for configuration and
@@ -115,8 +132,40 @@ pub(super) fn assess_message(
             (_, _, "error" | "turn.failed") => return Error,
             (_, _, "approval_request") => return Waiting,
             (_, _, "denied") => return Denied,
-            (Tool::Codex, 0, "thread.started") | (Tool::Dsh, 0, "session") => {
-                let field = if tool == Tool::Codex {
+            (Tool::Agy, 1, "step_update") => {
+                let u = &v["step_update"];
+                if u["conversation_id"] != id {
+                    return Unknown;
+                }
+                if !matches!(
+                    u["step_type"].as_str(),
+                    Some("user_input" | "agent_response")
+                ) {
+                    return ToolEvent;
+                }
+            }
+            (Tool::Agy, 1, "result") => {
+                let final_event = &v["result"];
+                if final_event["conversation_id"] != id {
+                    return Unknown;
+                }
+                if final_event["status"] != "SUCCESS"
+                    || final_event.get("error").is_some()
+                    || final_event["num_turns"] != 1
+                {
+                    return Denied;
+                }
+                if !final_event["response"].as_str().is_some_and(&mut accept) {
+                    return WrongAnswer;
+                }
+                step = 4
+            }
+            (Tool::Agy, 0, "init")
+            | (Tool::Codex, 0, "thread.started")
+            | (Tool::Dsh, 0, "session") => {
+                let field = if tool == Tool::Agy {
+                    "conversation_id"
+                } else if tool == Tool::Codex {
                     "thread_id"
                 } else {
                     "sessionId"
@@ -132,6 +181,7 @@ pub(super) fn assess_message(
                 {
                     return Malformed;
                 }
+                session(s);
                 id = s.into();
                 step = 1;
             }
@@ -160,7 +210,7 @@ pub(super) fn assess_message(
                 if v["reason"]["kind"] != "completed" {
                     return Denied;
                 }
-                if v.get("answer").is_some() || v["text"] != ANSWER {
+                if v.get("answer").is_some() || !v["text"].as_str().is_some_and(&mut accept) {
                     return WrongAnswer;
                 }
                 step = 4

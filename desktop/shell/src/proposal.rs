@@ -1,5 +1,6 @@
 use super::*;
 use std::io::Read;
+use witchup_core::delegation::Capability;
 use witchup_core::tools::proposal::{Controls, Phase};
 
 #[derive(Clone, Serialize)]
@@ -10,6 +11,11 @@ pub struct Card {
     request: String,
     revision: i64,
     codex: bool,
+    native: bool,
+    agy: bool,
+    dsh_api: bool,
+    linked: bool,
+    answer: Option<u8>,
     #[serde(skip)]
     change_approved: bool,
     #[serde(skip)]
@@ -28,11 +34,31 @@ impl Card {
             request: String::new(),
             revision: 0,
             codex: false,
+            native: false,
+            agy: false,
+            dsh_api: false,
+            linked: false,
+            answer: None,
             change_approved: false,
             approved: false,
             cancelled: false,
             plan: None,
         }
+    }
+    #[cfg(feature = "smoke")]
+    pub(super) fn native_fixture(&self) -> Option<(&'static str, bool)> {
+        self.native.then_some((
+            if self.codex {
+                "codex"
+            } else if self.agy {
+                "agy"
+            } else if self.dsh_api {
+                "dsh_api"
+            } else {
+                "dsh"
+            },
+            self.linked && self.answer == Some(42),
+        ))
     }
     fn approve(&mut self, request: &str) -> bool {
         if self.phase != Phase::Review
@@ -49,6 +75,7 @@ impl Card {
     }
     fn approve_change(&mut self, request: &str) -> bool {
         if self.phase != Phase::ChangeReview
+            || self.native
             || !self.codex
             || !self.approved
             || self.change_approved
@@ -94,7 +121,14 @@ impl Controls for Desktop {
             job.sequence += 1
         }
     }
-    fn review(&self, project: String, ticket: String, request: String, revision: i64, codex: bool) {
+    fn review(
+        &self,
+        project: String,
+        ticket: String,
+        request: String,
+        revision: i64,
+        capability: Capability,
+    ) {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
             && let Some(c) = j.card.as_mut()
@@ -105,8 +139,35 @@ impl Controls for Desktop {
             c.ticket = ticket;
             c.request = request;
             c.revision = revision;
-            c.codex = codex;
+            c.codex = matches!(
+                capability,
+                Capability::CodexFilterChange | Capability::CodexNativeCheck
+            );
+            c.dsh_api = capability == Capability::DshApiCheck;
+            c.agy = capability == Capability::AgyNativeCheck;
+            c.native = matches!(
+                capability,
+                Capability::CodexNativeCheck
+                    | Capability::DshNativeCheck
+                    | Capability::DshApiCheck
+                    | Capability::AgyNativeCheck
+            );
             j.sequence += 1
+        }
+    }
+    fn answer(&self, request: &str, linked: bool, value: u8) {
+        let mut j = self.job.lock().unwrap();
+        if !j.quitting
+            && let Some(c) = j.card.as_mut()
+            && c.request == request
+            && c.phase == Phase::Reconciling
+            && c.native
+            && c.approved
+            && !c.cancelled
+        {
+            c.linked = linked;
+            c.answer = Some(value);
+            j.sequence += 1;
         }
     }
     fn approved(&self) -> bool {
@@ -130,7 +191,7 @@ impl Controls for Desktop {
         j.quitting || j.card.as_ref().is_none_or(|c| c.cancelled)
     }
 }
-pub fn start(d: Arc<Desktop>) {
+pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::LocalInput>) {
     d.job.lock().unwrap().card = Some(Card::new());
     std::thread::spawn(move || {
         let (send, recv) = std::sync::mpsc::channel();
@@ -144,7 +205,7 @@ pub fn start(d: Arc<Desktop>) {
             .recv_timeout(std::time::Duration::from_secs(5))
             .ok()
             .and_then(|bytes| {
-                let phase = witchup_core::tools::proposal::run(&d.dir, &bytes, &*d).ok()?;
+                let phase = witchup_core::tools::proposal::run(&d.dir, &bytes, &*d, input).ok()?;
                 if phase == Phase::StoppedPending
                     && let Some(card) = d.job.lock().unwrap().card.as_mut()
                 {

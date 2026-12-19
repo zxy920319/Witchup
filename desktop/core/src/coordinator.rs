@@ -133,6 +133,10 @@ impl Ledger {
         snapshot BLOB NOT NULL,workspace BLOB NOT NULL,digest BLOB NOT NULL,
         lease INTEGER NOT NULL,expires INTEGER NOT NULL,phase TEXT NOT NULL,
         pid INTEGER,birth INTEGER,UNIQUE(device,request));
+        CREATE TABLE IF NOT EXISTS local_answers(
+ execution BLOB PRIMARY KEY NOT NULL REFERENCES turns(execution),
+ session_tag BLOB CHECK(session_tag IS NULL OR length(session_tag)=32),
+ answer INTEGER NOT NULL CHECK(answer BETWEEN 0 AND 255));
         CREATE TABLE IF NOT EXISTS desktop_requests(
         execution BLOB PRIMARY KEY NOT NULL REFERENCES turns(execution),
         frame BLOB NOT NULL CHECK(length(frame) BETWEEN 1 AND 4096));
@@ -144,6 +148,43 @@ impl Ledger {
         at INTEGER DEFAULT(unixepoch()),UNIQUE(execution,kind));",
         )?;
         Ok(Self(c))
+    }
+    // Only the validated, typed result reaches storage. Publish the result,
+    // successful exit and both receipts together, never a partial answer.
+    pub(crate) fn save_answer(
+        &mut self,
+        k: &Intent,
+        tag: Option<[u8; 32]>,
+        answer: u8,
+        live: impl Fn() -> bool,
+    ) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !live()||tx.execute("UPDATE turns SET phase='proposed' WHERE execution=? AND device=? AND request=? AND snapshot=? AND workspace=? AND digest=? AND lease=? AND expires=? AND expires>unixepoch() AND phase='started'",params![k.execution,k.device,k.request,k.snapshot,k.workspace,k.digest,k.lease,k.expires])?!=1{return Err("expired or changed".into())}
+        tx.execute(
+            "INSERT INTO local_answers VALUES(?,?,?)",
+            params![k.execution, tag, answer],
+        )?;
+        let proof = answer_proof(k, tag, answer);
+        let exit: [u8; 32] = Sha256::digest(0u32.to_le_bytes()).into();
+        tx.execute("INSERT INTO turn_events(execution,kind,proof) VALUES(?1,'result',?2),(?1,'exit_ok',?3)",params![k.execution,proof,exit])?;
+        if !live() {
+            return Err("withdrawn".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub(crate) fn answer(&self, k: &Intent) -> Result<Option<(bool, u8)>> {
+        if self.existing(k)?.as_deref() != Some("proposed") {
+            return Ok(None);
+        }
+        let (tag,value,proof):(Option<[u8;32]>,u8,[u8;32])=self.0.query_row("SELECT session_tag,answer,proof FROM local_answers JOIN turn_events USING(execution) WHERE execution=? AND kind='result'",[k.execution],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        if proof != answer_proof(k, tag, value) {
+            return Err("changed result".into());
+        }
+        Ok(Some((tag.is_some(), value)))
     }
     pub(crate) fn has_execution(&self, id: [u8; 16]) -> Result<bool> {
         Ok(self.0.query_row(
@@ -370,4 +411,13 @@ impl Ledger {
         tx.commit()?;
         Ok(())
     }
+}
+fn answer_proof(k: &Intent, tag: Option<[u8; 32]>, value: u8) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(k.digest);
+    h.update(k.execution);
+    h.update([u8::from(tag.is_some()), value]);
+    h.update(tag.unwrap_or_default());
+    h.finalize().into()
 }

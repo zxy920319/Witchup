@@ -62,3 +62,30 @@ it("keeps Codex execution separate from a one-file write", async () => {
   expect(view.text()).toContain("尚待测试");
   expect(view.find("button").exists()).toBe(false);
 });
+it("explains native access and keeps the answer local without offering a write", async () => {
+  const request = { ...card, native: true, codex: true };
+  const view = mount(Proposal, { props: { card: request, paused: false } });
+  expect(view.text()).toContain("原生受信");
+  expect(view.text()).toContain("网络权限");
+  expect(view.text()).not.toContain("合成身份");
+  expect(view.find("[data-apply]").exists()).toBe(false);
+  await view.setProps({ card: { ...request, phase: "proposed", linked: true, answer: 42 } });
+  expect(view.text()).toContain("本次结果为 42");
+  expect(view.text()).toContain("已关联本次原生会话");
+  await view.setProps({ card: { ...request, phase: "proposed", linked: false, answer: 42 } });
+  expect(view.text()).toContain("不能续聊");
+});
+it.each([[true, "Antigravity CLI 1.5.26"], [false, "DSH 0.3.0-rc.2"]] as const)("names the reviewed native profile %s", (agy, name) => {
+  const view = mount(Proposal, { props: { card: { ...card, native: true, agy }, paused: false } });
+  expect(view.text()).toContain(name);
+  expect(view.text()).not.toContain("只读运行");
+  expect(view.find("[data-apply]").exists()).toBe(false);
+});
+it("identifies the separate local-only DSH key decision", async () => {
+  const view = mount(Proposal, { props: { card: { ...card, native: true, dsh_api: true }, paused: false } });
+  expect(view.text()).toContain("DEEPSEEK_API_KEY");
+  expect(view.text()).toContain("api.deepseek.com");
+  expect(view.get("[data-approve]").text()).toContain("授权本次 DSH API 调用");
+  await view.setProps({ card: { ...card, native: true } });
+  expect(view.text()).not.toContain("DEEPSEEK_API_KEY");
+});
