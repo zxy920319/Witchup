@@ -25,3 +25,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Distribution review inputs
+
+The offline build check in `validation/notices.py` combines crate and npm license texts with the following supplemental sources. It records compiler artifacts and features for both the worker and the host, including build tools. It also checks the actual rendered JS modules and direct UI dependencies. The inventory includes more than the linked runtime packages.
+
+- alloc-stdlib 0.3.0 uses the [Dropbox BSD-3-Clause notice](https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE) preserved in `notices/alloc-stdlib.BSD-3-Clause.txt`.
+- webview2-com and webview2-com-sys 0.39.1 use the [MIT notice](https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE) preserved in `notices/webview2-rs.MIT.txt`. The [callback macros 0.8.1 license](https://github.com/wravery/webview2-rs/blob/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE) has the same upstream blob ID.
+- selectors 0.41.0 carries the [MPL 2.0 header](https://github.com/servo/stylo/blob/34d25f741765a0bdb894f8271852e633299352d8/selectors/lib.rs). The check includes that header and the full MPL 2.0 text from the locked cssparser 0.38.0 archive.
+
+`validation/source-references.json` records separately inspected upstream files. For two older Rust archives the check compares the actual library file with its upstream Git blob. For npm packages the recorded tag, commit and version are reference points. They do not prove source-to-tarball correspondence. The Lucide Vue package in its tag has a placeholder version that differs from the published version. Check generated sources, native libraries including the WebView2 loader, copyright coverage, source availability and the final installer inventory before distribution.

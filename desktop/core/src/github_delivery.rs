@@ -14,8 +14,18 @@ pub struct PullRequest {
     repo: String,
     number: u64,
 }
+#[derive(PartialEq, Eq)]
+pub(crate) struct HubBinding {
+    pub project: String,
+    pub ticket: String,
+    pub execution: String,
+    pub snapshot: String,
+    pub digest: String,
+}
 #[derive(serde::Serialize)]
 pub struct RemoteEvidence {
+    #[serde(skip)]
+    pub(crate) binding: Option<HubBinding>,
     pub ticket: Option<String>,
     pub hub_ticket: Option<String>,
     #[serde(skip)]
@@ -29,6 +39,20 @@ pub struct RemoteEvidence {
     pub head: String,
     pub merge: Option<String>,
     pub included: Option<bool>,
+}
+impl RemoteEvidence {
+    pub fn same_delivery(&self, other: &Self) -> bool {
+        self.binding.is_some()
+            && self.binding == other.binding
+            && self.repo_id == other.repo_id
+            && self.source_id == other.source_id
+            && self.source == other.source
+            && self.head == other.head
+            && self.target == other.target
+            && self.merge == other.merge
+            && self.state == other.state
+            && self.included == other.included
+    }
 }
 fn component(s: &str) -> bool {
     !s.is_empty()
@@ -156,6 +180,26 @@ impl PullRequest {
             {
                 return Err("delivery changed".into());
             }
+            let delivery = current["Deliveries"]
+                .as_array()
+                .and_then(|v| v.iter().find(|row| row["Current"] == true))
+                .ok_or("missing delivery")?;
+            remote.binding = Some(HubBinding {
+                project: evidence::evidence_project(key)?.to_string(),
+                ticket: current["Ticket"]
+                    .as_str()
+                    .ok_or("missing ticket")?
+                    .to_owned(),
+                execution: delivery["Execution"]
+                    .as_str()
+                    .ok_or("execution")?
+                    .to_owned(),
+                snapshot: delivery["Git"]["Snapshot"]
+                    .as_str()
+                    .ok_or("snapshot")?
+                    .to_owned(),
+                digest: delivery["Digest"].as_str().ok_or("digest")?.to_owned(),
+            });
             remote.hub_ticket = Some(key.to_owned());
         }
         Ok(remote)
@@ -304,6 +348,7 @@ impl PullRequest {
             None
         };
         Ok(RemoteEvidence {
+            binding: None,
             hub_ticket: None,
             repo_id,
             source_id: source_id.unwrap_or_default(),
@@ -373,6 +418,7 @@ mod tests {
         let head = "1".repeat(40);
         let (commit, pr) = p.publication_proofs("main", &head)?;
         let mut e = RemoteEvidence {
+            binding: None,
             hub_ticket: None,
             repo_id: 1,
             source_id: 1,

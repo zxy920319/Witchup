@@ -123,7 +123,7 @@ pub(crate) fn exclusions(dir: &Path) -> Result<Vec<PathBuf>> {
         .map(|r| PathBuf::from(r.path))
         .collect())
 }
-fn blocked(p: &Path) -> bool {
+pub(crate) fn blocked(p: &Path) -> bool {
     p.components().any(|c| {
         let v = c.as_os_str().to_string_lossy().to_lowercase();
         private(&v)

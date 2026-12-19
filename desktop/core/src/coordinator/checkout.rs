@@ -11,25 +11,61 @@ impl Ledger {
             root BLOB NOT NULL, binding BLOB NOT NULL, proof BLOB NOT NULL,
             registered INTEGER NOT NULL DEFAULT(unixepoch()), released INTEGER);
             CREATE UNIQUE INDEX IF NOT EXISTS active_checkout ON checkout_assignments(root)
-            WHERE released IS NULL;",
+            WHERE released IS NULL;
+CREATE TABLE IF NOT EXISTS tree_holds(
+root BLOB PRIMARY KEY NOT NULL, seal BLOB NOT NULL, token TEXT UNIQUE NOT NULL,phase TEXT NOT NULL,marker BLOB);
+CREATE TRIGGER IF NOT EXISTS parked_checkout BEFORE INSERT ON checkout_assignments
+WHEN EXISTS(SELECT 1 FROM tree_holds WHERE root=NEW.root)
+BEGIN SELECT RAISE(ABORT,'parked checkout'); END;",
         )?;
         Ok(())
     }
 
     pub(crate) fn require_idle(state: &Path, parents: &[std::fs::File]) -> Result<()> {
+        Self::require_available(state, parents, false)
+    }
+    pub(crate) fn require_available(
+        state: &Path,
+        parents: &[std::fs::File],
+        own_hold: bool,
+    ) -> Result<()> {
         let db = Self::open(state)?;
         let mut query = db.0.prepare(
-            "SELECT EXISTS(SELECT 1 FROM checkout_assignments WHERE root=? AND released IS NULL)",
+            "SELECT EXISTS(SELECT 1 FROM checkout_assignments WHERE root=?1 AND released IS NULL) OR
+            (?2=0 AND EXISTS(SELECT 1 FROM tree_holds WHERE root=?1))",
         )?;
-        for parent in parents {
+        for (i, parent) in parents.iter().enumerate() {
             let id = crate::review::checkout_identity(parent)?;
-            if query.query_row([id], |row| row.get::<_, bool>(0))? {
+            if query.query_row(params![id, own_hold && i + 1 == parents.len()], |row| {
+                row.get::<_, bool>(0)
+            })? {
                 return Err("delegated checkout reserved".into());
             }
         }
         Ok(())
     }
 
+    pub(crate) fn released_owner(&self, root: [u8; 32]) -> Result<crate::delegation::Target> {
+        let _read = self.history_snapshot()?;
+        let (execution,binding):([u8;16],[u8;32])=self.0.query_row(
+            "SELECT a.execution,a.binding FROM checkout_assignments a
+             JOIN turn_events e ON a.execution=e.execution AND e.kind='verified_change' AND e.ack=1
+             JOIN turn_events i ON i.execution=a.execution AND i.kind='apply_intent' AND i.proof=a.proof AND i.ack=1 AND i.seq<e.seq
+             WHERE a.root=? AND a.released IS NOT NULL AND a.rowid=(SELECT max(rowid) FROM checkout_assignments WHERE root=a.root)
+             AND NOT EXISTS(SELECT 1 FROM turn_events WHERE execution=a.execution AND ack=0)",
+             [root],|row|Ok((row.get(0)?,row.get(1)?)))?;
+        let req = Request::parse(&self.desktop_frame(execution)?)?;
+        let target = req.grant.offer.target;
+        if target.execution != execution
+            || !target.valid()
+            || req.baseline != binding
+            || req.grant.offer.capability != Capability::CodexFilterChange
+            || self.existing(&req.intent()?)?.is_none()
+        {
+            return Err("unbound checkout".into());
+        }
+        Ok(target)
+    }
     pub(crate) fn register_checkout(
         &mut self,
         req: &Request,

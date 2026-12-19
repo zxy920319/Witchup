@@ -1,0 +1,90 @@
+{
+  "cargo fallible-streaming-iterator 0.1.9": {
+    "repo": "sfackler/fallible-streaming-iterator",
+    "tag": "v0.1.9",
+    "ref": "9217bc5e381b54b4ef4c38959488a5dc993b7b81",
+    "path": "src/lib.rs",
+    "sha": "69262d6aefd59e2a11c0bca73c7b28a79e589a54",
+    "identical": true
+  },
+  "cargo precomputed-hash 0.1.1": {
+    "repo": "emilio/precomputed-hash",
+    "tag": null,
+    "ref": "9a798bdacb76c8d03cc95335d138b1b2e7109899",
+    "path": "src/lib.rs",
+    "sha": "9cdb45d5b273a41d200f1e9bcc08939c84ce2b43",
+    "identical": true
+  },
+  "npm @tauri-apps/api 2.13.0": {
+    "repo": "tauri-apps/tauri",
+    "tag": "@tauri-apps/api-v2.13.0",
+    "ref": "fa3ee9f3994658b4c3553fbae2a992ea2ee8fe30",
+    "path": "packages/api/package.json",
+    "sha": "8f5e666c71d07b196e9b9cdea1204e8b099baea2",
+    "name": "@tauri-apps/api",
+    "version": "2.13.0"
+  },
+  "npm pinia 3.0.4": {
+    "repo": "vuejs/pinia",
+    "tag": "v3.0.4",
+    "ref": "290db6396e2fb2f628826be3915a6ce32084b9cf",
+    "path": "packages/pinia/package.json",
+    "sha": "cf507816f6ec1097043b1537e243064097fe0491",
+    "name": "pinia",
+    "version": "3.0.4"
+  },
+  "npm @lucide/vue 1.94.0": {
+    "repo": "lucide-icons/lucide",
+    "tag": "1.94.0",
+    "ref": "4efd7845f98665cbc764c055fa90f3ac526ffc90",
+    "path": "packages/vue/package.json",
+    "sha": "4e5fd61c4ce55b9b7b1f23b7eeb4fc9d9a24effc",
+    "name": "@lucide/vue",
+    "version": "0.0.1"
+  },
+  "npm vue 3.5.48": {
+    "repo": "vuejs/core",
+    "tag": "v3.5.48",
+    "ref": "66fe123e2cf87e5e9ee752e0d90af2494ca3048c",
+    "path": "packages/vue/package.json",
+    "sha": "8e0616d1b0893ebc41f12286840a066631bdc416",
+    "name": "vue",
+    "version": "3.5.48"
+  },
+  "npm @vue/runtime-dom 3.5.48": {
+    "repo": "vuejs/core",
+    "tag": "v3.5.48",
+    "ref": "66fe123e2cf87e5e9ee752e0d90af2494ca3048c",
+    "path": "packages/runtime-dom/package.json",
+    "sha": "b8e1c698dbb18d95877d582f76ae2471ba09dd7d",
+    "name": "@vue/runtime-dom",
+    "version": "3.5.48"
+  },
+  "npm @vue/runtime-core 3.5.48": {
+    "repo": "vuejs/core",
+    "tag": "v3.5.48",
+    "ref": "66fe123e2cf87e5e9ee752e0d90af2494ca3048c",
+    "path": "packages/runtime-core/package.json",
+    "sha": "7ad9635a181e46ab8865449d570cf38123ae3365",
+    "name": "@vue/runtime-core",
+    "version": "3.5.48"
+  },
+  "npm @vue/shared 3.5.48": {
+    "repo": "vuejs/core",
+    "tag": "v3.5.48",
+    "ref": "66fe123e2cf87e5e9ee752e0d90af2494ca3048c",
+    "path": "packages/shared/package.json",
+    "sha": "73090c0d5e39d75cb6f26cf71e13dd010910c990",
+    "name": "@vue/shared",
+    "version": "3.5.48"
+  },
+  "npm @vue/reactivity 3.5.48": {
+    "repo": "vuejs/core",
+    "tag": "v3.5.48",
+    "ref": "66fe123e2cf87e5e9ee752e0d90af2494ca3048c",
+    "path": "packages/reactivity/package.json",
+    "sha": "7ae4d73b5e4c6bbe5f69e9d59f6f8dd9c7db5ad5",
+    "name": "@vue/reactivity",
+    "version": "3.5.48"
+  }
+}

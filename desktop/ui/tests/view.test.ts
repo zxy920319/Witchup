@@ -764,3 +764,62 @@ it("only queries an explicit pull and clears evidence on changes", async () => {
   });
   v.unmount();
 });
+it("requires a ticket for checkout parking and recovers offline without sending paths", async () => {
+  mock.mockImplementation(async (op, args) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "completed_tree") {
+      if ((args as { restore: boolean }).restore) return [2, 8];
+      throw "interrupted";
+    }
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  expect(v.get("[data-tree-hold]").attributes("disabled")).toBeDefined();
+  await v.get("[data-hub-key]").setValue("test-2");
+  await v.get("[data-tree-hold]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("completed_tree", {
+    restore: false,
+    ticket: "TEST-2",
+    url: "",
+  });
+  expect(v.text()).toContain("操作未确认");
+  await v.get("[data-tree-return]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("completed_tree", {
+    restore: true,
+    ticket: "",
+    url: "",
+  });
+  expect(v.text()).toContain("已恢复 2 个文件");
+  v.unmount();
+});
+it("reviews only user-selected backup counts and retains revoked and pending actions", async () => {
+  mock.mockImplementation(async (op) =>
+    op === "snapshot"
+      ? init
+      : op === "review_backups"
+        ? {
+            records: 3,
+            archived: 1,
+            pending: 2,
+            reasons: { revoked_event: 1, pending_ack: 1 },
+          }
+        : [],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-staging]").trigger("click");
+  await flushPromises();
+  await v.get("[data-backup-check]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("review_backups", { internal: false });
+  expect(v.text()).toContain("待核验 2 条");
+  expect(v.text()).toContain("保留撤销状态，不自动重发");
+  expect(v.text()).toContain("交付待确认，不重复发送");
+  v.unmount();
+});

@@ -7,7 +7,10 @@ use witchup_file_worker::{Request, Worker};
 
 #[path = "local_git.rs"]
 mod local_git;
+#[path = "tree_hold.rs"]
+mod tree_hold;
 pub use local_git::LocalDelivery;
+pub use tree_hold::TreeHold;
 #[path = "compact_hold.rs"]
 mod compact_hold;
 #[path = "shared_store.rs"]
@@ -15,10 +18,17 @@ mod shared_store;
 pub use compact_hold::SpaceChange;
 pub(crate) use shared_store::Store as SharedStore;
 fn check_scope(dir: &Path, root: &Path, main: &Path) -> Result<()> {
+    check_paths(dir, root, main, false)
+}
+fn check_paths(dir: &Path, root: &Path, main: &Path, own_hold: bool) -> Result<()> {
     let mut exclusions = cleanup::exclusions(dir)?;
     exclusions.push(dir.canonicalize()?);
     for p in [root, main] {
-        crate::coordinator::Ledger::require_idle(dir, &local_directory(p)?)?;
+        crate::coordinator::Ledger::require_available(
+            dir,
+            &local_directory(p)?,
+            own_hold && p == root,
+        )?;
         let folded = PathBuf::from(p.to_string_lossy().to_lowercase());
         if p.parent().and_then(Path::parent).is_none()
             || exclusions.iter().any(|e| {
@@ -103,6 +113,9 @@ fn branch(main: &Path, admin: &Path) -> Result<(Vec<File>, PathBuf)> {
     Ok((pins, path))
 }
 fn git_dir(root: &Path, main: &Path) -> Result<PathBuf> {
+    git_dir_at(root, root, main)
+}
+fn git_dir_at(root: &Path, registered: &Path, main: &Path) -> Result<PathBuf> {
     let dot = main.join(".git");
     let _pin = open(&dot, true)?;
     if root == main {
@@ -131,7 +144,10 @@ fn git_dir(root: &Path, main: &Path) -> Result<PathBuf> {
     }
     let _pins = local_directory(&admin)?;
     if marker_text(&admin.join("commondir"))? != r"..\.."
-        || !same(&marker, &marker_text(&admin.join("gitdir"))?)
+        || !same(
+            &registered.join(".git"),
+            &marker_text(&admin.join("gitdir"))?,
+        )
     {
         return Err("wrong checkout".into());
     }
@@ -147,6 +163,7 @@ struct Snapshot {
     bytes: u64,
 }
 struct Probe<'a> {
+    expected: Option<local_git::Expected>,
     worker: Worker,
     store: shared_store::Store,
     live: &'a dyn Fn() -> bool,
@@ -163,6 +180,16 @@ impl Probe<'_> {
         if m.file_attributes() & UNSAFE != 0 {
             return Err("unsupported".into());
         }
+        let expected = match self.expected.as_mut() {
+            Some(matrix) => {
+                let item = matrix.remove(key).ok_or("untracked or ignored entry")?;
+                if item.is_none() != m.is_dir() {
+                    return Err("unexpected file type".into());
+                }
+                item
+            }
+            None => None,
+        };
         let mut h = Sha256::new();
         if m.is_dir() {
             let pin = open(path, true)?;
@@ -214,6 +241,9 @@ impl Probe<'_> {
             };
             h.update(id(&f)?);
             let meta = f.metadata()?;
+            if self.expected.is_some() {
+                self.out.bytes = self.out.bytes.checked_add(meta.len()).ok_or("size")?
+            }
             h.update(meta.last_write_time().to_le_bytes());
             h.update(meta.len().to_le_bytes());
             if content {
@@ -228,7 +258,11 @@ impl Probe<'_> {
                     &f,
                     self.live,
                 )?;
-                h.update(reply.digest.ok_or("digest")?);
+                let digest = reply.digest.ok_or("digest")?;
+                if expected.is_some_and(|want| want != digest) {
+                    return Err("modified file".into());
+                }
+                h.update(digest);
             }
             if is_dep {
                 self.out.count += 1;
@@ -382,6 +416,7 @@ impl DependencyPlan<'_> {
             }
         }
         let mut probe = Probe {
+            expected: None,
             store: shared_store::Store::collect(self.root.store.as_deref(), self.dir, live)?,
             fence,
             worker: Worker::spawn(&self.image.path, self.image.digest, |_| Ok(()))?,

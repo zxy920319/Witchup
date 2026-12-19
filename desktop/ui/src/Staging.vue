@@ -8,6 +8,10 @@ const store = useInventory(),
   error = ref("");
 const copy = computed(() => store.state.copy);
 const labels: Record<string, string> = {
+  backup_checking: "正在核对旧版备份",
+  backup_checked: "旧版备份核对完成，未启用任何数据。",
+  backup_cancelled: "已取消核对，未保存备份内容。",
+  backup_failed: "未能核对备份，未启用任何数据。",
   selecting: "选择两个目录",
   inspecting: "正在核对目录和文件内容",
   review: "等待原生窗口确认",
@@ -19,14 +23,58 @@ const labels: Record<string, string> = {
   failed: "暂存未完成。请检查卷、受保护项和目标冲突后重新选择。",
 };
 const busy = computed(() =>
-  ["selecting", "inspecting", "review", "copying"].includes(
+  ["backup_checking", "selecting", "inspecting", "review", "copying"].includes(
     copy.value?.phase || "",
   ),
 );
+type Report = {
+  records: number;
+  archived: number;
+  pending: number;
+  reasons: Record<string, number>;
+};
+const internal = ref(false),
+  report = ref<Report | null>(null),
+  reviewing = ref(false);
+const reasons: Record<string, string> = {
+  hold_item: "逐件核对隔离区实物",
+  unknown_job: "扫描作业状态未知，保留原记录",
+  scope: "重新确认项目范围",
+  encrypted_batch: "在原账号核对加密前像",
+  device: "重新确认设备绑定",
+  revoked_event: "保留撤销状态，不自动重发",
+  unsent_event: "核对未发送事件",
+  model: "重新绑定模型配置",
+  pending_ack: "交付待确认，不重复发送",
+  unknown_review: "审核结果未知，需查验回执",
+  unknown_execution: "执行未关闭，不重新派发",
+  checkout: "确认工作树归属，不自动接管",
+  unknown_close: "宿主关闭未确认，不操作进程",
+  home: "重新确认家庭数据许可",
+};
+async function review() {
+  if (pending.value || busy.value) return;
+  pending.value = reviewing.value = true;
+  report.value = null;
+  error.value = "";
+  try {
+    report.value = await invoke<Report | null>("review_backups", {
+      internal: internal.value,
+    });
+    await store.refresh();
+  } catch {
+    error.value = "未完成核对。请使用原文件名，选择无日志伴随文件的独立备份。";
+  } finally {
+    pending.value = reviewing.value = false;
+  }
+}
 async function action(stop: boolean, checkout = false, cache = false) {
   if (!stop && pending.value) return;
   error.value = "";
-  if (!stop) pending.value = true;
+  if (!stop) {
+    pending.value = true;
+    report.value = null;
+  }
   try {
     if (cache)
       await invoke(
@@ -50,8 +98,8 @@ async function action(stop: boolean, checkout = false, cache = false) {
         <h1>跨卷暂存</h1>
         <span>保留原文件，不替换目标，不切换正式路径。</span>
       </div>
-      <button v-if="busy" class="outline" @click="action(true)">
-        取消暂存
+      <button v-if="busy || reviewing" class="outline" @click="action(true)">
+        {{ reviewing ? "取消核对" : "取消暂存" }}
       </button>
       <button
         v-else
@@ -130,6 +178,50 @@ async function action(stop: boolean, checkout = false, cache = false) {
           中断后重新选择原来的两个目录，复核已有副本并补传。发现冲突时停止。
         </li>
       </ol>
+    </section>
+    <section>
+      <h2>旧版数据迁移核对</h2>
+      <p>
+        只选独立备份。支持
+        actions.db、timeline.sqlite、activity.sqlite、executions.sqlite、reviews.sqlite
+        及部分旧版 JSON。请将两个版本分开核对，总量不超过 64
+        MiB。不会恢复权限、重派任务或切换正式数据。
+      </p>
+      <label
+        ><input
+          type="checkbox"
+          v-model="internal"
+          :disabled="busy || pending"
+          @change="report = null"
+        />Assistant 来自内部版（默认公开版）</label
+      >
+      <button
+        data-backup-check
+        :disabled="
+          busy ||
+          pending ||
+          store.busy ||
+          store.state.paused ||
+          !store.state.ready
+        "
+        @click="review"
+      >
+        选择备份并核对…
+      </button>
+      <div v-if="report" role="status">
+        <b
+          >共 {{ report.records }} 条 · 模拟归档 {{ report.archived }} 条 ·
+          待核验 {{ report.pending }} 条</b
+        >
+        <p>两次重复导入均未新增记录，内存恢复校验通过。</p>
+        <ul>
+          <li v-for="(count, key) in report.reasons" :key="key">
+            {{ reasons[key] || "需人工核验" }} · {{ count }} 条
+          </li>
+        </ul>
+      </div>
+    </section>
+    <section>
       <div v-if="copy?.phase" role="status">
         <b>{{ labels[copy.phase] }}</b>
         <p v-if="copy.files">

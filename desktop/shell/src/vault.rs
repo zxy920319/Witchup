@@ -113,7 +113,13 @@ impl Drop for Active {
             .is_some_and(|s| s.load(Ordering::Acquire));
         if !matches!(
             j.copy.phase,
-            "verified" | "cache_target" | "cache_source" | "cancelled"
+            "backup_checked"
+                | "backup_cancelled"
+                | "backup_failed"
+                | "verified"
+                | "cache_target"
+                | "cache_source"
+                | "cancelled"
         ) {
             j.copy.phase = if cancelled { "cancelled" } else { "failed" };
         }
@@ -142,26 +148,7 @@ pub async fn stage_copy(
     {
         return Err("模式冲突".into());
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    let active = {
-        let mut j = state.job.lock().unwrap();
-        if j.paused
-            || j.quitting
-            || j.copy_stop.is_some()
-            || j.grant.is_some()
-            || j.pairing
-            || j.delegated()
-        {
-            return Err("请先结束其他操作或恢复新任务".into());
-        }
-        j.copy_stop = Some(stop.clone());
-        j.copy = CopyState {
-            phase: "selecting",
-            ..Default::default()
-        };
-        j.sequence += 1;
-        Active(state.inner().clone())
-    };
+    let (active, stop) = begin_copy(&state, "selecting")?;
     let pick = |title: &str| rfd::AsyncFileDialog::new().set_title(title).pick_folder();
     let linked = checkout == Some(true);
     let Some(source) = pick(if linked {
@@ -420,4 +407,98 @@ pub fn rehearsal(d: Arc<Desktop>, source: &std::path::Path, target: &std::path::
         }
     }
     true
+}
+fn begin_copy(
+    state: &State<'_, Arc<Desktop>>,
+    phase: &'static str,
+) -> Result<(Active, Arc<AtomicBool>), String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let active = {
+        let mut j = state.job.lock().unwrap();
+        if j.paused
+            || j.quitting
+            || j.copy_stop.is_some()
+            || j.grant.is_some()
+            || j.pairing
+            || j.delegated()
+        {
+            return Err("请先结束其他操作或恢复新任务".into());
+        }
+        j.copy_stop = Some(stop.clone());
+        j.copy = CopyState {
+            phase,
+            ..Default::default()
+        };
+        j.sequence += 1;
+        Active(state.inner().clone())
+    };
+
+    Ok((active, stop))
+}
+
+#[tauri::command]
+pub async fn review_backups(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    internal: bool,
+) -> Result<Option<witchup_core::migration::Review>, String> {
+    if !visible(&window) {
+        return Err("hidden".into());
+    }
+    let (active, stop) = begin_copy(&state, "backup_checking")?;
+    tauri::async_runtime::spawn_blocking(move || review_selected(active, stop, window, internal))
+        .await
+        .map_err(|_| "interrupted")?
+}
+fn review_selected(
+    active: Active,
+    stop: Arc<AtomicBool>,
+    window: tauri::WebviewWindow,
+    internal: bool,
+) -> Result<Option<witchup_core::migration::Review>, String> {
+    let live = || visible(&window) && !stop.load(Ordering::Acquire);
+    let review = || -> Result<_, String> {
+        let _guard = active.0.cleanup.try_lock().map_err(|_| "busy")?;
+        if !live() {
+            return Ok(None);
+        }
+        let Some(paths) = rfd::FileDialog::new()
+            .set_title("选择已关闭的旧版备份文件")
+            .add_filter("备份文件", &["json", "sqlite", "db"])
+            .pick_files()
+        else {
+            return Ok(None);
+        };
+        if paths.is_empty() || paths.len() > 16 {
+            return Err("selection".into());
+        }
+        let version = if internal { "内部版" } else { "公开版" };
+        let names = paths
+            .iter()
+            .map(|p| p.to_str().ok_or("unsupported"))
+            .collect::<Result<Vec<_>, _>>()?
+            .join("\n");
+        let message = format!(
+            "确认以下文件均是独立备份，Assistant 来源为{version}？仅在内存演练恢复及两次重复导入。只显示汇总，不启用旧授权、不执行任务、不改写来源。\n{names}"
+        );
+        if !live()
+            || !super::cleanup::confirm_action(&window, &message, windows_sys::w!("本地迁移核对"))
+            || !live()
+        {
+            return Ok(None);
+        }
+        let report = witchup_core::migration::review_backups(&paths, internal, live)
+            .map_err(|_| "unsupported")?;
+        Ok(Some(report))
+    };
+    let result = if live() { review() } else { Ok(None) };
+    let result = if live() { result } else { Ok(None) };
+    active.update(|s| {
+        s.phase = match result {
+            Ok(Some(_)) => "backup_checked",
+            Ok(None) => "backup_cancelled",
+            Err(_) => "backup_failed",
+        }
+    });
+    result
 }

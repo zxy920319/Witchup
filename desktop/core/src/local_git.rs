@@ -1,8 +1,11 @@
 //! Bounded local Git metadata checks. Never run commands from a checkout.
 //! Ordinary SHA-1 repositories with loose or indexed packed commits.
 use super::*;
+#[path = "git_clean.rs"]
+mod git_clean;
 #[path = "git_pack.rs"]
 mod pack;
+pub(super) use git_clean::{Expected, clean};
 use std::io::Read;
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
 
@@ -28,7 +31,12 @@ fn checksum(bytes: &[u8]) -> Result<[u8; 20]> {
 fn number(bytes: &[u8]) -> Result<usize> {
     Ok(u32::from_be_bytes(bytes.try_into()?) as usize)
 }
-fn inspect_index(bytes: &[u8], folder: &str, held: &str) -> Result<[u8; 32]> {
+fn inspect_index(
+    bytes: &[u8],
+    folder: &str,
+    held: &str,
+    mut record: impl FnMut(&str, usize, &[u8]) -> Result<()>,
+) -> Result<[u8; 32]> {
     let mut layout = Sha256::new();
     if bytes.len() < 32 || &bytes[..4] != b"DIRC" || !matches!(number(&bytes[4..8])?, 2 | 3) {
         return Err("unsupported index".into());
@@ -64,6 +72,7 @@ fn inspect_index(bytes: &[u8], folder: &str, held: &str) -> Result<[u8; 32]> {
         {
             return Err("tracked or ambiguous payload".into());
         }
+        record(name, number(&entry[24..28])?, &entry[40..60])?;
         layout.update(&entry[24..28]);
         layout.update(&entry[40..60]);
         layout.update(name.as_bytes());
@@ -95,7 +104,7 @@ pub(super) fn untracked(file: &File, folder: &str, held: &str) -> Result<[u8; 32
     if index.len() > 16 * 1024 * 1024 {
         return Err("index too large".into());
     }
-    inspect_index(&index, folder, held)
+    inspect_index(&index, folder, held, |_, _, _| Ok(()))
 }
 fn oid(s: &str) -> Result<String> {
     if s.len() != 40 || !s.bytes().all(|b| b.is_ascii_hexdigit()) || s.bytes().all(|b| b == b'0') {
@@ -116,11 +125,12 @@ fn loose(repo: &Path, hash: &str) -> Result<Vec<u8>> {
         .read_to_end(&mut data)?;
     Ok(data)
 }
-fn parents(
+fn object(
     repo: &Path,
     hash: &str,
+    kind: &str,
     packs: &mut Option<Option<pack::Packs>>,
-) -> Result<Vec<String>> {
+) -> Result<Vec<u8>> {
     let data = match loose(repo, hash) {
         Ok(bytes) => bytes,
         Err(e)
@@ -131,7 +141,7 @@ fn parents(
                 .get_or_insert_with(|| pack::Packs::load(repo).ok())
                 .as_mut()
                 .ok_or("no pack")?
-                .commit(hash)?
+                .object(hash, kind)?
         }
         Err(e) => return Err(e),
     };
@@ -140,9 +150,17 @@ fn parents(
     }
     let sep = data.iter().position(|c| *c == 0).ok_or("header")?;
     let payload = &data[sep + 1..];
-    if data[..sep] != *format!("commit {}", payload.len()).as_bytes() {
+    if data[..sep] != *format!("{kind} {}", payload.len()).as_bytes() {
         return Err("not commit".into());
     }
+    Ok(payload.to_vec())
+}
+fn parents(
+    repo: &Path,
+    hash: &str,
+    packs: &mut Option<Option<pack::Packs>>,
+) -> Result<Vec<String>> {
+    let payload = object(repo, hash, "commit", packs)?;
     let mut lines = payload.split(|b| *b == b'\n');
     oid(std::str::from_utf8(
         lines

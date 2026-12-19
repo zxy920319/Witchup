@@ -1,4 +1,4 @@
-//! Bounded, read-only v2 index lookup. Resolve only commit chains in one pack.
+//! Bounded, read-only v2 index lookup. Resolve typed Git object chains in one pack.
 //! The caller verifies the reconstructed Git object ID before using any parent.
 use super::*;
 use std::io::{Seek, SeekFrom};
@@ -94,7 +94,13 @@ impl Pack {
         }
         Ok(None)
     }
-    fn resolve(&mut self, offset: u64, depth: u8, budget: &mut usize) -> Result<Vec<u8>> {
+    fn resolve(
+        &mut self,
+        offset: u64,
+        depth: u8,
+        expected: u8,
+        budget: &mut usize,
+    ) -> Result<Vec<u8>> {
         if depth > 32 || offset < 12 || offset >= self.data.metadata()?.len() - 20 || *budget == 0 {
             return Err("pack budget".into());
         }
@@ -116,7 +122,7 @@ impl Pack {
             return Err("object size".into());
         }
         let parent = match kind {
-            1 => None,
+            v if v == expected => None,
             6 => {
                 b = byte(&mut self.data)?;
                 let mut back = u64::from(b & 127);
@@ -138,7 +144,7 @@ impl Pack {
                 self.data.read_exact(&mut id)?;
                 Some(self.offset(&id)?.ok_or("missing base")?)
             }
-            _ => return Err("not commit".into()),
+            _ => return Err("unexpected object type".into()),
         };
         let mut decoded = Vec::new();
         flate2::read::ZlibDecoder::new((&mut self.data).take(524288))
@@ -148,7 +154,7 @@ impl Pack {
             return Err("wrong object size".into());
         }
         match parent {
-            Some(at) => delta(&self.resolve(at, depth + 1, budget)?, &decoded),
+            Some(at) => delta(&self.resolve(at, depth + 1, expected, budget)?, &decoded),
             None => Ok(decoded),
         }
     }
@@ -219,15 +225,24 @@ impl Packs {
             budget: 1024,
         })
     }
-    pub fn commit(&mut self, hash: &str) -> Result<Vec<u8>> {
+    pub fn object(&mut self, hash: &str, kind: &str) -> Result<Vec<u8>> {
         let mut id = [0; 20];
         for (i, b) in id.iter_mut().enumerate() {
             *b = u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16)?;
         }
         for pack in &mut self.items {
             if let Some(at) = pack.offset(&id)? {
-                let decoded = pack.resolve(at, 0, &mut self.budget)?;
-                let mut data = format!("commit {}\0", decoded.len()).into_bytes();
+                let decoded = pack.resolve(
+                    at,
+                    0,
+                    match kind {
+                        "commit" => 1,
+                        "blob" => 3,
+                        _ => return Err("unsupported kind".into()),
+                    },
+                    &mut self.budget,
+                )?;
+                let mut data = format!("{kind} {}\0", decoded.len()).into_bytes();
                 data.extend(decoded);
                 return Ok(data);
             }

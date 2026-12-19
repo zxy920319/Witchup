@@ -21,6 +21,13 @@ fn image() -> Result<Image, String> {
     worker_image().map_err(|_| "unverified worker".to_owned())
 }
 fn confirm_deletion(window: &tauri::WebviewWindow, message: &str) -> bool {
+    confirm_action(window, message, windows_sys::w!("确认永久清除 · 无法撤销"))
+}
+pub(super) fn confirm_action(
+    window: &tauri::WebviewWindow,
+    message: &str,
+    title: *const u16,
+) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     // Keep No focused. Refuse ambiguous, truncated or bidirectional labels.
     if message.encode_utf16().count() > 1800
@@ -38,7 +45,7 @@ fn confirm_deletion(window: &tauri::WebviewWindow, message: &str) -> bool {
         MessageBoxW(
             owner.0,
             text.as_ptr(),
-            windows_sys::w!("确认永久清除 · 无法撤销"),
+            title,
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         ) == IDYES
     }
@@ -421,4 +428,123 @@ pub async fn remote_delivery(
         if !live(){return Err("revoked".to_string())}
         Ok(Some(evidence))
     }).await.map_err(|_|"interrupted")?
+}
+
+#[tauri::command]
+pub async fn completed_tree(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    restore: bool,
+    ticket: String,
+    url: String,
+) -> Result<Option<(u64, u64)>, String> {
+    let d = state.inner().clone();
+    if !check(&window, &d) || url.len() > 300 || ticket.len() > 60 {
+        return Err("invalid".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || tree_action(d, window, restore, ticket, url))
+        .await
+        .map_err(|_| "interrupted")?
+}
+fn tree_action(
+    d: Arc<Desktop>,
+    window: tauri::WebviewWindow,
+    restore: bool,
+    ticket: String,
+    url: String,
+) -> Result<Option<(u64, u64)>, String> {
+    use witchup_core::review::{PullRequest, Selection, TreeHold};
+    let _lock = d.cleanup.try_lock().map_err(|_| "busy")?;
+    let live = || check(&window, &d);
+    let ask = |message: &str| {
+        live()
+            && !message.contains(['\r', '\t'])
+            && confirm_action(
+                &window,
+                message,
+                windows_sys::w!("受托工作树 · 核对单个目录"),
+            )
+            && live()
+    };
+    if !live() {
+        return Err("busy".to_string());
+    }
+    let Some(root) = rfd::FileDialog::new()
+        .set_title(if restore {
+            "选择暂存目录，若中断后仍在原位则选择原目录"
+        } else {
+            "选择已完工且停止使用的受托工作树"
+        })
+        .pick_folder()
+    else {
+        return Ok(None);
+    };
+    if !live() {
+        return Ok(None);
+    }
+    let Some(main) = rfd::FileDialog::new().set_title("选择主仓库").pick_folder() else {
+        return Ok(None);
+    };
+    let scope = format!("工作树 {}\n主仓库 {}", root.display(), main.display());
+    if !ask(&format!(
+        "{scope}\n确认任务已完工、目录无人使用，允许本次只读核对登记、提交、索引和工作区内容？"
+    )) {
+        return Ok(None);
+    }
+    let selected = Selection::finished(&root, true).map_err(|_| "scope")?;
+    let repo = Selection::finished(&main, true).map_err(|_| "scope")?;
+    let worker = image()?;
+    let request = if restore {
+        None
+    } else {
+        let project =
+            witchup_core::tools::proposal::evidence_project(&ticket).map_err(|_| "project")?;
+        if !ask(&format!(
+            "仅查询项目 {project} 的工单 {ticket} 交付证据？不会提交工单。"
+        )) {
+            return Ok(None);
+        }
+        let url = if url.is_empty() {
+            PullRequest::discover(&ticket, live).map_err(|_| "delivery")?
+        } else {
+            url
+        };
+        let pr = PullRequest::parse(&url).map_err(|_| "url")?;
+        if !ask(&format!(
+            "允许联网只读核对 {url} 和工单 {ticket}，确认暂存时再次复核？不会发送本地文件。"
+        )) {
+            return Ok(None);
+        }
+        Some(pr)
+    };
+    let query = || {
+        request
+            .as_ref()
+            .map(|pr| pr.hub_delivery(GH_PIN.ok_or("missing")?, &ticket, live))
+            .transpose()
+            .map_err(|_| "delivery")
+    };
+    let evidence = query()?;
+    let plan = TreeHold::prepare(selected, repo, &d.dir, &worker, evidence.as_ref(), &live)
+        .map_err(|_| "retain")?;
+    let (files, bytes) = plan.totals();
+    let action = if restore {
+        "恢复原目录并解除本次暂存锁"
+    } else {
+        "锁定 Git 登记，将整树移至同级暂存目录。恢复前请勿使用该工作树"
+    };
+    if !ask(&format!(
+        "{scope}\n{files} 个文件，共 {bytes} 字节。\n{action}\n目标 {}\n保留分支和所有文件，释放空间为 0。仅处理此目录，确认继续？",
+        plan.destination().display()
+    )) {
+        return Ok(None);
+    }
+    if let Some(first) = evidence {
+        let current = query()?.ok_or("delivery")?;
+        if !first.same_delivery(&current) {
+            return Err("delivery".into());
+        }
+    }
+    plan.apply(&live).map_err(|_| "interrupted")?;
+    Ok(Some((files, bytes)))
 }

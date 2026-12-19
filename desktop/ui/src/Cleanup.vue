@@ -62,6 +62,34 @@ watch(delivery, () => {
     remote.value = "";
   }
 });
+const treeResult = ref("");
+async function holdTree(restore: boolean) {
+  if (busy.value || inventory.busy) return;
+  busy.value = true;
+  discard();
+  treeResult.value = "";
+  delivery.value = "";
+  estimate.value = null;
+  try {
+    const result = await invoke<[number, number] | null>("completed_tree", {
+      restore,
+      ticket: restore ? "" : hubKey.value.trim().toUpperCase(),
+      url: restore ? "" : pullUrl.value.trim(),
+    });
+    if (active && result)
+      treeResult.value = `${restore ? "已恢复" : "已暂存"} ${result[0]} 个文件，核验 ${result[1].toLocaleString()} 字节，释放空间为 0。`;
+  } catch (reason) {
+    treeResult.value =
+      reason === "interrupted"
+        ? "操作未确认。请保留现场，用恢复入口选择仍存在的暂存目录或原目录。"
+        : restore
+          ? "无法确认恢复位置或内容。请保留两处目录，检查占用和 Git 锁。"
+          : "未暂存。请核对受托登记、工单交付、分支、未提交或忽略的文件及目录占用。";
+  } finally {
+    if (active) await load();
+    busy.value = false;
+  }
+}
 async function checkRemote() {
   if (
     busy.value ||
@@ -233,6 +261,8 @@ const actions: Record<string, string> = {
   compress: "压缩暂存文件",
   expand: "解压暂存文件",
   dependency_hold: "暂存依赖",
+  tree_hold: "暂存受托工作树",
+  tree_restore: "恢复受托工作树",
   dependency_restore: "恢复依赖",
 };
 const low = computed(
@@ -572,6 +602,26 @@ async function act(action: string, id = 0) {
         </button>
       </div>
       <p role="status" v-if="remote">{{ remote }}</p>
+      <h3>受托工作树暂存与恢复</h3>
+      <p>
+        填写上方工单号，选择已完工且停止使用的受托工作树。核对交付后可将整树暂存到同级目录，名称以
+        .witchup-parked 结尾。保留分支和 Git 登记，不释放空间。恢复时无需联网。
+      </p>
+      <button
+        data-tree-hold
+        :disabled="busy || inventory.busy || !hubKey.trim()"
+        @click="holdTree(false)"
+      >
+        预览并暂存单棵工作树…
+      </button>
+      <button
+        data-tree-return
+        :disabled="busy || inventory.busy"
+        @click="holdTree(true)"
+      >
+        恢复或处理暂存中断…
+      </button>
+      <p v-if="treeResult" role="status">{{ treeResult }}</p>
       <h3>依赖目录暂存与恢复</h3>
       <p>
         仅在你选定的完工目录内改名，保留原始文件，释放空间为
