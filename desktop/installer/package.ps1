@@ -1,13 +1,13 @@
 #requires -Version 7.2
 [CmdletBinding()]
 param([string]$WixArchive, [switch]$Rehearsal, [switch]$DownloadWix,
-      [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool)
+      [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool, [string]$InternalVerifier)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $previousWorker = $env:WITCHUP_PACKAGE_WORKER
 if ($Rehearsal) {
-    if ($SignerThumbprint -or $TimestampServer -or $SignTool) { throw 'Rehearsal does not sign' }
+    if ($SignerThumbprint -or $TimestampServer -or $SignTool -or $InternalVerifier) { throw 'Rehearsal does not sign' }
 } else {
     if ($SignerThumbprint -notmatch '^[a-fA-F0-9]{40}$' -or !$TimestampServer -or
         !$TimestampServer.IsAbsoluteUri -or $TimestampServer.Scheme -notin 'http','https' -or
@@ -23,6 +23,10 @@ function Set-PackageSignature([string]$Path) {
     if ($Rehearsal) { return }
     & $SignTool sign /sha1 $SignerThumbprint /fd SHA256 /tr $TimestampServer.AbsoluteUri /td SHA256 $Path
     if ($LASTEXITCODE) { throw 'Signing failed' }
+    if ($InternalVerifier) {
+        & "$PSScriptRoot/check-internal.ps1" $Path $SignerThumbprint $InternalVerifier
+        return
+    }
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
     if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
         $signature.SignerCertificate.Thumbprint -ne $SignerThumbprint) { throw 'Unexpected signer or timestamp' }
@@ -69,7 +73,7 @@ try {
     $files = foreach ($name in 'witchup-desktop.exe','witchup-file-worker.exe') {
         $path = Join-Path $payload $name
         $sig = Get-AuthenticodeSignature -LiteralPath $path
-        if (!$Rehearsal -and $sig.Status -ne 'Valid') { throw "Untrusted $name" }
+        if (!$Rehearsal -and !$InternalVerifier -and $sig.Status -ne 'Valid') { throw "Untrusted $name" }
         $bytes = [IO.File]::ReadAllBytes($path)
         $pe = [BitConverter]::ToInt32($bytes,60)
         if ([BitConverter]::ToUInt32($bytes,$pe) -ne 17744 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664) {
@@ -93,7 +97,7 @@ try {
     if ($LASTEXITCODE -or $worker -ne "witchup-file-worker $version WF01") { throw 'Worker protocol mismatch' }
     $check = & "$payload/witchup-desktop.exe" --self-check | ConvertFrom-Json
     $code = $LASTEXITCODE
-    if (($code -ne 0 -and !($Rehearsal -and $code -eq 22)) -or $check.exit_code -ne $code -or $check.protocol -ne 'WF01' -or $check.version -ne $version) {
+    if (($code -ne 0 -and !(($Rehearsal -or $InternalVerifier) -and $code -eq 22)) -or $check.exit_code -ne $code -or $check.protocol -ne 'WF01' -or $check.version -ne $version) {
         throw "Host self-check failed ($code)"
     }
     node desktop/installer/notices.mjs "$payload/ThirdPartyNotices.txt"
@@ -101,14 +105,15 @@ try {
     Copy-Item -LiteralPath desktop/installer/Recovery.txt -Destination $payload
     $manifest = [ordered]@{
         schema=1; source='https://github.com/zxy920319/Witchup'; source_commit=$source
-        version=$version; rehearsal=[bool]$Rehearsal; components=@($files)
+        version=$version; rehearsal=($Rehearsal -or [bool]$InternalVerifier); components=@($files)
+        internal_signed=[bool]$InternalVerifier
         runtime=@{name='Microsoft Edge WebView2 Evergreen'; bundled=$false; repair='https://developer.microsoft.com/microsoft-edge/webview2/'}
         client='independent'; migration='no automatic cutover'; recovery='Recovery.txt'
         notices='ThirdPartyNotices.txt'; notices_sha256=(Get-FileHash "$payload/ThirdPartyNotices.txt").Hash
     }
     $manifest | ConvertTo-Json -Depth 6 | Set-Content "$payload/components.json" -Encoding utf8NoBOM
     $obj = Join-Path $out 'Witchup.wixobj'
-    $suffix = if ($Rehearsal) {'-rehearsal'} else {''}
+    $suffix = if ($Rehearsal) {'-rehearsal'} elseif ($InternalVerifier) {'-internal'} else {''}
     $msi = Join-Path $out "Witchup-$version-x64$suffix.msi"
     & "$tools/candle.exe" -nologo -arch x64 "-dVersion=$version" "-dPayload=$payload" -out $obj desktop/installer/Witchup.wxs
     if ($LASTEXITCODE) {throw 'WiX compilation failed'}

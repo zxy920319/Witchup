@@ -1,14 +1,21 @@
 #requires -Version 7.2
 # Only run against local output from package.ps1, never an untrusted installer.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Msi, [string]$SignerThumbprint)
+param([Parameter(Mandatory)][string]$Msi, [string]$SignerThumbprint, [string]$InternalVerifier)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
 function Test-PackageSigner([string]$Path) {
+    if ($InternalVerifier) {
+        & "$PSScriptRoot/check-internal.ps1" $Path $SignerThumbprint $InternalVerifier
+        return
+    }
     $sig = Get-AuthenticodeSignature -LiteralPath $Path
     if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
         $sig.SignerCertificate.Thumbprint -ne $SignerThumbprint) { throw 'Package signature mismatch' }
+}
+if ($InternalVerifier -and (!$SignerThumbprint -or !$Msi.EndsWith('-internal.msi'))) {
+    throw 'Specify an internal MSI and the expected signer'
 }
 if ($SignerThumbprint) {
     Test-PackageSigner $Msi
@@ -35,7 +42,10 @@ foreach ($file in $files) {
 }
 $manifest = Get-Content -LiteralPath (Join-Path $dir 'components.json') -Raw | ConvertFrom-Json
 if ($manifest.components.Count -ne 2 -or $manifest.source_commit -notmatch '^[a-f0-9]{40}$') { throw 'Invalid inventory' }
-if ($manifest.rehearsal -ne (![bool]$SignerThumbprint)) { throw 'Wrong distribution mode' }
+if ($manifest.rehearsal -ne (!$SignerThumbprint -or [bool]$InternalVerifier) -or
+    ($manifest.PSObject.Properties['internal_signed'] -and $manifest.internal_signed -ne [bool]$InternalVerifier)) {
+    throw 'Wrong distribution mode'
+}
 if (Compare-Object $manifest.components.path @('witchup-desktop.exe','witchup-file-worker.exe') -CaseSensitive) {
     throw 'Unexpected inventory paths'
 }

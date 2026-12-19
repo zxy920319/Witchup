@@ -17,6 +17,12 @@ Both packaging and verification inspect the compiled MSI tables with Windows Ins
 
 Verification opens a disposable administrative image with Windows Installer /a. It checks the payload against the build output, then runs the extracted host under a restricted PATH, including negative controls for absent and damaged companions. It does not install or uninstall a product. Inspect Recovery.txt for exit codes.
 
+## Internally signed rehearsal
+
+For a self-signed test certificate use the signing parameters above and add `-InternalVerifier <absolute path to osslsigncode.exe>` to both package.ps1 and verify.ps1. The verifier is pinned to the executable from the [2.16 Windows amd64 release](https://github.com/mtrojnar/osslsigncode/releases/tag/2.16), archive SHA256 `125903750deb7b633c57a81fe3c6ae945a271c30e382b9413a2af4e4d6248ee3`. Obtain the signer thumbprint independently. The verifier uses only the matching public certificate for the code signature and a Windows-trusted timestamp chain for the RFC 3161 check. It writes public PEM files under target/installer. No certificate is installed.
+
+The resulting -internal.msi is marked as a rehearsal. Keep it local. Successful isolated verification does not imply Windows trust. On an untrusted machine the desktop must still return 22 and prevent scanning. The normal release path continues to require Windows trust.
+
 ## Read-only migration
 
 Use `--client-check` separately to inspect the independent Client. The expected path and hash are the same ones used by the native bridge. The PATH position refers to the directory only. A matching registry command does not prove that the browser permits link launches. The check never launches a handler, opens an authentication session, writes a Skill or requests a trust grant.
