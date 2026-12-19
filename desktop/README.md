@@ -38,6 +38,8 @@ The copy rehearsal requires the system temporary directory and the repository's 
 
 The Task Coordinator stores local intent, receipt, evidence digests and acknowledgement state in the control database. Startup marks ambiguous interrupted work for reconciliation and reserves its workspace. Run `cargo test --locked -p witchup-core --test round` for the one-shot process fixture. The test uses an isolated child and a disposable effect file. Baseline identities and the successful delivery chain use synthetic evidence. The preview has no live model dispatcher, Hub reporter or proposal writer. Only trusted host code may supply scope, permission and evidence to the library.
 
+The offline `installed` example accepts six pairs of locally selected executable paths and observed versions in Codex, DSH, Claude, Gemini, Antigravity and OpenCode order. Use `- -` for an unavailable tool. It records file identity and SHA-256 in memory, checks for replacement, and reports each entry independently. It never invokes a tool. Wrappers and paths through reparse points remain unverified. The segmented JSON tests use synthetic normalized events only. No account or native tool protocol is certified by these tests.
+
 ## Legacy staging rehearsal
 
 Use the three pinned Git repositories as read-only source references, with Python and Node available for their fixture code. Pass the Vault, public Assistant and internal Assistant repository paths in that order. From the repository root run

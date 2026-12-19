@@ -7,6 +7,7 @@ pub mod monitor;
 pub mod review;
 mod scan;
 mod store;
+pub mod tools;
 #[cfg(test)]
 mod transfer;
 pub use scan::{Grant, Image, scan, scan_measured};
