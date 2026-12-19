@@ -2,6 +2,7 @@
 //! or CLI access. A reading gives no permission to manage an object.
 use serde::Serialize;
 mod counters;
+mod listeners;
 mod performance;
 mod services;
 use counters::{Network, Volume};

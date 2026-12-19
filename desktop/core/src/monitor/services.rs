@@ -27,6 +27,7 @@ pub struct Services {
     at_ms: u64,
     ttl_ms: u64,
     items: [Service; 3],
+    listeners: [super::listeners::Listener; 2],
 }
 
 struct Handle(SC_HANDLE);
@@ -72,6 +73,7 @@ impl Services {
             state: query(&manager, name),
         });
         Some(Self {
+            listeners: super::listeners::sample(),
             device: "local",
             generation: 0,
             source: "Windows SCM",

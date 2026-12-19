@@ -14,6 +14,7 @@ export type ServiceSnapshot = Target & {
   at_ms: number;
   ttl_ms: number;
   items: Item[];
+  listeners?: { port: number; listening: boolean | null }[];
 };
 const props = defineProps<{
   target: Target | null;
@@ -124,6 +125,43 @@ const entries = computed(
       </li>
     </ul>
     <p v-else-if="latest" class="meta">没有匹配的服务</p>
+    <template
+      v-if="
+        target?.device === 'local' &&
+        target.source === 'Windows SCM' &&
+        latest?.listeners
+      "
+    >
+      <div class="tools">
+        <h2>本机 TCP 监听</h2>
+        <span>Windows IP Helper</span>
+      </div>
+      <p class="meta">
+        仅查看默认端口。应用身份、服务健康、模型驻留和推理活动均未核实。
+      </p>
+      <ul>
+        <li v-for="item in latest.listeners" :key="item.port">
+          <div>
+            TCP {{ item.port
+            }}<span>{{
+              item.port === 11434
+                ? "Ollama 默认端口"
+                : item.port === 8188
+                  ? "ComfyUI 默认端口"
+                  : ""
+            }}</span>
+          </div>
+          <span>{{
+            unavailable ||
+            (item.listening == null
+              ? "未知"
+              : item.listening
+                ? "有监听"
+                : "未监听")
+          }}</span>
+        </li>
+      </ul>
+    </template>
   </section>
 </template>
 <style scoped>

@@ -4,6 +4,25 @@ import { mount } from "@vue/test-utils";
 import ServiceList, { type ServiceSnapshot } from "../src/ServiceList.vue";
 const pc = { device: "local", source: "Windows SCM", generation: 1 };
 const pi = { device: "pi", source: "Home", generation: 2 };
+it("does not attribute a listener to an app, a model or a task", async () => {
+  const snapshot = {
+    ...snap(pc, 90, "stopped"),
+    listeners: [
+      { port: 11434, listening: true },
+      { port: 8188, listening: null },
+    ],
+  };
+  const v = mount(ServiceList, { props: { target: pc, snapshot, now: 100 } });
+  expect(v.text()).toContain("有监听");
+  expect(v.text()).toContain("未知");
+  expect(v.text()).toContain("推理活动均未核实");
+  expect(v.text()).not.toContain("运行中");
+  await v.setProps({ now: 170 });
+  expect(v.text()).not.toContain("有监听");
+  await v.setProps({ target: pi });
+  expect(v.text()).not.toContain("11434");
+  v.unmount();
+});
 const snap = (
   target: typeof pc,
   at_ms: number,
