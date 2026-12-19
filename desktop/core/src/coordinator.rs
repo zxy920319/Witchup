@@ -261,6 +261,21 @@ impl Ledger {
         {
             return Err("unbound change".into());
         }
+        // A PR locator cannot replace the original approval, exit, change
+        // and test chain. Require an acknowledged, released assignment for
+        // this exact baseline, even if a stale phase says "review".
+        let registered:bool=self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM checkout_assignments a
+             JOIN turn_events i ON i.execution=a.execution AND i.kind='apply_intent'
+             WHERE a.execution=?1 AND a.binding=?2 AND a.proof=i.proof
+             AND a.released IS NOT NULL AND length(a.root)=32 AND a.root!=zeroblob(32)
+             AND NOT EXISTS(SELECT 1 FROM turn_events e WHERE e.execution=a.execution
+             AND e.seq<=(SELECT seq FROM turn_events WHERE execution=a.execution AND kind='verified_change')
+             AND e.ack IS NOT 1))",
+            params![id,req.baseline],|r|r.get(0))?;
+        if !registered || self.checks(&k)?.integration != Check::Passed {
+            return Err("unverified local delivery".into());
+        }
         Ok(Some(target))
     }
     pub(crate) fn desktop_frame(&self, execution: [u8; 16]) -> Result<Vec<u8>> {
@@ -384,9 +399,82 @@ impl Ledger {
         Ok(())
     }
     pub fn checks(&self, k: &Intent) -> Result<Checks> {
-        let flag = |x: bool| if x { Check::Passed } else { Check::NotRun };
-        Ok(self.0.query_row("SELECT max(kind='diff'),max(kind='build'),max(kind='unit'),max(kind='integration') FROM turns JOIN turn_events USING(execution) WHERE device=? AND request=? AND execution=? AND snapshot=? AND lease=? AND workspace=? AND digest=? AND expires=? GROUP BY execution",
-          params![k.device,k.request,k.execution,k.snapshot,k.lease,k.workspace,k.digest,k.expires],|r|Ok(Checks{diff:flag(r.get(0)?),build:flag(r.get(1)?),unit:flag(r.get(2)?),integration:flag(r.get(3)?)}))?)
+        use Event::*;
+        let chain = [
+            ("", "intent", "intent"),
+            Approved.step(),
+            ("approved", "launch", "started"),
+            Result.step(),
+            Exited.step(),
+            ("proposed", "apply_intent", "applying"),
+            Applied.step(),
+            Diff.step(),
+            Build.step(),
+            Unit.step(),
+            Integration.step(),
+            Acceptance.step(),
+            Commit.step(),
+            PullRequest.step(),
+            Merged.step(),
+            Confirmed.step(),
+        ];
+        let mut stmt = self.0.prepare(
+            "SELECT t.phase,e.kind,e.proof,t.pid,t.birth
+             FROM turns t JOIN turn_events e USING(execution)
+             WHERE t.device=? AND t.request=? AND t.execution=? AND t.snapshot=? AND t.lease=?
+             AND t.workspace=? AND t.digest=? AND t.expires=? ORDER BY e.seq LIMIT 17",
+        )?;
+        let mut rows = stmt.query(params![
+            k.device,
+            k.request,
+            k.execution,
+            k.snapshot,
+            k.lease,
+            k.workspace,
+            k.digest,
+            k.expires
+        ])?;
+        let mut count = 0;
+        let mut phase = String::new();
+        let mut previous = "";
+        let mut proposal = None;
+        while let Some(row) = rows.next()? {
+            let Some(&(before, kind, after)) = chain.get(count) else {
+                return Err("extra receipts".into());
+            };
+            phase = row.get(0)?;
+            let proof: Option<[u8; 32]> = row.get(2)?;
+            if before != previous
+                || row.get::<_, String>(1)? != kind
+                || (kind == "intent") != proof.is_none()
+                || proof == Some([0; 32])
+                || (kind == "verified_change" && proposal != proof)
+                || (kind == "launch" && (row.get::<_, u32>(3)? == 0 || row.get::<_, u64>(4)? == 0))
+            {
+                return Err("inconsistent receipt sequence".into());
+            }
+            if kind == "result" {
+                proposal = proof;
+            }
+            previous = after;
+            count += 1;
+        }
+        if count == 0 || previous != phase {
+            return Err("receipt phase mismatch".into());
+        }
+        let flag = |event: Event| {
+            if chain[..count].contains(&event.step()) {
+                Check::Passed
+            } else {
+                Check::NotRun
+            }
+        };
+        Ok(Checks {
+            diff: flag(Diff),
+            build: flag(Build),
+            unit: flag(Unit),
+            integration: flag(Integration),
+        })
     }
     /// Run while the owned job is suspended. Veto must tear down the job.
     pub fn receipt(

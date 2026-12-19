@@ -932,3 +932,54 @@ it("keeps keyboard navigation scoped to the current panel and restores focus", a
     v.unmount();
   }
 });
+it("separates diff-only evidence from build, tests and confirmed delivery", async () => {
+  const task = {
+    tool: "codex",
+    change: true,
+    cursor: [3],
+    ticket: "t",
+    request: "r",
+    project: "p",
+    started: 1,
+    pending: 1,
+    phase: "diff",
+    events: [["diff", 1, false]],
+    checks: {
+      diff: "Passed",
+      build: "NotRun",
+      unit: "NotRun",
+      integration: "NotRun",
+    },
+  };
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([
+      task,
+      {
+        ...task,
+        cursor: [4],
+        phase: "complete",
+        events: [["hub_confirmed", 2, true]],
+        checks: null,
+      },
+      { ...task, cursor: [5], phase: "proposed", change: false, checks: null },
+    ]);
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  await v.get('[aria-label="记录筛选"]').setValue("changes");
+  const rows = v.findAll("article");
+  expect(rows).toHaveLength(2);
+  expect(rows[0].text()).toContain("差异检查 · 通过");
+  for (const label of ["编译", "单元测试", "集成测试"])
+    expect(rows[0].text()).toContain(label + " · 未运行");
+  expect(rows[0].text()).toContain("待同步");
+  expect(rows[1].text()).toContain("回执不一致");
+  expect(rows[1].text()).not.toContain("Hub 已确认交付");
+  expect(rows[1].text()).not.toContain("本机完成");
+  await v.get('[aria-label="记录筛选"]').setValue("unknown");
+  expect(v.findAll("article")).toHaveLength(1);
+  v.unmount();
+});

@@ -443,6 +443,14 @@ mod tests {
                 snapshot: [7; 16],
                 revision: 1,
             };
+            let physical = crate::coordinator::Baseline {
+                workspace: [i + 20; 32],
+                branch: [4; 32],
+                remote: [5; 32],
+                head: [6; 32],
+                file: [7; 32],
+                contents: [8; 32],
+            };
             let req = Request {
                 grant: Grant {
                     offer: Offer {
@@ -459,20 +467,74 @@ mod tests {
                 request: [i; 16],
                 approval: [10; 16],
                 worktree: [i; 32],
-                baseline: [11; 32],
+                baseline: physical.fingerprint(),
                 input: [12; 32],
             };
             let k = req.intent()?;
             ledger.admit_bound(&k, true, || true, Some(&serde_json::to_vec(&req)?))?;
-            // Seed only the preceding phase in this disposable database.
-            db.execute(
-                "UPDATE turns SET phase='accepted' WHERE execution=?",
-                [k.execution],
+            // Exercise every production transition with synthetic evidence.
+            let live = || true;
+            let bound = crate::coordinator::Baseline {
+                workspace: k.workspace,
+                ..physical
+            };
+            let after = [42; 32];
+            ledger.record(&k, Event::Approved, bound.fingerprint(), live)?;
+            ledger.receipt(
+                &k,
+                witchup_file_worker::Launch { pid: 7, created: 9 },
+                [3; 32],
+                live,
             )?;
+            ledger.record(&k, Event::Result, after, live)?;
+            ledger.record(&k, Event::Exited, [4; 32], live)?;
+            ledger.prepare_change(&k, bound, bound, after, live)?;
+            for (seq, _) in ledger.pending(&k)? {
+                ledger.acknowledge(&k, seq)?
+            }
+            ledger.register_checkout(&req, physical, after, live)?;
+            ledger.record(&k, Event::Applied, after, live)?;
+            let [(seq, _)] = ledger.pending(&k)?[..] else {
+                panic!("change receipt missing")
+            };
+            ledger.acknowledge(&k, seq)?;
+            ledger.release_checkout(&req, seq)?;
+            for event in [
+                Event::Diff,
+                Event::Build,
+                Event::Unit,
+                Event::Integration,
+                Event::Acceptance,
+            ] {
+                ledger.record(&k, event, [event as u8 + 1; 32], live)?;
+            }
             ledger.record(&k, Event::Commit, commit, || true)?;
             ledger.record(&k, Event::PullRequest, pr, || true)?;
             p.associate(dir.path(), &mut e)?;
             assert_eq!(e.ticket.is_some(), i == 1);
+            if i == 1 {
+                for damage in [
+                    "DELETE FROM turn_events WHERE kind='unit'",
+                    "UPDATE turn_events SET proof=zeroblob(32) WHERE kind='integration'",
+                    "UPDATE turn_events SET proof=zeroblob(31) WHERE kind='build'",
+                    "UPDATE turn_events SET ack=0 WHERE kind='exit_ok'",
+                    "UPDATE turn_events SET proof=randomblob(32) WHERE kind='verified_change'",
+                    "UPDATE checkout_assignments SET released=NULL",
+                    "UPDATE checkout_assignments SET binding=randomblob(32)",
+                    "UPDATE turns SET phase='complete'",
+                    "UPDATE turns SET pid=NULL",
+                ] {
+                    let copy = tempfile::tempdir()?;
+                    db.execute(
+                        "VACUUM INTO ?",
+                        [copy.path().join("witchup.db").to_str().unwrap()],
+                    )?;
+                    let changed = crate::store::control(copy.path())?;
+                    assert_eq!(changed.execute(damage, [])?, 1);
+                    assert!(p.associate(copy.path(), &mut e).is_err());
+                    assert!(e.ticket.is_none());
+                }
+            }
             assert_eq!(ledger.existing(&k)?.as_deref(), Some("review"));
             other.associate(dir.path(), &mut e)?;
             assert!(e.ticket.is_none());

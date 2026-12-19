@@ -95,6 +95,8 @@ pub struct TaskRow {
     tool: &'static str,
     phase: String,
     checkout: Option<&'static str>,
+    change: bool,
+    checks: Option<crate::coordinator::Checks>,
     started: i64,
     pending: usize,
     events: Vec<(String, i64, bool)>,
@@ -157,7 +159,11 @@ pub fn recent(dir: &Path) -> Result<Vec<TaskRow>> {
             {
                 return Err("unrecognized receipts".into());
             }
+            let change = cap == Capability::CodexFilterChange;
+            let checks = if change { db.checks(&k).ok() } else { None };
             Ok(TaskRow {
+                change,
+                checks,
                 cursor,
                 checkout: db.checkout_state(cursor)?,
                 project: uuid(target.project),

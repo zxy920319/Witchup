@@ -8,7 +8,15 @@ const inventory = useInventory();
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, Search } from "@lucide/vue";
 const emit = defineEmits<{ open: [cursor: number[]] }>();
+const checkNames = {
+  diff: "差异检查",
+  build: "编译",
+  unit: "单元测试",
+  integration: "集成测试",
+};
 type Task = {
+  change?: boolean;
+  checks?: Record<keyof typeof checkNames, "NotRun" | "Passed"> | null;
   cursor: number[];
   project: string;
   ticket: string;
@@ -21,6 +29,9 @@ type Task = {
   events: [string, number, boolean][];
   text: boolean;
 };
+function uncertain(t: Task) {
+  return t.change && !t.checks && !["unknown", "cancelled"].includes(t.phase);
+}
 const checks = {
   diff: "已核对差异",
   build: "构建通过",
@@ -36,11 +47,11 @@ const events: Record<string, string> = {
   exit_ok: "正常退出",
   apply_intent: "批准变更",
   verified_change: "验证变更",
-  integration: "集成测试",
-  acceptance: "验收",
+  integration: "集成测试通过",
+  acceptance: "本机验收",
   commit: "提交",
-  pr: "发起评审",
-  hub_confirmed: "Hub 确认",
+  pr: "已登记 PR",
+  hub_confirmed: "Hub 已确认交付",
   stopped: "停止执行",
   uncertain: "状态待核实",
 };
@@ -73,11 +84,15 @@ const filtered = computed(() =>
     (t) =>
       (!tool.value || tool.value === t.tool) &&
       (!filter.value ||
-        (filter.value === "pending"
-          ? t.pending > 0
-          : filter.value === "text"
-            ? t.text
-            : t.phase === filter.value)) &&
+        (filter.value === "changes"
+          ? t.change
+          : filter.value === "unknown"
+            ? t.phase === "unknown" || uncertain(t)
+            : filter.value === "pending"
+              ? t.pending > 0
+              : filter.value === "text"
+                ? t.text
+                : t.phase === filter.value)) &&
       [t.ticket, t.project, t.request].some((id) =>
         id.includes(query.value.trim().toLowerCase()),
       ),
@@ -142,6 +157,7 @@ onMounted(refresh);
         </select>
         <select aria-label="记录筛选" v-model="filter">
           <option value="">全部记录</option>
+          <option value="changes">受托变更</option>
           <option value="pending">回执待同步</option>
           <option value="text">有文本结果</option>
           <option value="cancelled">已取消</option>
@@ -171,12 +187,37 @@ onMounted(refresh);
         <div>
           <b
             >{{ t.tool.toUpperCase() }} ·
-            {{ phases[t.phase] || "状态待核实" }}</b
+            {{
+              uncertain(t)
+                ? "回执不一致，待核实"
+                : phases[t.phase] || "状态待核实"
+            }}</b
           >
           <span
             >{{ new Date(t.started * 1000).toLocaleString("zh-CN") }} ·
-            {{ t.pending ? t.pending + " 条回执待同步" : "回执已送达" }}</span
+            {{
+              uncertain(t)
+                ? "送达状态待核实"
+                : t.pending
+                  ? t.pending + " 条回执待同步"
+                  : "回执已送达"
+            }}</span
           >
+          <div class="checks" v-if="t.change && t.checks" aria-label="本机验证">
+            <span
+              v-for="(label, id) in checkNames"
+              :key="id"
+              :class="{ passed: t.checks[id] === 'Passed' }"
+              >{{ label }} ·
+              {{
+                t.checks[id] === "Passed"
+                  ? "通过"
+                  : t.checks[id] === "NotRun"
+                    ? "未运行"
+                    : "待核实"
+              }}</span
+            >
+          </div>
           <details>
             <summary>工单 {{ t.ticket }}</summary>
             <p v-if="t.checkout">
@@ -187,7 +228,10 @@ onMounted(refresh);
               }}
             </p>
             项目 {{ t.project }}<br />请求 {{ t.request }}
-            <ol>
+            <p v-if="t.change">
+              验证状态仅依据本机执行回执，送达状态单独记录。
+            </p>
+            <ol v-if="!uncertain(t)">
               <li v-for="[kind, at, ack] in t.events" :key="kind">
                 {{ new Date(at * 1000).toLocaleString("zh-CN") }} ·
                 {{ events[kind] }} · {{ ack ? "已送达" : "待同步" }}
@@ -217,6 +261,17 @@ onMounted(refresh);
   </main>
 </template>
 <style scoped>
+.checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: #625a73;
+  font-size: 13px;
+}
+.checks .passed {
+  color: #216442;
+  font-weight: 600;
+}
 article {
   border-top: 1px solid #eeeaf5;
   padding: 18px 22px;
