@@ -114,6 +114,7 @@ try {
     if ($LASTEXITCODE) {throw 'WiX compilation failed'}
     & "$tools/light.exe" -nologo -ext WixUIExtension -cultures:en-us -spdb -out $msi $obj
     if ($LASTEXITCODE) {throw 'WiX link failed'}
+    & "$PSScriptRoot/check-layout.ps1" -Msi $msi -Version $version
     Set-PackageSignature $msi
     Write-Output $msi
 } finally {

@@ -17,6 +17,8 @@ if ($SignerThumbprint) {
 }
 $out = Split-Path -Parent $Msi
 $payload = Join-Path $out 'payload'
+$inventory = Get-Content -LiteralPath (Join-Path $payload 'components.json') -Raw | ConvertFrom-Json
+& "$PSScriptRoot/check-layout.ps1" -Msi $Msi -Version $inventory.version
 $root = Join-Path $out ('自检 空间 ' + [guid]::NewGuid().ToString('N'))
 $log = "$root.log"
 $task = Start-Process -FilePath msiexec.exe -ArgumentList "/a `"$Msi`" /qn /norestart TARGETDIR=`"$root`" /L*v `"$log`"" -PassThru -WindowStyle Hidden -Wait

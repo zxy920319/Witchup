@@ -13,6 +13,8 @@ The manifest records relative paths under INSTALLFOLDER, the source commit, vers
 
 On the authorized signing machine omit `-Rehearsal` and supply `-SignTool` (absolute Windows SDK signtool.exe path), `-SignerThumbprint` (current user's code signing certificate) and `-TimestampServer` (approved RFC 3161 endpoint). Signing requires timestamp service connectivity. The build signs a staged worker before compiling the host against those exact bytes, then signs the staged host and finally the MSI. Cargo outputs stay unsigned. Pass the independently expected `-SignerThumbprint` to verify.ps1 as well. Verification checks the MSI before extraction and both executables before launch.
 
+Both packaging and verification inspect the compiled MSI tables with Windows Installer in read-only mode. The original MSI supports maintenance. A separate build with the same version must be blocked to prevent duplicate registrations. Increment the three-part version for upgrades. The checks cover upgrade ranges, downgrade protection, the order of removal within the rollback transaction, per-user registry entries and absence of service or environment tables.
+
 Verification opens a disposable administrative image with Windows Installer /a. It checks the payload against the build output, then runs the extracted host under a restricted PATH, including negative controls for absent and damaged companions. It does not install or uninstall a product. Inspect Recovery.txt for exit codes.
 
 ## Read-only migration

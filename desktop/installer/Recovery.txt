@@ -13,6 +13,8 @@ Code 21 means the companion is missing or differs from the exact pinned file.
 Code 22 means signature verification failed. Exit from the tray, check the
 installer signature and use Windows Installer Repair on the original package.
 Never substitute a worker or lower the signature policy.
+Keep the original MSI for repair. A different build of the same version
+cannot be installed alongside it. Use a newer version to upgrade.
 
 Select an empty, user-writable installation directory. Keep user data outside
 it. This preview leaves existing Witchup Client, PATH, Skills, URI handlers and

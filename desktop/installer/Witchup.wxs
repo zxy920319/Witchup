@@ -1,11 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <?define Family = "ECA12882-FCC1-4D25-BA99-425069625DCC" ?>
   <Product Id="*" Name="Witchup Desktop Preview" Language="1033"
            Manufacturer="Witchup" Version="$(var.Version)"
-           UpgradeCode="ECA12882-FCC1-4D25-BA99-425069625DCC">
+           UpgradeCode="$(var.Family)">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
     <MajorUpgrade DowngradeErrorMessage="A newer Witchup Desktop Preview is already installed."
                   Schedule="afterInstallInitialize" />
+    <Upgrade Id="$(var.Family)">
+      <UpgradeVersion Minimum="$(var.Version)" IncludeMinimum="yes"
+                      Maximum="$(var.Version)" IncludeMaximum="yes"
+                      OnlyDetect="yes" Property="SAME_VERSION_FOUND" />
+    </Upgrade>
+    <Condition Message="This version is already installed. Use the original package to repair it.">
+      Installed OR NOT SAME_VERSION_FOUND
+    </Condition>
     <MediaTemplate EmbedCab="yes" />
     <Condition Message="This package requires 64-bit Windows.">Installed OR VersionNT64</Condition>
     <Condition Message="Install for the current user only.">Installed OR NOT ALLUSERS</Condition>
