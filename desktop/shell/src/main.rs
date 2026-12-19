@@ -11,7 +11,7 @@ use tauri::{
 };
 use witchup_core::monitor::{Local, Reading};
 use witchup_core::tools::bridge::Observation;
-use witchup_core::{Grant, Image, Item, Summary, history, page, recover, scan};
+use witchup_core::{Grant, Image, Item, Summary, history, recover, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
 mod proposal;
 #[cfg(feature = "smoke")]
@@ -103,18 +103,29 @@ async fn results(
     filter: String,
     offset: u32,
     models: bool,
+    duplicate_min: Option<u64>,
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let list = if models {
-            witchup_core::model_page
-        } else {
-            page
-        };
-        list(&dir, id, &filter, offset).map_err(|_| "索引不可用，请重新扫描".into())
+        witchup_core::selected_page(&dir, id, &filter, offset, models, duplicate_min)
+            .map_err(|_| "索引不可用，请重新扫描".into())
     })
     .await
     .map_err(|_| "结果读取中断")?
+}
+#[tauri::command]
+async fn folders(
+    state: State<'_, Arc<Desktop>>,
+    id: i64,
+    prefix: String,
+    offset: u32,
+) -> Result<Vec<witchup_core::Folder>, String> {
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::folders(&dir, id, &prefix, offset).map_err(|_| "目录汇总不可用".to_owned())
+    })
+    .await
+    .map_err(|_| "读取中断")?
 }
 #[tauri::command]
 async fn pick_scan(
@@ -341,6 +352,9 @@ fn main() {
             proposal::latest_answer,
             scans,
             results,
+            folders,
+            proposal::recent_tasks,
+            proposal::selected_answer,
             pick_scan,
             cancel,
             start_local,

@@ -6,7 +6,10 @@ export interface Scan {
   id: number;
   started: number;
   change?: {
-    added: number; removed: number; resized: number; delta: number;
+    added: number;
+    removed: number;
+    resized: number;
+    delta: number;
     same_size?: { changed: number; unverified: number } | null;
   };
   status: string;
@@ -49,12 +52,19 @@ export const useInventory = defineStore("inventory", () => {
   });
   const history = ref<Scan[]>([]);
   const last = computed(() =>
-    history.value.find((s) => s.status === "complete" || s.status === "partial"),
+    history.value.find(
+      (s) => s.status === "complete" || s.status === "partial",
+    ),
   );
   const files = ref<FileItem[]>([]);
   const more = ref(false);
   const error = ref("");
   const offset = ref(0);
+  const duplicates = ref(false),
+    large = ref(false);
+  const minimum = computed(() =>
+    duplicates.value ? (large.value ? 16 * 1024 * 1024 : 0) : null,
+  );
   const models = ref(false);
   const filter = ref("");
   const pending = ref(false);
@@ -63,6 +73,7 @@ export const useInventory = defineStore("inventory", () => {
   async function load(start = 0) {
     const current = ++generation,
       onlyModels = models.value,
+      onlyDuplicates = minimum.value,
       query = filter.value;
     const id = last.value?.id;
     files.value = [];
@@ -74,11 +85,14 @@ export const useInventory = defineStore("inventory", () => {
         id,
         filter: query,
         models: onlyModels,
+        ...(onlyDuplicates !== null ? { duplicateMin: onlyDuplicates } : {}),
         offset: start,
       });
       if (
         current === generation &&
-        models.value === onlyModels && filter.value === query &&
+        minimum.value === onlyDuplicates &&
+        models.value === onlyModels &&
+        filter.value === query &&
         last.value?.id === id
       ) {
         files.value = result.slice(0, 50);
@@ -86,7 +100,12 @@ export const useInventory = defineStore("inventory", () => {
         error.value = "";
       }
     } catch (e) {
-      if (current === generation && models.value === onlyModels && filter.value === query)
+      if (
+        current === generation &&
+        minimum.value === onlyDuplicates &&
+        models.value === onlyModels &&
+        filter.value === query
+      )
         error.value = String(e);
     }
   }
@@ -112,7 +131,8 @@ export const useInventory = defineStore("inventory", () => {
     pending.value = true;
     error.value = "";
     try {
-      if (await invoke<boolean>("pick_scan", { hash, reconcile })) await refresh();
+      if (await invoke<boolean>("pick_scan", { hash, reconcile }))
+        await refresh();
     } catch (e) {
       error.value = String(e);
     } finally {
@@ -137,6 +157,9 @@ export const useInventory = defineStore("inventory", () => {
     offset,
     filter,
     models,
+    duplicates,
+    large,
+    minimum,
     busy,
     pending,
     load,

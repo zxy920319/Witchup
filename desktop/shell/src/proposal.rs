@@ -239,6 +239,34 @@ pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::Local
     });
 }
 #[tauri::command]
+pub fn recent_tasks(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Vec<witchup_core::tools::proposal::TaskRow>, String> {
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || state.job.lock().unwrap().quitting
+    {
+        return Err("unavailable".into());
+    }
+    witchup_core::tools::proposal::recent(&state.dir).map_err(|_| "unavailable".to_owned())
+}
+#[tauri::command]
+pub fn selected_answer(
+    cursor: [u8; 16],
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<witchup_core::tools::proposal::Saved, String> {
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || state.job.lock().unwrap().quitting
+    {
+        return Err("unavailable".into());
+    }
+    witchup_core::tools::proposal::selected(&state.dir, cursor)
+        .map_err(|_| "unavailable".to_owned())
+}
+#[tauri::command]
 pub fn latest_answer(
     before: Option<[u8; 16]>,
     state: State<Arc<Desktop>>,

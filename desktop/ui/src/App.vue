@@ -2,6 +2,7 @@
 import { ref, onMounted, onUnmounted, watch } from "vue";
 import {
   Activity,
+  ListChecks,
   HardDrive,
   History,
   FolderOpen,
@@ -19,6 +20,11 @@ import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
 import SavedAnswer from "./SavedAnswer.vue";
 import Proposal from "./Proposal.vue";
+import TaskHistory from "./TaskHistory.vue";
+import FolderUsage from "./FolderUsage.vue";
+const saved = ref<InstanceType<typeof SavedAnswer>>();
+const tasks = ref(false);
+const folders = ref(false);
 const monitoring = ref(false);
 const startupChecks = {
   checking: "正在通过 Client 核对 Hub 执行记录…",
@@ -89,12 +95,23 @@ watch(
     debounce = window.setTimeout(() => store.load(), 180);
   },
 );
-watch(() => store.models, () => {
+watch([() => store.models, () => store.minimum], () => {
   clearTimeout(debounce);
   void store.load();
 });
 function keys(e: KeyboardEvent) {
-  if (e.ctrlKey && e.key === "f" && !historyView.value && !monitoring.value) {
+  if (e.altKey && e.key === "Home") {
+    tasks.value = false;
+    folders.value = false;
+  }
+  if (tasks.value) return;
+  if (
+    e.ctrlKey &&
+    e.key === "f" &&
+    !folders.value &&
+    !historyView.value &&
+    !monitoring.value
+  ) {
     e.preventDefault();
     search.value?.focus();
   }
@@ -137,27 +154,46 @@ onUnmounted(() => {
     </div>
     <p>本机存储</p>
     <button
-      :class="{ selected: !historyView && !monitoring }"
+      :class="{ selected: !historyView && !monitoring && !tasks }"
       @click="
         historyView = false;
         monitoring = false;
+        tasks = false;
       "
     >
       <HardDrive />文件盘点
     </button>
     <button
-      :class="{ selected: historyView && !monitoring }"
+      :class="{ selected: historyView && !monitoring && !tasks }"
       @click="
         historyView = true;
         monitoring = false;
+        tasks = false;
       "
     >
       <History />扫描历史
     </button>
-    <button :class="{ selected: monitoring }" @click="monitoring = true">
+    <button
+      :class="{ selected: monitoring }"
+      @click="
+        monitoring = true;
+        tasks = false;
+      "
+    >
       <Activity />本机监控
     </button>
-    <SavedAnswer />
+    <p>Assistant</p>
+    <button
+      data-tasks
+      :class="{ selected: tasks }"
+      @click="
+        tasks = true;
+        monitoring = false;
+      "
+    >
+      <ListChecks />受托任务
+    </button>
+    <SavedAnswer ref="saved" />
     <small><ShieldCheck />本机只读模式</small>
   </aside>
   <Proposal
@@ -166,7 +202,8 @@ onUnmounted(() => {
     :paused="store.state.paused"
     @refresh="store.refresh"
   />
-  <LocalMonitor v-if="monitoring" />
+  <TaskHistory v-if="tasks" @open="saved?.select($event)" />
+  <LocalMonitor v-else-if="monitoring" />
   <main v-else>
     <header>
       <div>
@@ -175,7 +212,7 @@ onUnmounted(() => {
           historyView
             ? "最近 50 次扫描记录"
             : store.last
-              ? "上次完成于 " + date(store.last.started)
+              ? "扫描开始于 " + date(store.last.started)
               : "选择一个本地文件夹，查看空间占用。"
         }}</span>
       </div>
@@ -232,7 +269,9 @@ onUnmounted(() => {
     >
     <label v-if="hash && !historyView">
       <input type="checkbox" v-model="reconcile" :disabled="store.busy" />
-      扫描后立即增量复核一次<span>生成两次记录，无法确认未变化的文件会重新计算哈希</span>
+      扫描后立即增量复核一次<span
+        >生成两次记录，无法确认未变化的文件会重新计算哈希</span
+      >
     </label>
     <p role="status" v-if="store.history[0]?.status === 'offline'">
       卷离线，本次未更新盘点。恢复后请重新选择目录。
@@ -256,7 +295,8 @@ onUnmounted(() => {
             <tr v-for="row in store.history" :key="row.id">
               <td>{{ date(row.started) }}</td>
               <td>{{ labels[row.status] }}</td>
-              <template v-if="row.status === 'complete' || row.status === 'partial'"
+              <template
+                v-if="row.status === 'complete' || row.status === 'partial'"
                 ><td>{{ row.files }}</td>
                 <td>{{ size(row.bytes) }}</td>
                 <td>
@@ -289,7 +329,8 @@ onUnmounted(() => {
         </div>
       </div>
       <p class="meta" v-if="store.last.usn_checked">
-        已核对 {{ store.last.usn_checked }} 个文件的 USN，复用 {{ store.last.reused }} 个哈希
+        已核对 {{ store.last.usn_checked }} 个文件的 USN，复用
+        {{ store.last.reused }} 个哈希
       </p>
       <p class="meta" v-if="store.last.change">
         相比同范围上次完整扫描，新增 {{ store.last.change.added }} 项，减少
@@ -298,7 +339,10 @@ onUnmounted(() => {
         {{ store.last.change.delta >= 0 ? "+" : "−"
         }}{{ size(Math.abs(store.last.change.delta)) }}。
         <template v-if="store.last.change.same_size">
-          大小相同的文件中，{{ store.last.change.same_size.changed }} 项内容变化，
+          大小相同的文件中，{{
+            store.last.change.same_size.changed
+          }}
+          项内容变化，
           {{ store.last.change.same_size.unverified }} 项未核对内容。
         </template>
       </p>
@@ -307,10 +351,35 @@ onUnmounted(() => {
         {{ store.last.offline }} · 无法读取
         {{ store.last.errors }}。分配空间按路径累计，硬链接可能重复计入。
       </p>
-      <section>
+      <nav aria-label="盘点视图">
+        <button :aria-pressed="!folders" @click="folders = false">
+          文件明细
+        </button>
+        <button data-folders :aria-pressed="folders" @click="folders = true">
+          目录占用
+        </button>
+      </nav>
+      <FolderUsage
+        v-if="folders"
+        :key="store.last.id"
+        :id="store.last.id"
+        :size="size"
+      />
+      <section v-else>
         <div class="tools">
-          <h2>文件明细</h2>
-          <label><input type="checkbox" v-model="store.models" />模型候选</label>
+          <label
+            ><input
+              data-duplicates
+              type="checkbox"
+              v-model="store.duplicates"
+            />仅看重复文件</label
+          >
+          <label v-if="store.duplicates"
+            ><input type="checkbox" v-model="store.large" />至少 16 MiB</label
+          >
+          <label
+            ><input type="checkbox" v-model="store.models" />模型候选</label
+          >
           <div class="search">
             <Search /><input
               ref="search"
@@ -321,7 +390,12 @@ onUnmounted(() => {
             />
           </div>
         </div>
-        <p v-if="store.models" class="meta">按当前扫描的相对路径、扩展名和大小筛选。精度来自文件名，未解析模型张量。</p>
+        <p v-if="store.duplicates" class="meta">
+          按本次扫描中已核对的相同内容筛选。未启用内容检测时没有匹配项。
+        </p>
+        <p v-if="store.models" class="meta">
+          按当前扫描的相对路径、扩展名和大小筛选。精度来自文件名，未解析模型张量。
+        </p>
         <table>
           <thead>
             <tr>
@@ -339,7 +413,13 @@ onUnmounted(() => {
                   <Files /><span>{{ file.path }}</span>
                 </div>
               </td>
-              <td>{{ file.duplicate && !store.models ? "内容重复" : labels[file.category] }}</td>
+              <td>
+                {{
+                  file.duplicate && !store.models
+                    ? "内容重复"
+                    : labels[file.category]
+                }}
+              </td>
               <td v-if="store.models">{{ file.precision || "未知" }}</td>
               <td>{{ size(file.bytes) }}</td>
               <td>{{ size(file.allocated) }}</td>

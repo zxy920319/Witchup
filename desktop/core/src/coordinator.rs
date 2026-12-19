@@ -214,6 +214,23 @@ impl Ledger {
     ) -> Result<Admission> {
         self.admit_bound(k, dependencies_ready, granted, None)
     }
+    pub(crate) fn history_snapshot(&self) -> Result<rusqlite::Transaction<'_>> {
+        Ok(self.0.unchecked_transaction()?)
+    }
+    pub(crate) fn timeline(&self, execution: [u8; 16]) -> Result<Vec<(String, i64, bool)>> {
+        let mut stmt = self.0.prepare(
+            "SELECT kind,at,ack FROM turn_events WHERE execution=? ORDER BY seq LIMIT 32",
+        )?;
+        Ok(stmt
+            .query_map([execution], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    pub(crate) fn recent_desktop(&self) -> Result<Vec<([u8; 16], i64)>> {
+        let mut stmt=self.0.prepare("SELECT execution,at FROM turn_events JOIN desktop_requests USING(execution) WHERE kind='intent' ORDER BY seq DESC LIMIT 100")?;
+        Ok(stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
     pub(crate) fn desktop_frame(&self, execution: [u8; 16]) -> Result<Vec<u8>> {
         Ok(self.0.query_row(
             "SELECT frame FROM desktop_requests WHERE execution=? AND length(frame) BETWEEN 1 AND 4096",

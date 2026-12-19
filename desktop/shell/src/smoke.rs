@@ -65,7 +65,13 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         {
             return Ok(91);
         }
-        w.eval("document.querySelector('[data-saved]')?.click()")?;
+        w.eval("document.querySelector('[data-tasks]')?.click()")?;
+        if !until(|| {
+            let _=w.eval("var btn=document.querySelector('[data-open-answer]'); if(btn){btn.click();location.hash='selected-task'}");
+            w.url().is_ok_and(|s| s.fragment() == Some("selected-task"))
+        }) {
+            return Ok(93);
+        }
         return Ok(
             if until(|| {
                 let _=w.eval("var elSaved = document.querySelector('[data-restored]'); if(elSaved?.textContent.includes('Orchid') && elSaved.textContent.includes('Cedar')) location.hash='verified-local-answer'");
@@ -110,23 +116,44 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let root = tmp.path().join("sample");
     std::fs::create_dir(&root)?;
     std::fs::write(root.join("visible"), b"fixture")?;
+    std::fs::create_dir_all(root.join("parent/child"))?;
+    std::fs::write(root.join("parent/child/copy"), b"fixture")?;
     let image = Image {
         path: std::env::current_exe()?.with_file_name("witchup-file-worker.exe"),
         digest: PIN.ok_or("no worker")?,
     };
     let g = Grant::local(&root, &[], true)?;
     let first = scan(&state.dir, &image, &g, |_| {})?;
-    if first.files != 1 || first.bytes != 7 {
+    if first.files != 2 || first.bytes != 14 {
         return Ok(76);
     }
+    state.job.lock().unwrap().sequence += 1;
     let mut second = Command::new(std::env::current_exe()?)
         .arg("--second")
         .spawn()?;
     if !until(|| matches!(w.is_visible(), Ok(true))) || !second.wait()?.success() {
         return Ok(77);
     }
-    if app.tray_by_id("witchup").is_none() || page(&state.dir, first.id, "", 0)?.len() != 1 {
+    if app.tray_by_id("witchup").is_none()
+        || witchup_core::page(&state.dir, first.id, "", 0)?.len() != 2
+    {
         return Ok(78);
+    }
+    if !until(|| {
+        let _=w.eval(r#"if(!location.hash && document.querySelectorAll('tbody tr').length===2){
+        document.querySelector('[data-duplicates]')?.click();location.hash='filter'
+        }else if(location.hash==='#filter' && document.querySelectorAll('tbody tr').length===2 && document.querySelector('tbody')?.innerText.includes('内容重复')){
+        document.querySelector('[data-folders]')?.click();location.hash='root'
+        }else if(location.hash==='#root' && document.querySelector('[data-child]')?.textContent.includes('parent')){
+        document.querySelector('[data-child]').click();location.hash='parent'
+        }else if(location.hash==='#parent' && document.querySelector('[data-child]')?.textContent.includes('child')){
+        document.querySelector('[data-child]').click();location.hash='child'
+        }else if(location.hash==='#child' && !document.querySelector('[data-child]') && document.querySelector('tbody')?.innerText.includes('100.0%')){
+        location.hash='drilled'
+        }"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("drilled"))
+    }) {
+        return Ok(94);
     }
     Ok(0)
 }

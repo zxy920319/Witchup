@@ -21,6 +21,46 @@ fn main() -> Result<()> {
         .join("witchup-file-worker.exe");
     let digest = Sha256::digest(fs::read(&path)?).into();
     let image = Image { path, digest };
+    if env::args().nth(1).as_deref() == Some("--daily") {
+        for hash in [false, true] {
+            let summary = scan(dir.path(), &image, &Grant::local(&root, &[], hash)?, |_| {})?;
+            assert_eq!(summary.status, "complete");
+            let mut levels = Vec::new();
+            for prefix in ["", "many\\", "many\\nested\\"] {
+                let rows = witchup_core::folders(dir.path(), summary.id, prefix, 0)?;
+                levels.push(
+                    rows.into_iter()
+                        .map(|r| (r.name, r.bytes, r.files, r.total))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            let mut matches =
+                witchup_core::selected_page(dir.path(), summary.id, "", 0, false, Some(0))?
+                    .into_iter()
+                    .map(|r| r.path)
+                    .collect::<Vec<_>>();
+            matches.sort();
+            let mut large = witchup_core::selected_page(
+                dir.path(),
+                summary.id,
+                "",
+                0,
+                false,
+                Some(16 * 1024 * 1024),
+            )?
+            .into_iter()
+            .map(|r| r.path)
+            .collect::<Vec<_>>();
+            large.sort();
+            let page2 = page(dir.path(), summary.id, "", 50)?;
+            let narrowed = page(dir.path(), summary.id, "one big", 0)?;
+            println!(
+                "{}",
+                serde_json::to_string(&(levels, matches, large, page2.len(), narrowed.len()))?
+            );
+        }
+        return Ok(());
+    }
     let t = Instant::now();
     let summary = scan(dir.path(), &image, &Grant::local(&root, &[], true)?, |_| {})?;
     let scan_time = t.elapsed();

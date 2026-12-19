@@ -54,10 +54,14 @@ it("refreshes after a scan and navigates to local history", async () => {
 });
 it("keeps same-size changes separate from unknown content", async () => {
   const change = {
-    added: 0, removed: 0, resized: 0, delta: 0,
+    added: 0,
+    removed: 0,
+    resized: 0,
+    delta: 0,
     same_size: { changed: 1, unverified: 3 },
   };
-  mock.mockResolvedValueOnce(init)
+  mock
+    .mockResolvedValueOnce(init)
     .mockResolvedValueOnce([{ ...summary, change }])
     .mockResolvedValueOnce([row]);
   const view = mount(App);
@@ -98,7 +102,10 @@ it("passes no path or command from the webview and refuses paused starts", async
   store.state = init;
   mock.mockResolvedValueOnce(false);
   await store.start(false);
-  expect(mock).toHaveBeenCalledWith("pick_scan", { hash: false, reconcile: false });
+  expect(mock).toHaveBeenCalledWith("pick_scan", {
+    hash: false,
+    reconcile: false,
+  });
 });
 it("can cancel while a scan is already running", async () => {
   mock.mockResolvedValueOnce({ ...init, busy: true }).mockResolvedValueOnce([]);
@@ -134,13 +141,128 @@ it.each([
 it("filters model candidates before pagination and labels filename precision", async () => {
   const store = useInventory();
   store.models = true;
-  mock.mockResolvedValueOnce(init)
+  mock
+    .mockResolvedValueOnce(init)
     .mockResolvedValueOnce([summary])
-    .mockResolvedValueOnce([{ ...row, category: "model", precision: "q4_k_m" }]);
+    .mockResolvedValueOnce([
+      { ...row, category: "model", precision: "q4_k_m" },
+    ]);
   const view = mount(App);
   await flushPromises();
-  expect(mock).toHaveBeenCalledWith("results", { id: 1, models: true, offset: 0, filter: "" });
+  expect(mock).toHaveBeenCalledWith("results", {
+    id: 1,
+    models: true,
+    offset: 0,
+    filter: "",
+  });
   expect(view.text()).toContain("精度来自文件名");
   expect(view.text()).toContain("q4_k_m");
+  view.unmount();
+});
+
+it("drills into a literal folder, returns and combines file filters", async () => {
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockResolvedValueOnce([row]);
+  const view = mount(App);
+  await flushPromises();
+  const parent = [{ name: "a%\\", bytes: 1024, files: 1, total: 2048 }];
+  mock.mockResolvedValueOnce(parent);
+  await view.get("[data-folders]").trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("50.0%");
+  mock.mockResolvedValueOnce([{ ...parent[0], name: "", total: 1024 }]);
+  await view.get("[data-child]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenLastCalledWith("folders", {
+    id: 1,
+    prefix: "a%\\",
+    offset: 0,
+  });
+  expect(view.text()).toContain("本层直属文件");
+  mock.mockResolvedValueOnce(parent);
+  await view.get("section .tools button").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenLastCalledWith("folders", {
+    id: 1,
+    prefix: "",
+    offset: 0,
+  });
+  await view.get("nav button").trigger("click");
+  mock.mockResolvedValue([]);
+  await view.get("[data-duplicates]").setValue(true);
+  await flushPromises();
+  useInventory().models = true;
+  await flushPromises();
+  expect(mock).toHaveBeenLastCalledWith("results", {
+    id: 1,
+    models: true,
+    duplicateMin: 0,
+    offset: 0,
+    filter: "",
+  });
+  view.unmount();
+});
+
+it("filters receipts locally and decrypts only an explicitly opened result", async () => {
+  const task = {
+    tool: "dsh",
+    ticket: "abc",
+    project: "xyz",
+    request: "123",
+    cursor: Array(16).fill(7),
+    started: 1,
+    events: [["exit_ok", 1, true]],
+    phase: "proposed",
+    pending: 0,
+    text: true,
+  };
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([
+      task,
+      {
+        ...task,
+        tool: "agy",
+        cursor: [2],
+        pending: 2,
+        phase: "unknown",
+        text: false,
+      },
+    ]);
+  const view = mount(App);
+  await flushPromises();
+  view.get("dialog").element.showModal = vi.fn();
+  await view.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  expect(mock.mock.calls.map(([n]) => n)).toEqual([
+    "snapshot",
+    "scans",
+    "recent_tasks",
+  ]);
+  await view.get('[aria-label="记录筛选"]').setValue("pending");
+  expect(view.text()).toContain("2 条回执待同步");
+  expect(view.text()).toContain("状态待核实");
+  expect(view.find("[data-open-answer]").exists()).toBe(false);
+  await view.get('[aria-label="记录筛选"]').setValue("");
+  await view.get('[aria-label="工具"]').setValue("dsh");
+  await view.get('[aria-label="搜索受托任务"]').setValue("ABC");
+  expect(view.findAll("article")).toHaveLength(1);
+  expect(view.get("ol").text()).toContain("正常退出 · 已送达");
+  mock.mockResolvedValueOnce({ ...task, answer: "<img>\nlocal" });
+  await view.get("[data-open-answer]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenLastCalledWith("selected_answer", {
+    cursor: task.cursor,
+  });
+  expect(view.get("pre").text()).toBe("<img>\nlocal");
+  expect(view.find("img").exists()).toBe(false);
+  mock.mockRejectedValueOnce(new Error("private"));
+  await view.get("[data-open-answer]").trigger("click");
+  await flushPromises();
+  expect(view.find("pre").exists()).toBe(false);
+  expect(view.text()).not.toContain("private");
   view.unmount();
 });

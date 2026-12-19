@@ -57,6 +57,12 @@ pub fn latest(dir: &Path, before: Option<[u8; 16]>) -> Result<Option<Saved>> {
     let Some(id) = db.latest_text(before)? else {
         return Ok(None);
     };
+    Ok(Some(read_saved(&db, id)?))
+}
+pub fn selected(dir: &Path, id: [u8; 16]) -> Result<Saved> {
+    read_saved(&Ledger::open(dir)?, id)
+}
+fn read_saved(db: &Ledger, id: [u8; 16]) -> Result<Saved> {
     let bytes = db.desktop_frame(id)?;
     let req: Request = canonical(&bytes)?;
     let k = req.intent()?;
@@ -66,7 +72,7 @@ pub fn latest(dir: &Path, before: Option<[u8; 16]>) -> Result<Option<Saved>> {
     }
     let tool = text_tool(cap).ok_or("invalid text capability")?;
     let target = req.grant.offer.target;
-    Ok(Some(Saved {
+    Ok(Saved {
         cursor: id,
         older: db.latest_text(Some(id))?.is_some(),
         request: uuid(k.request),
@@ -75,7 +81,93 @@ pub fn latest(dir: &Path, before: Option<[u8; 16]>) -> Result<Option<Saved>> {
         tool: tool.name().to_owned(),
         pending: !db.pending(&k)?.is_empty(),
         answer: db.full_text(&k)?,
-    }))
+    })
+}
+
+#[derive(Serialize)]
+pub struct TaskRow {
+    cursor: [u8; 16],
+    project: String,
+    ticket: String,
+    request: String,
+    tool: &'static str,
+    phase: String,
+    started: i64,
+    pending: usize,
+    events: Vec<(String, i64, bool)>,
+    text: bool,
+}
+// The list reads metadata only. Opening a result separately rechecks the
+// execution binding, exit proof and sealed payload in full_text.
+pub fn recent(dir: &Path) -> Result<Vec<TaskRow>> {
+    let db = Ledger::open(dir)?;
+    let _snapshot = db.history_snapshot()?;
+    db.recent_desktop()?
+        .into_iter()
+        .map(|(cursor, started)| {
+            let req: Request = canonical(&db.desktop_frame(cursor)?)?;
+            let k = req.intent()?;
+            if cursor != k.execution {
+                return Err("changed execution".into());
+            }
+            let phase = db.existing(&k)?.ok_or("missing turn")?;
+            let target = req.grant.offer.target;
+            let cap = req.grant.offer.capability;
+            let tool = match cap {
+                Capability::CodexFilterChange
+                | Capability::CodexNativeCheck
+                | Capability::CodexProposal
+                | Capability::CodexText => Tool::Codex,
+                Capability::DshNativeCheck
+                | Capability::DshApiCheck
+                | Capability::DshProposal
+                | Capability::DshApiText => Tool::Dsh,
+                Capability::AgyNativeCheck | Capability::AgyText => Tool::Agy,
+                _ => return Err("unexpected capability".into()),
+            };
+            let events = db.timeline(cursor)?;
+            if events.is_empty()
+                || events.len() == 32
+                || events.iter().any(|e| {
+                    !matches!(
+                        e.0.as_str(),
+                        "intent"
+                            | "approved"
+                            | "launch"
+                            | "result"
+                            | "exit_ok"
+                            | "apply_intent"
+                            | "verified_change"
+                            | "diff"
+                            | "build"
+                            | "unit"
+                            | "integration"
+                            | "acceptance"
+                            | "commit"
+                            | "pr"
+                            | "merged"
+                            | "hub_confirmed"
+                            | "stopped"
+                            | "uncertain"
+                    )
+                })
+            {
+                return Err("unrecognized receipts".into());
+            }
+            Ok(TaskRow {
+                cursor,
+                project: uuid(target.project),
+                ticket: uuid(target.ticket),
+                request: uuid(k.request),
+                tool: tool.name(),
+                started,
+                pending: events.iter().filter(|e| !e.2).count(),
+                events,
+                text: text_tool(cap).is_some() && phase == "proposed",
+                phase,
+            })
+        })
+        .collect()
 }
 fn split(bytes: &[u8]) -> Result<(&[u8], Option<&str>)> {
     if bytes.len() > 6144 {
@@ -749,6 +841,14 @@ mod tests {
         d.admit(&mut ledger, &req, true, |_| true)?;
         drop(d);
         assert!(sync_stop(dir.path(), &data).is_err());
+        let rows = recent(dir.path())?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].phase, "intent");
+        assert_eq!(rows[0].pending, 1);
+        assert_eq!(rows[0].events[0].0, "intent");
+        assert!(!rows[0].text);
+        assert!(selected(dir.path(), rows[0].cursor).is_err());
+        assert!(selected(dir.path(), [0; 16]).is_err());
         assert_eq!(ledger.pending(&req.intent()?)?, vec![(1, "intent".into())]);
         Ok(())
     }

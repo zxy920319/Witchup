@@ -69,6 +69,54 @@ def desktop(root, old, standard):
     print("isolated desktop",values)
     assert values==[old["summary"][1],old["summary"][0],standard,old["protected"],old["duplicates"]*2,1,1,1]
 
+def daily():
+    from witchup_vault import CDrive, engine
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
+        root = Path(tmp)
+        nested = root / "many" / "nested"
+        nested.mkdir(parents=True)
+        for i in range(64):
+            (nested / str(i)).write_bytes(bytes([i]))
+        mib = 1024**2
+        for name, size in (("one big", 26*mib), ("below", 16*mib-1),
+                           ("at", 16*mib), ("above", 16*mib+1)):
+            data = b"x"*size
+            (nested / name).write_bytes(data)
+            if name != "one big":
+                (root / name).write_bytes(data)
+                with (root / (name+" different")).open("wb") as out:
+                    out.write(data)
+                    out.seek(size//2)
+                    out.write(b"y")
+        all_sizes, standard = engine.Duplicates(0), engine.Duplicates()
+        def add(path, stat):
+            all_sizes.add(path, stat)
+            standard.add(path, stat)
+        def matches(index):
+            return sorted(str(Path(p).relative_to(root)) for _, _, group in index.finish() for p in group)
+        try:
+            old = CDrive.collect(tmp, add)
+            expected = matches(all_sizes)
+            default = matches(standard)
+        finally:
+            all_sizes.close()
+            standard.close()
+        assert len(expected)==6 and len(default)==4 and all("different" not in p for p in expected)
+        totals = {Path(p): (n, count) for p,n,count,*_ in old["rows"]}
+        result = subprocess.check_output([SCAN.with_name("compare.exe"), "--daily"], cwd=root)
+        off, on = map(json.loads, result.splitlines())
+        assert off[1:3] == [[], []] and on[1:3] == [expected, default]
+        for levels, _, _, second, filtered in [off, on]:
+            assert (second, filtered) == (24, 1)
+            for parent, level in zip([root, nested.parent, nested], levels, strict=True):
+                assert (sum(r[1] for r in level), sum(r[2] for r in level)) == totals[parent]
+                for name, size, count, total in level:
+                    assert total == totals[parent][0]
+                    if name:
+                        assert (size, count) == totals[parent / name]
+        print("daily V06-08 V13 levels=3 files=74 page2=24 narrowed=1 legacy16=4 legacyAll=6 desktopOff=0 desktopOn=6 desktop16=4")
+
+
 def profile():
     from witchup_vault import CDrive
     import time, hashlib
@@ -109,6 +157,9 @@ def main(repo):
         sys.path.insert(0,dist)
         if "--profile" in sys.argv:
             profile()
+            return
+        if "--daily" in sys.argv:
+            daily()
             return
         for base in [None,Path("target").resolve()]:
             extended = "\\\\?\\" + str(base or tempfile.gettempdir())
