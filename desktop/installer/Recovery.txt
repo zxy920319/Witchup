@@ -1,0 +1,26 @@
+Witchup Desktop Preview for Windows x64
+
+This package is for testing. If the installer or executable signatures are
+missing, use an isolated test machine only. Scanning stays disabled until the
+host and its pinned worker pass verification. No third-party CLI, login,
+trust grant, updater, startup item or background service is installed.
+
+Run witchup-desktop.exe --self-check with stdout redirected. Code 0 means the
+runtime and signed pair passed. Code 20 requires the Microsoft Edge WebView2
+Evergreen Runtime x64. An offline standalone installer is available at
+https://developer.microsoft.com/microsoft-edge/webview2/
+Code 21 means the companion is missing or differs from the exact pinned file.
+Code 22 means signature verification failed. Exit from the tray, check the
+installer signature and use Windows Installer Repair on the original package.
+Never substitute a worker or lower the signature policy.
+
+Select an empty, user-writable installation directory. Keep user data outside
+it. This preview leaves existing Witchup Client, PATH, Skills, URI handlers and
+legacy data in place. Configure models separately in device settings. No model
+or pairing is required for basic monitoring.
+
+Before rollback, stop new dispatches and review pending tasks. Keep the
+original data, outstanding receipts, quarantine files and new changes together.
+Do not start old writers on the new database or restore old grant state.
+If any task or change cannot be reconciled, defer rollback. Uninstall removes
+the installed program files and shortcut, leaving data for review.

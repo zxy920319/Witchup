@@ -472,7 +472,7 @@ onUnmounted(() => {
           ? "已暂停新任务，可从托盘恢复。"
           : store.state.failure
             ? "扫描中断，请检查目录权限和文件组件。上次完成的结果已保留。"
-            : "文件组件未验证，扫描暂不可用。")
+            : "文件组件未验证，扫描暂不可用。请使用原安装包修复后重新启动。")
       }}
     </div>
     <div class="notice" v-if="store.stale" role="status">

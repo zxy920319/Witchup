@@ -131,7 +131,7 @@ pub(super) fn profile() -> Result<PathBuf> {
         Ok(path)
     }
 }
-fn signed(path: &Path, file: &File) -> Result<()> {
+pub(crate) fn signed(path: &Path, file: &File) -> Result<()> {
     let name = wide(path);
     let mut item = WINTRUST_FILE_INFO {
         cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,

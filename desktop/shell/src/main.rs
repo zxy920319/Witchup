@@ -528,7 +528,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         progress: job.last.clone(),
         sequence,
         failure: job.failure,
-        ready: PIN.is_some() && cfg!(debug_assertions),
+        ready: distribution_ready(),
     }
 }
 #[tauri::command]
@@ -605,9 +605,8 @@ async fn pick_scan(
     reconcile: bool,
     exclude_private: bool,
 ) -> Result<bool, String> {
-    // Release builds stay closed until the distribution signature policy is available.
-    if !cfg!(debug_assertions) {
-        return Err("尚未验证发布签名".into());
+    if !distribution_ready() {
+        return Err("文件组件未验证，请使用原安装包修复后重新启动。".into());
     }
     let image = Image {
         path: std::env::current_exe()
@@ -857,10 +856,36 @@ fn tray_action(app: &AppHandle, action: &str) {
         _ => (),
     }
 }
+static VERIFIED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn distribution_ready() -> bool {
+    if cfg!(debug_assertions) {
+        PIN.is_some()
+    } else {
+        VERIFIED.get().copied().unwrap_or(false)
+    }
+}
 fn main() {
     let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
         std::process::exit(2)
     };
+    let check = std::env::args_os().skip(1).eq(["--self-check"]);
+    if check || !cfg!(debug_assertions) {
+        use witchup_core::distribution;
+        let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
+        let status = distribution::inspect(PIN);
+        if check {
+            let code =
+                distribution::diagnose(status, runtime.as_deref(), env!("CARGO_PKG_VERSION"));
+            std::process::exit(code);
+        }
+        if runtime.is_none() {
+            rfd::MessageDialog::new().set_title("Witchup · 缺少 WebView2")
+              .set_description("请安装或修复 Microsoft Edge WebView2 Runtime (x64) 后重新打开。离线时请在其他设备下载 Evergreen Standalone Installer。\nhttps://developer.microsoft.com/microsoft-edge/webview2/")
+              .show();
+            std::process::exit(20);
+        }
+        let _ = VERIFIED.set(status == distribution::Status::Verified);
+    }
     if cfg!(debug_assertions) && std::env::args_os().nth(1).is_some_and(|s| s == "--canary") {
         let p = "read-only.probe";
         if std::fs::read(p).is_ok_and(|v| v == b"disposable")
