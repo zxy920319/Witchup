@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
-import { ref, onUnmounted, watch } from "vue";
+import { ref, onMounted, onUnmounted, watch } from "vue";
 type Snapshot = {
+  device: string;
+  source: string;
+  generation: number;
   at_ms: number;
   partial: boolean;
   nodes: { pid: number; parent: number | null; threads: number }[];
@@ -24,14 +27,24 @@ async function inspect() {
   clear();
   const token = version;
   loading.value = true;
+  expiry = window.setTimeout(() => {
+    if (token !== version) return;
+    clear();
+    message.value = "进程查询超时，请重新查看。";
+  }, 6000);
   try {
     const data = await invoke<Snapshot | null>("desktop_tree", {
       generation: props.generation,
     });
     if (token !== version) return;
+    clearTimeout(expiry);
     const age = data ? Date.now() - data.at_ms : Infinity;
     if (
       !data ||
+      data.device !== "local" ||
+      data.source !== "Windows Tool Help" ||
+      data.generation !== props.generation ||
+      !Number.isSafeInteger(data.at_ms) ||
       !data.nodes.length ||
       age < 0 ||
       age >= 15000 ||
@@ -46,13 +59,23 @@ async function inspect() {
       message.value = "进程快照已过期，请重新查看。";
     }, 15000 - age);
   } catch {
-    if (token === version) message.value = "进程查询中断。";
+    if (token === version) {
+      clearTimeout(expiry);
+      message.value = "进程查询中断。";
+    }
   } finally {
     if (token === version) loading.value = false;
   }
 }
 watch(() => props.generation, clear);
-onUnmounted(clear);
+function hide() {
+  if (document.hidden) clear();
+}
+onMounted(() => document.addEventListener("visibilitychange", hide));
+onUnmounted(() => {
+  document.removeEventListener("visibilitychange", hide);
+  clear();
+});
 </script>
 <template>
   <section class="tree">
@@ -75,7 +98,7 @@ onUnmounted(clear);
     </p>
     <template v-if="snapshot">
       <p class="meta">
-        本机 · Windows Tool Help ·
+        本机 · {{ snapshot.source }} ·
         {{
           new Date(snapshot.at_ms).toLocaleTimeString("zh-CN", {
             hour12: false,

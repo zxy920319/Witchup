@@ -147,12 +147,21 @@ async fn read_local(
         .await
         .ok()?
 }
+#[derive(Serialize)]
+struct TreeReading {
+    device: &'static str,
+    source: &'static str,
+    generation: u64,
+    #[serde(flatten)]
+    snapshot: witchup_core::monitor::tree::Snapshot,
+}
+
 #[tauri::command]
 async fn desktop_tree(
     app: AppHandle,
     window: tauri::WebviewWindow,
     generation: u64,
-) -> Option<witchup_core::monitor::tree::Snapshot> {
+) -> Option<TreeReading> {
     if window.label() != "main" || !window.is_visible().ok()? {
         return None;
     }
@@ -171,7 +180,12 @@ async fn desktop_tree(
     })
     .await
     .ok()??;
-    window.is_visible().ok()?.then_some(response)
+    window.is_visible().ok()?.then_some(TreeReading {
+        device: "local",
+        source: "Windows Tool Help",
+        generation,
+        snapshot: response,
+    })
 }
 // A hidden window cannot drive timers reliably. Dropping the only sender
 // wakes the sampler immediately. A stale generation cannot restart a grant.
