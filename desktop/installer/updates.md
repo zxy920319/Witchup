@@ -65,6 +65,18 @@ The same driver accepts the built desktop binary as its first argument. It check
 
 ## Failure evidence
 
+### Stage a release without installing it
+
+Use PowerShell 7.2 or newer. Supply the approved version, package SHA-256 and publisher thumbprint independently of the download.
+
+```powershell
+./stage-update.ps1 -Version $version -Sha256 $digest -SignerThumbprint $publisher
+```
+
+The script requests the x64 MSI from the Witchup GitHub release tagged v followed by the version. It allows HTTPS redirects only to GitHub asset hosts. Add `-OfflineMsi $path` for a local copy. Internal self-signed samples also require `-InternalSigned`. The output identifies a unique per-user staging slot. A staged file does not authorize installation. Recheck the file and publisher before use. An interrupted attempt can leave pending.msi, which must never be treated as ready.
+
+## Rehearsal results
+
 The Windows x64 rehearsal used WF01 with the signed 0.1.0 host from 8192514 and the disposable 0.1.1 fixture from 9df0a2f. No package was published.
 
 | Case | Expected and observed |
