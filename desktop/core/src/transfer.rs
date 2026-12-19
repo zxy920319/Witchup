@@ -58,7 +58,7 @@ fn copy(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<()> {
 
 // The source of a junction must be a new, empty directory. Use a mount-point
 // reparse buffer directly; no command interpreter or fallback with more rights.
-fn junction(path: &Path, target: &Path) -> Result<()> {
+pub(crate) fn junction(path: &Path, target: &Path) -> Result<()> {
     let canonical = fs::canonicalize(target)?;
     let display = canonical
         .to_str()

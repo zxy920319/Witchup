@@ -1,0 +1,491 @@
+//! Windows supervisor for fixed, trusted adapters. No public raw invocation API.
+use crate::Result;
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    io::{self, Read, Write},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::Path,
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    System::{JobObjects::*, Pipes::PeekNamedPipe, Threading::*},
+};
+use witchup_file_worker::Launch;
+
+pub(super) fn environment(home: &Path) -> Result<BTreeMap<String, String>> {
+    let mut env = BTreeMap::new();
+    for k in ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PROGRAMDATA"] {
+        env.insert(k.into(), std::env::var(k)?);
+    }
+    env.insert("PATH".into(), format!(r"{}\System32", env["SYSTEMROOT"]));
+    for (k, v) in [
+        ("USERPROFILE", ""),
+        ("LOCALAPPDATA", r"AppData\Local"),
+        ("APPDATA", r"AppData\Roaming"),
+    ] {
+        env.insert(
+            k.into(),
+            home.join(v).to_str().ok_or("invalid profile")?.to_owned(),
+        );
+    }
+    Ok(env)
+}
+
+fn ok(v: i32) -> io::Result<()> {
+    if v == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain([0]).collect()
+}
+struct Attributes(Vec<usize>);
+impl Attributes {
+    fn new() -> Result<Self> {
+        let mut size = 0;
+        unsafe {
+            InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size);
+        }
+        if size == 0 {
+            return Err("attribute list".into());
+        }
+        let mut data = vec![0usize; size.div_ceil(size_of::<usize>())];
+        unsafe {
+            ok(InitializeProcThreadAttributeList(
+                data.as_mut_ptr().cast(),
+                2,
+                0,
+                &mut size,
+            ))?
+        }
+        Ok(Self(data))
+    }
+    unsafe fn add<T>(&mut self, key: u32, value: &T) -> Result<()> {
+        unsafe {
+            ok(UpdateProcThreadAttribute(
+                self.0.as_mut_ptr().cast(),
+                0,
+                key as usize,
+                std::ptr::from_ref(value).cast(),
+                size_of::<T>(),
+                null_mut(),
+                null(),
+            ))?
+        }
+        Ok(())
+    }
+}
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        unsafe { DeleteProcThreadAttributeList(self.0.as_mut_ptr().cast()) }
+    }
+}
+struct OwnedJob(OwnedHandle);
+impl OwnedJob {
+    fn new() -> Result<Self> {
+        unsafe {
+            let h = CreateJobObjectW(null(), null());
+            if h.is_null() {
+                return Err(io::Error::last_os_error().into());
+            }
+            let job = Self(OwnedHandle::from_raw_handle(h));
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            limits.BasicLimitInformation.ActiveProcessLimit = 16;
+            ok(SetInformationJobObject(
+                h,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                size_of_val(&limits) as u32,
+            ))?;
+            Ok(job)
+        }
+    }
+    fn active(&self) -> Result<u32> {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        unsafe {
+            ok(QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                std::ptr::from_mut(&mut info).cast(),
+                size_of_val(&info) as u32,
+                null_mut(),
+            ))?
+        }
+        Ok(info.ActiveProcesses)
+    }
+    fn finish(&self) -> Result<()> {
+        if self.active()? != 0 {
+            unsafe { ok(TerminateJobObject(self.0.as_raw_handle(), 1))? }
+            let start = Instant::now();
+            while self.active()? != 0 {
+                if start.elapsed() > Duration::from_secs(5) {
+                    return Err("job exit unknown".into());
+                }
+                std::thread::sleep(Duration::from_millis(10))
+            }
+        }
+        Ok(())
+    }
+}
+fn identity(h: HANDLE, job: HANDLE, pid: u32, path: &Path) -> Result<Launch> {
+    let mut image = vec![0u16; 32768];
+    let mut size = image.len() as u32;
+    let [mut created, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    let mut member = 0;
+    unsafe {
+        ok(QueryFullProcessImageNameW(
+            h,
+            0,
+            image.as_mut_ptr(),
+            &mut size,
+        ))?;
+        ok(IsProcessInJob(h, job, &mut member))?;
+        ok(GetProcessTimes(
+            h,
+            &mut created,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        ))?;
+        if member != 1
+            || GetProcessId(h) != pid
+            || !String::from_utf16(&image[..size as usize])?
+                .eq_ignore_ascii_case(path.to_str().ok_or("invalid path")?)
+        {
+            return Err("unbound process".into());
+        }
+    }
+    Ok(Launch {
+        pid,
+        created: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+    })
+}
+pub(super) struct Run<'a> {
+    pub image: &'a Path,
+    pub args: &'a [&'a str],
+    pub cwd: &'a Path,
+    pub env: BTreeMap<String, String>,
+    pub input: &'a [u8],
+    pub timeout: Duration,
+}
+pub(super) struct Output {
+    pub code: u32,
+    pub stdout: Vec<u8>,
+    pub diagnostics: usize,
+    pub diagnostic: Diagnostic,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Diagnostic {
+    None,
+    PackageIdentity,
+    Authentication,
+    Permissions,
+    Sandbox,
+    Arguments,
+    Other,
+}
+fn classify(bytes: &[u8]) -> Diagnostic {
+    let s = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    if s.is_empty() {
+        Diagnostic::None
+    } else if s.contains("no package identity") {
+        Diagnostic::PackageIdentity
+    } else if [
+        "authentication",
+        "api key",
+        "api_key",
+        "login required",
+        "not logged in",
+    ]
+    .iter()
+    .any(|x| s.contains(x))
+    {
+        Diagnostic::Authentication
+    } else if s.contains("permission mode") || s.contains("permission preset") {
+        Diagnostic::Permissions
+    } else if s.contains("unexpected argument") || s.contains("usage:") {
+        Diagnostic::Arguments
+    } else if s.contains("sandbox") {
+        Diagnostic::Sandbox
+    } else {
+        Diagnostic::Other
+    }
+}
+fn drain(
+    pipe: &mut io::PipeReader,
+    buffer: Option<&mut Vec<u8>>,
+    total: &mut usize,
+) -> Result<bool> {
+    let mut n = 0;
+    if unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut n,
+            null_mut(),
+        )
+    } == 0
+    {
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return Ok(false);
+        }
+        return Err(e.into());
+    }
+    if n == 0 {
+        return Ok(false);
+    }
+    let mut bytes = [0; 8192];
+    let len = pipe.read(&mut bytes[..(n as usize).min(8192)])?;
+    *total += len;
+    if *total > 1024 * 1024 {
+        return Err("excessive output".into());
+    }
+    if let Some(b) = buffer {
+        b.extend_from_slice(&bytes[..len])
+    }
+    Ok(len > 0)
+}
+impl Run<'_> {
+    pub fn execute(
+        self,
+        record: impl FnOnce(Launch) -> Result<()>,
+        live: impl Fn() -> bool,
+    ) -> Result<Output> {
+        if !live()
+            || self.input.len() > 2048
+            || !self.cwd.is_absolute()
+            || !self.image.is_absolute()
+        {
+            return Err("invalid or revoked".into());
+        }
+        let mut cmd = String::new();
+        for arg in std::iter::once(self.image.to_str().ok_or("invalid image")?)
+            .chain(self.args.iter().copied())
+        {
+            if arg.contains(['"', '\0', '\r', '\n']) || arg.ends_with('\\') {
+                return Err("invalid fixed argument".into());
+            }
+            if !cmd.is_empty() {
+                cmd.push(' ')
+            }
+            cmd.push('"');
+            cmd.push_str(arg);
+            cmd.push('"')
+        }
+        let mut cmd = wide(cmd);
+        let mut env = Vec::new();
+        for (k, v) in self.env {
+            if k.contains(['=', '\0']) || v.contains('\0') {
+                return Err("invalid environment".into());
+            }
+            env.extend(wide(format!("{k}={v}")))
+        }
+        env.push(0);
+        let job = OwnedJob::new()?;
+        let (stdin, mut send) = io::pipe()?;
+        let (mut output, stdout) = io::pipe()?;
+        let (mut diagnostic, stderr) = io::pipe()?;
+        let handles = [
+            stdin.as_raw_handle(),
+            stdout.as_raw_handle(),
+            stderr.as_raw_handle(),
+        ];
+        let jobs = [job.0.as_raw_handle()];
+        let mut attrs = Attributes::new()?;
+        let mut startup = STARTUPINFOEXW::default();
+        startup.StartupInfo.cb = size_of_val(&startup) as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = handles[0];
+        startup.StartupInfo.hStdOutput = handles[1];
+        startup.StartupInfo.hStdError = handles[2];
+        let mut pi = PROCESS_INFORMATION::default();
+        unsafe {
+            for h in handles {
+                ok(SetHandleInformation(
+                    h,
+                    HANDLE_FLAG_INHERIT,
+                    HANDLE_FLAG_INHERIT,
+                ))?
+            }
+            attrs.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
+            attrs.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+            startup.lpAttributeList = attrs.0.as_mut_ptr().cast();
+            ok(CreateProcessW(
+                wide(self.image).as_ptr(),
+                cmd.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                CREATE_SUSPENDED
+                    | CREATE_NO_WINDOW
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT,
+                env.as_ptr().cast(),
+                wide(self.cwd).as_ptr(),
+                &startup.StartupInfo,
+                &mut pi,
+            ))?;
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(pi.hProcess) };
+        let thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread) };
+        drop(attrs);
+        drop((stdin, stdout, stderr));
+        let result = (|| -> Result<Output> {
+            let h = process.as_raw_handle();
+            let id = identity(h, jobs[0], pi.dwProcessId, self.image)?;
+            record(id)?;
+            if !live() || identity(h, jobs[0], pi.dwProcessId, self.image)? != id {
+                return Err("launch veto".into());
+            }
+            if unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
+                return Err("failed to resume".into());
+            }
+            let start = Instant::now();
+            if !live() {
+                return Err("revoked".into());
+            }
+            send.write_all(self.input)?;
+            drop(send);
+            let mut stdout = Vec::new();
+            let mut bytes = 0;
+            let mut diagnostics = 0;
+            let mut messages = Vec::new();
+            loop {
+                if !live() || start.elapsed() > self.timeout {
+                    // stdin already closed. Give this job a short cooperative exit window.
+                    if identity(h, jobs[0], pi.dwProcessId, self.image)? != id {
+                        return Err("ownership changed".into());
+                    }
+                    unsafe {
+                        WaitForSingleObject(h, 200);
+                    }
+                    return Err("interrupted".into());
+                }
+                let more = drain(&mut output, Some(&mut stdout), &mut bytes)?
+                    | drain(&mut diagnostic, Some(&mut messages), &mut diagnostics)?;
+                if more {
+                    continue;
+                }
+                match unsafe { WaitForSingleObject(h, 10) } {
+                    WAIT_TIMEOUT => continue,
+                    WAIT_OBJECT_0 => {
+                        if job.active()? > 0 {
+                            std::thread::sleep(Duration::from_millis(10));
+                            continue;
+                        }
+                        if drain(&mut output, Some(&mut stdout), &mut bytes)?
+                            | drain(&mut diagnostic, Some(&mut messages), &mut diagnostics)?
+                        {
+                            continue;
+                        }
+                        let mut code = 0;
+                        unsafe { ok(GetExitCodeProcess(h, &mut code))? }
+                        if !live() {
+                            return Err("late result".into());
+                        }
+                        return Ok(Output {
+                            code,
+                            stdout,
+                            diagnostics,
+                            diagnostic: classify(&messages),
+                        });
+                    }
+                    _ => return Err("unknown process status".into()),
+                }
+            }
+        })();
+        job.finish()?;
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fixture() {
+        if std::env::var_os("WITCHUP_JOB_FIXTURE").is_none() {
+            return;
+        }
+        let mut input = String::new();
+        io::stdin().read_to_string(&mut input).unwrap();
+        eprintln!("diagnostics-only");
+        match input.as_str() {
+            "block" => std::thread::sleep(Duration::from_secs(8)),
+            "overflow" => print!("{}", "a".repeat(1024 * 1024 + 1)),
+            "ok" => println!("received"),
+            _ => panic!(),
+        }
+    }
+    #[test]
+    fn suspended_and_bounded() -> Result<()> {
+        let cwd = tempfile::tempdir()?;
+        let exe = std::env::current_exe()?;
+        let mut env = environment(cwd.path())?;
+        env.insert("WITCHUP_JOB_FIXTURE".into(), "1".into());
+        let run = |input, ms| Run {
+            image: &exe,
+            args: &["--exact", "tools::process::tests::fixture", "--nocapture"],
+            input,
+            env: env.clone(),
+            cwd: cwd.path(),
+            timeout: Duration::from_millis(ms),
+        };
+        let out = run(b"ok", 5000).execute(
+            |id| {
+                assert!(id.pid > 0 && id.created > 0);
+                Ok(())
+            },
+            || true,
+        )?;
+        let s = String::from_utf8(out.stdout)?;
+        assert!(
+            s.contains("received")
+                && !s.contains("diagnostics-only")
+                && out.diagnostics > 0
+                && out.code == 0
+        );
+        let err = run(b"overflow", 5000)
+            .execute(|_| Ok(()), || true)
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), "excessive output");
+        let err = run(b"block", 100)
+            .execute(|_| Ok(()), || true)
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), "interrupted");
+        let live = std::cell::Cell::new(true);
+        let err = run(b"ok", 5000)
+            .execute(
+                |_| {
+                    live.set(false);
+                    Ok(())
+                },
+                || live.get(),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), "launch veto");
+        assert!(
+            run(b"ok", 5000)
+                .execute(|_| Err("receipt".into()), || true)
+                .is_err()
+        );
+        assert!(run(&[0; 2049], 100).execute(|_| panic!(), || true).is_err());
+        Ok(())
+    }
+}

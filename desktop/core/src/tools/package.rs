@@ -1,0 +1,507 @@
+//! Exact reviewed Windows x64 release profiles. No PATH search, user config,
+//! script evaluation, session lookup or runtime learning of trust anchors.
+use super::Tool;
+use crate::{
+    Result,
+    scan::{links, open},
+};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
+    path::{Component, Path, PathBuf, Prefix},
+    ptr::null_mut,
+};
+use windows_sys::Win32::{
+    Foundation::FreeLibrary,
+    Security::WinTrust::*,
+    Storage::FileSystem::*,
+    System::{
+        Com::CoTaskMemFree, LibraryLoader::*, SystemServices::IO_REPARSE_TAG_MOUNT_POINT,
+        WindowsProgramming::DRIVE_FIXED,
+    },
+    UI::Shell::*,
+};
+
+// Never accept any of these from an IPC request. A new build needs review.
+const CODEX: &str = "69d0b85808aac67e80670ac1ef90f608957f8fb0460ecbb3c88c16d100c39403";
+const HOST: &str = "ee16916a5eec518989eb04df5bc9c19cd824bf15e58e13d4212d642b73860910";
+const WRAPPER: &str = "c6c38be7f9f66a7bfb96d5ac9490618f9713df5ffb552cb7e66b831affb20ab9";
+const ARCHIVE: &str = "538cc0e286ab6b41e3e7f0c9e24452a536f066e81d82a06ba5378800060ce32c";
+const CLI: &str = "dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js";
+// Additional host files are local release pins, not covered by the ASAR header.
+const RUNTIME: &[(&str, &str)] = &[
+    (
+        "ffmpeg.dll",
+        "aac6b90160db617ec2c4952738a25053d4a680154f0a3f8fa04c7b6d6ce7d8a9",
+    ),
+    (
+        "icudtl.dat",
+        "e1ed8f674bb8449731b79cae956042da59f9ecbd37c8d3f86586a22b4836e5b2",
+    ),
+    (
+        "snapshot_blob.bin",
+        "dee79a25dbebe79a9a4ab7b76b4b2cf53709904d36ae378410d47a2140fcc56b",
+    ),
+    (
+        "v8_context_snapshot.bin",
+        "2a1d56d327d286b7ceadb3a48568a2d09322f6960c06ed028429edab911fcd17",
+    ),
+    (
+        "d3dcompiler_47.dll",
+        "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb",
+    ),
+    (
+        "dxcompiler.dll",
+        "b611e4423567d6a76a8cc4991639db34ebc187caf44cad98bfb2dc17adb82270",
+    ),
+    (
+        "dxil.dll",
+        "77e039c905030a641e53658a008b74e90635a5ea9b6b79eabd0f2003bdfca59a",
+    ),
+    (
+        "vk_swiftshader.dll",
+        "a4ef80dcc50a97b28bb5ed035134cc4002952c4e1ebab14d50aadf2bf14d0c73",
+    ),
+    (
+        "vulkan-1.dll",
+        "514c89dd6296cbfd8c84e2ed26e597131815b026676862f1cc0eebe27b3238c4",
+    ),
+    (
+        "resources.pak",
+        "38b26096e315f67266720572ab027c880272330e85135141dec6796544bbd7a1",
+    ),
+    (
+        "chrome_100_percent.pak",
+        "e423b0dda004e983e54058207a481155d4f692a8d7c60d165294b51304bf716a",
+    ),
+    (
+        "chrome_200_percent.pak",
+        "ccb1e730204409aee2e7914f07750488697842c5499b26aa33d81e61185646bd",
+    ),
+    (
+        "vk_swiftshader_icd.json",
+        "32d83ff113fef532a9f97e0d2831f8656628ab1c99e9060f0332b1532839afd9",
+    ),
+];
+// These final vendor-signed files differ from the build-time directory.
+// Only these exact signed images in this exact pinned archive are recognized.
+const NATIVE: &[(&str, u64, &str)] = &[
+    (
+        r"lib\native\win32-x64\frame-forwarding.node",
+        222704,
+        "05743b792c9d92b9ca8422c4240e96153c67b6151878685dd5e631f6d40e1e77",
+    ),
+    (
+        r"lib\native\win32-x64\shared-texture-hop.node",
+        51184,
+        "1959d26091dfae14f4d28853a010207eb807414983e3010f26cc8a3811de0051",
+    ),
+    (
+        r"lib\native\win32-x64\shared-texture-ingress.node",
+        63984,
+        "38608a6ac8b2604e1cd07765f6d03b0b389b22f30b24e752214e614f83b23333",
+    ),
+];
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+pub(super) fn profile() -> Result<PathBuf> {
+    let mut raw = null_mut();
+    unsafe {
+        if SHGetKnownFolderPath(&FOLDERID_Profile, 0, null_mut(), &mut raw) != 0 || raw.is_null() {
+            return Err("profile unavailable".into());
+        }
+        let mut len = 0;
+        while *raw.add(len) != 0 {
+            len += 1
+        }
+        let path = PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(
+            raw, len,
+        )));
+        CoTaskMemFree(raw.cast());
+        Ok(path)
+    }
+}
+fn signed(path: &Path, file: &File) -> Result<()> {
+    let name = wide(path);
+    let mut item = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: name.as_ptr(),
+        hFile: file.as_raw_handle(),
+        ..Default::default()
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_WHOLECHAIN,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 { pFile: &mut item },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let rc = unsafe {
+        WinVerifyTrust(
+            null_mut(),
+            &mut action,
+            std::ptr::from_mut(&mut data).cast(),
+        )
+    };
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        WinVerifyTrust(
+            null_mut(),
+            &mut action,
+            std::ptr::from_mut(&mut data).cast(),
+        )
+    };
+    if rc != 0 {
+        return Err(format!("Authenticode rejected {rc:#x}").into());
+    }
+    Ok(())
+}
+fn header_anchor(path: &Path) -> Result<String> {
+    struct Module(*mut std::ffi::c_void);
+    impl Drop for Module {
+        fn drop(&mut self) {
+            unsafe {
+                FreeLibrary(self.0);
+            }
+        }
+    }
+    let bytes = unsafe {
+        let h = LoadLibraryExW(
+            wide(path).as_ptr(),
+            null_mut(),
+            LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE,
+        );
+        if h.is_null() {
+            return Err("missing host resource".into());
+        }
+        let _hold = Module(h);
+        let r = FindResourceW(
+            h,
+            windows_sys::w!("ElectronAsar"),
+            windows_sys::w!("Integrity"),
+        );
+        if r.is_null() {
+            return Err("missing ASAR binding".into());
+        }
+        let size = SizeofResource(h, r) as usize;
+        let loaded = LoadResource(h, r);
+        if loaded.is_null() || !(1..=65536).contains(&size) {
+            return Err("invalid resource".into());
+        }
+        let src = LockResource(loaded);
+        if src.is_null() {
+            return Err("invalid binding".into());
+        }
+        std::slice::from_raw_parts(src.cast::<u8>(), size).to_vec()
+    };
+    #[derive(serde::Deserialize)]
+    struct Binding {
+        file: String,
+        alg: String,
+        value: String,
+    }
+    let entries: Vec<Binding> = serde_json::from_slice(&bytes)?;
+    let mut matches = entries
+        .into_iter()
+        .filter(|v| v.file == r"resources\app.asar");
+    let e = matches.next().ok_or("archive unbound")?;
+    if matches.next().is_some() || e.alg != "SHA256" {
+        return Err("ambiguous binding".into());
+    }
+    Ok(e.value)
+}
+
+#[derive(Default)]
+pub(super) struct Pins {
+    dirs: BTreeMap<PathBuf, File>,
+    files: Vec<File>,
+    redirects: Vec<(PathBuf, PathBuf, File)>,
+}
+fn attrs(path: &Path) -> io::Result<File> {
+    File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+fn target(path: &Path) -> Result<PathBuf> {
+    let t = fs::read_link(path)?;
+    if let Some(s) = t.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        return Ok(PathBuf::from(s));
+    }
+    Ok(t)
+}
+impl Pins {
+    pub(super) fn dir(&mut self, p: &Path) -> Result<()> {
+        if self.dirs.contains_key(p) {
+            return Ok(());
+        }
+        if let Some(parent) = p.parent() {
+            self.dir(parent)?
+        } else {
+            let Some(Component::Prefix(prefix)) = p.components().next() else {
+                return Err("no drive".into());
+            };
+            if !matches!(prefix.kind(), Prefix::Disk(_))
+                || !p.is_absolute()
+                || unsafe { GetDriveTypeW(wide(p).as_ptr()) } != DRIVE_FIXED
+            {
+                return Err("fixed local disk required".into());
+            }
+        }
+        let pin = attrs(p)?;
+        let m = pin.metadata()?;
+        if !m.is_dir()
+            || m.file_attributes()
+                & (FILE_ATTRIBUTE_REPARSE_POINT
+                    | FILE_ATTRIBUTE_OFFLINE
+                    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+                != 0
+        {
+            return Err("unreviewed directory".into());
+        }
+        self.dirs.insert(p.to_path_buf(), pin);
+        Ok(())
+    }
+    fn junction(&mut self, path: &Path, expected: PathBuf) -> Result<()> {
+        self.dir(path.parent().ok_or("junction parent")?)?;
+        let pin = attrs(path)?;
+        let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+        if unsafe {
+            GetFileInformationByHandleEx(
+                pin.as_raw_handle(),
+                FileAttributeTagInfo,
+                std::ptr::from_mut(&mut tag).cast(),
+                std::mem::size_of_val(&tag) as u32,
+            )
+        } == 0
+            || tag.ReparseTag != IO_REPARSE_TAG_MOUNT_POINT
+            || target(path)? != expected
+        {
+            return Err("unreviewed junction".into());
+        }
+        self.redirects.push((path.to_owned(), expected, pin));
+        Ok(())
+    }
+    pub(super) fn file(&mut self, path: &Path, digest: &str) -> Result<File> {
+        self.dir(path.parent().ok_or("file parent")?)?;
+        let mut f = open(path, false)?;
+        if links(&f)? != 1 {
+            return Err("shared executable".into());
+        }
+        let mut hash = Sha256::new();
+        io::copy(&mut f, &mut hash)?;
+        if format!("{:x}", hash.finalize()) != digest {
+            let component = match digest {
+                CODEX => "codex",
+                HOST => "host",
+                WRAPPER => "wrapper",
+                ARCHIVE => "archive",
+                _ => "external",
+            };
+            return Err(format!(
+                "{component} release digest mismatch at index {}",
+                self.files.len()
+            )
+            .into());
+        }
+        f.rewind()?;
+        self.files.push(f.try_clone()?);
+        Ok(f)
+    }
+}
+/// Keeps paths pinned through the caller's suspended launch and final check.
+/// This attests to installation identity only, never login or execution policy.
+pub struct Package {
+    pins: Pins,
+    tool: Tool,
+    image: PathBuf,
+    entry: Option<PathBuf>,
+}
+impl Package {
+    pub fn verify(tool: Tool) -> Result<Self> {
+        let home = profile()?;
+        let programs = home.join(r"AppData\Local\Programs");
+        let mut pins = Pins::default();
+        let (image, entry) = match tool {
+            Tool::Codex => {
+                let base = home.join(r".codex\packages\standalone");
+                let release = base.join(r"releases\0.175.0-x86_64-pc-windows-msvc");
+                pins.junction(
+                    &programs.join(r"OpenAI\Codex\bin"),
+                    base.join(r"current\bin"),
+                )?;
+                pins.junction(&base.join("current"), release.clone())?;
+                let exe = release.join(r"bin\codex.exe");
+                let f = pins.file(&exe, CODEX)?;
+                signed(&exe, &f)?;
+                (exe, None)
+            }
+            Tool::Dsh => {
+                let root = programs.join("DeepSeek Harness");
+                pins.file(&root.join(r"resources\runtime\cli\bin\dsh.cmd"), WRAPPER)?;
+                let exe = root.join("DeepSeek Harness.exe");
+                let f = pins.file(&exe, HOST)?;
+                signed(&exe, &f)?;
+                let anchor = header_anchor(&exe)?;
+                let path = root.join(r"resources\app.asar");
+                let mut ar = pins.file(&path, ARCHIVE)?;
+                for (file, digest) in RUNTIME {
+                    pins.file(&root.join(file), digest)?;
+                }
+                archive(
+                    &mut ar,
+                    &anchor,
+                    &root.join(r"resources\app.asar.unpacked"),
+                    &mut pins,
+                )?;
+                if pins.files.len() != 3 + RUNTIME.len() + 1754 {
+                    return Err("incomplete package".into());
+                }
+                (exe, Some(path.join(CLI.replace('/', r"\"))))
+            }
+            _ => return Err("no reviewed profile".into()),
+        };
+        let package = Self {
+            pins,
+            tool,
+            image,
+            entry,
+        };
+        package.recheck()?;
+        Ok(package)
+    }
+    pub fn recheck(&self) -> Result<()> {
+        for (link, expected, _) in &self.pins.redirects {
+            if target(link)? != *expected {
+                return Err("redirect changed".into());
+            }
+        }
+        Ok(())
+    }
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+    pub fn executable(&self) -> &Path {
+        &self.image
+    }
+    pub fn script(&self) -> Option<&Path> {
+        self.entry.as_deref()
+    }
+    pub fn pinned_files(&self) -> usize {
+        self.pins.files.len()
+    }
+}
+
+fn archive(ar: &mut File, anchor: &str, external: &Path, pins: &mut Pins) -> Result<()> {
+    use serde_json::Value;
+    let mut buf = [0; 16];
+    ar.read_exact(&mut buf)?;
+    let word = |i: usize| u32::from_le_bytes(buf[i..i + 4].try_into().unwrap()) as usize;
+    let len = word(12);
+    if word(0) != 4 || word(4) > 32 * 1024 * 1024 || word(4) != word(8) + 4 || len + 8 > word(4) {
+        return Err("invalid header size".into());
+    }
+    let mut data = vec![0; len];
+    ar.read_exact(&mut data)?;
+    if format!("{:x}", Sha256::digest(&data)) != anchor {
+        return Err("signed header mismatch".into());
+    }
+    let tree: Value = serde_json::from_slice(&data)?;
+    let mut todo = vec![(PathBuf::new(), &tree)];
+    let mut cli = false;
+    while let Some((parent, node)) = todo.pop() {
+        for (name, item) in node["files"].as_object().ok_or("missing entries")? {
+            if name.contains([':', '/', '\\', '\0'])
+                || name.ends_with(['.', ' '])
+                || name.is_empty()
+                || item.get("link").is_some()
+            {
+                return Err("unsafe archive entry".into());
+            }
+            let rel = parent.join(name);
+            if item.get("files").is_some() {
+                todo.push((rel, item));
+                continue;
+            }
+            let hash = item["integrity"]["hash"]
+                .as_str()
+                .ok_or("missing integrity")?;
+            if item["integrity"]["algorithm"] != "SHA256" {
+                return Err("unknown integrity".into());
+            }
+            let size = item["size"].as_u64().ok_or("size")?;
+            if item["unpacked"] == true {
+                let path = external.join(&rel);
+                if let Some((_, len, digest)) =
+                    NATIVE.iter().find(|(name, _, _)| Path::new(name) == rel)
+                {
+                    let f = pins.file(&path, digest)?;
+                    if f.metadata()?.len() != *len {
+                        return Err("native module size".into());
+                    }
+                    signed(&path, &f)?;
+                } else if pins.file(&path, hash)?.metadata()?.len() != size {
+                    return Err("external size".into());
+                }
+            } else if rel == Path::new(CLI) {
+                let offset = item["offset"].as_str().ok_or("offset")?.parse::<u64>()?;
+                ar.seek(SeekFrom::Start(
+                    (8 + word(4) as u64).checked_add(offset).ok_or("overflow")?,
+                ))?;
+                let mut h = Sha256::new();
+                if io::copy(&mut ar.take(size), &mut h)? != size
+                    || format!("{:x}", h.finalize()) != hash
+                {
+                    return Err("entry mismatch".into());
+                }
+                cli = true;
+            }
+        }
+    }
+    if !cli {
+        return Err("missing entry".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_generic_redirect_or_wrapper_exception() -> Result<()> {
+        let d = tempfile::Builder::new().prefix("独立 工具 ").tempdir()?;
+        let link = d.path().join("bin");
+        let actual = d.path().join("version");
+        fs::create_dir(&actual)?;
+        crate::transfer::junction(&link, &actual)?;
+        let mut p = Pins::default();
+        assert!(p.dir(&link).is_err());
+        assert!(p.junction(&link, d.path().join("other")).is_err());
+        assert!(p.junction(&actual, actual.clone()).is_err());
+        p.junction(&link, actual.clone())?;
+        let exe = actual.join("dsh.cmd");
+        fs::write(&exe, b"changed")?;
+        assert!(p.file(&exe, WRAPPER).is_err());
+        let hash = format!("{:x}", Sha256::digest(b"changed"));
+        let mut pinned = p.file(&exe, &hash)?;
+        assert!(fs::write(&exe, b"replaced").is_err());
+        assert!(signed(&exe, &pinned).is_err());
+        assert!(archive(&mut pinned, &hash, &actual, &mut p).is_err());
+        Ok(())
+    }
+}

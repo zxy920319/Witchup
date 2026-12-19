@@ -1,5 +1,8 @@
-//! Local installation evidence only. No shell, executable launch, argument
-//! override, credential discovery or session enumeration is provided here.
+//! Local registry and closed Windows adapters. No caller-supplied commands.
+pub mod bridge;
+pub mod harness;
+pub mod package;
+mod process;
 use crate::{
     Result,
     scan::{local_directory, open, private},
@@ -97,8 +100,16 @@ struct Entry {
     disabled: bool,
 }
 #[derive(Default)]
-pub struct Registry(BTreeMap<Tool, Entry>);
+pub struct Registry(BTreeMap<Tool, Entry>, std::collections::BTreeSet<Tool>);
 impl Registry {
+    /// Host-selected, version-specific release. Never fall back from a
+    /// custom registration or override a previous disable.
+    pub fn reviewed(&self, tool: Tool, confirmed: bool) -> Result<package::Package> {
+        if !confirmed || self.0.contains_key(&tool) || self.1.contains(&tool) {
+            return Err("selection required".into());
+        }
+        package::Package::verify(tool)
+    }
     /// Only the trusted host may register a confirmed native selection and an
     /// observed local version. Neither is accepted from a remote request.
     pub fn register(
@@ -148,6 +159,7 @@ impl Registry {
         Ok(hash)
     }
     pub fn disable(&mut self, tool: Tool) {
+        self.1.insert(tool);
         if let Some(e) = self.0.get_mut(&tool) {
             e.disabled = true
         }

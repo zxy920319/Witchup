@@ -50,3 +50,11 @@ python -X utf8 -I validation/migration.py <vault-repo> <public-repo> <internal-r
 ```
 
 The driver generates two sets of sample files. It uses old storage functions, an in-memory acknowledgement callback and stubs for unrelated modules. The new importer stages selected fields in memory. It checks SQLite backups including a committed WAL row, file aliases, compressed history, rule conflicts, pending audit events, archived scopes and execution IDs shared by both legacy versions. The hold test restores into an independent temporary copy. Closing the rehearsal discards staging. This cannot switch an installation, transfer trust, replay a task or resume a session. The CurrentUser interop test checks a synthetic .NET preimage in Rust. It does not cover other Windows users.
+
+## Native Windows diagnostics
+
+Use `cargo run --locked -p witchup-core --example attest` to check two exact reviewed Windows releases. The Codex profile follows only the two expected Junction targets to 0.175.0. The DSH profile verifies the 0.3.0-rc.2 wrapper as data and binds its signed Electron host to the ASAR header and CLI. Three independently signed native binaries have separate release pins. Runtime hashes are local build pins. A different build requires review. This adds no directory exception to the inventory Worker or generic registry.
+
+The separate `profiles` example directly launches only the pinned images with fixed arguments, an isolated temporary profile and a Windows job. It checks version and help, and asks the Codex sandbox to run the test host's fixed file-access canary. The job establishes process ownership. The canary tests the ability to open one existing fixture for writing. Neither proves general filesystem containment, login or consent.
+
+The `bridge` example reads a bounded binding from native stdin (device_id, project_id, session_id, ticket_id, execution_id, snapshot_id and row_version). It checks the observed non-expiring unified grant and active assignment using the existing native Agent's Client. The Client build has a local hash pin only. This is a read-only reconciliation check, with no endpoint for command forwarding, pairing or remote task creation. Keep bindings and receipts out of source control.
