@@ -3,7 +3,8 @@ from pathlib import Path
 import ctypes, json, os, subprocess, sys, tempfile, uuid
 
 REV = "96d49c787e21f0d4d57f4f21fabd0e477ac00d46"
-SCAN = Path("target/debug/examples/scan.exe").resolve(strict=True)
+MODE = "release" if "--optimized" in sys.argv and "--profile" in sys.argv else "debug"
+SCAN = (Path("target") / MODE / "examples/scan.exe").resolve(strict="--profile" not in sys.argv)
 kernel = ctypes.WinDLL("kernel32", use_last_error=True)
 kernel.GetCompressedFileSizeW.restype = ctypes.c_uint32
 

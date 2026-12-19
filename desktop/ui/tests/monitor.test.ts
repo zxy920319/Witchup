@@ -2,6 +2,8 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
+import { createPinia, setActivePinia } from "pinia";
+import { trend, activeRequests, type Reading } from "../src/monitor";
 import LocalMonitor from "../src/LocalMonitor.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
@@ -16,6 +18,7 @@ const sample = {
   process_count: 123,
 };
 beforeEach(() => {
+  setActivePinia(createPinia());
   call.mockReset();
   call.mockResolvedValue(undefined);
 });
@@ -74,4 +77,33 @@ it("expires a sample when its successor is stalled", async () => {
   expect(v.text()).toContain("已过期");
   v.unmount();
   expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 4 });
+});
+it("leaves gaps, discards invalid data and needs three consecutive high readings", () => {
+  const cpu = (n: number | null, i: number): Reading => ({
+    ...sample,
+    at_ms: 1000 * i,
+    cpu_percent: n,
+  });
+  const observed = trend(
+    [cpu(99, 10), cpu(95, 8), cpu(90, 6), cpu(null, 4), cpu(5, 2)],
+    "cpu",
+  );
+  expect(observed.path.match(/M/g)).toHaveLength(2);
+  expect(observed.high).toBe(true);
+  expect(observed.median).toBe(92.5);
+  expect(trend([cpu(98, 12), cpu(98, 6), cpu(98, 4)], "cpu").high).toBe(false);
+  expect(trend([cpu(101, 12), cpu(null, 4)], "cpu").peak).toBeNull();
+  expect(trend([{ ...sample, total_bytes: 2 }], "memory").latest).toBeNull();
+  expect(trend([sample, sample, sample], "processes").high).toBe(false);
+});
+it("counts requests once and keeps conflicting evidence unknown", () => {
+  const running = { request: "a", phase: "running" };
+  expect(
+    activeRequests([running, running, { request: "b", phase: "review" }]),
+  ).toEqual({ running: 1, waiting: 1, uncertain: 0 });
+  expect(activeRequests([running, { ...running, phase: "unknown" }])).toEqual({
+    running: 0,
+    waiting: 0,
+    uncertain: 1,
+  });
 });

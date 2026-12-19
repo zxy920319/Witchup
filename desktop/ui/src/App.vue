@@ -19,6 +19,9 @@ import {
 } from "@lucide/vue";
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
+import type { Metric } from "./monitor";
+const metric = ref<Metric>("cpu");
+const historyLimit = ref(30);
 import SavedAnswer from "./SavedAnswer.vue";
 import Proposal from "./Proposal.vue";
 import TaskHistory from "./TaskHistory.vue";
@@ -195,6 +198,7 @@ onUnmounted(() => {
       <History />扫描历史
     </button>
     <button
+      data-monitor
       :class="{ selected: monitoring }"
       @click="
         monitoring = true;
@@ -256,7 +260,15 @@ onUnmounted(() => {
   <Cleanup v-if="cleaning" />
   <Staging v-else-if="staging" />
   <TaskHistory v-else-if="tasks" @open="saved?.select($event)" />
-  <LocalMonitor v-else-if="monitoring" />
+  <LocalMonitor
+    v-else-if="monitoring"
+    v-model:metric="metric"
+    v-model:limit="historyLimit"
+    @vault="
+      monitoring = false;
+      historyView = false;
+    "
+  />
   <main v-else>
     <header>
       <div>

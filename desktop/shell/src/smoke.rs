@@ -264,6 +264,36 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     {
         return Ok(102);
     }
+    w.eval("document.querySelector('[data-monitor]')?.click()")?;
+    if !until(|| {
+        let _=w.eval(r#"(() => {
+            const get = selector => document.querySelector(selector);
+            const start = get('[data-start-monitor]');
+            const limit = get('[data-sample-limit]');
+            if(location.hash==='#restored' && start){
+                start.click();location.hash='sampling';
+            }else if(location.hash==='#sampling' && limit && document.querySelectorAll('main tbody tr').length>=2){
+                get('[data-metric=memory]').click();
+                limit.value='10';limit.dispatchEvent(new Event('change'));
+                location.hash='memory';
+            }else if(location.hash==='#memory' && get('.trend svg')?.getBoundingClientRect().height>70 && get('.trend svg circle')){
+                get('[data-monitor-vault]').click();location.hash='vault';
+            }else if(location.hash==='#vault' && get('[data-folders]')?.getAttribute('aria-pressed')==='true'){
+                get('[data-folders]').previousElementSibling.click();
+            }else if(location.hash==='#vault' && get('[data-duplicates]')?.checked){
+                get('[data-monitor]').click();location.hash='again';
+            }else if(location.hash==='#again' && start && !limit){
+                start.click();location.hash='opted';
+            }else if(location.hash==='#opted' && limit?.value==='10' && get('[data-metric=memory]')?.getAttribute('aria-pressed')==='true' && !get('[data-active-requests]')?.checked){
+                get('main header button').click();location.hash='stopping';
+            }else if(location.hash==='#stopping' && start && !limit){
+                location.hash='clean-monitor';
+            }
+        })()"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("clean-monitor"))
+    }) {
+        return Ok(103);
+    }
     Ok(0)
 }
 

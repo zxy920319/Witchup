@@ -145,6 +145,13 @@ pub fn review_backups(
         pins.extend(crate::scan::local_directory(
             path.parent().ok_or("parent")?,
         )?);
+        let parent = path.parent().ok_or("parent")?.canonicalize()?;
+        if parent
+            .components()
+            .any(|c| crate::scan::private(&c.as_os_str().to_string_lossy()))
+        {
+            return Err("private source".into());
+        }
         let file = crate::scan::open(path, false)?;
         if crate::scan::links(&file)? != 1 {
             return Err("shared backup".into());

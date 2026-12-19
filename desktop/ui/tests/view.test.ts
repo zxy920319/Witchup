@@ -823,3 +823,58 @@ it("reviews only user-selected backup counts and retains revoked and pending act
   expect(v.text()).toContain("交付待确认，不重复发送");
   v.unmount();
 });
+it("retains monitor filters only and requires a fresh opt-in after visiting Vault", async () => {
+  let id = 0;
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot")
+      return {
+        ...init,
+        batch: [
+          {
+            request: "a",
+            status: "running",
+            card: { request: "a", phase: "running" },
+          },
+        ],
+      };
+    if (op === "start_local") return ++id;
+    if (op === "read_local")
+      return {
+        device: "local",
+        source: "Win32",
+        at_ms: Date.now(),
+        ttl_ms: 6000,
+        cpu_percent: 48,
+        available_bytes: 1024,
+        total_bytes: 2048,
+        process_count: 234,
+      };
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  const open = async () => {
+    await v.get("[data-monitor]").trigger("click");
+    await flushPromises();
+    expect(v.find("[data-sample-limit]").exists()).toBe(false);
+    await v.get("main header button").trigger("click");
+    await flushPromises();
+  };
+  await open();
+  await v.get("[data-metric=processes]").trigger("click");
+  await v.get("[data-sample-limit]").setValue("10");
+  await v.get("[data-active-requests]").setValue(true);
+  expect(v.text()).toContain("执行中 1");
+  await v.get("[data-monitor-vault]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("stop_local", { generation: 1 });
+  await open();
+  expect(v.get("[data-metric=processes]").attributes("aria-pressed")).toBe(
+    "true",
+  );
+  expect(
+    (v.get("[data-sample-limit]").element as HTMLSelectElement).value,
+  ).toBe("10");
+  expect(v.text()).not.toContain("执行中 1");
+  v.unmount();
+});

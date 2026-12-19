@@ -543,7 +543,8 @@ impl Walker<'_> {
         }
         // Only a reconciliation batch with a verified stamp for every file
         // can avoid dispatch. Re-read sizes by handle, never file content.
-        let replies = if self.pending.iter().all(|p| p.cached.is_some()) {
+        let all_cached = self.pending.iter().all(|p| p.cached.is_some());
+        let replies = if all_cached {
             self.pending
                 .iter()
                 .map(|p| {
@@ -579,6 +580,9 @@ impl Walker<'_> {
         let mut insert = self
             .db
             .prepare_cached("INSERT INTO entries VALUES(?,?,?,?,?,?)")?;
+        let mut locate = self
+            .db
+            .prepare_cached("INSERT INTO locations(run,entry,stamp,advice) VALUES(?,?,?,?)")?;
         for (item, result) in self.pending.drain(..).zip(replies) {
             self.grant.check()?;
             let relative = item
@@ -586,6 +590,15 @@ impl Walker<'_> {
                 .strip_prefix(&self.grant.root)?
                 .to_str()
                 .ok_or("invalid path")?;
+            // A mixed batch still receives Worker metadata for cache hits.
+            if !all_cached
+                && let Some(saved) = item.cached
+                && (result.logical != saved.logical
+                    || result.allocated != saved.allocated
+                    || links(&item.file)? != 1)
+            {
+                return Err("cached metadata changed".into());
+            }
             let digest = item.cached.map(|s| s.digest).or(result.digest);
             if let (Some(key), Some(d), Some(r)) = (item.key, digest, &mut self.refresh) {
                 self.summary.usn_checked += 1;
@@ -609,16 +622,12 @@ impl Walker<'_> {
                 digest.as_ref().map(|v| v.as_slice())
             ])?;
             if let Ok(stamp) = location_stamp(&item.file, relative) {
-                self.db
-                    .prepare_cached(
-                        "INSERT INTO locations(run,entry,stamp,advice) VALUES(?,?,?,?)",
-                    )?
-                    .execute(params![
-                        self.summary.id,
-                        self.db.last_insert_rowid(),
-                        stamp,
-                        review(&item.path, &item.file)
-                    ])?;
+                locate.execute(params![
+                    self.summary.id,
+                    self.db.last_insert_rowid(),
+                    stamp,
+                    review(&item.path, &item.file)
+                ])?;
             }
             self.summary.files += 1;
             self.summary.bytes = self

@@ -12,6 +12,7 @@ fn main() -> Result<()> {
     {
         return Err("synthetic folder required".into());
     }
+    println!("build optimized={}", !cfg!(debug_assertions));
     let state = tempfile::tempdir()?;
     let dir = state.path();
     recover(dir)?;

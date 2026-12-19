@@ -103,3 +103,151 @@ fn external_sessions_are_outside_scan_and_recovery() -> Result<()> {
     }
     Ok(())
 }
+
+// A separate synthetic owner keeps its index and transcript unavailable for
+// the whole exercise. No account, external terminal, or API call is involved.
+#[test]
+#[ignore = "disposable helper for independent_owners"]
+fn fixture_owner() -> Result<()> {
+    use std::{
+        io::{Read, Write},
+        os::windows::fs::OpenOptionsExt,
+    };
+    let root = std::env::current_dir()?;
+    if !root
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .starts_with("probe057-")
+    {
+        return Err("fixture required".into());
+    }
+    let mut locks = Vec::new();
+    for home in [".CoDeX", ".dsh"] {
+        for name in [
+            "session_index.jsonl",
+            "sessions/transcript.jsonl",
+            "history.jsonl",
+        ] {
+            locks.push(
+                fs::File::options()
+                    .read(true)
+                    .share_mode(0)
+                    .open(root.join(home).join(name))?,
+            );
+        }
+    }
+    println!("fixture-ready");
+    std::io::stdout().flush()?;
+    let mut byte = [0];
+    std::io::stdin().read_exact(&mut byte)?;
+    assert_eq!(byte, [1]);
+    Ok(())
+}
+
+#[test]
+fn independent_owners() -> Result<()> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+    };
+    use witchup_core::{
+        coordinator::Ledger,
+        delegation::{Desktop, Target},
+        migration::review_backups,
+        monitor::Local,
+        tools::proposal,
+    };
+    let root = tempfile::Builder::new().prefix("probe057-").tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let marker = "private-conversation-fixture-8ef619";
+    let backups = root.path().join("jobs.json");
+    fs::write(&backups, b"{}")?;
+    for home in [".CoDeX", ".dsh"] {
+        let d = root.path().join(home);
+        fs::create_dir_all(d.join("sessions"))?;
+        for name in [
+            "session_index.jsonl",
+            "sessions/transcript.jsonl",
+            "history.jsonl",
+        ] {
+            fs::write(d.join(name), marker)?;
+        }
+        fs::write(d.join("jobs.json"), b"{}")?;
+    }
+    let exe = std::env::current_exe()?;
+    let path = exe
+        .ancestors()
+        .find(|p| p.ends_with("debug") || p.ends_with("release"))
+        .unwrap()
+        .join("witchup-file-worker.exe");
+    let image = Image {
+        digest: Sha256::digest(fs::read(&path)?).into(),
+        path,
+    };
+    let mut child = Command::new(exe)
+        .env_clear()
+        .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+        .args(["--ignored", "--exact", "fixture_owner", "--nocapture"])
+        .current_dir(root.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    assert!(
+        (&mut output)
+            .lines()
+            .map_while(|line| line.ok())
+            .any(|line| line.ends_with("fixture-ready"))
+    );
+    let target = Target {
+        workspace: [1; 16],
+        project: [2; 16],
+        device: [3; 16],
+        operator: [4; 16],
+        ticket: [5; 16],
+        execution: [6; 16],
+        snapshot: [7; 16],
+        revision: 1,
+    };
+    for _ in 0..2 {
+        recover(dir)?;
+        let ledger = Ledger::open(dir)?;
+        let mut desk = Desktop::open(dir, target)?;
+        assert!(desk.recovery_request(&ledger).is_err());
+        assert!(proposal::recent(dir)?.is_empty());
+        assert!(proposal::latest(dir, None)?.is_none());
+        assert!(proposal::selected(dir, target.execution).is_err());
+        let mut local = Local::default();
+        let token = local.start();
+        assert!(local.read(token).is_some());
+        local.end(token);
+        assert!(local.read(token).is_none());
+        for home in [".CoDeX", ".dsh"] {
+            assert!(
+                review_backups(&[root.path().join(home).join("jobs.json")], false, || true)
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            review_backups(std::slice::from_ref(&backups), false, || true)?.records,
+            0
+        );
+        let grant = Grant::local(root.path(), &[], true)?;
+        let scan = witchup_core::scan_reconciled(dir, &image, &grant, |_| {})?;
+        assert_eq!((scan.files, scan.excluded, scan.errors), (1, 2, 0));
+        grant.revoke();
+        desk.disconnect()?;
+        assert!(child.try_wait()?.is_none());
+    }
+    child.stdin.take().unwrap().write_all(&[1])?;
+    assert!(child.wait()?.success());
+    for e in fs::read_dir(dir)? {
+        let bytes = fs::read(e?.path())?;
+        for forbidden in [marker.as_bytes(), Sha256::digest(marker).as_slice()] {
+            assert!(!bytes.windows(forbidden.len()).any(|v| v == forbidden));
+        }
+    }
+    Ok(())
+}

@@ -140,9 +140,13 @@ export const useInventory = defineStore("inventory", () => {
         error.value = String(e);
     }
   }
+  const lastSnapshotAt = ref(0);
   async function refresh() {
     try {
+      const requestedAt = Date.now();
       const next = await invoke<Snapshot>("snapshot");
+      if (next.sequence >= state.value.sequence)
+        lastSnapshotAt.value = Math.max(lastSnapshotAt.value, requestedAt);
       const previous = state.value;
       if (next.sequence <= previous.sequence) return;
       state.value = next;
@@ -179,6 +183,7 @@ export const useInventory = defineStore("inventory", () => {
     }
   }
   return {
+    lastSnapshotAt,
     state,
     history,
     last,
