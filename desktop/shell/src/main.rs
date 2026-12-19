@@ -256,6 +256,23 @@ async fn scans(state: State<'_, Arc<Desktop>>) -> Result<Vec<Summary>, String> {
     .map_err(|_| "历史读取中断")?
 }
 #[tauri::command]
+async fn space_map(
+    state: State<'_, Arc<Desktop>>,
+    id: i64,
+    prefix: String,
+    filter: String,
+    models_only: bool,
+    offset: u32,
+) -> Result<Vec<witchup_core::SpaceEntry>, String> {
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::space_page(&dir, id, &prefix, &filter, models_only, offset)
+            .map_err(|_| "空间索引不可用，请检查盘点记录".to_owned())
+    })
+    .await
+    .map_err(|_| "空间统计中断")?
+}
+#[tauri::command]
 async fn results(
     state: State<'_, Arc<Desktop>>,
     id: i64,
@@ -613,6 +630,7 @@ fn main() {
             proposal::sync_stop,
             scans,
             results,
+            space_map,
             pick_scan,
             cancel,
             start_local,

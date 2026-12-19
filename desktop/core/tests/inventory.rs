@@ -12,6 +12,46 @@ fn image() -> Image {
     Image { path, digest }
 }
 #[test]
+fn space_map_uses_literal_directories_and_totals_before_pagination() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let dir = state.path();
+    recover(dir)?;
+    let nested = root.path().join(r"数据%_\模型");
+    fs::create_dir_all(&nested)?;
+    fs::write(nested.join("a.gguf"), b"12345")?;
+    fs::write(nested.join("b.txt"), b"123")?;
+    fs::create_dir(root.path().join("数据%_2"))?;
+    fs::write(root.path().join(r"数据%_2\a.gguf"), b"4")?;
+    for i in 0..53 {
+        fs::write(root.path().join(format!("{i}.txt")), b"x")?;
+    }
+    let grant = || Grant::local(root.path(), &[], false);
+    let first = scan(dir, &image(), &grant()?, |_| {})?;
+    let query = |prefix: &str, filter: &str, models: bool, offset| {
+        witchup_core::space_page(dir, first.id, prefix, filter, models, offset)
+    };
+    let top = query("", "", false, 0)?;
+    assert_eq!(top.len(), 51);
+    assert_eq!(top[0].name, "数据%_");
+    assert!(top[0].folder);
+    assert_eq!((top[0].bytes, top[0].files, top[0].total), (8, 2, 62));
+    let tail = query("", "", false, 50)?;
+    assert_eq!((tail.len(), tail[0].total), (5, 62));
+    let sub = query("数据%_", "", true, 0)?;
+    assert_eq!((sub.len(), sub[0].total), (1, 5));
+    let leaf = query(r"数据%_\模型", ".txt", false, 0)?;
+    assert!(!leaf[0].folder);
+    assert_eq!(leaf[0].name, "b.txt");
+    assert_eq!(leaf[0].total, 3);
+    for p in ["..", r"C:\Windows", r"数据%_\..", r"\root", "a\0b"] {
+        assert!(query(p, "", false, 0).is_err());
+    }
+    scan(dir, &image(), &grant()?, |_| {})?;
+    assert!(query("", "", false, 0).is_err());
+    Ok(())
+}
+#[test]
 fn models_are_scoped_and_filtered_before_paging() -> Result<()> {
     let state = tempfile::tempdir()?;
     let root = tempfile::tempdir()?;

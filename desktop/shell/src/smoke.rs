@@ -101,7 +101,9 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }
     let root = tmp.path().join("sample");
     std::fs::create_dir(&root)?;
-    std::fs::write(root.join("fixture.gguf"), b"fixture")?;
+    let models = root.join("models");
+    std::fs::create_dir(&models)?;
+    std::fs::write(models.join("fixture.gguf"), b"fixture")?;
     let image = Image {
         path: std::env::current_exe()?.with_file_name("witchup-file-worker.exe"),
         digest: PIN.ok_or("no worker")?,
@@ -228,9 +230,19 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             r#"
           if (document.querySelector('[data-return]')) {
             if (document.querySelector('[data-model-filter]')?.getAttribute('aria-pressed') === 'true'
-                && document.querySelector('td[title="fixture.gguf"]')) {
-              document.body.dataset.checkedModel = 'yes';
-              document.querySelector('[data-return]').click();
+                && document.querySelector('td[title$="fixture.gguf"]')) {
+              document.querySelector('[data-space][aria-expanded=false]')?.click();
+              const folder = document.querySelector('.space [data-index]');
+              if (document.querySelector('.space .file')?.textContent.includes('fixture.gguf')
+                  && document.querySelector('.space li')?.textContent.includes('100.0%')) {
+                document.body.dataset.checkedLeaf = 'yes';
+                document.querySelector('[data-up]')?.click();
+              } else if (folder && !document.body.dataset.checkedLeaf) {
+                folder.click();
+              } else if (folder && document.activeElement === folder) {
+                document.body.dataset.checkedModel = 'yes';
+                document.querySelector('[data-return]').click();
+              }
             }
           } else if (!document.body.dataset.checkedModel) {
             document.querySelector('[data-model-files]')?.click();

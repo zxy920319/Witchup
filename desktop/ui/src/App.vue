@@ -17,6 +17,7 @@ import {
 } from "@lucide/vue";
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
+import SpaceMap from "./SpaceMap.vue";
 import Proposal from "./Proposal.vue";
 const monitoring = ref(false);
 const monitorActive = ref(false);
@@ -179,10 +180,18 @@ onUnmounted(() => {
     <button data-monitor :class="{ selected: monitoring }" @click="openMonitor">
       <Activity />本机监控
     </button>
-    <button v-if="monitorActive && !monitoring" :disabled="!!stopStatus && !retryStop" @click="monitor?.stop()">
-      <Square />{{ retryStop ? "重试停止监控" : stopStatus || "停止监控并清空" }}
+    <button
+      v-if="monitorActive && !monitoring"
+      :disabled="!!stopStatus && !retryStop"
+      @click="monitor?.stop()"
+    >
+      <Square />{{
+        retryStop ? "重试停止监控" : stopStatus || "停止监控并清空"
+      }}
     </button>
-    <small v-if="stopStatus && !monitoring" role="alert">{{ stopStatus }}</small>
+    <small v-if="stopStatus && !monitoring" role="alert">{{
+      stopStatus
+    }}</small>
     <small><ShieldCheck />本机只读模式</small>
   </aside>
   <Proposal
@@ -374,6 +383,12 @@ onUnmounted(() => {
           仅按最近一次成功盘点的文件扩展名筛选，包括 GGUF、SafeTensors、ONNX 和
           CKPT。模型驻留和推理活动未知。
         </p>
+        <SpaceMap
+          :id="store.last.id"
+          :filter="store.filter"
+          :models-only="store.modelsOnly"
+          :size="size"
+        />
         <table>
           <thead>
             <tr>
