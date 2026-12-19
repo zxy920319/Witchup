@@ -412,6 +412,7 @@ fn main() {
             results,
             cleanup::cleanup_discard,
             cleanup::cleanup_records,
+            cleanup::completed_estimate,
             cleanup::cleanup_pick,
             cleanup::cleanup_probe,
             cleanup::cleanup_hold,

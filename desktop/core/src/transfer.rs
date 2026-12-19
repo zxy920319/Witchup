@@ -5,6 +5,7 @@ use crate::{
     scan::{links, local_directory, open, private},
     store::control,
 };
+pub(crate) use queue::single_stream;
 pub use queue::{CopyPreview, CopyReceipt, CopyRoots};
 use rusqlite::params;
 use sha2::{Digest, Sha256};

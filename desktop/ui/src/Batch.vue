@@ -29,7 +29,7 @@ const labels: Record<string, string> = {
   ready: "依赖已核对",
   blocked: "无法确认依赖、归属或连接",
   queued: "排队中",
-  cancelled: "已取消排队",
+  cancelled: "已取消，未发起调度",
   running: "请求处理中",
   finished: "本轮已结束",
   sending: "等待交接确认",

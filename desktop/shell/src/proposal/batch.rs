@@ -103,7 +103,19 @@ fn perform(d: &Desktop, index: usize) {
         slot.host.job.lock().unwrap().card = Some(card);
         (slot.host.clone(), slot.task.clone())
     };
-    let phase = task.execute(&d.dir, &*host).unwrap_or(Phase::Unknown);
+    let Some(phase) = task.execute(&d.dir, &*host).unwrap_or(Some(Phase::Unknown)) else {
+        let mut j = d.job.lock().unwrap();
+        let slot = &mut j.batch[index];
+        slot.status = if host.cancelled() {
+            "cancelled"
+        } else {
+            "blocked"
+        };
+        slot.count = None;
+        host.job.lock().unwrap().card = None;
+        j.sequence += 1;
+        return;
+    };
     host.display(phase);
     let mut j = d.job.lock().unwrap();
     j.batch[index].status = "finished";

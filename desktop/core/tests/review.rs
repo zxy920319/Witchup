@@ -194,3 +194,48 @@ fn post_completion_only() -> Result<()> {
     }
     Ok(())
 }
+#[test]
+fn metadata_only_after_completion() -> Result<()> {
+    use std::time::{Duration, SystemTime};
+    let temp = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let root = temp.path();
+    fs::write(root.join(".git"), b"untrusted reference never followed")?;
+    fs::write(root.join(".env"), b"excluded")?;
+    fs::write(root.join("app.py"), b"s")?;
+    fs::write(root.join("package.json"), b"{}")?;
+    fs::write(root.join("pnpm-lock.yaml"), b"")?;
+    let cache = root.join("__pycache__");
+    fs::create_dir(&cache)?;
+    for (name, days) in [("app.a.pyc", 6), ("app.b.pyc", 7), ("absent.c.pyc", 8)] {
+        let path = cache.join(name);
+        fs::write(&path, b"cache")?;
+        File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(SystemTime::now() - Duration::from_secs(days * 86400 + 30))?;
+    }
+    let modules = root.join("node_modules");
+    fs::create_dir(&modules)?;
+    fs::write(modules.join("file"), b"data")?;
+    let scope = Selection::finished(root, true)?;
+    let dir = state.path();
+    let result = scope.estimate(dir, || true)?;
+    assert_eq!(
+        (
+            result.kind,
+            result.total,
+            result.dependencies,
+            result.candidates,
+            result.bytecode,
+            result.skipped
+        ),
+        ("linked", 22, 19, 1, 5, 1)
+    );
+    assert!(result.pnpm && !result.uv);
+    assert!(scope.estimate(dir, || false).is_err());
+    witchup_core::cleanup::add(dir, &modules, "protect")?;
+    assert_eq!(scope.estimate(dir, || true)?.dependencies, 15);
+    assert_eq!(fs::read(modules.join("file"))?, b"data");
+    Ok(())
+}

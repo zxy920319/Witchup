@@ -3,7 +3,7 @@ use crate::Grant;
 use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, GetLastError, INVALID_HANDLE_VALUE};
 
 // CopyFile2 also transfers named streams. Do not copy data outside the proof.
-pub(super) fn single_stream(path: &Path) -> Result<()> {
+pub(crate) fn single_stream(path: &Path) -> Result<()> {
     let mut data = WIN32_FIND_STREAM_DATA::default();
     unsafe {
         let h = FindFirstStreamW(

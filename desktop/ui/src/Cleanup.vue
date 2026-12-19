@@ -35,6 +35,32 @@ const records = ref<{ rules: Rule[]; holds: Held[]; audit?: Audit[] }>({
   rules: [],
   holds: [],
 });
+type Estimate = {
+  kind: string;
+  total: number;
+  dependencies: number;
+  bytecode: number;
+  candidates: number;
+  skipped: number;
+  pnpm: boolean;
+  uv: boolean;
+};
+const estimate = ref<Estimate | null>(null);
+async function inspectTree() {
+  if (busy.value) return;
+  busy.value = true;
+  estimate.value = null;
+  discard();
+  message.value = "";
+  try {
+    estimate.value = await invoke<Estimate | null>("completed_estimate");
+  } catch {
+    message.value =
+      "无法完成估算，请核对本机工作树根目录、保护规则和访问权限。";
+  } finally {
+    busy.value = false;
+  }
+}
 const preview = ref<Preview>(),
   selected = ref<number[]>([]),
   busy = ref(false),
@@ -46,6 +72,27 @@ const bytes = computed(
       (n, r) => n + (selected.value.includes(r.entry) ? r.bytes : 0),
       0,
     ) || 0,
+);
+const actions: Record<string, string> = {
+  hold: "隔离",
+  restore: "恢复",
+  purge: "永久清除",
+  expire: "到期清除",
+  low: "低风险清除",
+};
+const low = computed(
+  () => preview.value?.rows.filter((r) => r.kind === "low") ?? [],
+);
+const onlyLow = computed(
+  () =>
+    selected.value.length > 0 &&
+    selected.value.every((id) => low.value.some((r) => r.entry === id)),
+);
+const dueOnly = ref(false);
+const due = (h: Held) =>
+  h.phase === "held" && h.at > 0 && h.at * 1000 <= Date.now() - 30 * 86400000;
+const shown = computed(() =>
+  records.value.holds.filter((h) => !dueOnly.value || due(h)),
 );
 let active = true;
 function discard(p = preview.value) {
@@ -94,24 +141,26 @@ async function act(action: string, id = 0) {
   message.value = "";
   failed.value = [];
   try {
-    if (action === "hold") {
+    if (action === "hold" || action === "low") {
+      if (action === "low" && !onlyLow.value) return;
       const p = preview.value!;
       const ids = [...selected.value];
       const blocked = await invoke<number[] | null>("cleanup_hold", {
         number: p.number,
         entries: ids,
+        ...(action === "low" ? { permanent: true } : {}),
       });
       if (blocked) {
         failed.value = p.rows
           .filter((r) => blocked.includes(r.entry))
           .map((r) => r.relative);
         message.value =
-          "已隔离 " +
+          (action === "low" ? "已永久清除 " : "已隔离 ") +
           (ids.length - blocked.length) +
           " 项，未确认 " +
           blocked.length +
-          " 项。请重新扫描核对。";
-      } else message.value = "已取消隔离。";
+          " 项。请检查隔离区并重新扫描。";
+      } else message.value = "已取消操作。";
       discard();
     } else {
       discard();
@@ -122,7 +171,9 @@ async function act(action: string, id = 0) {
       if (result && action === "preview") {
         if (!active || inventory.last?.id !== id) discard(result);
         else preview.value = result;
-      } else if (result)
+      } else if (action === "purge" || action === "expire")
+        message.value = result ? "已永久清除所选隔离文件。" : "已取消清除。";
+      else if (result)
         message.value =
           action === "restore"
             ? "已核对原位置并恢复。"
@@ -131,7 +182,7 @@ async function act(action: string, id = 0) {
   } catch {
     discard();
     message.value =
-      "操作未完成。请检查扫描根目录、卷、占用或同名冲突。原记录可重新核对。";
+      "操作未确认。请检查保护规则、原目录、卷、内容变化和同名冲突。请先核对隔离区，勿直接重试。";
   } finally {
     await load();
     busy.value = false;
@@ -171,6 +222,26 @@ async function act(action: string, id = 0) {
           确认隔离
         </button>
       </div>
+      <div v-if="low.length" class="tools disposal">
+        <button
+          data-all-low
+          :disabled="busy || low.length > 20"
+          @click="selected = low.map((r) => r.entry)"
+        >
+          仅选全部低风险项（{{ low.length }}）
+        </button>
+        <button :disabled="busy || !selected.length" @click="selected = []">
+          清空选择
+        </button>
+        <button
+          data-delete-low
+          class="danger"
+          :disabled="busy || !onlyLow"
+          @click="act('low')"
+        >
+          永久清除所选低风险项…
+        </button>
+      </div>
       <p v-if="!preview.rows.length">
         没有可核验的候选。请开启内容检测并检查规则。
       </p>
@@ -199,7 +270,14 @@ async function act(action: string, id = 0) {
       <p v-if="records.holds.some((h) => h.phase !== 'held')" role="alert">
         上次操作中断。请重新选择原扫描目录核对文件。即使文件已在原位置，也需核对内容后才能结清记录。遇到同名冲突时会保留双方文件。
       </p>
-      <div class="line" v-for="h in records.holds" :key="h.id">
+      <label v-if="records.holds.length"
+        ><input data-due type="checkbox" v-model="dueOnly" :disabled="busy" />
+        只看已满 30 天的隔离文件（每项另行确认）</label
+      >
+      <p v-if="records.holds.length && dueOnly && !shown.length">
+        暂无到期文件
+      </p>
+      <div class="line" v-for="h in shown" :key="h.id">
         <div>
           <span>#{{ h.id }}</span> {{ h.relative }}<br /><span
             >{{
@@ -207,7 +285,9 @@ async function act(action: string, id = 0) {
                 ? "已隔离"
                 : h.phase === "returning"
                   ? "恢复中断"
-                  : "隔离中断"
+                  : h.phase === "purging"
+                    ? "清除结果待核对"
+                    : "隔离中断"
             }}
             · {{ h.bytes.toLocaleString() }} 字节 ·
             {{ new Date(h.at * 1000).toLocaleString("zh-CN") }}</span
@@ -217,6 +297,15 @@ async function act(action: string, id = 0) {
         <button :disabled="busy" @click="probe(h.id)">检查位置</button>
         <button :disabled="busy" @click="act('restore', h.id)">
           {{ h.phase === "held" ? "恢复原位置" : "核对并恢复" }}
+        </button>
+        <button
+          data-purge
+          v-if="h.phase === 'held'"
+          class="danger"
+          :disabled="busy"
+          @click="act(dueOnly ? 'expire' : 'purge', h.id)"
+        >
+          {{ dueOnly ? "到期清除…" : "永久清除…" }}
         </button>
       </div>
     </section>
@@ -242,6 +331,43 @@ async function act(action: string, id = 0) {
         <button :disabled="busy" @click="act('remove', r.id)">移除</button>
       </div>
     </section>
+    <section>
+      <div class="tools">
+        <h2>完工目录估算</h2>
+        <button
+          data-tree-estimate
+          :disabled="busy || inventory.busy"
+          @click="inspectTree"
+        >
+          选择工作树…
+        </button>
+      </div>
+      <p>
+        只统计你确认已完工的目录。不读取会话索引，不接管工作树，也不删除文件。
+      </p>
+      <div v-if="estimate" role="status">
+        <p>
+          {{ estimate.kind === "main" ? "主仓库目录标记" : "工作树文件标记" }} ·
+          已统计 {{ estimate.total.toLocaleString() }} 字节 · 跳过
+          {{ estimate.skipped }} 项
+        </p>
+        <p>
+          依赖及缓存
+          {{ estimate.dependencies.toLocaleString() }} 字节，其中有对应源码且满
+          7 天的 Python 字节码 {{ estimate.candidates }} 项（{{
+            estimate.bytecode.toLocaleString()
+          }}
+          字节）。
+        </p>
+        <p>
+          清单与锁文件 · pnpm {{ estimate.pnpm ? "齐全" : "未确认" }} · uv
+          {{ estimate.uv ? "齐全" : "未确认" }}
+        </p>
+        <p>
+          仅为逻辑大小。尚未核验工具、交付、占用或可恢复性，不能据此判断可释放空间。
+        </p>
+      </div>
+    </section>
     <section v-if="records.audit?.length">
       <div class="tools">
         <h2>近期操作</h2>
@@ -251,7 +377,7 @@ async function act(action: string, id = 0) {
         隔离记录使用扫描号和条目号，恢复记录使用隔离编号。中断时的记录保留原状态，请以最新核验为准。
       </p>
       <div class="line" v-for="a in records.audit" :key="a.id">
-        <span>{{ a.action === "hold" ? "隔离" : "恢复" }} {{ a.object }}</span>
+        <span>{{ actions[a.action] || "操作" }} {{ a.object }}</span>
         <span>{{ outcomes[a.outcome] || "待核对" }}</span>
         <time>{{ new Date(a.at * 1000).toLocaleString("zh-CN") }}</time>
       </div>
@@ -259,6 +385,14 @@ async function act(action: string, id = 0) {
   </main>
 </template>
 <style scoped>
+.danger {
+  color: #9f2631;
+  border: 1px solid #d5989f;
+  background: #fff7f7;
+}
+.disposal {
+  flex-wrap: wrap;
+}
 section {
   margin-bottom: 18px;
   padding-bottom: 12px;
@@ -272,6 +406,8 @@ label,
 .line {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: space-between;
   border-top: 1px solid #eeeaf5;
   padding-top: 8px;

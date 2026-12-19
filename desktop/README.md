@@ -199,6 +199,10 @@ After a content scan, choose 清理与恢复 and reselect the same root. Preview
 
 The coordinator journals moves before renaming by handle into a sibling .witchup-vault-hold directory on the same volume. This is reversible staging, not secure storage or permanent deletion. The isolated file worker only receives a reduced read handle. Refresh records even if the volume is offline. 检查位置 queries presence only. 恢复原位置 requires reselecting the original root, matching identity and content, and a free destination. An interrupted move may require checking both locations. No automatic expiry or purge runs.
 
+Permanent removal requires an explicit selection and a separate native warning with No as the default. Low-risk selections are staged first. The optional expiry view requires at least 30 days in quarantine. Recheck the manifest, rules, volume, file identity, exclusive access, stream count and digest before deletion by handle. A failed check can leave a staged copy to restore. If interrupted after journaling deletion, inspect the locations. An intact held copy can be restored. If both locations are missing the outcome remains unresolved and the deletion is never automatically repeated.
+
+The completed checkout view estimates logical bytes in one explicitly selected directory. It checks for a Git marker without following its contents and counts six dependency/cache directory names. Seven-day bytecode candidates require a corresponding source file. Lockfile presence is only a hint. The estimate excludes protected or inaccessible items and cannot establish session inactivity, Git cleanliness or actual space reclaimed. No dependency installation or checkout removal is authorized by this view.
+
 ### Independent text tasks
 
 Launch a fresh development instance with `--desktop-batch`. Native stdin accepts up to 65536 bytes of UTF-8 JSON, an array of 1–8 objects. Each has a plan string (canonical plan, LF, task text), session (16 UUID bytes), and optionally recipient and handoff (two distinct-purpose UUID arrays for the receiving session and idempotent request). Use already paired Codex or AGY text plans with distinct tickets, executions, worktree commitments, approval and request identifiers. DSH API consent stays single-use outside this path. No renderer-supplied commands, credentials or plan editing.
@@ -207,7 +211,7 @@ Under 受托任务 check each dependency set and select one or two concurrent sl
 
 ### Failure and concurrency checks
 
-The cleanup history displays the latest 100 operations with local numeric references. Interrupted operations stay unconfirmed in history. Reselect the original root and use 核对并恢复 to resolve a pending move. A verified original can close an interrupted restore without renaming it again. A conflict leaves both files untouched. Run the core library test `four_interruption_boundaries` after building the file worker to exercise four abrupt subprocess exits. Test-only exit points are absent from desktop builds.
+The cleanup history displays the latest 100 operations with local numeric references. Interrupted operations stay unconfirmed in history. Reselect the original root and use 核对并恢复 to resolve a pending move. A verified original can close an interrupted restore without renaming it again. A conflict leaves both files untouched. Run the core library test `six_interruption_boundaries` after building the file worker to exercise four move/restore exits and two deletion exits. Test-only exit points are absent from desktop builds.
 
 The scheduler binds the reviewed set of prerequisite ticket and completion IDs. A missing done state, absent completion, duplicate, or changed result prevents using the prior review. The Hub test `TestDeviceTicketMatrix/dependency_then_active_desktop_handoff` uses separate HTTPS clients in a disposable schema.
 

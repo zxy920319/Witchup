@@ -136,3 +136,153 @@ fn candidate_thresholds_and_tamper() -> Result<()> {
     assert!(held.exists());
     Ok(())
 }
+#[test]
+fn disposal_requires_current_manifest_and_explicit_selection() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let data = tempfile::tempdir()?;
+    let root = data.path();
+    let image = image();
+    for name in [
+        "selected.tmp",
+        "keep.tmp",
+        "old.log",
+        "stream.tmp",
+        "changed.tmp",
+        "late.tmp",
+        "race.tmp",
+    ] {
+        sample(&root.join(name), 31)?;
+    }
+    add(dir, root, "allow")?;
+    let run = scan(
+        dir,
+        &image,
+        &Grant::local(root, &[dir.into()], true)?,
+        |_| {},
+    )?;
+    let p = Preview::inspect(dir, root, run.id)?;
+    let hold = |name: &str| {
+        p.apply(
+            dir,
+            &image,
+            p.rows.iter().find(|r| r.relative == name).unwrap(),
+        )
+    };
+    let review = |id, mode| Disposal::review(dir, root, id, mode);
+    let id = hold("selected.tmp")?;
+    review(id, Mode::LowRisk)?.cancel()?;
+    assert!(present(dir, root, id)?);
+    let git_guard = review(id, Mode::LowRisk)?;
+    fs::write(root.join(".git"), b"synthetic worktree marker")?;
+    assert!(git_guard.confirmed(&image, || true).is_err());
+    assert!(present(dir, root, id)?);
+    fs::remove_file(root.join(".git"))?;
+    let stale = review(id, Mode::LowRisk)?;
+    add(dir, root, "protect")?;
+    assert!(stale.confirmed(&image, || true).is_err());
+    assert!(review(id, Mode::Held)?.confirmed(&image, || true).is_err());
+    remove(dir, records(dir)?.rules[0].id)?;
+    add(dir, root, "allow")?;
+    assert!(
+        review(id, Mode::LowRisk)?
+            .confirmed(&image, || false)
+            .is_err()
+    );
+    assert!(present(dir, root, id)?);
+    review(id, Mode::LowRisk)?.confirmed(&image, || true)?;
+    assert!(!root.join("selected.tmp").exists());
+    assert_eq!(fs::read(root.join("keep.tmp"))?, b"fixture");
+    assert!(review(id, Mode::Held).is_err());
+    assert!(records(dir)?.holds.is_empty());
+    assert_eq!(fs::read_dir(root.join(".witchup-vault-hold"))?.count(), 0);
+    let p = Preview::inspect(dir, root, run.id)?;
+    let hold = |name: &str| {
+        p.apply(
+            dir,
+            &image,
+            p.rows.iter().find(|r| r.relative == name).unwrap(),
+        )
+    };
+    let c = rusqlite::Connection::open(dir.join("witchup.db"))?;
+    let held_path = |id: i64| -> Result<std::path::PathBuf> {
+        let token: String = c.query_row("SELECT token FROM local_holds WHERE id=?", [id], |r| {
+            r.get(0)
+        })?;
+        Ok(root
+            .join(".witchup-vault-hold")
+            .join(format!("{token}.hold")))
+    };
+    let log = hold("old.log")?;
+    assert!(
+        review(log, Mode::LowRisk)?
+            .confirmed(&image, || true)
+            .is_err()
+    );
+    c.execute(
+        "UPDATE local_holds SET at=unixepoch()-29*86400 WHERE id=?",
+        [log],
+    )?;
+    assert!(review(log, Mode::Expired).is_err());
+    c.execute(
+        "UPDATE local_holds SET at=unixepoch()-30*86400 WHERE id=?",
+        [log],
+    )?;
+    let lock = fs::File::open(held_path(log)?)?;
+    assert!(
+        review(log, Mode::Expired)?
+            .confirmed(&image, || true)
+            .is_err()
+    );
+    drop(lock);
+    review(log, Mode::Expired)?.confirmed(&image, || true)?;
+    let stream = hold("stream.tmp")?;
+    let file = held_path(stream)?;
+    fs::write(format!("{}:extra", file.display()), b"retained")?;
+    assert!(
+        review(stream, Mode::Held)?
+            .confirmed(&image, || true)
+            .is_err()
+    );
+    assert!(file.exists());
+    let changed = hold("changed.tmp")?;
+    let file = held_path(changed)?;
+    let ticket = review(changed, Mode::Held)?;
+    let modified = file.metadata()?.modified()?;
+    fs::write(&file, b"changed")?;
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(modified)?;
+    assert!(ticket.confirmed(&image, || true).is_err());
+    assert_eq!(fs::read(file)?, b"changed");
+    let race = hold("race.tmp")?;
+    let counter = std::cell::Cell::new(0);
+    let source = root.join("race.tmp");
+    let result = review(race, Mode::Held)?.confirmed(&image, || {
+        counter.set(counter.get() + 1);
+        if counter.get() == 3 {
+            fs::write(&source, b"new").unwrap();
+        }
+        true
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(&source)?, b"new");
+    fs::rename(&source, root.join("preserved.tmp"))?;
+    restore(dir, root, race, &image)?;
+    assert_eq!(fs::read(source)?, b"fixture");
+    let late = hold("late.tmp")?;
+    let counter = std::cell::Cell::new(0);
+    assert!(
+        review(late, Mode::Held)?
+            .confirmed(&image, || {
+                counter.set(counter.get() + 1);
+                counter.get() < 3
+            })
+            .is_err()
+    );
+    assert!(review(late, Mode::Held).is_err());
+    restore(dir, root, late, &image)?;
+    assert_eq!(fs::read(root.join("late.tmp"))?, b"fixture");
+    Ok(())
+}

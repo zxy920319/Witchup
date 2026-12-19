@@ -14,6 +14,7 @@ tauri-build = "2"
 sha2 = "0.10"
 
 [dependencies]
+windows-sys = {version="0.61",features=["Win32_UI_WindowsAndMessaging"]}
 tempfile = {version="3", optional=true}
 witchup-core = {path="../core"}
 tauri = { version="2", features=["tray-icon"] }

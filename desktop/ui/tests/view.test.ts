@@ -506,3 +506,132 @@ it("keeps interrupted moves visible until an explicit restore", async () => {
   expect(mock.mock.calls.some(([op]) => op === "cleanup_pick")).toBe(false);
   v.unmount();
 });
+it("keeps expiry manual and only submits explicitly selected low risk rows", async () => {
+  const rows = [
+    { entry: 1, kind: "low", relative: "a.tmp", bytes: 3 },
+    { entry: 2, kind: "review", relative: "b.log", bytes: 4 },
+  ];
+  const holds = [
+    { id: 7, relative: "old.tmp", bytes: 1, phase: "held", at: 1 },
+    {
+      id: 8,
+      relative: "recent.tmp",
+      bytes: 1,
+      phase: "held",
+      at: Date.now() / 1000,
+    },
+    { id: 9, relative: "uncertain.tmp", bytes: 1, phase: "purging", at: 1 },
+  ];
+  mock.mockImplementation(
+    async (op) =>
+      ({
+        snapshot: init,
+        scans: [summary],
+        results: [row],
+        cleanup_records: { rules: [], holds },
+        cleanup_pick: { number: 8, rows },
+        cleanup_hold: [],
+      })[op as string],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  expect(v.findAll("[data-purge]")).toHaveLength(2);
+  expect(v.text()).toContain("清除结果待核对");
+  await v.get("[data-due]").setValue(true);
+  expect(v.findAll("[data-purge]")).toHaveLength(1);
+  expect(mock.mock.calls.some(([op]) => op === "cleanup_pick")).toBe(false);
+  await v.get("[data-purge]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("cleanup_pick", {
+    id: 7,
+    action: "expire",
+  });
+  await v.get("[data-preview]").trigger("click");
+  await flushPromises();
+  expect(v.get("[data-delete-low]").attributes("disabled")).toBeDefined();
+  await v.findAll("main section label input")[1].setValue(true);
+  expect(v.get("[data-delete-low]").attributes("disabled")).toBeDefined();
+  await v.get("[data-all-low]").trigger("click");
+  expect(v.text()).toContain("已选 1 项 · 3 字节");
+  await v.get("[data-delete-low]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("cleanup_hold", {
+    number: 8,
+    entries: [1],
+    permanent: true,
+  });
+  expect(v.find("[data-delete-low]").exists()).toBe(false);
+  v.unmount();
+});
+it("cancels the requested preflight, queued work or running task without approving another", async () => {
+  const batch = ["checking", "queued", "running"].map((phase, i) => ({
+    request: "request" + i,
+    ticket: "job" + i,
+    tool: "Codex",
+    status: phase === "queued" ? "queued" : "running",
+    card:
+      phase === "queued"
+        ? null
+        : { request: "request" + i, phase, native: true, codex: true },
+  }));
+  mock.mockImplementation(async (op) =>
+    op === "snapshot" ? { ...init, batch } : op === "batch_action" ? true : [],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  const cards = v.findAll(".queue article");
+  expect(cards).toHaveLength(3);
+  for (const [i, card] of cards.entries()) {
+    await card.get("button").trigger("click");
+    await flushPromises();
+    expect(mock).toHaveBeenCalledWith("batch_action", {
+      action: "stop_proposal",
+      request: "request" + i,
+    });
+  }
+  expect(mock.mock.calls.filter(([op]) => op === "batch_action")).toHaveLength(
+    3,
+  );
+  v.unmount();
+});
+it("only estimates finished work on demand without invoking cleanup", async () => {
+  mock.mockImplementation(async (op) =>
+    op === "snapshot"
+      ? init
+      : op === "cleanup_records"
+        ? { holds: [], rules: [] }
+        : op === "completed_estimate"
+          ? {
+              kind: "linked",
+              total: 22,
+              dependencies: 19,
+              bytecode: 5,
+              candidates: 1,
+              skipped: 1,
+              pnpm: true,
+              uv: false,
+            }
+          : [],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  expect(mock.mock.calls.some(([op]) => op === "completed_estimate")).toBe(
+    false,
+  );
+  await v.get("[data-tree-estimate]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("依赖及缓存 19 字节");
+  expect(v.text()).toContain("pnpm 齐全");
+  expect(
+    mock.mock.calls.some(
+      ([op]) => op === "cleanup_hold" || op === "cleanup_pick",
+    ),
+  ).toBe(false);
+  v.unmount();
+});

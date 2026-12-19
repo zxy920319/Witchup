@@ -1,5 +1,8 @@
-//! User-selected, content-verified moves. No purge operation.
+//! User-selected, content-verified moves and separately confirmed disposal.
+#[path = "purge.rs"]
+mod purge;
 use super::*;
+pub use purge::{Disposal, Mode};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::os::windows::ffi::OsStrExt;
@@ -92,7 +95,7 @@ fn rules(c: &Connection) -> Result<Vec<Rule>> {
 }
 pub fn records(dir: &Path) -> Result<Records> {
     let c = database(dir)?;
-    let holds=c.prepare("SELECT id,relative,bytes,phase,at FROM local_holds WHERE phase!='restored' ORDER BY id DESC")?.query_map([],|r|Ok(Held{id:r.get(0)?,relative:r.get(1)?,bytes:r.get(2)?,phase:r.get(3)?,at:r.get(4)?}))?.collect::<rusqlite::Result<_>>()?;
+    let holds=c.prepare("SELECT id,relative,bytes,phase,at FROM local_holds WHERE phase NOT IN ('restored','purged') ORDER BY id DESC")?.query_map([],|r|Ok(Held{id:r.get(0)?,relative:r.get(1)?,bytes:r.get(2)?,phase:r.get(3)?,at:r.get(4)?}))?.collect::<rusqlite::Result<_>>()?;
     let audit = c
         .prepare(
             "SELECT id,object,action,outcome,at FROM cleanup_audit ORDER BY id DESC LIMIT 100",
@@ -112,6 +115,13 @@ pub fn records(dir: &Path) -> Result<Records> {
         rules: rules(&c)?,
         holds,
     })
+}
+pub(crate) fn exclusions(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(rules(&database(dir)?)?
+        .into_iter()
+        .filter(|r| r.kind != "allow")
+        .map(|r| PathBuf::from(r.path))
+        .collect())
 }
 fn blocked(p: &Path) -> bool {
     p.components().any(|c| {
@@ -172,6 +182,14 @@ pub fn remove(dir: &Path, id: i64) -> Result<()> {
 fn eligible(dir: &Path, path: &Path, rs: &[Rule], file: &File) -> Option<&'static str> {
     if blocked(path) || links(file).ok() != Some(1) {
         return None;
+    }
+    // A temp-file rule never authorizes cleaning a Git checkout. Only
+    // inspect marker metadata, including linked worktrees and broken links.
+    for parent in path.parent()?.ancestors() {
+        match fs::symlink_metadata(parent.join(".git")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => return None,
+        }
     }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if !matches!(
@@ -308,6 +326,9 @@ impl Preview {
             rows,
         })
     }
+    pub fn root(&self) -> &Path {
+        &self.grant.root
+    }
     pub fn cancel(&self, dir: &Path, row: &Candidate) -> Result<()> {
         cancelled(dir, format!("{}-{}", self.id, row.entry), "hold")
     }
@@ -412,7 +433,7 @@ fn rename(f: &File, dst: &Path) -> Result<()> {
 pub fn present(dir: &Path, root: &Path, id: i64) -> Result<bool> {
     let grant = Grant::local(root, &[dir.to_owned()], true)?;
     let (name, token): (String,String) = database(dir)?.query_row(
-        "SELECT relative,token FROM local_holds WHERE id=? AND scope=? AND phase IN ('pending','held','returning')",
+        "SELECT relative,token FROM local_holds WHERE id=? AND scope=? AND phase IN ('pending','held','returning','purging')",
         params![id, grant.scope()?], |r| Ok((r.get(0)?,r.get(1)?)))?;
     if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("bad locator".into());
@@ -443,7 +464,7 @@ pub fn restore(dir: &Path, root: &Path, id: i64, image: &Image) -> Result<()> {
 fn restore_one(dir: &Path, root: &Path, id: i64, image: &Image) -> Result<()> {
     let grant = Grant::local(root, &[dir.to_owned()], true)?;
     let c = database(dir)?;
-    let (name,stamp,digest,token):(String,[u8;32],[u8;32],String)=c.query_row("SELECT relative,stamp,digest,token FROM local_holds WHERE id=? AND scope=? AND phase IN ('pending','held','returning')",params![id,grant.scope()?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    let (name,stamp,digest,token):(String,[u8;32],[u8;32],String)=c.query_row("SELECT relative,stamp,digest,token FROM local_holds WHERE id=? AND scope=? AND phase IN ('pending','held','returning','purging')",params![id,grant.scope()?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("bad locator".into());
     }
@@ -496,7 +517,7 @@ mod recovery_tests {
         })
     }
     #[test]
-    #[ignore = "child of four_interruption_boundaries"]
+    #[ignore = "child of six_interruption_boundaries"]
     fn stopped_host() -> Result<()> {
         let dir = std::env::current_dir()?;
         let root = dir.join("files");
@@ -517,13 +538,20 @@ mod recovery_tests {
         let run = crate::scan(&db, &image, &grant, |_| {})?;
         let preview = Preview::inspect(&db, &root, run.id)?;
         let id = preview.apply(&db, &image, &preview.rows[0])?;
-        restore(&db, &root, id, &image)?;
+        if matches!(
+            std::env::var("WITCHUP_CLEANUP_FAULT").as_deref(),
+            Ok("5" | "6")
+        ) {
+            Disposal::review(&db, &root, id, Mode::Held)?.confirmed(&image, || true)?;
+        } else {
+            restore(&db, &root, id, &image)?;
+        }
         Err("fault missed".into())
     }
     #[test]
-    fn four_interruption_boundaries() -> Result<()> {
+    fn six_interruption_boundaries() -> Result<()> {
         let image = worker()?;
-        for point in 1..=4 {
+        for point in 1..=6 {
             let scope = tempfile::tempdir()?;
             let dir = scope.path().join("state");
             let root = scope.path().join("files");
@@ -544,9 +572,21 @@ mod recovery_tests {
             assert_eq!(list.holds.len(), 1);
             assert_eq!(list.audit[0].outcome, "unconfirmed");
             let held = &list.holds[0];
-            assert_eq!(held.phase, if point <= 2 { "pending" } else { "returning" });
+            if point >= 5 {
+                assert_eq!(held.phase, "purging");
+                assert!(Disposal::review(&dir, &root, held.id, Mode::Held).is_err());
+                assert_eq!(present(&dir, &root, held.id)?, point == 5);
+                if point == 6 {
+                    assert!(restore(&dir, &root, held.id, &image).is_err());
+                    assert!(!path.exists());
+                    assert_eq!(records(&dir)?.holds[0].phase, "purging");
+                    continue;
+                }
+            } else {
+                assert_eq!(held.phase, if point <= 2 { "pending" } else { "returning" });
+            }
             assert_eq!(records(&dir)?.rules.len(), 1);
-            let moved = matches!(point, 2 | 3);
+            let moved = matches!(point, 2 | 3 | 5);
             assert_eq!(present(&dir, &root, held.id)?, moved);
             assert_eq!(path.exists(), !moved);
             if moved {

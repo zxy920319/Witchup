@@ -25,6 +25,29 @@ fn image() -> Result<Image, String> {
         digest: PIN.ok_or("missing worker")?,
     })
 }
+fn confirm_deletion(window: &tauri::WebviewWindow, message: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    // Keep No focused. Refuse ambiguous, truncated or bidirectional labels.
+    if message.encode_utf16().count() > 1800
+        || message
+            .chars()
+            .any(|c| matches!(c,'\0'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    {
+        return false;
+    }
+    let Ok(owner) = window.hwnd() else {
+        return false;
+    };
+    let text = message.encode_utf16().chain([0]).collect::<Vec<_>>();
+    unsafe {
+        MessageBoxW(
+            owner.0,
+            text.as_ptr(),
+            windows_sys::w!("确认永久清除 · 无法撤销"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDYES
+    }
+}
 fn confirm(message: String) -> bool {
     rfd::MessageDialog::new()
         .set_title("核对本机文件操作")
@@ -85,7 +108,7 @@ pub async fn cleanup_pick(
     }
     let title = match action.as_str() {
         "preview" => "选择最近一次内容扫描的根目录",
-        "restore" => "重新选择隔离时的扫描根目录",
+        "restore" | "purge" | "expire" => "重新选择隔离时的扫描根目录",
         "protect" => "选择需要保护的目录",
         "exclude" => "选择要排除的目录",
         "allow" => "选择清理白名单目录",
@@ -119,6 +142,17 @@ pub async fn cleanup_pick(
             };
             s.preview = Some(preview);
             return Ok(Some(list));
+        }
+        if matches!(action.as_str(),"purge"|"expire"){
+            let (mode,reason)=if action=="expire"{(api::Mode::Expired,"已隔离至少 30 天")}else{(api::Mode::Held,"手动选择")};
+            let ticket=api::Disposal::review(&d.dir,&path,id,mode).map_err(|_|"invalid hold")?;
+            let msg=format!("{} · 隔离编号 #{}\n原目录：{}\n文件：{}\n大小：{} 字节\n\n永久清除此隔离文件？文件不会进入回收站，无法恢复。",reason,id,path.display(),ticket.name(),ticket.bytes());
+            if !confirm_deletion(&window,&msg) || !check(&window,&d){
+                ticket.cancel().map_err(|_|"audit")?;
+                return Ok(None)
+            }
+            ticket.confirmed(&image()?,||check(&window,&d)).map_err(|_|"not confirmed")?;
+            return Ok(Some(List{number:s.number,rows:vec![]}))
         }
         let records = api::records(&d.dir).map_err(|_| "unavailable")?;
         let prompt = match action.as_str() {
@@ -169,6 +203,7 @@ pub async fn cleanup_hold(
     window: tauri::WebviewWindow,
     number: u64,
     entries: Vec<i64>,
+    permanent: Option<bool>,
 ) -> Result<Option<Vec<i64>>, String> {
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -182,7 +217,8 @@ pub async fn cleanup_hold(
             .iter()
             .filter(|r| entries.contains(&r.entry))
             .collect();
-        if rows.len() != entries.len() {
+        let permanent=permanent==Some(true);
+        if rows.len() != entries.len() || (permanent && rows.iter().any(|r|r.kind!="low")) {
             return Err("changed".into());
         }
         let files = rows
@@ -196,7 +232,11 @@ pub async fn cleanup_hold(
             rows.iter().map(|r| r.bytes).sum::<u64>(),
             files
         );
-        if !confirm(msg) {
+        let confirmed=if permanent {
+            let warning=format!("永久清除选中的 {} 个低风险文件？\n根目录：{}\n{}\n\n共 {} 字节。将先隔离再核验清除，不进入回收站，无法撤销。",rows.len(),preview.root().display(),files,rows.iter().map(|r|r.bytes).sum::<u64>());
+            confirm_deletion(&window,&warning)
+        }else{confirm(msg)};
+        if !confirmed {
             for r in rows {
                 preview.cancel(&d.dir, r).map_err(|_| "audit")?;
             }
@@ -208,8 +248,15 @@ pub async fn cleanup_hold(
             if !check(&window, &d) {
                 preview.cancel(&d.dir, r).map_err(|_| "audit")?;
                 failed.push(r.entry)
-            } else if preview.apply(&d.dir, &worker, r).is_err() {
-                failed.push(r.entry)
+            } else {
+                let result=preview.apply(&d.dir,&worker,r).and_then(|id|{
+                    if permanent {
+                        api::Disposal::review(&d.dir,preview.root(),id,api::Mode::LowRisk)?
+                            .confirmed(&worker,||check(&window,&d))?;
+                    }
+                    Ok(())
+                });
+                if result.is_err(){failed.push(r.entry)}
             }
         }
         Ok(Some(failed))
@@ -224,4 +271,29 @@ pub fn cleanup_discard(state: State<Arc<Desktop>>, number: u64) {
     {
         session.preview = None
     }
+}
+#[tauri::command]
+pub async fn completed_estimate(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<witchup_core::review::Estimate>, String> {
+    let d = state.inner().clone();
+    if !check(&window, &d) {
+        return Err("busy".into());
+    }
+    let Some(root) = rfd::AsyncFileDialog::new()
+        .set_title("选择已完工的单个 Git 工作树根目录")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
+        if !check(&window,&d) {return Err("busy".to_owned())}
+        let selected=root.path();
+        if !confirm(format!("确认此工作已结束，且仅统计该目录中的文件大小、依赖和缓存？\n{}\n不会读取会话记录或清理文件。",selected.display())) {return Ok(None)}
+        let scope=witchup_core::review::Selection::finished(selected,true).map_err(|_|"invalid selection")?;
+        scope.estimate(&d.dir,||check(&window,&d)).map(Some).map_err(|_|"unavailable".into())
+    }).await.map_err(|_|"interrupted")?
 }

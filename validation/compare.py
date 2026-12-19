@@ -149,6 +149,48 @@ def cleanup():
         print("legacy V33-35 expiry=29 retained,30 removed,31 changed skipped then retried; selected=1 other retained")
 
 
+def finished_estimate():
+    from witchup_vault import ops
+    import ast
+    # Extract the pinned standalone size calculation without importing process management.
+    source = Path(ops.__file__).with_name("lifecycle.py")
+    tree = ast.parse(source.read_bytes())
+    tree.body = [node for node in tree.body if
+                 (isinstance(node, ast.FunctionDef) and node.name == "measure") or
+                 (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                  and node.targets[0].id == "CACHES")]
+    assert len(tree.body) == 2
+    legacy = {"os": os}
+    exec(compile(tree, "lifecycle.py", "exec"), legacy)
+    import time
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp, tempfile.TemporaryDirectory() as state:
+        root = Path(tmp)
+        ops.ROOT = Path(state)
+        ops.W = root
+        for name in (".git", "app.py", "package.json", "pnpm-lock.yaml", "pyproject.toml", "uv.lock"):
+            (root/name).write_bytes(b"fixture")
+        for name in sorted(legacy['CACHES']):
+            (root/name).mkdir()
+            (root/name/"data").write_bytes(name.encode())
+        now = time.time()
+        eligible = []
+        for name, days in (("app.a.pyc",6),("app.b.pyc",7),("missing.c.pyc",8)):
+            path = root/"__pycache__"/name
+            path.write_bytes(b"cache")
+            stamp = now - days*86400 - 10
+            os.utime(path, (stamp, stamp))
+            if ops.category(path, ops.rules(), now, session=True):
+                eligible.append(name)
+        assert eligible == ["app.b.pyc"], eligible
+        total, deps, _, links = legacy["measure"](root)
+        before = {p:p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        new = json.loads(subprocess.check_output([SCAN.with_name("compare.exe"), "--finished"], cwd=root))
+        assert not links and (new["total"], new["dependencies"]) == (total, deps), new
+        assert new["pnpm"] and new["uv"] and new["candidates"] == 1 and new["bytecode"] == 5
+        assert before == {p:p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        print(f"finished total={total} deps={deps} caches={len(legacy['CACHES'])} age=6/7/8 eligible=1 unchanged")
+
+
 def daily():
     from witchup_vault import CDrive, engine
     with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
@@ -231,7 +273,7 @@ def main(repo):
         package=Path(dist)/"witchup_vault"
         package.mkdir()
         (package/"__init__.py").touch()
-        for module in ("CDrive","DiskCare","advice","engine","locking","ops"):
+        for module in ("CDrive","DiskCare","advice","engine","locking","ops","lifecycle"):
             source=subprocess.check_output(["git","-C",repo,"show",f"{REV}:witchup_vault/{module}.py"])
             (package/f"{module}.py").write_bytes(source)
         sys.path.insert(0,dist)
@@ -242,6 +284,7 @@ def main(repo):
             daily()
             advice()
             cleanup()
+            finished_estimate()
             return
         for base in [None,Path("target").resolve()]:
             extended = "\\\\?\\" + str(base or tempfile.gettempdir())

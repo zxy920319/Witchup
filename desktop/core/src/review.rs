@@ -29,6 +29,9 @@ pub struct GitFacts {
     pub gitlinks_or_hidden: bool,
     pub idle: Option<bool>,
 }
+#[path = "review_estimate.rs"]
+mod estimate;
+pub use estimate::Estimate;
 struct Identity(u64, [u8; 16]);
 fn identity(f: &File) -> Result<Identity> {
     let mut id = FILE_ID_INFO::default();
