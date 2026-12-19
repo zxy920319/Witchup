@@ -1,0 +1,60 @@
+#requires -Version 7.2
+# Only run against local output from package.ps1, never an untrusted installer.
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Msi)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$Msi = (Resolve-Path -LiteralPath $Msi).Path
+$out = Split-Path -Parent $Msi
+$payload = Join-Path $out 'payload'
+$root = Join-Path $out ('自检 空间 ' + [guid]::NewGuid().ToString('N'))
+$log = "$root.log"
+$task = Start-Process -FilePath msiexec.exe -ArgumentList "/a `"$Msi`" /qn /norestart TARGETDIR=`"$root`" /L*v `"$log`"" -PassThru -WindowStyle Hidden -Wait
+if ($task.ExitCode) { throw "Administrative extraction failed ($($task.ExitCode))" }
+$files = @(Get-ChildItem -LiteralPath $root -File -Recurse | Where-Object Extension -ne '.msi')
+$expected = @('components.json','witchup-desktop.exe','witchup-file-worker.exe','ThirdPartyNotices.txt','Recovery.txt')
+if (Compare-Object $files.Name $expected) { throw 'Unexpected package contents' }
+$dir = ($files | Where-Object Name -eq 'components.json').DirectoryName
+foreach ($file in $files) {
+    $reference = Join-Path $payload $file.Name
+    if ($file.DirectoryName -ne $dir -or (Get-FileHash -LiteralPath $reference).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+        throw 'Layout mismatch'
+    }
+}
+$manifest = Get-Content -LiteralPath (Join-Path $dir 'components.json') -Raw | ConvertFrom-Json
+if ($manifest.components.Count -ne 2 -or $manifest.source_commit -notmatch '^[a-f0-9]{40}$') { throw 'Invalid inventory' }
+foreach ($component in $manifest.components) {
+    $path = Join-Path $dir $component.path
+    if ($component.sha256 -ne (Get-FileHash -LiteralPath $path).Hash -or
+        $component.signature -ne (Get-AuthenticodeSignature -FilePath $path).Status.ToString()) {
+        throw 'Invalid component metadata'
+    }
+}
+function Test-DesktopCheck([string]$Exe,[int]$ExpectedCode) {
+    $result = & $Exe --self-check | ConvertFrom-Json
+    if ($LASTEXITCODE -ne $ExpectedCode -or $result.exit_code -ne $ExpectedCode -or
+        $result.version -ne $manifest.version -or $result.protocol -ne 'WF01' -or
+        $result.tool_trust -ne 'not_granted') { throw "Unexpected self-check for $Exe" }
+}
+$exe = Join-Path $dir 'witchup-desktop.exe'
+$isolated = Join-Path $root '独立测试'
+New-Item -ItemType Directory -Path $isolated | Out-Null
+$copy = Join-Path $isolated 'witchup-desktop.exe'
+Copy-Item -LiteralPath $exe -Destination $copy
+$oldPath = $env:PATH
+Push-Location $isolated
+try {
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    $expectedCode = if (($manifest.components.signature | Where-Object {$_ -ne 'Valid'})) {22} else {0}
+    Test-DesktopCheck $exe $expectedCode
+    Test-DesktopCheck $copy 21
+    [IO.File]::WriteAllText((Join-Path $isolated 'witchup-file-worker.exe'),'invalid fixture')
+    Test-DesktopCheck $copy 21
+    $denied = '{"sources":[],"exclusions":[]}' | & $exe --migration-preflight | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 31 -or $denied.cutover -ne $false) {throw 'Unexpected activation'}
+} finally {
+    $env:PATH = $oldPath
+    Pop-Location
+}
+Write-Output "PASS hashes, signatures, restricted PATH, missing and corrupt worker, invalid migration plan"
+Write-Output $exe

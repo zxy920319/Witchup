@@ -22,8 +22,8 @@ try {
     }
     Expand-Archive -LiteralPath $WixArchive -DestinationPath $tools
     $env:CARGO_ENCODED_RUSTFLAGS = @(
-        "--remap-path-prefix=$env:CARGO_HOME=/cargo"
-        "--remap-path-prefix=$env:RUSTUP_HOME=/rust"
+        "--remap-path-prefix=$($env:CARGO_HOME ?? (Join-Path $HOME '.cargo'))=/cargo"
+        "--remap-path-prefix=$($env:RUSTUP_HOME ?? (Join-Path $HOME '.rustup'))=/rust"
         "--remap-path-prefix=$PWD=/witchup"
     ) -join [char]31
     npm --prefix desktop/ui ci --offline --no-audit --no-fund
@@ -78,7 +78,8 @@ try {
     }
     $manifest | ConvertTo-Json -Depth 6 | Set-Content "$payload/components.json" -Encoding utf8NoBOM
     $obj = Join-Path $out 'Witchup.wixobj'
-    $msi = Join-Path $out "Witchup-$version-x64.msi"
+    $suffix = if ($Rehearsal) {'-rehearsal'} else {''}
+    $msi = Join-Path $out "Witchup-$version-x64$suffix.msi"
     & "$tools/candle.exe" -nologo -arch x64 "-dVersion=$version" "-dPayload=$payload" -out $obj desktop/installer/Witchup.wxs
     if ($LASTEXITCODE) {throw 'WiX compilation failed'}
     & "$tools/light.exe" -nologo -ext WixUIExtension -cultures:en-us -spdb -out $msi $obj

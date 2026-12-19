@@ -24,3 +24,10 @@ original data, outstanding receipts, quarantine files and new changes together.
 Do not start old writers on the new database or restore old grant state.
 If any task or change cannot be reconciled, defer rollback. Uninstall removes
 the installed program files and shortcut, leaving data for review.
+
+The --migration-preflight command reads an explicit JSON selection from stdin.
+It checks known files only and never activates the archive. Example input
+{"sources":[{"role":"vault","root":"D:\\Old App\\Vault-data"}],"exclusions":[]}
+Use public and internal for the respective legacy Assistant Home folders.
+Code 30 indicates unresolved records or missing files. Code 31 rejects an
+unsafe, unreadable or ambiguous source. Even code 0 cannot authorize cutover.

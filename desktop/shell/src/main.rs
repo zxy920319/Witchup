@@ -868,6 +868,9 @@ fn main() {
     let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
         std::process::exit(2)
     };
+    if std::env::args_os().skip(1).eq(["--migration-preflight"]) {
+        std::process::exit(witchup_core::migration::preflight::run());
+    }
     let check = std::env::args_os().skip(1).eq(["--self-check"]);
     if check || !cfg!(debug_assertions) {
         use witchup_core::distribution;

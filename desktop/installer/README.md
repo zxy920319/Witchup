@@ -1,0 +1,29 @@
+# Windows x64 installation rehearsal
+
+Run PowerShell 7.2+ from a clean checkout with the Rust MSVC toolchain, Windows SDK, Node and the locked Cargo and npm dependencies cached. These are build prerequisites only. The first command downloads WiX 3.14.1 from its upstream release if absent. The SHA-256 pin matches the [Tauri MSI bundler](https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/msi/mod.rs). For offline use supply the same archive with `-WixArchive`.
+
+```powershell
+./desktop/installer/package.ps1 -DownloadWix -Rehearsal
+./desktop/installer/verify.ps1 -Msi '<full path printed by package.ps1>'
+```
+
+The MSI is for the current user. The wizard supports a custom installation folder. User state stays in the Tauri profile outside the program directory. The package adds a Start menu shortcut. There are no PATH, URI, service, startup task or Skill mutations. A pre-existing independent Client remains external. The package neither installs nor authenticates any AI tool.
+
+The manifest records relative paths under INSTALLFOLDER, the source commit, version, architecture, hashes, protocol bounds, Authenticode results, dependency notices and recovery instructions. The worker must be built and signed before the desktop build pins its bytes. The host must then be signed. Production packaging rejects invalid signatures. Rehearsal permits unsigned files for testing but cannot authorize scanning. The MSI itself still needs separate signing before distribution. The project license is unspecified. Confirm redistribution terms and review notices before release.
+
+Verification opens a disposable administrative image with Windows Installer /a. It checks the payload against the build output, then runs the extracted host under a restricted PATH, including negative controls for absent and damaged companions. It does not install or uninstall a product. Inspect Recovery.txt for exit codes.
+
+## Read-only migration
+
+Pass only user-selected absolute local directories to the extracted host. Select Vault-data, DiskSense-data or the old source data directory directly as a vault source. Use public and internal for the two Assistant Homes. Provide the full exclusion list explicitly. An optional review path must point to a specific legacy review journal directly under a selected Vault root. The command does not search for private folders, read login keys or infer ownership. It reports counts and a verified in-memory restore. It cannot change a writer, apply a pending task or switch an installation.
+
+```powershell
+$plan = @{ sources = @(@{role='vault'; root='D:\Old App\Vault-data'}); exclusions = @() }
+$plan | ConvertTo-Json -Depth 4 -Compress | & $desktop --migration-preflight
+```
+
+For the two disposable datasets, build the release example with `cargo build --offline --locked --release -p witchup-core --example migrate`. Run the [legacy staging rehearsal](../README.md#legacy-staging-rehearsal) with `--desktop <extracted host>` appended. Only the fixture driver uses Python and pywin32.
+
+## Still gated
+
+A signed clean-machine lifecycle test must check install, repair, upgrade, interruption, rollback and uninstall with no Client, an existing Client and optional Client installation. Verify WebView2 recovery, single-instance behavior and preservation of independent user settings. Before activation, reconcile physical holds, live services, binding ownership, startup entries, pending receipts, disk space and post-freeze writes. The rehearsal never grants activation, even when counts balance.

@@ -212,7 +212,8 @@ def recover(root, project, sealed):
 
 def main():
     vault_repo, public_repo, internal_repo = sys.argv[1:4]
-    probe = Path("target/debug/examples/migrate.exe").resolve()
+    profile = "release" if "--desktop" in sys.argv else "debug"
+    probe = Path("target", profile, "examples", "migrate.exe").resolve()
     with tempfile.TemporaryDirectory(prefix="migration-") as base:
         pkg = Path(base) / "witchup_vault"
         pkg.mkdir()
@@ -246,6 +247,20 @@ def main():
                 print(sample, "legacy snapshots=2 delta=13 rules=2 held=1 active=2 events=2 project=v2 archived", flush=True)
                 if "--baseline" not in sys.argv:
                     (root / "synthetic-only").write_bytes(b"migration fixture v1")
+                    if "--desktop" in sys.argv:
+                        desktop = Path(sys.argv[sys.argv.index("--desktop") + 1]).resolve(strict=True)
+                        plan = dict(sources=[dict(role=role, root=str(folder)) for role, folder in
+                                             (("vault", root), ("vault", root), ("internal", root / "internal"),
+                                              ("public", root / "public"))],
+                                    review=str(root / ("review-" + "a" * 64 + ".dpapi")), exclusions=[])
+                        result = subprocess.run([desktop, "--migration-preflight"], cwd=root,
+                                                input=json.dumps(plan).encode(), capture_output=True, timeout=60)
+                        report = json.loads(result.stdout)
+                        assert result.returncode == 30 and report["cutover"] is False, report
+                        assert (report["rows"], report["pending"], report["aliases"]) == (47, 21, 1)
+                        assert report["failed"] == report["missing"] == 0 and report["restore_verified"]
+                        assert b"excluded-marker" not in result.stdout + result.stderr
+                        print("PASS packaged preflight, 47 rows, 21 pending, duplicate root collapsed, no switch")
                     subprocess.run([probe], cwd=root, check=True)
                     recover(root, project, sealed)
                 assert db.execute("SELECT COUNT(*) FROM rules").fetchone() == (2,)

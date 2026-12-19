@@ -8,7 +8,7 @@
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
     <Condition Message="This package requires 64-bit Windows.">Installed OR VersionNT64</Condition>
-    <Property Id="ARPNOMODIFY" Value="1" />
+    <Condition Message="Install for the current user only.">Installed OR NOT ALLUSERS</Condition>
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
     <Property Id="PREVIOUSLOCATION">
@@ -20,10 +20,10 @@
     </SetProperty>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
-        <Directory Id="UserPrograms" Name="Programs">
           <Directory Id="INSTALLFOLDER" Name="Witchup Desktop Preview">
             <Component Id="Desktop" Guid="03BBAADF-D288-4816-A9E8-EFF217DFFB11" Win64="yes">
               <File Id="Host" Source="$(var.Payload)\witchup-desktop.exe" />
+              <Shortcut Directory="ProgramMenuFolder" Id="OpenDesktop" Name="Witchup Desktop Preview" Target="[#Host]" WorkingDirectory="INSTALLFOLDER" />
               <RegistryValue Root="HKCU" Key="Software\Witchup\DesktopPreview" Name="InstallLocation"
                              Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
             </Component>
@@ -41,19 +41,12 @@
               <RemoveFolder Id="RemoveProductFolder" Directory="INSTALLFOLDER" On="uninstall" />
             </Component>
           </Directory>
-        </Directory>
       </Directory>
-      <Directory Id="ProgramMenuFolder">
-        <Component Id="Launcher" Guid="D8D32A2A-5076-453B-B9E6-B386009C0ED3" Win64="yes">
-          <Shortcut Id="OpenDesktop" Name="Witchup Desktop Preview" Target="[#Host]" WorkingDirectory="INSTALLFOLDER" />
-          <RegistryValue Root="HKCU" Key="Software\Witchup\DesktopPreview" Name="Shortcut"
-                         Type="integer" Value="1" KeyPath="yes" />
-        </Component>
-      </Directory>
+      <Directory Id="ProgramMenuFolder" />
     </Directory>
     <Feature Id="Complete" Title="Witchup Desktop" Level="1" Absent="disallow">
       <ComponentRef Id="Desktop" /><ComponentRef Id="Worker" />
-      <ComponentRef Id="Inventory" /><ComponentRef Id="Launcher" />
+      <ComponentRef Id="Inventory" />
     </Feature>
     <UI>
       <UIRef Id="WixUI_InstallDir" />
