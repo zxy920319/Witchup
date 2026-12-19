@@ -21,7 +21,7 @@ Verification opens a disposable administrative image with Windows Installer /a. 
 
 For a self-signed test certificate use the signing parameters above and add `-InternalVerifier <absolute path to osslsigncode.exe>` to both package.ps1 and verify.ps1. The verifier is pinned to the executable from the [2.16 Windows amd64 release](https://github.com/mtrojnar/osslsigncode/releases/tag/2.16), archive SHA256 `125903750deb7b633c57a81fe3c6ae945a271c30e382b9413a2af4e4d6248ee3`. Obtain the signer thumbprint independently. The verifier uses only the matching public certificate for the code signature and a Windows-trusted timestamp chain for the RFC 3161 check. It writes public PEM files under target/installer. No certificate is installed.
 
-The resulting -internal.msi is marked as a rehearsal. Keep it local. Successful isolated verification does not imply Windows trust. On an untrusted machine the desktop must still return 22 and prevent scanning. The normal release path continues to require Windows trust.
+The resulting -internal.msi is marked as a rehearsal. Keep it local. Successful isolated verification does not imply Windows trust. On an untrusted machine the desktop must still return 22 and prevent scanning. After the test account trusts the signer, verify.ps1 expects 0 for the same binaries. The inventory records trust at build time. For installed internal builds pass -InternalSigned to check-machine.ps1 along with the expected version and signer. It still requires valid Windows signatures and timestamps. The normal release path continues to require Windows trust.
 
 ## Read-only migration
 

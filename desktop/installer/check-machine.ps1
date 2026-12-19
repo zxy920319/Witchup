@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Directory,
     [string]$Version,
     [string]$SignerThumbprint,
-    [string]$Baseline
+    [string]$Baseline,
+    [switch]$InternalSigned
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -76,7 +77,9 @@ if ($Stage -eq 'Installed') {
         }
     }
     $manifest = Get-Content -LiteralPath (Join-Path $dir 'components.json') -Raw | ConvertFrom-Json
-    if ($manifest.rehearsal -or $manifest.version -ne $Version -or
+    $internal = $manifest.PSObject.Properties['internal_signed'] -and $manifest.internal_signed
+    if ($manifest.rehearsal -ne [bool]$InternalSigned -or $internal -ne [bool]$InternalSigned -or
+        $manifest.version -ne $Version -or
         (Compare-Object $files[0..1] $manifest.components.path -CaseSensitive)) { throw 'Invalid inventory' }
     foreach ($component in $manifest.components) {
         if ($component.sha256 -ne (Get-FileDigest (Join-Path $dir $component.path))) { throw 'Component changed' }

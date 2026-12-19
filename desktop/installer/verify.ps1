@@ -49,14 +49,19 @@ if ($manifest.rehearsal -ne (!$SignerThumbprint -or [bool]$InternalVerifier) -or
 if (Compare-Object $manifest.components.path @('witchup-desktop.exe','witchup-file-worker.exe') -CaseSensitive) {
     throw 'Unexpected inventory paths'
 }
+$expectedCode = 0
 foreach ($component in $manifest.components) {
     $path = Join-Path $dir $component.path
     if ($SignerThumbprint) {
         Test-PackageSigner $path
         if ($component.signer -ne $SignerThumbprint) { throw 'Unexpected inventory signer' }
     }
+    # Windows trust can change after packaging. Internal signatures and their
+    # timestamps were checked independently above against the requested signer.
+    $currentStatus = (Get-AuthenticodeSignature -LiteralPath $path).Status.ToString()
+    if ($currentStatus -ne 'Valid') { $expectedCode = 22 }
     if ($component.sha256 -ne (Get-FileHash -LiteralPath $path).Hash -or
-        $component.signature -ne (Get-AuthenticodeSignature -FilePath $path).Status.ToString()) {
+        (!$InternalVerifier -and $component.signature -ne $currentStatus)) {
         throw 'Invalid component metadata'
     }
 }
@@ -75,7 +80,6 @@ $oldPath = $env:PATH
 Push-Location $isolated
 try {
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-    $expectedCode = if (($manifest.components.signature | Where-Object {$_ -ne 'Valid'})) {22} else {0}
     Test-DesktopCheck $exe $expectedCode
     $client = & $exe --client-check | ConvertFrom-Json
     foreach ($signal in 'vault_startup','disksense_startup','session_desktop') {
