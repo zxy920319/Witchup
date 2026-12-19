@@ -19,12 +19,50 @@ export type ServiceSnapshot = Target & {
 const props = defineProps<{
   target: Target | null;
   snapshot?: ServiceSnapshot | null;
+  history?: (ServiceSnapshot | null | undefined)[];
   now: number;
   stale?: boolean;
   offline?: boolean;
 }>();
 const latest = ref<ServiceSnapshot>();
 const filter = ref("");
+const selected = ref("");
+const disconnected = ref(false);
+function matches(s: ServiceSnapshot) {
+  const t = props.target;
+  return (
+    !!t &&
+    s.device === t.device &&
+    s.source === t.source &&
+    s.generation === t.generation &&
+    Number.isSafeInteger(s.at_ms) &&
+    s.at_ms >= 0 &&
+    s.at_ms <= props.now &&
+    Number.isFinite(s.ttl_ms) &&
+    s.ttl_ms > 0
+  );
+}
+const timeline = computed(() => {
+  const current = latest.value;
+  if (disconnected.value || !current || !selected.value || !matches(current))
+    return [];
+  const unique = new Map<number, string>();
+  for (const sample of [current, ...(props.history ?? [])]) {
+    if (
+      !sample ||
+      !matches(sample) ||
+      sample.at_ms > current.at_ms ||
+      unique.has(sample.at_ms)
+    )
+      continue;
+    const entry = sample.items.find((item) => item.name === selected.value);
+    unique.set(
+      sample.at_ms,
+      entry ? (states[entry.state] ?? "未知") : "无读数",
+    );
+  }
+  return [...unique].sort(([a], [b]) => b - a).slice(0, 30);
+});
 const names = new Map([
   ["EventLog", "Windows 事件日志"],
   ["WSearch", "Windows 搜索"],
@@ -40,6 +78,8 @@ const identity = computed(() =>
     : "",
 );
 watch(identity, () => {
+  disconnected.value = false;
+  selected.value = "";
   latest.value = undefined;
   filter.value = "";
 });
@@ -48,19 +88,17 @@ watch(
   () => {
     const s = props.snapshot,
       t = props.target;
+    if (props.offline) {
+      disconnected.value = true;
+      selected.value = "";
+    }
     if (!t || !s) {
       latest.value = undefined;
       return;
     }
     if (
-      props.offline ||
-      s.device !== t.device ||
-      s.generation !== t.generation ||
-      s.source !== t.source ||
-      !Number.isSafeInteger(s.at_ms) ||
-      s.at_ms > props.now ||
-      s.ttl_ms <= 0 ||
-      !Number.isFinite(s.ttl_ms) ||
+      disconnected.value ||
+      !matches(s) ||
       (latest.value && s.at_ms <= latest.value.at_ms)
     )
       return;
@@ -73,7 +111,7 @@ const unavailable = computed(() =>
     ? "未授权"
     : props.offline
       ? "已离线"
-      : !latest.value
+      : disconnected.value || !latest.value
         ? "未知"
         : props.stale ||
             props.now - latest.value.at_ms >= latest.value.ttl_ms ||
@@ -87,7 +125,8 @@ const entries = computed(
       (s) =>
         !filter.value ||
         s.name.toLowerCase().includes(filter.value.toLowerCase()) ||
-        names.get(s.name)?.includes(filter.value),
+        (props.target?.source === "Windows SCM" &&
+          names.get(s.name)?.includes(filter.value)),
     ) ?? [],
 );
 </script>
@@ -114,14 +153,42 @@ const entries = computed(
       · {{ unavailable || "运行状态不代表服务健康" }}
     </p>
     <ul v-if="entries.length">
-      <li v-for="s of entries" :key="s.name">
-        <div>
-          {{ names.get(s.name) ?? s.name }}
-          <span v-if="names.has(s.name)">{{ s.name }}</span>
-        </div>
+      <li v-for="s of entries" :key="s.name" class="service">
+        <button
+          type="button"
+          class="detail"
+          :aria-expanded="selected === s.name"
+          :disabled="disconnected"
+          @click="selected = selected === s.name ? '' : s.name"
+        >
+          {{
+            target?.source === "Windows SCM"
+              ? (names.get(s.name) ?? s.name)
+              : s.name
+          }}
+          <span v-if="target?.source === 'Windows SCM' && names.has(s.name)">{{
+            s.name
+          }}</span>
+          <span>{{ selected === s.name ? "收起" : "查看历史" }}</span>
+        </button>
         <span :class="{ running: !unavailable && s.state === 'running' }">{{
           unavailable || states[s.state] || "未知"
         }}</span>
+        <div v-if="selected === s.name" class="timeline">
+          <strong
+            >{{ target?.device === "local" ? "本机" : target?.device }} ·
+            {{ target?.source }} · {{ s.name }}</strong
+          >
+          <p>本次监控的历史读数，按采样时间去重。应用健康未核实。</p>
+          <ol aria-label="服务历史读数">
+            <li v-for="[at, label] in timeline" :key="at">
+              <time :datetime="new Date(at).toISOString()">{{
+                new Date(at).toLocaleTimeString("zh-CN", { hour12: false })
+              }}</time>
+              <span>{{ label }}</span>
+            </li>
+          </ol>
+        </div>
       </li>
     </ul>
     <p v-else-if="latest" class="meta">没有匹配的服务</p>
@@ -167,6 +234,40 @@ const entries = computed(
 <style scoped>
 .services {
   margin-bottom: 16px;
+}
+.service {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.detail {
+  background: transparent;
+  color: #392859;
+  padding: 4px 0;
+  font: inherit;
+  flex-wrap: wrap;
+}
+.detail span:last-child {
+  color: #6142b8;
+  font-size: 13px;
+}
+.timeline {
+  flex-basis: 100%;
+  margin-top: 10px;
+  padding: 12px;
+  background: #faf9fc;
+  border-radius: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.timeline ol {
+  margin: 0;
+  padding: 0;
+  max-height: 180px;
+  overflow: auto;
+}
+.timeline li {
+  padding: 6px 0;
+  font-variant-numeric: tabular-nums;
 }
 .tools {
   padding-bottom: 0;

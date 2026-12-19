@@ -378,6 +378,7 @@ const time = (n: number) =>
         </div>
       </section>
       <ServiceList
+        :history="rows.map((row) => row.services)"
         :snapshot="latest.services"
         :target="{
           device: 'local',

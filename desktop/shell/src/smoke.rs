@@ -188,7 +188,16 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(100);
     }
     if !until(|| {
-        let _ = restored.eval("if(document.querySelector('main .reserve input')) document.querySelector('[data-monitor-stop]')?.click()");
+        let _ = restored.eval(
+            r#"
+          if (document.querySelector('main .reserve input') &&
+              document.querySelector('main .timeline ol time')) {
+            document.querySelector('[data-monitor-stop]')?.click();
+          } else {
+            document.querySelector('main .service button[aria-expanded=false]')?.click();
+          }
+        "#,
+        );
         state.monitor.lock().unwrap().active().is_none()
     }) {
         return Ok(101);

@@ -95,6 +95,7 @@ it("keeps the metric, range and file filter through a round trip, with one activ
     await view.findAll("aside button")[2].trigger("click");
     await view.get("header button").trigger("click");
     await flushPromises();
+    await view.get('input[aria-label="筛选服务"]').setValue("搜索");
     await view.get("select[aria-label=监控指标]").setValue("receive");
     await view.get("select[aria-label=采样范围]").setValue("10");
     expect(view.get("figure").findAll("circle")).toHaveLength(9);
@@ -113,6 +114,10 @@ it("keeps the metric, range and file filter through a round trip, with one activ
     await view.get("[data-return]").trigger("click");
     await flushPromises();
     expect(document.activeElement).toBe(jump.element);
+    expect(
+      (view.get('input[aria-label="筛选服务"]').element as HTMLInputElement)
+        .value,
+    ).toBe("搜索");
     expect(view.findAll("tbody tr")).toHaveLength(10);
     expect((view.get("select").element as HTMLSelectElement).value).toBe(
       "receive",

@@ -6,6 +6,8 @@ Open 本机监控 and choose 开启本次监控 to read Windows CPU, physical me
 
 The service list requests query-only status for EventLog, WSearch and wuauserv from the local Windows Service Control Manager. A separate bounded poll runs about every 15 seconds while monitoring. Unavailable status stays unknown. At the same cadence Windows IP Helper checks only whether TCP ports 11434 and 8188 have a local listener. No connection is opened and no addresses or process IDs are retained. If either address family is unavailable and no listener was observed, the result stays unknown. Neither service state nor a bound port establishes application identity, health or task activity. Switching device and connection generations is tested with synthetic sources only. No Home endpoint or command channel is enabled.
 
+Select a service to review its observations within the current in-memory history. Repeated polls of the same cached status appear once. Changing the device, source or grant clears the selection. Reconnecting requires a new generation. No extra service query is sent when opening details.
+
 ## Build and test
 
 Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.

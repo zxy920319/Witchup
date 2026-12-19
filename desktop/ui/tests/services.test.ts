@@ -33,6 +33,40 @@ const snap = (
   ttl_ms: 75,
   items: [{ name: "同名服务", state }],
 });
+it("keeps service details scoped to the selected device and grant and deduplicates cached polls", async () => {
+  const current = snap(pc, 95, "running");
+  const old = snap(pc, 70, "stopped");
+  const view = mount(ServiceList, {
+    props: {
+      target: pc,
+      snapshot: current,
+      now: 100,
+      history: [
+        current,
+        current,
+        old,
+        snap(pi, 65, "running"),
+        snap({ ...pc, generation: 0 }, 60, "running"),
+        snap(pc, 110, "running"),
+      ],
+    },
+  });
+  await view.get("input").setValue("同名");
+  await view.get("button").trigger("click");
+  expect(view.findAll("ol li")).toHaveLength(2);
+  expect(view.get("ol").text()).toContain("已停止");
+  await view.get("button").trigger("click");
+  expect(view.find("ol").exists()).toBe(false);
+  expect(view.get("input").element.value).toBe("同名");
+  await view.get("button").trigger("click");
+  await view.setProps({ target: pi, snapshot: snap(pi, 99, "running") });
+  expect(view.find("ol").exists()).toBe(false);
+  await view.get("button").trigger("click");
+  expect(view.text()).not.toContain("已停止");
+  await view.setProps({ target: null });
+  expect(view.find("ol").exists()).toBe(false);
+  view.unmount();
+});
 it("switches devices, rejects late and stale generations and clears on revocation", async () => {
   const v = mount(ServiceList, {
     props: { target: pc, snapshot: snap(pc, 90, "running"), now: 100 },
@@ -51,6 +85,9 @@ it("switches devices, rejects late and stale generations and clears on revocatio
   expect(v.text()).not.toContain("已停止");
   await v.setProps({ offline: true });
   expect(v.text()).toContain("已离线");
+  await v.setProps({ offline: false, snapshot: snap(pi, 169, "running") });
+  expect(v.text()).not.toContain("运行中");
+  expect(v.text()).toContain("未知");
   await v.setProps({
     target: { ...pi, generation: 3 },
     offline: false,
