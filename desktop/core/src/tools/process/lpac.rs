@@ -1,4 +1,5 @@
 //! A/B experiment only. No account-backed turn or production launch path.
+
 use super::*;
 use crate::tools::{
     Tool,
@@ -68,6 +69,73 @@ fn child() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires two disposable copies of the reviewed DSH release"]
+fn dsh_lpac_peer_survives_cancellation() -> Result<()> {
+    use std::cell::Cell;
+    let source = Package::verify(Tool::Dsh)?;
+    let peer = RuntimeProbe::new(true)?;
+    let owned = RuntimeProbe::new(true)?;
+    let peer_package = source.stage(peer.root(), || true)?;
+    let owned_package = source.stage(owned.root(), || true)?;
+    assert_ne!(peer.root(), owned.root());
+    for sandbox in [&peer, &owned] {
+        fs::create_dir(sandbox.root().join("work"))?;
+        fs::create_dir(sandbox.root().join("scratch/spill"))?;
+    }
+    // Both are test processes. The outer instance has a distinct LPAC,
+    // profile, job and work directory. Its process handle never reaches
+    // the inner supervisor. It must still serve its own turn afterwards.
+    let peer_pid = Cell::new(0);
+    let owned_pid = Cell::new(0);
+    let live = Cell::new(true);
+    let (_, reply, unchanged) = channel::exercise(
+        &peer,
+        &peer_package,
+        |id| {
+            peer_pid.set(id.pid);
+            Ok(())
+        },
+        || true,
+        || {
+            let stopped = channel::exercise(
+                &owned,
+                &owned_package,
+                |id| {
+                    assert_ne!(peer_pid.get(), id.pid);
+                    owned_pid.set(id.pid);
+                    Ok(())
+                },
+                || live.get(),
+                || {
+                    live.set(false);
+                    Ok(())
+                },
+            )
+            .err()
+            .ok_or("cancellation lost")?;
+            assert_eq!(
+                stopped
+                    .downcast_ref::<Interrupted>()
+                    .ok_or("unconfirmed stop")?
+                    .0
+                    .pid,
+                owned_pid.get()
+            );
+            assert!(fs::read_dir(owned.root().join("work"))?.next().is_none());
+            Ok(())
+        },
+    )?;
+    assert!(owned_pid.get() > 0 && !live.get());
+    assert!(unchanged && reply.diagnostics == 0 && reply.code == 0);
+    assert_eq!(
+        crate::tools::events::assess(Tool::Dsh, &reply.stdout, reply.code, false),
+        crate::tools::events::Outcome::Proposal
+    );
+    println!("distinct_jobs=true owned=interrupted peer=proposal workspaces=unchanged");
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the reviewed local DSH installation"]
 fn dsh_lpac() -> Result<()> {
     let p = Package::verify(Tool::Dsh)?;
@@ -85,7 +153,7 @@ fn dsh_lpac() -> Result<()> {
     for catalog in [false, true] {
         let sandbox = RuntimeProbe::new(catalog)?;
         let root = sandbox.root();
-        let package = p.stage(root)?;
+        let package = p.stage(root, || true)?;
         let probe = root.join("probe.exe");
         let exe = std::env::current_exe()?;
         let hash = format!("{:x}", Sha256::digest(fs::read(&exe)?));
@@ -203,11 +271,7 @@ fn dsh_lpac() -> Result<()> {
             let overlay = profile.join("cordis.patch.yml");
             let spill = scratch.join("spill");
             fs::create_dir(&spill)?;
-            let patch = format!(
-                "{}- id: spill-local\n  config:\n    root: {}\n    cleanupPeriodDays: 0\n",
-                crate::tools::harness::dsh::patch(addr.port()),
-                serde_json::to_string(&spill)?
-            );
+            let patch = channel::ephemeral(root, addr.port())?;
             fs::write(&overlay, &patch)?;
             pins.file(&overlay, &format!("{:x}", Sha256::digest(patch.as_bytes())))?;
             let args = [
@@ -226,7 +290,7 @@ fn dsh_lpac() -> Result<()> {
             let out = run(
                 package.executable(),
                 &args,
-                env,
+                env.clone(),
                 b"Local authentication availability check only.\n",
             )?;
             let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
@@ -242,13 +306,23 @@ fn dsh_lpac() -> Result<()> {
                     volume.replace('\\', r"\\")
                 ));
             println!(
-                "empty_profile exit={} volume_stat_denied={blocked} login=unverified dispatch=disabled",
+                "empty_profile exit={} volume_stat_denied={blocked} live_account=unverified",
                 out.code
             );
             assert_eq!(out.code, 1);
             // A different result requires review. Never classify this as proof
             // of a missing login or successful network isolation.
-            assert!(blocked);
+            assert_eq!(out.diagnostic, Diagnostic::Authentication);
+            let (_, reply, unchanged) =
+                channel::exercise(&sandbox, &package, |_| Ok(()), || true, || Ok(()))?;
+            let result = crate::tools::events::assess(Tool::Dsh, &reply.stdout, reply.code, false);
+            println!(
+                "restricted_model={result:?} exit={} diagnostics={} unchanged={unchanged}",
+                reply.code, reply.diagnostics
+            );
+            assert_eq!(result, crate::tools::events::Outcome::Proposal);
+            assert!(unchanged && reply.diagnostics == 0);
+            assert!(!blocked);
             assert!(!text.contains("tool_call"));
             assert_eq!(
                 listener.accept().unwrap_err().kind(),

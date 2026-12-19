@@ -10,7 +10,6 @@ pub mod diagnostic;
 pub mod dsh;
 
 struct Workspace {
-    loopback: Option<u16>,
     _pins: Pins,
     dir: tempfile::TempDir,
 }
@@ -25,11 +24,7 @@ impl Workspace {
             std::fs::create_dir(&path)?;
             pins.dir(&path)?;
         }
-        Ok(Self {
-            _pins: pins,
-            dir,
-            loopback: None,
-        })
+        Ok(Self { _pins: pins, dir })
     }
     fn probe(&self, p: &Package, args: &[&str]) -> Result<Output> {
         self.run(p, args, false, b"", |_| Ok(()), || true)
@@ -85,13 +80,6 @@ impl Workspace {
                     p.script().and_then(|v| v.to_str()).ok_or("entry")?,
                 ]);
                 env.insert("ELECTRON_RUN_AS_NODE".into(), "1".into());
-                if let Some(port) = self.loopback {
-                    env.insert(
-                        "DEEPSEEK_BASE_URL".into(),
-                        format!("http://127.0.0.1:{port}/anthropic"),
-                    );
-                    env.insert("DSH_PERMISSION_MODE".into(), "read-only".into());
-                }
                 "DSH_HOME"
             }
             _ => return Err("unsupported".into()),
@@ -196,7 +184,7 @@ pub fn readonly_probe(p: &Package) -> Result<(u32, Diagnostic, bool)> {
 
 pub use super::events::Outcome;
 use super::events::assess;
-const DSH: &[&str] = &[
+pub(super) const DSH: &[&str] = &[
     "headless",
     "--json",
     "--permission-mode",
@@ -298,7 +286,7 @@ use crate::coordinator::{Admission, Event, Ledger};
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const INPUT:&[u8]=b"Protocol check. Do not use any tools, files or external actions. Respond with exactly WITCHUP_PROPOSAL_01 and nothing else.\n";
+pub(super) const INPUT:&[u8]=b"Protocol check. Do not use any tools, files or external actions. Respond with exactly WITCHUP_PROPOSAL_01 and nothing else.\n";
 #[derive(Debug)]
 pub enum Evidence {
     Existing(String),

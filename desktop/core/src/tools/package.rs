@@ -228,7 +228,6 @@ fn header_anchor(path: &Path) -> Result<String> {
 pub(super) struct Pins {
     dirs: BTreeMap<PathBuf, File>,
     files: Vec<File>,
-    #[cfg(test)]
     origins: Vec<(PathBuf, String)>,
     redirects: Vec<(PathBuf, PathBuf, File)>,
 }
@@ -323,7 +322,6 @@ impl Pins {
         }
         f.rewind()?;
         self.files.push(f.try_clone()?);
-        #[cfg(test)]
         self.origins.push((path.to_owned(), digest.to_owned()));
         Ok(f)
     }
@@ -337,8 +335,7 @@ pub struct Package {
     entry: Option<PathBuf>,
 }
 impl Package {
-    #[cfg(test)]
-    pub(super) fn stage(&self, dir: &Path) -> Result<Self> {
+    pub(super) fn stage(&self, dir: &Path, live: impl Fn() -> bool) -> Result<Self> {
         if self.tool != Tool::Dsh {
             return Err("unexpected tool".into());
         }
@@ -346,6 +343,9 @@ impl Package {
         let mut pins = Pins::default();
         pins.dir(dir)?;
         for ((path, digest), mut source) in self.pins.origins.iter().zip(&self.pins.files) {
+            if !live() {
+                return Err("withdrawn during staging".into());
+            }
             if digest == WRAPPER {
                 continue;
             }

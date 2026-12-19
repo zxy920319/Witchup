@@ -101,7 +101,18 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
  CREATE TABLE IF NOT EXISTS entries(run INTEGER,path TEXT,bytes INTEGER,allocated INTEGER,category TEXT,digest BLOB,PRIMARY KEY(run,path));
  CREATE INDEX IF NOT EXISTS by_size ON entries(run,bytes DESC,path);
  CREATE INDEX IF NOT EXISTS by_digest ON entries(run,digest);
- CREATE TABLE IF NOT EXISTS checkpoint(run INTEGER PRIMARY KEY,files INTEGER,bytes INTEGER);")?;
+ CREATE TABLE IF NOT EXISTS checkpoint(run INTEGER PRIMARY KEY,files INTEGER,bytes INTEGER);
+ -- Publish the checkpoint last. A later edit invalidates the affected
+ -- snapshot even when its row count and total size stay unchanged.
+ CREATE TRIGGER IF NOT EXISTS invalidate_insert AFTER INSERT ON entries BEGIN
+   DELETE FROM checkpoint WHERE run=NEW.run;
+ END;
+ CREATE TRIGGER IF NOT EXISTS invalidate_delete AFTER DELETE ON entries BEGIN
+   DELETE FROM checkpoint WHERE run=OLD.run;
+ END;
+ CREATE TRIGGER IF NOT EXISTS invalidate_update AFTER UPDATE ON entries BEGIN
+   DELETE FROM checkpoint WHERE run=OLD.run OR run=NEW.run;
+ END;")?;
     Ok(c)
 }
 pub fn history(dir: &Path) -> Result<Vec<Summary>> {
@@ -196,6 +207,40 @@ pub fn page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn published_index_rejects_edits_until_rebuilt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        control(dir.path())?.execute(
+            "INSERT INTO scans(id,status,files,bytes) VALUES(1,'complete',1,5)",
+            [],
+        )?;
+        let db = inventory(dir.path())?;
+        db.execute_batch(
+            "INSERT INTO entries VALUES(2,'owned',5,5,'other',NULL);
+                          INSERT INTO checkpoint VALUES(2,1,5);",
+        )?;
+        for edit in [
+            "UPDATE entries SET path='b' WHERE run=1",
+            "UPDATE entries SET digest=x'ff' WHERE run=1",
+            "DELETE FROM entries WHERE run=1",
+            "INSERT INTO entries VALUES(1,'extra',0,0,'other',NULL)",
+        ] {
+            db.execute_batch(
+                "DELETE FROM entries WHERE run=1;
+                              INSERT INTO entries VALUES(1,'a',5,5,'other',NULL);
+                              INSERT INTO checkpoint VALUES(1,1,5);",
+            )?;
+            assert_eq!(page(dir.path(), 1, "", 0)?.len(), 1);
+            db.execute(edit, [])?;
+            assert!(page(dir.path(), 1, "", 0).is_err());
+            assert!(difference(&db.unchecked_transaction()?, (1, 1, 5), 2)?.is_none());
+            assert_eq!(
+                db.query_row("SELECT run FROM checkpoint", [], |r| r.get::<_, i64>(0))?,
+                2
+            );
+        }
+        Ok(())
+    }
     #[test]
     fn incomplete_baseline_does_not_report_changes() -> Result<()> {
         let dir = tempfile::tempdir()?;

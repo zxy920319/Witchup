@@ -74,8 +74,7 @@ impl Sid {
         }
         Ok(Self(sid, name))
     }
-    // Only for the newly created disposable image. No user file or source ACL changes.
-    fn image_access(&self, path: &Path, inherit: bool, scratch: bool) -> io::Result<()> {
+    fn text(&self) -> io::Result<String> {
         unsafe {
             let mut ptr = null_mut();
             check(ConvertSidToStringSidW(self.0, &mut ptr))?;
@@ -84,7 +83,15 @@ impl Sid {
             while *ptr.add(len) != 0 {
                 len += 1
             }
-            let id = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+            Ok(String::from_utf16_lossy(std::slice::from_raw_parts(
+                ptr, len,
+            )))
+        }
+    }
+    // Only for the newly created disposable image. No user file or source ACL changes.
+    fn image_access(&self, path: &Path, inherit: bool, scratch: bool) -> io::Result<()> {
+        let id = self.text()?;
+        unsafe {
             let flags = if inherit { "OICI" } else { "" };
             let rights = if scratch { "0x13019f" } else { "FRFX" };
             let label = if scratch { "S:(ML;OICI;NW;;;LW)" } else { "" };
@@ -114,7 +121,7 @@ impl Sid {
     }
 }
 
-/// Test host only. The file worker never uses the catalog capability.
+/// For the no-account DSH fixture only. Never used to launch a file worker.
 #[cfg(feature = "runtime-probe")]
 pub struct RuntimeProbe {
     sid: Sid,
@@ -175,6 +182,47 @@ impl RuntimeProbe {
     }
     pub fn root(&self) -> &Path {
         self.dir.path()
+    }
+    /// One local test endpoint for the verified child. No additional inherited handles.
+    pub fn model_pipe(&self) -> io::Result<(String, File)> {
+        use windows_sys::Win32::{Storage::FileSystem::*, System::Pipes::*};
+        let name = format!(
+            r"\\.\pipe\{}-model",
+            self.root().file_name().unwrap().to_string_lossy()
+        );
+        let sddl = wide(format!(
+            "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;GRGW;;;{})S:(ML;;NW;;;LW)",
+            self.sid.text()?
+        ));
+        unsafe {
+            let mut desc = null_mut();
+            check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut desc,
+                null_mut(),
+            ))?;
+            let _desc = Local(desc);
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: desc,
+                bInheritHandle: 0,
+            };
+            let h = CreateNamedPipeW(
+                wide(&name).as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                65536,
+                65536,
+                0,
+                &sa,
+            );
+            if h == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            Ok((name, File::from_raw_handle(h)))
+        }
     }
     // Pointers are valid only while this probe is alive.
     pub fn capabilities(&self) -> SECURITY_CAPABILITIES {

@@ -142,6 +142,20 @@ impl Client {
         }
         Ok(())
     }
+    // Never retry on a lost response. A receipt ACK or a matching poll is
+    // not a consumed model slot for this process.
+    fn reserve_model(&self, r: &Request, live: impl Fn() -> bool) -> Result<()> {
+        #[derive(Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Reservation {
+            reserved: Request,
+        }
+        let reply: Reservation = canonical(&self.exchange("model-once", r, &live)?)?;
+        if reply.reserved != *r || !live() {
+            return Err("unconfirmed model slot".into());
+        }
+        Ok(())
+    }
     fn withdraw(&self, desk: &mut Desktop, g: Grant) -> Result<()> {
         desk.disconnect()?;
         let s: Status = canonical(&self.exchange("withdraw", &g, || true)?)?;
@@ -324,6 +338,7 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
         };
         let report = dsh::supervised(&package, &desk, &mut ledger, &req, approved, |l| {
             client.flush(&desk, l, &req)?;
+            client.reserve_model(&req, || permit.valid() && !ui.cancelled())?;
             ui.display(Phase::Running);
             Ok(())
         })?;

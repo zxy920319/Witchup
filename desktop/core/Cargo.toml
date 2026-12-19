@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-witchup-file-worker = { path = "../file-worker" }
+witchup-file-worker = { path = "../file-worker", features = ["runtime-probe"] }
 rusqlite = { version = "0.37", features = ["bundled","backup"] }
 flate2 = "1"
 serde_json = "1"
@@ -23,7 +23,7 @@ windows-sys = { version = "0.61", features = [
 tempfile = "3"
 
 [dev-dependencies]
-witchup-file-worker = { path = "../file-worker", features = ["runtime-probe"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp"] }
 
 [[test]]
 name = "fault"
