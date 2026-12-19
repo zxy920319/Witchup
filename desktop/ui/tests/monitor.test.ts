@@ -20,6 +20,29 @@ beforeEach(() => {
   call.mockResolvedValue(undefined);
 });
 afterEach(() => vi.useRealTimers());
+it("keeps one confirmed request separate from host processes and external activity", async () => {
+  const v = mount(LocalMonitor, { props: { phase: "running" } });
+  call
+    .mockResolvedValueOnce(42)
+    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+  await v.get("button").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("123");
+  expect(v.text()).toContain("1 项受托任务");
+  expect(v.text()).toContain("外部工具任务活动未知");
+  await v.setProps({ phase: "stopping" });
+  expect(v.text()).toContain("等待确认");
+  expect(v.text()).not.toContain("已退出");
+  await v.setProps({ phase: "stopped_pending" });
+  expect(v.text()).toContain("停止回执待同步");
+  await v.setProps({ phase: "unknown" });
+  expect(v.text()).not.toContain("已退出");
+  expect(call.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "start_local",
+    "read_local",
+  ]);
+  v.unmount();
+});
 it("evaluates free space locally, ignores future volume data and clears stale warnings", async () => {
   vi.useFakeTimers();
   const at_ms = Date.now();

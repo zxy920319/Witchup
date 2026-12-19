@@ -189,6 +189,23 @@ pub fn stop_proposal(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, r
 mod tests {
     use super::*;
     #[test]
+    fn exit_distinguishes_pending_receipt_from_unconfirmed_exit() {
+        let mut job = Job::default();
+        assert!(job.exit_notice().is_none());
+        job.card = Some(Card::new());
+        job.card.as_mut().unwrap().phase = Phase::Running;
+        assert!(job.pending_work());
+        job.stop_proposal();
+        assert!(job.pending_work());
+        job.card.as_mut().unwrap().phase = Phase::Unknown;
+        assert!(!job.pending_work());
+        assert!(job.exit_notice().unwrap().contains("无法确认"));
+        job.card.as_mut().unwrap().phase = Phase::StoppedPending;
+        assert!(job.exit_notice().unwrap().contains("待同步"));
+        job.card.as_mut().unwrap().phase = Phase::Stopped;
+        assert!(job.exit_notice().is_none());
+    }
+    #[test]
     fn one_decision_and_no_stale_approval() {
         let mut c = Card::new();
         assert!(!c.approve(""));

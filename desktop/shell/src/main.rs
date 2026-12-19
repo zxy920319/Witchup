@@ -36,6 +36,27 @@ struct Desktop {
     dir: PathBuf,
     job: Mutex<Job>,
 }
+impl Job {
+    fn pending_work(&self) -> bool {
+        self.grant.is_some() || self.delegated()
+    }
+
+    fn exit_notice(&self) -> Option<&'static str> {
+        use witchup_core::tools::proposal::Phase;
+        match self.card.as_ref().map(|card| card.phase) {
+            Some(Phase::Unknown) => Some(
+                "受托任务结果尚未核实，无法确认进程是否已退出。退出会取消当前扫描并保留本机记录，不会停止外部工具。",
+            ),
+            Some(Phase::StoppedPending) => Some(
+                "受托进程已退出，Hub 停止回执仍待同步。退出会取消当前扫描并保留本机记录，不会停止外部工具。",
+            ),
+            _ if self.pending_work() => Some(
+                "退出会请求停止本次受托任务和扫描，并保留本机记录。独立启动的外部工具不受影响。",
+            ),
+            _ => None,
+        }
+    }
+}
 #[tauri::command]
 fn start_local(
     state: State<Arc<Desktop>>,
@@ -378,16 +399,17 @@ fn main() {
                             j.sequence += 1;
                         }
                         "exit" => {
-                            let busy = {
+                            let notice = {
                                 let j = d.job.lock().unwrap();
-                                j.grant.is_some() || j.delegated()
+                                if j.quitting {
+                                    return;
+                                }
+                                j.exit_notice()
                             };
-                            if busy
+                            if let Some(message) = notice
                                 && rfd::MessageDialog::new()
                                     .set_title("退出 Witchup")
-                                    .set_description(
-                                        "退出将停止本次受托任务和扫描，并保留本机记录。",
-                                    )
+                                    .set_description(message)
                                     .set_buttons(rfd::MessageButtons::OkCancel)
                                     .show()
                                     != rfd::MessageDialogResult::Ok
@@ -396,7 +418,12 @@ fn main() {
                             }
                             {
                                 let mut j = d.job.lock().unwrap();
+                                if j.quitting {
+                                    return;
+                                }
                                 j.quitting = true;
+                                j.paused = true;
+                                j.sequence += 1;
                                 j.stop_proposal();
                             }
                             let _ = revoke_local(&d, None);
@@ -404,11 +431,19 @@ fn main() {
                             let app = app.clone();
                             std::thread::spawn(move || {
                                 let d = app.state::<Arc<Desktop>>();
-                                while {
-                                    let j = d.job.lock().unwrap();
-                                    j.grant.is_some() || j.delegated()
-                                } {
+                                while d.job.lock().unwrap().pending_work() {
                                     std::thread::sleep(std::time::Duration::from_millis(50))
+                                }
+                                // The outcome can change during cancellation. Keep the
+                                // pending receipt or unconfirmed process visible at exit.
+                                let outcome = d.job.lock().unwrap().exit_notice();
+                                if let Some(message) = outcome
+                                    && outcome != notice
+                                {
+                                    rfd::MessageDialog::new()
+                                        .set_title("Witchup 退出前的任务状态")
+                                        .set_description(message)
+                                        .show();
                                 }
                                 app.exit(0);
                             });

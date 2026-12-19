@@ -2,6 +2,7 @@
 import { ref, onMounted, onUnmounted, computed, watch } from "vue";
 import type { Scan } from "./inventory";
 import type { Proposal } from "./Proposal.vue";
+import { taskStatus } from "./taskStatus";
 import Trend from "./Trend.vue";
 import ServiceList, { type ServiceSnapshot } from "./ServiceList.vue";
 defineProps<{
@@ -292,14 +293,19 @@ const time = (n: number) =>
         </div>
       </div>
       <p class="meta">
-        来源 {{ latest.source }} · 最近采样 {{ time(latest.at_ms) }} ·
-        {{
-          phase === "running"
-            ? "受托进程运行中，任务进度未知"
-            : phase === "review"
-              ? "受托任务等待确认"
-              : "任务活动未知"
-        }}
+        来源 {{ latest.source }} · 最近采样 {{ time(latest.at_ms) }}
+      </p>
+      <p class="meta">
+        <template v-if="phase"
+          >Desktop ·
+          {{
+            phase === "running"
+              ? "1 项受托任务 · DSH 进程运行中，进度未知"
+              : taskStatus[phase]
+          }}
+          ·
+        </template>
+        外部工具任务活动未知
       </p>
       <div class="reserve">
         <span
