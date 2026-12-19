@@ -219,6 +219,8 @@ When staging selected legacy sources, pass the private directories to `Freeze::w
 
 Before opening a linked SQLite source, the importer checks every hard-link name against the exclusions. It refuses an incomplete list or any excluded name. Allowed aliases still share one frozen database. Existing WAL, shared-memory and rollback journal files must be ordinary local files with one link. These checks cover files present at inspection time. Keep legacy writers idle during migration.
 
+On Windows, build the debug file worker and run `cargo test --locked -p witchup-core --test privacy_dump`. A separate test process uses a disposable profile, scans synthetic files, exercises cancellation and recovery, checks basic monitoring and writes a Windows minidump of its own private read/write memory into a temporary file that closes with the test. The parent checks random filename, content and digest markers against the dump, captured output and state files. A visible filename and a stored digest serve as positive controls. This covers the scanner after recovery. It does not exercise system crash reporting, the WebView or a separate worker dump.
+
 The synthetic migration rehearsal writes a fresh temporary SQLite backup, flushes it, closes the writer, reopens it read-only and restores into a separate inactive database. Each step checks integrity and compares per-domain dispositions and a manifest of ordered identities, revisions and content digests. A changed payload cannot count as a duplicate just because its stored digest matches the source. Keep the original databases and encrypted journals intact. This check provides neither a live cutover nor a replacement for independently protected backups.
 
 ### Rebuildable scan index
