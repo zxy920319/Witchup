@@ -2,6 +2,8 @@
 from contextlib import closing
 from pathlib import Path
 import hashlib
+import os
+import json
 import sqlite3
 import subprocess
 import sys
@@ -26,6 +28,24 @@ def assistant(repo, rev, dest):
     # across versions to detect accidental overwrites in the new archive.
     subprocess.run(["node", "--input-type=module", "-e", """
         import { Ledger } from './ledger.ts';
+        import { configure } from './providers.ts';
+        import { requestFor } from './observe.ts';
+        import { writeFileSync, mkdirSync } from 'node:fs';
+        import { resolve } from 'node:path';
+        const key='11111111-1111-4111-8111-111111111111';
+        const installation={observerDevice:key,projectId:key,checkout:resolve('same-repo')};
+        if(requestFor('home.cpu',installation).device!==key)throw Error('observation');
+        writeFileSync('installation.json', JSON.stringify(installation));
+        mkdirSync('same-repo');
+        const job={request:key,execution:key,repo:installation.checkout,base:'a'.repeat(40),
+                   prompt:'excluded-marker',device:key,snapshot:key};
+        writeFileSync('job.json',JSON.stringify(job));
+        const provider=process.env.FIXTURE_PROVIDER;
+        const base=provider==='openai'?'https://example.invalid/v1':'http://127.0.0.1:11434';
+        const protect=()=> 'excluded-marker';
+        await configure('configure',protect,{base,model:'fixture',provider,secret:'synthetic'});
+        const cfg=await configure('settings',protect);
+        if(!cfg.hasKey||cfg.provider!==provider||cfg.model!=='fixture')throw Error('provider');
         const l = new Ledger('./executions.sqlite');
         const args=['request','fixture','chat','synthetic'];
         const result=l.launch(...args,()=>({operationId:'op',session:'excluded-marker',runtime:'host'}));
@@ -33,7 +53,16 @@ def assistant(repo, rev, dest):
         l.db.prepare('UPDATE executions SET id=? WHERE id=?').run('same-id',result.id);
         if(l.get('same-id').phase!=='active') throw Error('phase');
         l.close();
-    """], cwd=dest, check=True)
+    """], cwd=dest, check=True, env={**os.environ,"WITCHUP_ASSISTANT_HOME":str(dest),
+                                    "FIXTURE_PROVIDER":"openai" if rev == PUBLIC else "ollama"})
+    home = json.loads(git(repo, "show", rev + ":home.example.json"))
+    home.update(enabled=True, projectId="11111111-1111-4111-8111-111111111111",
+                historyProviderPath=str(dest / "absent.py"))
+    (dest / "home.json").write_text(json.dumps(home), encoding="utf-8")
+    (dest / "home_config.py").write_bytes(git(repo, "show", rev + ":home_config.py"))
+    subprocess.run([sys.executable, "-I", "-c",
+                    "import runpy,pathlib; load=runpy.run_path('home_config.py')['load']; "
+                    "assert load(pathlib.Path('home.json')) is not None"], cwd=dest, check=True)
 
 
 def vault(dest):
@@ -77,6 +106,32 @@ def vault(dest):
                     ("a", 1, "restore", "item", 7, None,
                      hashlib.sha256(b"fixture").hexdigest(), "隔离", "test", "local"))
     assert ops.pref("armed") is True
+    for k, v in dict(auto_sessions=True, daily=True, expiry=True, startup=True,
+                     hour=10, limit=100, delta=20, ran="2026-01-02", purged="2026-01-02").items():
+        ops.setting(k, v)
+        assert ops.pref(k) == v
+    bench = {str(project / variant / "same.safetensors"): variant + " 2s"
+             for variant in ["a", "b"]}
+    core.save("bench.json", bench)
+    assert core.load("bench.json", {}) == bench
+    from witchup_vault import lifecycle
+    lifecycle.W = project
+    tree = str(project / "work")
+    cache = dict(time=1, rows={tree: ["old", 20, 7, "excluded-marker", "excluded-marker"]})
+    core.save(lifecycle.CACHE, cache)
+    restored, stamp = lifecycle.restore(core.load(lifecycle.CACHE, {}))
+    assert stamp == 1 and restored[Path(tree)][1:3] == (20, 7)
+    jobs = {k: dict(id=k, mode="full", state=k, message="excluded-marker")
+            for k in ["running", "cancelled", "done"]}
+    core.save("jobs.json", jobs)
+    assert core.load("jobs.json", {}) == jobs
+    # Decoys outside the closed list of data sources. Do not import endpoint,
+    # configuration, session or plugin material.
+    for name in ["endpoint.json", ".codex/sessions/marker.json", ".dsh/marker.json",
+                 ".mcp.json", "credentials.json"]:
+        f = dest / name
+        f.parent.mkdir(exist_ok=True, parents=True)
+        f.write_bytes(b"excluded-marker")
 
 
 def main():
@@ -87,12 +142,12 @@ def main():
         pkg.mkdir()
         (pkg / "__init__.py").touch()
         for module in ("CDrive", "DiskCare", "engine", "locking", "ops", "advice",
-                       "sync", "business", "core", "catalog"):
+                       "sync", "business", "core", "catalog", "lifecycle"):
             p = module + ".py"
             (pkg / p).write_bytes(git(vault_repo, "show", VAULT + ":witchup_vault/" + p))
         sys.path.insert(0, base)
         sys.modules["psutil"] = types.ModuleType("psutil")
-        for name in ("Review", "Studio", "controls", "models"):
+        for name in ("Review", "Studio", "controls", "models", "projects"):
             sys.modules["witchup_vault." + name] = types.ModuleType(name)
         for sample in ("first", "second"):
             root = Path(base) / sample

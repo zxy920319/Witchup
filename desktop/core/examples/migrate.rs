@@ -10,18 +10,47 @@ fn main() -> Result<()> {
         return Err("use the synthetic driver".into());
     }
     let mut freeze = Freeze::default();
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut decoys = Vec::new();
+    for path in [
+        "endpoint.json",
+        ".codex/sessions/marker.json",
+        ".dsh/marker.json",
+        ".mcp.json",
+        "credentials.json",
+    ] {
+        decoys.push(
+            fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(dir.join(path))?,
+        );
+    }
     let mut stage = Stage::create()?;
     assert_eq!(stage.count()?, 0);
     for pass in 0..3 {
         for (n, (name, kind, total, pending)) in [
             ("timeline.sqlite", Kind::Timeline, 2, 0),
-            ("actions.db", Kind::Actions, 3, 1),
+            ("actions.db", Kind::Actions, 13, 1),
             ("public/executions.sqlite", Kind::Public, 1, 1),
             ("internal/executions.sqlite", Kind::Internal, 1, 1),
             ("activity.sqlite", Kind::Activity, 2, 1),
             ("settings.json", Kind::Settings, 1, 0),
             ("known_runtime.json", Kind::KnownRuntime, 1, 0),
             ("scopes.json", Kind::Scopes, 1, 1),
+            ("bench.json", Kind::Bench, 2, 0),
+            ("worktree-inventory-v1.json", Kind::Trees, 1, 0),
+            ("jobs.json", Kind::Jobs, 3, 1),
+            ("public/installation.json", Kind::Installation, 1, 1),
+            ("public/providers.json", Kind::Provider, 1, 1),
+            ("public/win32-x64.json", Kind::Manifest, 1, 0),
+            ("public/job.json", Kind::Development, 1, 1),
+            ("public/home.json", Kind::Home, 1, 1),
+            ("internal/installation.json", Kind::Installation, 1, 1),
+            ("internal/providers.json", Kind::Provider, 1, 1),
+            ("internal/win32-x64.json", Kind::Manifest, 1, 0),
+            ("internal/job.json", Kind::Development, 1, 1),
+            ("internal/home.json", Kind::Home, 1, 1),
         ]
         .into_iter()
         .enumerate()
@@ -54,8 +83,43 @@ fn main() -> Result<()> {
                 assert_eq!((c.imported, c.pending, c.duplicate), (0, 0, total))
             }
         }
-        assert_eq!((stage.count()?, stage.pending()?), (12, 5));
-        println!("stage pass {pass}: 12 rows, 5 unresolved, switch disabled");
+        assert_eq!((stage.count()?, stage.pending()?), (38, 14));
+        println!("stage pass {pass}: 38 rows, 14 unresolved, switch disabled");
+    }
+    for (first, variant, provider) in [(12, "public", "openai"), (17, "internal", "ollama")] {
+        for (i, d) in ["D13", "D16", "D17", "D19", "D21"].into_iter().enumerate() {
+            let raw = stage
+                .archived([first + i as u8; 16], d, "reference")?
+                .unwrap();
+            let text = std::str::from_utf8(&raw)?;
+            for bad in [
+                "excluded-marker",
+                "absent.py",
+                "http:",
+                "https:",
+                "synthetic",
+                "prompt",
+                "historyProviderPath",
+            ] {
+                assert!(!text.contains(bad));
+            }
+            let v = serde_json::from_slice::<serde_json::Value>(&raw)?;
+            assert_eq!(v["enabled"], false);
+            match d {
+                "D16" => {
+                    assert_eq!(v["provider"], provider);
+                    assert_eq!(v["model"], "fixture");
+                    assert_eq!(v["purpose"], "review");
+                }
+                "D17" => assert!(v["entries"].as_u64().unwrap() > 0),
+                "D19" => assert_eq!(
+                    v["repository"],
+                    dir.join(variant).join("same-repo").to_str().unwrap()
+                ),
+                "D21" => assert_eq!(v["previous"], true),
+                _ => {}
+            }
+        }
     }
     freeze.snapshot(&dir.join("alias.sqlite"), [1; 16])?;
     assert_eq!(freeze.alias_count(), 6);
@@ -106,6 +170,56 @@ fn main() -> Result<()> {
         b"exclude"
     );
     assert!(stage.archived([2; 16], "D03", "armed")?.is_none());
+    for (domain, k) in [
+        ("D07", "armed"),
+        ("D07", "auto_sessions"),
+        ("D09", "daily"),
+        ("D09", "expiry"),
+        ("D09", "startup"),
+    ] {
+        let b = stage.archived([2; 16], domain, k)?.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&b)?,
+            serde_json::json!({"previous":true,"enabled":false})
+        );
+    }
+    for variant in ["a", "b"] {
+        let location = dir
+            .join("测试 project")
+            .join(variant)
+            .join("same.safetensors");
+        assert_eq!(
+            stage
+                .archived([9; 16], "D06", location.to_str().unwrap())?
+                .unwrap(),
+            format!("{variant} 2s").as_bytes()
+        );
+    }
+    assert_eq!(
+        stage
+            .archived(
+                [10; 16],
+                "D07",
+                dir.join("测试 project/work")
+                    .components()
+                    .collect::<std::path::PathBuf>()
+                    .to_str()
+                    .unwrap()
+            )?
+            .unwrap(),
+        b"[1,20,7]"
+    );
+    for (k, state) in [
+        ("running", "unknown"),
+        ("cancelled", "cancelled"),
+        ("done", "done"),
+    ] {
+        let b = stage.archived([11; 16], "D10", k)?.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&b)?,
+            serde_json::json!(["full", k, state])
+        );
+    }
     for (origin, variant) in [([3; 16], "public"), ([4; 16], "internal")] {
         let payload = stage.archived(origin, "D18", "same-id")?.unwrap();
         assert!(!payload.windows(15).any(|s| s == b"excluded-marker"));
@@ -118,6 +232,7 @@ fn main() -> Result<()> {
     let db = rusqlite::Connection::open(&path)?;
     db.execute_batch(
         "CREATE TABLE rules(path TEXT PRIMARY KEY,rule TEXT);
+    CREATE TABLE prefs(k TEXT PRIMARY KEY,v TEXT);
     CREATE TABLE vault(id,t,path,location,bytes,allocated,hash,state,kind,source);
     INSERT INTO rules VALUES('new','exclude'),('wal-only','allow')",
     )?;
@@ -131,7 +246,7 @@ fn main() -> Result<()> {
     )?;
     assert_eq!(
         (conflict.source, conflict.failed, stage.count()?),
-        (2, 2, 12)
+        (2, 2, 38)
     );
     assert!(stage.archived([2; 16], "D03", "new")?.is_none());
     assert_eq!(
@@ -183,7 +298,7 @@ fn main() -> Result<()> {
     drop(stage);
     assert_eq!(Stage::create()?.count()?, 0);
     println!(
-        "PASS 5 physical snapshots, 3 JSON documents, cancelled batches rolled back, original hold in place"
+        "PASS 5 physical snapshots, 16 JSON documents, cancelled batches rolled back, original hold in place"
     );
     Ok(())
 }

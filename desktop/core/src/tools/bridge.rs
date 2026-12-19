@@ -60,10 +60,14 @@ impl Binding {
     }
     fn status(&self, v: &Value) -> bool {
         let c = &v["context"];
-        self.same(v)&&c["project_id"]==self.project_id&&c["access_pending"]==false&&c["unified_device"]==true
-        &&c["project_scopes"]["read"]==true&&c["project_scopes"]["execution:report"]==true
         // Only this observed non-expiring grant profile is supported here.
-        &&c["expires_at"]=="9999-12-31T00:00:00Z"
+        self.same(v)
+            && c["project_id"] == self.project_id
+            && c["access_pending"] == false
+            && c["unified_device"] == true
+            && c["project_scopes"]["read"] == true
+            && c["project_scopes"]["execution:report"] == true
+            && c["expires_at"] == "9999-12-31T00:00:00Z"
     }
     fn current(&self, v: &Value) -> bool {
         let c = &v["context"];
@@ -132,6 +136,7 @@ impl Binding {
             if result.code != 0 || result.diagnostics > 0 {
                 return Err("client unavailable or diagnostic".into());
             }
+            crate::unique::check(&result.stdout).map_err(|_| "ambiguous client reply")?;
             serde_json::from_slice(&result.stdout).map_err(|_| "invalid client reply".into())
         };
         if !self.status(&query("status", b"")?) {

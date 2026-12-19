@@ -65,6 +65,9 @@ pub(super) fn assess(tool: Tool, bytes: &[u8], code: u32, structured: bool) -> O
         if step == 4 {
             return Unknown;
         }
+        if crate::unique::check(line.as_bytes()).is_err() {
+            return Malformed;
+        }
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return Malformed;
         };
@@ -211,6 +214,10 @@ mod tests {
             );
             assert_eq!(assess(t, b"\xff\n", 0), InvalidUtf8);
             assert_eq!(assess(t, b"{\n", 0), Malformed);
+            assert_eq!(
+                assess(t, b"{\"type\":\"denied\",\"type\":\"error\"}\n", 0),
+                Malformed
+            );
             assert_eq!(assess(t, b"{\"type\":\"error\"}\n", 1), Error);
             assert_eq!(assess(t, b"{\"type\":\"approval_request\"}\n", 0), Waiting);
         }

@@ -28,6 +28,188 @@ pub enum Kind {
     Settings,
     KnownRuntime,
     Scopes,
+    Bench,
+    Trees,
+    Jobs,
+    Installation,
+    Provider,
+    Manifest,
+    Development,
+    Home,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Binding {
+    project_id: String,
+    observer_device: String,
+}
+#[derive(serde::Deserialize)]
+struct Provider {
+    provider: String,
+    model: Option<String>,
+    base: Option<String>,
+}
+#[derive(serde::Deserialize)]
+struct Development {
+    repo: String,
+    request: String,
+    execution: String,
+    base: String,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Home {
+    enabled: bool,
+    project_id: String,
+    cpu_sensor: String,
+}
+fn uuid(s: &str) -> bool {
+    s.len() == 36
+        && s != "00000000-0000-0000-0000-000000000000"
+        && s.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+fn opaque(s: &str) -> String {
+    format!("{:x}", Sha256::digest(s.as_bytes()))
+}
+/// Historical references only. No address, login blob, executable, live
+/// permission, prompt or external adapter is copied to the archive.
+fn reference(kind: Kind, data: &[u8]) -> Result<(&'static str, serde_json::Value, bool)> {
+    use serde_json::json;
+    Ok(match kind {
+        Kind::Installation => {
+            let v: Binding = serde_json::from_slice(data)?;
+            if !uuid(&v.project_id) || !uuid(&v.observer_device) {
+                return Err("invalid installation".into());
+            }
+            (
+                "D13",
+                json!({"project":opaque(&v.project_id),"device":opaque(&v.observer_device),"enabled":false}),
+                true,
+            )
+        }
+        Kind::Provider => {
+            let v: Provider = serde_json::from_slice(data)?;
+            if !matches!(v.provider.as_str(), "openai" | "ollama" | "codex")
+                || v.model.as_ref().is_some_and(|s| {
+                    s.is_empty() || s.len() > 160 || s.chars().any(char::is_control)
+                })
+                || (v.provider != "codex"
+                    && (v.model.is_none() || v.base.as_deref().is_none_or(str::is_empty)))
+            {
+                return Err("unreviewed model".into());
+            }
+            (
+                "D16",
+                json!({"purpose":"review","provider":v.provider,"model":v.model,"source":v.base.as_deref().map(opaque),"enabled":false}),
+                true,
+            )
+        }
+        Kind::Manifest => {
+            let files: BTreeMap<String, String> = serde_json::from_slice(data)?;
+            if !files.contains_key("orcad/.version")
+                || !files
+                    .values()
+                    .all(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err("unknown legacy manifest".into());
+            }
+            (
+                "D17",
+                json!({"version_digest":files["orcad/.version"],"manifest_digest":format!("{:x}",Sha256::digest(data)),"entries":files.len(),"enabled":false}),
+                false,
+            )
+        }
+        Kind::Development => {
+            let v: Development = serde_json::from_slice(data)?;
+            if !scoped_path(&v.repo)
+                || !uuid(&v.request)
+                || !uuid(&v.execution)
+                || v.base.len() != 40
+                || !v.base.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err("unbound repository".into());
+            }
+            (
+                "D19",
+                json!({"repository":v.repo,"request":v.request,"execution":v.execution,"base":v.base,"enabled":false}),
+                true,
+            )
+        }
+        Kind::Home => {
+            let v: Home = serde_json::from_slice(data)?;
+            if !uuid(&v.project_id)
+                || !v.cpu_sensor.strip_prefix("sensor.").is_some_and(|s| {
+                    !s.is_empty()
+                        && s.len() < 256
+                        && s.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                })
+            {
+                return Err("invalid home reference".into());
+            }
+            (
+                "D21",
+                json!({"previous":v.enabled,"project":opaque(&v.project_id),"sensor":opaque(&v.cpu_sensor),"enabled":false}),
+                true,
+            )
+        }
+        _ => return Err("unsupported reference".into()),
+    })
+}
+#[derive(serde::Deserialize)]
+struct LegacyJob {
+    id: String,
+    mode: String,
+    state: String,
+}
+#[derive(serde::Deserialize)]
+struct Trees {
+    time: u64,
+    // Neither descriptions nor the previous assessment confer authority.
+    rows: BTreeMap<
+        String,
+        (
+            serde::de::IgnoredAny,
+            u64,
+            u64,
+            serde::de::IgnoredAny,
+            serde::de::IgnoredAny,
+        ),
+    >,
+}
+fn historical_pref(key: &str, raw: &str) -> Result<(&'static str, Vec<u8>)> {
+    let v: serde_json::Value = serde_json::from_str(raw)?;
+    let domain = match key {
+        "auto_sessions" | "armed" if v.is_boolean() => "D07",
+        "daily" | "expiry" | "startup" if v.is_boolean() => "D09",
+        "hour" if v.as_u64().is_some_and(|x| x <= 23) => "D09",
+        "limit" | "delta" if v.as_u64().is_some_and(|x| x >= 1) => "D09",
+        "ran" | "purged"
+            if v.as_str().is_some_and(|s| {
+                s.len() == 10
+                    && s.bytes().enumerate().all(|(i, b)| {
+                        if i == 4 || i == 7 {
+                            b == b'-'
+                        } else {
+                            b.is_ascii_digit()
+                        }
+                    })
+            }) =>
+        {
+            "D09"
+        }
+        _ => return Err("unknown legacy policy".into()),
+    };
+    Ok((
+        domain,
+        serde_json::to_vec(&serde_json::json!({"previous":v,"enabled":false}))?,
+    ))
 }
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Settings {
@@ -60,6 +242,7 @@ fn document(path: &Path) -> Result<Vec<u8>> {
     if bytes.len() > 4 * 1024 * 1024 {
         return Err("oversized document".into());
     }
+    crate::unique::check(&bytes)?;
     Ok(bytes)
 }
 
@@ -237,7 +420,9 @@ pub fn inspect_hold(root: &Path, locator: &str, size: u64, hash: &str) -> Result
 impl Stage {
     /// This is a private archive only. Never interpreted as settings or jobs.
     pub fn create() -> Result<Self> {
-        let c = Connection::open_in_memory()?;
+        Self::initialize(Connection::open_in_memory()?)
+    }
+    fn initialize(c: Connection) -> Result<Self> {
         c.execute_batch(
             "CREATE TABLE staged(
         origin BLOB NOT NULL,domain TEXT NOT NULL,old_key TEXT NOT NULL,revision INTEGER NOT NULL,
@@ -311,6 +496,67 @@ impl Stage {
             Ok(())
         };
         match kind {
+            Kind::Installation
+            | Kind::Provider
+            | Kind::Manifest
+            | Kind::Development
+            | Kind::Home => {
+                let (domain, row, pending) = reference(kind, &document(path)?)?;
+                add(
+                    domain,
+                    "reference".into(),
+                    serde_json::to_vec(&row)?,
+                    pending,
+                )?;
+            }
+            Kind::Bench => {
+                let notes: BTreeMap<String, String> = serde_json::from_slice(&document(path)?)?;
+                for (location, note) in notes {
+                    if !scoped_path(&location) || note.len() > 16384 {
+                        return Err("invalid benchmark".into());
+                    }
+                    add("D06", location, note.into_bytes(), false)?
+                }
+            }
+            Kind::Trees => {
+                let trees: Trees = serde_json::from_slice(&document(path)?)?;
+                for (location, (_, total, deps, _, _)) in trees.rows {
+                    if trees.time == 0 || !scoped_path(&location) || deps > total {
+                        return Err("invalid inventory".into());
+                    }
+                    add(
+                        "D07",
+                        location,
+                        serde_json::to_vec(&(trees.time, total, deps))?,
+                        false,
+                    )?
+                }
+            }
+            Kind::Jobs => {
+                let jobs: BTreeMap<String, LegacyJob> = serde_json::from_slice(&document(path)?)?;
+                for (id, j) in jobs {
+                    if j.id != id
+                        || id.len() > 128
+                        || !id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                        || !matches!(j.mode.as_str(), "full" | "incremental")
+                    {
+                        return Err("invalid legacy job".into());
+                    }
+                    let state = match j.state.as_str() {
+                        "done" | "cancelled" | "failed" => j.state.as_str(),
+                        "running" | "interrupted" => "unknown",
+                        _ => return Err("unknown legacy job state".into()),
+                    };
+                    add(
+                        "D10",
+                        id,
+                        serde_json::to_vec(&(j.mode, &j.state, state))?,
+                        state == "unknown",
+                    )?
+                }
+            }
             Kind::Settings => {
                 let config: Settings = serde_json::from_slice(&document(path)?)?;
                 if !config
@@ -378,6 +624,7 @@ impl Stage {
                     {
                         return Err("invalid timeline payload".into());
                     }
+                    crate::unique::check(&raw)?;
                     let _: BTreeMap<String, u64> = serde_json::from_slice(&raw)?;
                     let mut data =
                         serde_json::to_vec(&(row.get::<_, String>(1)?, row.get::<_, f64>(2)?))?;
@@ -388,6 +635,13 @@ impl Stage {
             }
             Kind::Actions => {
                 let c = freeze.snapshot(path, origin)?;
+                let mut prefs=c.prepare("SELECT k,v FROM prefs WHERE k IN ('armed','auto_sessions','daily','expiry','startup','hour','limit','delta','ran','purged')")?;
+                let mut rows = prefs.query([])?;
+                while let Some(row) = rows.next()? {
+                    let k: String = row.get(0)?;
+                    let (domain, bytes) = historical_pref(&k, &row.get::<_, String>(1)?)?;
+                    add(domain, k, bytes, false)?
+                }
                 let mut rules = c.prepare("SELECT path,rule FROM rules")?;
                 let mut rows = rules.query([])?;
                 while let Some(row) = rows.next()? {
@@ -453,5 +707,121 @@ impl Stage {
             tx.commit()?
         }
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, fs, process::Command};
+
+    #[test]
+    fn crash_mid_source() -> Result<()> {
+        if std::env::var("WITCHUP_STAGING_FIXTURE").as_deref() != Ok("crash") {
+            return Ok(());
+        }
+        let d = std::env::current_dir()?;
+        let path = d.join("stage.sqlite");
+        File::options().create_new(true).write(true).open(&path)?;
+        let c = Connection::open(path)?;
+        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=2; PRAGMA wal_autocheckpoint=0")?;
+        let mut stage = Stage::initialize(c)?;
+        let mut freeze = Freeze::default();
+        stage.import(
+            &mut freeze,
+            &d.join("known_runtime.json"),
+            [1; 16],
+            Kind::KnownRuntime,
+            || true,
+        )?;
+        let count = Cell::new(0);
+        stage.import(
+            &mut freeze,
+            &d.join("jobs.json"),
+            [2; 16],
+            Kind::Jobs,
+            || {
+                count.set(count.get() + 1);
+                if count.get() == 700 {
+                    std::process::exit(41)
+                }
+                true
+            },
+        )?;
+        panic!("interruption was not reached")
+    }
+    #[test]
+    fn durable_interruption_recovery() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let runtime = d.path().join("known_runtime.json");
+        let jobs = d.path().join("jobs.json");
+        fs::write(&runtime, br#"["only-fixture"]"#)?;
+        let rows:BTreeMap<_,_>=(0..1000).map(|i|{
+            let id=format!("job-{i}");
+            (id.clone(),serde_json::json!({"id":id,"mode":"full","state":if i%2==0{"running"}else{"cancelled"},"message":"excluded-marker"}))
+        }).collect();
+        let data = serde_json::to_vec(&rows)?;
+        fs::write(&jobs, &data)?;
+        let status = Command::new(std::env::current_exe()?)
+            .current_dir(d.path())
+            .env("WITCHUP_STAGING_FIXTURE", "crash")
+            .args(["--exact", "migration::tests::crash_mid_source"])
+            .status()?;
+        assert_eq!(status.code(), Some(41));
+        let path = d.path().join("stage.sqlite");
+        assert!(d.path().join("stage.sqlite-wal").metadata()?.len() > 32);
+        for pass in 0..3 {
+            let c = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            assert_eq!(
+                c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
+                "ok"
+            );
+            let mut s = Stage(c);
+            if pass == 0 {
+                assert_eq!(s.count()?, 1)
+            }
+            let mut f = Freeze::default();
+            let done = s.import(&mut f, &runtime, [1; 16], Kind::KnownRuntime, || true)?;
+            assert_eq!(done.duplicate, 1);
+            let result = s.import(&mut f, &jobs, [2; 16], Kind::Jobs, || true)?;
+            assert!(result.balanced());
+            if pass == 0 {
+                assert_eq!((result.imported, result.pending), (500, 500))
+            } else {
+                assert_eq!(result.duplicate, 1000)
+            }
+            assert_eq!((s.count()?, s.pending()?), (1001, 500));
+            assert_eq!(
+                s.archived([2; 16], "D10", "job-0")?.unwrap(),
+                br#"["full","running","unknown"]"#
+            );
+        }
+        assert_eq!(fs::read(jobs)?, data);
+        assert_eq!(fs::read(runtime)?, br#"["only-fixture"]"#);
+        assert!(!fs::read(path)?.windows(15).any(|s| s == b"excluded-marker"));
+        Ok(())
+    }
+    #[test]
+    fn reject_invalid_preferences_and_job_modes() -> Result<()> {
+        assert!(historical_pref("hour", "24").is_err());
+        assert!(historical_pref("daily", "1").is_err());
+        assert!(historical_pref("other", "true").is_err());
+        let d = tempfile::tempdir()?;
+        let p = d.path().join("jobs.json");
+        let mut stage = Stage::create()?;
+        for bytes in [
+            r#"{"x":{"id":"x","mode":"quick","state":"done"}}"#,
+            r#"{"x":{"id":"z","mode":"full","state":"done"}}"#,
+            r#"{"x":{"id":"x","mode":"full","state":"anything"}}"#,
+        ] {
+            fs::write(&p, bytes)?;
+            assert!(
+                stage
+                    .import(&mut Freeze::default(), &p, [1; 16], Kind::Jobs, || true)
+                    .is_err()
+            );
+            assert_eq!(stage.count()?, 0);
+        }
+        Ok(())
     }
 }

@@ -46,17 +46,26 @@ fn main() -> witchup_core::Result<()> {
             return Ok(());
         }
         let permit = || !local.join("cancel").try_exists().unwrap_or(true);
-        println!(
-            "{tool:?} {:?}",
-            sample(
-                &pkg,
-                &binding,
-                &mut db,
-                expires,
-                std::env::args().nth(2).as_deref() == Some("counter"),
-                permit
-            )?
-        );
+        let evidence = sample(
+            &pkg,
+            &binding,
+            &mut db,
+            expires,
+            std::env::args().nth(2).as_deref() == Some("counter"),
+            permit,
+        )?;
+        println!("{tool:?} {evidence:?}");
+        use witchup_core::tools::harness::{Evidence, Outcome};
+        if !matches!(
+            evidence,
+            Evidence::Observed {
+                outcome: Outcome::Proposal,
+                exit: 0,
+                ..
+            }
+        ) {
+            return Err("no new clean proposal".into());
+        }
         return Ok(());
     }
     for tool in [Tool::Codex, Tool::Dsh] {
