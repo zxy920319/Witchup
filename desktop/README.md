@@ -4,6 +4,8 @@ The Windows shell lets you choose a local folder, run a one-time inventory, canc
 
 Open 本机监控 and choose 开启本次监控 to read Windows CPU, physical memory, process count, system volume capacity and physical adapter byte rates. CPU and network rates need two continuous samples. Network changes and counter resets leave gaps. No network payloads or adapter names are displayed or stored. Capacity refreshes every 30 seconds. The view requests data every two seconds and marks data stale after six seconds. Closing to the tray samples every ten seconds. Reopening restores up to 30 readings from the same in-memory subscription. Switching to file inventory or scan history keeps the grant active with a sidebar stop action. Stopping or discarding the page clears history. A monitor subscription cannot inspect sessions, control processes or query remote devices.
 
+The service list requests query-only status for EventLog, WSearch and wuauserv from the local Windows Service Control Manager. A separate bounded poll runs about every 15 seconds while monitoring. Unavailable status stays unknown. The service state does not verify application health. Switching device and connection generations is tested with synthetic sources only. No Home endpoint or command channel is enabled.
+
 ## Build and test
 
 Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.

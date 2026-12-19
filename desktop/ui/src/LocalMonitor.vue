@@ -3,6 +3,7 @@ import { ref, onMounted, onUnmounted, computed, watch } from "vue";
 import type { Scan } from "./inventory";
 import type { Proposal } from "./Proposal.vue";
 import Trend from "./Trend.vue";
+import ServiceList, { type ServiceSnapshot } from "./ServiceList.vue";
 defineProps<{
   busy?: boolean;
   files?: number;
@@ -25,6 +26,7 @@ type Reading = {
   volume?: { at_ms: number; total: number; free: number } | null;
   receive_bps?: number | null;
   send_bps?: number | null;
+  services?: ServiceSnapshot | null;
 };
 const rows = ref<Reading[]>([]);
 const latest = computed(() => rows.value[0]);
@@ -235,6 +237,16 @@ const time = (n: number) =>
           ><span>发送 {{ stale ? "已过期" : rate(latest.send_bps) }}</span>
         </div>
       </section>
+      <ServiceList
+        :snapshot="latest.services"
+        :target="{
+          device: 'local',
+          source: 'Windows SCM',
+          generation: generation!,
+        }"
+        :now="latest.at_ms"
+        :stale="stale"
+      />
       <section class="tools storage">
         <div>
           <h2>Windows 系统盘</h2>
@@ -288,9 +300,10 @@ const time = (n: number) =>
       <Activity />
       <h2>{{ enabled ? "正在读取本机计数" : "尚未开启监控" }}</h2>
       <span
-        >读取
-        CPU、内存、进程总数、系统盘容量与物理网卡流量，不读取会话或网络内容。</span
+        >读取 CPU、内存、进程总数、系统盘容量、物理网卡流量及三项 Windows
+        服务状态。</span
       >
+      <span>仅查询事件日志、搜索和系统更新服务，不读取会话或网络内容。</span>
       <span
         >切换页面后继续采样，关窗后每 10 秒采样。仅在内存保留最近 30
         条，停止后清空。</span

@@ -2,7 +2,9 @@
 //! or CLI access. A reading gives no permission to manage an object.
 use serde::Serialize;
 mod counters;
+mod services;
 use counters::{Network, Volume};
+use services::Services;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::{
@@ -27,6 +29,7 @@ pub struct Reading {
     pub volume: Option<Volume>,
     pub receive_bps: Option<f64>,
     pub send_bps: Option<f64>,
+    pub services: Option<Services>,
 }
 #[derive(Clone, Copy)]
 struct Cpu {
@@ -64,6 +67,7 @@ pub struct Local {
     cached: Option<(Instant, Reading)>,
     history: VecDeque<Reading>,
     network: Option<Network>,
+    services: services::Poll,
     volume: Option<(Instant, Option<Volume>)>,
 }
 impl Local {
@@ -79,6 +83,7 @@ impl Local {
         self.cached = None;
         self.history.clear();
         self.network = None;
+        self.services = services::Poll::default();
         self.volume = None;
     }
     pub fn active(&self) -> Option<u64> {
@@ -143,6 +148,7 @@ impl Local {
             self.volume = Some((now, Volume::sample()));
         }
         let reading = Reading {
+            services: self.services.latest(now, generation),
             volume: self.volume.and_then(|(_, v)| v),
             receive_bps: rates.map(|r| r.0),
             send_bps: rates.map(|r| r.1),

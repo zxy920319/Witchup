@@ -77,7 +77,8 @@ it("keeps the metric, range and file filter through a round trip, with one activ
     await jump.trigger("click");
     await flushPromises();
     expect(
-      (view.get("input[type=search]").element as HTMLInputElement).value,
+      (view.get('input[aria-label="搜索文件"]').element as HTMLInputElement)
+        .value,
     ).toBe("demo");
     await view.get("[data-return]").trigger("click");
     await flushPromises();

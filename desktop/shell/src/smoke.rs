@@ -69,7 +69,10 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             .unwrap()
             .history(generation)
             .is_some_and(|samples| {
-                samples.len() == 2 && samples[0].at_ms >= samples[1].at_ms + 9000
+                samples.len() == 2
+                    && samples[0].at_ms >= samples[1].at_ms + 9000
+                    && samples[0].services.is_some()
+                    && samples[0].volume.is_some()
             })
     }) {
         return Ok(81);
