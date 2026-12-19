@@ -1,5 +1,5 @@
-//! Native Agent read-back through the existing Client. No vault dispatch,
-//! account switching, Skill lifecycle mutation, or generic RPC.
+//! Native Agent read-back and bounded progress through the existing Client.
+//! No vault dispatch, account switching, claim/start/complete or generic RPC.
 use super::{
     package::{Pins, profile},
     process::Run,
@@ -81,6 +81,24 @@ impl Binding {
     }
     /// Read-only, from a trusted native host. A match never grants execution.
     pub fn reconcile(&self) -> Result<()> {
+        self.exchange(None)
+    }
+    pub(super) fn report_counter(&self, request: [u8; 16]) -> Result<()> {
+        let mut id = request;
+        id[6] = (id[6] & 15) | 0x80;
+        id[8] = (id[8] & 63) | 0x80;
+        let raw = format!("{:032x}", u128::from_be_bytes(id));
+        let key = format!(
+            "{}-{}-{}-{}-{}",
+            &raw[..8],
+            &raw[8..12],
+            &raw[12..16],
+            &raw[16..20],
+            &raw[20..]
+        );
+        self.exchange(Some(key))
+    }
+    fn exchange(&self, report: Option<String>) -> Result<()> {
         let home = profile()?;
         let image = home.join(r".local\bin\witchup.exe");
         let mut pins = Pins::default();
@@ -125,7 +143,65 @@ impl Binding {
         )?) {
             return Err("execution mismatch".into());
         }
+        if let Some(key) = report {
+            let payload = json!({"ticket_id":self.ticket_id,"snapshot_id":self.snapshot_id,"execution_id":self.execution_id,"row_version":self.row_version,"request_id":key,
+                "summary":"AC-8 / AC-23 本机 Rust Coordinator → Client → Hub 进度联调。Codex 只读单轮已返回符合约束的合成计数提案，退出 0，收到非终止性诊断事件。保留 unknown，未授权应用或交付，不重跑。此报告仅确认阶段进度，不代表业务验收。"});
+            let v = query("report", &serde_json::to_vec(&payload)?)?;
+            if !self.same(&v)
+                || v["provenance"] != "agent_report"
+                || v["ticket_id"] != self.ticket_id
+                || v["execution_id"] != self.execution_id
+                || v["snapshot_id"] != self.snapshot_id
+                || v["row_version"] != self.row_version
+                || v["state"] != "in_progress"
+            {
+                return Err("unconfirmed report".into());
+            }
+        }
         Ok(())
+    }
+}
+impl Binding {
+    /// Local operation IDs are scoped to one Hub execution. They are never
+    /// presented to the server as new attempts or as a remote lease.
+    pub(super) fn fixture(
+        &self,
+        tool: super::Tool,
+        structured: bool,
+        digest: [u8; 32],
+        expires: i64,
+    ) -> Result<crate::coordinator::Intent> {
+        use sha2::{Digest, Sha256};
+        let key = |tag: &str, s: &str| -> [u8; 16] {
+            Sha256::digest(format!("{tag}/{s}"))[..16]
+                .try_into()
+                .unwrap()
+        };
+        let op = format!(
+            "{}/{}/{}/{}/{:?}",
+            if structured {
+                "count-proposal"
+            } else {
+                "native-sample"
+            },
+            self.project_id,
+            self.ticket_id,
+            self.execution_id,
+            tool
+        );
+        let mut h = Sha256::new();
+        h.update(self.session_id.as_bytes());
+        h.update(digest);
+        Ok(crate::coordinator::Intent {
+            device: key("device", &self.device_id),
+            request: key("request", &op),
+            execution: key("local", &op),
+            snapshot: key("snapshot", &self.snapshot_id),
+            workspace: Sha256::digest(op).into(),
+            digest: h.finalize().into(),
+            lease: self.row_version.try_into()?,
+            expires,
+        })
     }
 }
 #[cfg(test)]

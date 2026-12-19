@@ -14,8 +14,60 @@ fn main() -> witchup_core::Result<()> {
         return Err("unproven protection".into());
     }
     let r = Registry::default();
+    if std::env::args().nth(1).as_deref() == Some("--approved-literal") {
+        use std::io::Read;
+        use witchup_core::{
+            coordinator::Ledger,
+            tools::{bridge::Binding, harness::sample},
+        };
+        let tool = match std::env::args().nth(2).as_deref() {
+            Some("codex" | "counter" | "report-counter") => Tool::Codex,
+            Some("dsh-negative") => Tool::Dsh,
+            _ => return Err("unsupported".into()),
+        };
+        let expires = std::env::args().nth(3).ok_or("missing expiry")?.parse()?;
+        let mut bytes = Vec::new();
+        std::io::stdin().take(1025).read_to_end(&mut bytes)?;
+        let binding = Binding::parse(&bytes)?;
+        let pkg = r.reviewed(tool, true)?;
+        let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("target")
+            .join("local-native-samples");
+        std::fs::create_dir_all(&local)?;
+        let mut db = Ledger::open(&local)?;
+        if std::env::args().nth(2).as_deref() == Some("report-counter") {
+            println!(
+                "progress acknowledged, sent={}",
+                witchup_core::tools::harness::report_counter(&pkg, &binding, &db, expires)?
+            );
+            return Ok(());
+        }
+        let permit = || !local.join("cancel").try_exists().unwrap_or(true);
+        println!(
+            "{tool:?} {:?}",
+            sample(
+                &pkg,
+                &binding,
+                &mut db,
+                expires,
+                std::env::args().nth(2).as_deref() == Some("counter"),
+                permit
+            )?
+        );
+        return Ok(());
+    }
     for tool in [Tool::Codex, Tool::Dsh] {
         let package = r.reviewed(tool, true)?;
+        if std::env::args().nth(1).as_deref() == Some("--preflight") {
+            println!(
+                "{tool:?} {:?}",
+                witchup_core::tools::harness::check_native(&package)?
+            );
+            continue;
+        }
         if tool == Tool::Codex {
             println!(
                 "readonly {:?}",

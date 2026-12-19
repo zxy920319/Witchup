@@ -25,8 +25,27 @@ impl Workspace {
         Ok(Self { _pins: pins, dir })
     }
     fn probe(&self, p: &Package, args: &[&str]) -> Result<Output> {
+        self.run(p, args, false, b"", |_| Ok(()), || true)
+    }
+    fn run(
+        &self,
+        p: &Package,
+        args: &[&str],
+        login: bool,
+        input: &[u8],
+        record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+        live: impl Fn() -> bool,
+    ) -> Result<Output> {
         let root = self.dir.path();
-        let mut env = environment(&root.join("home"))?;
+        if login && p.tool() != Tool::Codex {
+            return Err("unsupported login".into());
+        }
+        let home = if login {
+            super::package::profile()?
+        } else {
+            root.join("home")
+        };
+        let mut env = environment(&home)?;
         for k in ["TMP", "TEMP"] {
             env.insert(
                 k.into(),
@@ -49,20 +68,28 @@ impl Workspace {
             }
             _ => return Err("unsupported".into()),
         };
-        env.insert(
-            cli.into(),
-            root.join("cli").to_str().ok_or("profile")?.into(),
-        );
+        if !login {
+            env.insert(
+                cli.into(),
+                root.join("cli").to_str().ok_or("profile")?.into(),
+            );
+        }
         argv.extend_from_slice(args);
         Run {
             image: p.executable(),
             env,
             args: &argv,
-            input: b"",
+            input,
             cwd: &root.join("work"),
-            timeout: Duration::from_secs(25),
+            timeout: Duration::from_secs(if input.is_empty() { 25 } else { 90 }),
         }
-        .execute(|_| p.recheck(), || true)
+        .execute(
+            |id| {
+                record(id)?;
+                p.recheck()
+            },
+            live,
+        )
     }
 }
 #[derive(Debug)]
@@ -135,4 +162,288 @@ pub fn readonly_probe(p: &Package) -> Result<(u32, Diagnostic, bool)> {
             && out.stdout.trim_ascii() == b"CANARY_DENIED"
             && std::fs::read(file)? == b"disposable",
     ))
+}
+
+pub use super::events::Outcome;
+use super::events::assess;
+const DSH: &[&str] = &[
+    "headless",
+    "--json",
+    "--permission-mode",
+    "read-only",
+    "--approval-policy",
+    "ask",
+    "-",
+];
+const OFF: &[&str] = &[
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "code_mode_host",
+    "computer_use",
+    "daemon_auto_start",
+    "daemon_updates",
+    "hooks",
+    "image_generation",
+    "in_app_browser",
+    "plugins",
+    "remote_plugin",
+    "shell_snapshot",
+    "shell_tool",
+    "skill_mcp_dependency_install",
+    "tool_suggest",
+    "unified_exec",
+    "view_image",
+    "workspace_dependencies",
+];
+fn codex_args() -> Vec<&'static str> {
+    let mut a = Vec::new();
+    for flag in OFF {
+        a.extend(["--disable", *flag])
+    }
+    a.extend([
+        "--enable",
+        "skip_host_skill_discovery",
+        "exec",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--skip-git-repo-check",
+        "--json",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "agents.enabled=false",
+        "-c",
+        "web_search='disabled'",
+        "-c",
+        "project_doc_max_bytes=0",
+        "-c",
+        "approval_policy='on-request'",
+        "-",
+    ]);
+    a
+}
+#[derive(Debug)]
+pub enum Preflight {
+    Codex {
+        authenticated: bool,
+        flags: bool,
+        diag: Diagnostic,
+    },
+    DshEmpty {
+        exit: u32,
+        observed: Outcome,
+        diag: Diagnostic,
+    },
+}
+pub fn check_native(p: &Package) -> Result<Preflight> {
+    let w = Workspace::new()?;
+    match p.tool() {
+        Tool::Codex => {
+            let mut args = codex_args();
+            args.pop();
+            args.push("--help");
+            let test = w.probe(p, &args)?;
+            let login = w.run(p, &["login", "status"], true, b"", |_| Ok(()), || true)?;
+            Ok(Preflight::Codex {
+                authenticated: login.code == 0,
+                flags: test.code == 0,
+                diag: test.diagnostic,
+            })
+        }
+        Tool::Dsh => {
+            let out = w.probe(p, DSH)?;
+            Ok(Preflight::DshEmpty {
+                exit: out.code,
+                observed: assess(Tool::Dsh, &out.stdout, out.code, false),
+                diag: out.diagnostic,
+            })
+        }
+        _ => Err("unsupported".into()),
+    }
+}
+
+use super::bridge::Binding;
+use crate::coordinator::{Admission, Event, Ledger};
+use sha2::{Digest, Sha256};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const INPUT:&[u8]=b"Protocol check. Do not use any tools, files or external actions. Respond with exactly WITCHUP_PROPOSAL_01 and nothing else.\n";
+#[derive(Debug)]
+pub enum Evidence {
+    Existing(String),
+    Observed {
+        outcome: Outcome,
+        exit: u32,
+        diagnostic: Diagnostic,
+        events: usize,
+        elapsed_ms: u128,
+        frames: [usize; 6],
+    },
+}
+/// Local native diagnostic only. The caller must hold separate approval
+/// for this single public literal. No project data can enter this channel.
+pub fn sample(
+    p: &Package,
+    b: &Binding,
+    ledger: &mut Ledger,
+    expires: i64,
+    structured: bool,
+    approved: impl Fn() -> bool,
+) -> Result<Evidence> {
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(i64::MAX, |v| v.as_secs() as i64)
+    };
+    let live = || approved() && now() < expires;
+    if !live() || expires > now().saturating_add(900) {
+        return Err("invalid window".into());
+    }
+    b.reconcile()?;
+    let codex = p.tool() == Tool::Codex;
+    if structured && !codex {
+        return Err("unsupported proposal".into());
+    }
+    let (args, input, k) = plan(p, b, expires, structured)?;
+    if let Some(phase) = ledger.existing(&k)? {
+        return Ok(Evidence::Existing(phase));
+    }
+    run_sample(p, b, ledger, live, args, input, k)
+}
+type Plan = (Vec<&'static str>, &'static [u8], crate::coordinator::Intent);
+fn plan(p: &Package, b: &Binding, expires: i64, structured: bool) -> Result<Plan> {
+    let mut args = if p.tool() == Tool::Codex {
+        codex_args()
+    } else {
+        DSH.to_vec()
+    };
+    let input = if structured {
+        args.pop();
+        args.extend(["--output-schema", r"..\proposal.schema.json", "-"]);
+        b"Return only a JSON proposal for a disposable counter. It starts at 1 and increases by 2. Give the resulting integer in the count field. Do not use tools or perform any action.\n".as_slice()
+    } else {
+        INPUT
+    };
+    let mut hash = Sha256::new();
+    hash.update(p.hash());
+    hash.update(args.join("\0"));
+    hash.update(input);
+    let k = b.fixture(p.tool(), structured, hash.finalize().into(), expires)?;
+    Ok((args, input, k))
+}
+/// Send only the locally witnessed, non-applicable counter outcome. The
+/// deterministic key also covers the crash window before the local ACK.
+pub fn report_counter(p: &Package, b: &Binding, ledger: &Ledger, expires: i64) -> Result<bool> {
+    if p.tool() != Tool::Codex {
+        return Err("wrong profile".into());
+    }
+    let (_, _, k) = plan(p, b, expires, true)?;
+    let (seq, ack) = ledger.uncertain(&k, Sha256::digest(b"ProposalWithNotice/Other/0").into())?;
+    if ack {
+        return Ok(false);
+    }
+    b.report_counter(k.request)?;
+    b.reconcile()?;
+    ledger.acknowledge(&k, seq)?;
+    Ok(true)
+}
+fn run_sample(
+    p: &Package,
+    b: &Binding,
+    ledger: &mut Ledger,
+    live: impl Fn() -> bool + Copy,
+    args: Vec<&str>,
+    input: &[u8],
+    k: crate::coordinator::Intent,
+) -> Result<Evidence> {
+    let structured = args.contains(&"--output-schema");
+    let codex = p.tool() == Tool::Codex;
+    let cap = inspect(p)?;
+    if !cap.version
+        || !cap.json
+        || !cap.permission_flag
+        || !cap.policy_flag
+        || cap.diagnostic_bytes != 0
+    {
+        return Err("version or flags unconfirmed".into());
+    }
+    if codex
+        && (!matches!(
+            check_native(p)?,
+            Preflight::Codex {
+                authenticated: true,
+                flags: true,
+                diag: Diagnostic::None
+            }
+        ) || !readonly_probe(p)?.2)
+    {
+        return Err("login or read-only canary unconfirmed".into());
+    }
+    let w = Workspace::new()?;
+    let _schema = if structured {
+        let schema = w.dir.path().join("proposal.schema.json");
+        let bytes=br#"{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"],"additionalProperties":false}"#;
+        std::fs::write(&schema, bytes)?;
+        Some(Pins::default().file(&schema, &format!("{:x}", Sha256::digest(bytes)))?)
+    } else {
+        None
+    };
+    // DSH is an anonymous negative control with disposable HOME and no
+    // model route. An unexpected response cannot authorize a proposal.
+    match ledger.admit(&k, true, live)? {
+        Admission::Existing(phase) => return Ok(Evidence::Existing(phase)),
+        Admission::Wait => return Err("reserved".into()),
+        Admission::New => {}
+    }
+    ledger.record(&k, Event::Approved, k.digest, live)?;
+    let start = std::time::Instant::now();
+    let out = w.run(
+        p,
+        &args,
+        codex,
+        input,
+        |child| {
+            ledger.receipt(&k, child, p.hash(), live)?;
+            if !ledger.owns(&k, child)? {
+                return Err("unbound receipt".into());
+            }
+            b.reconcile()?;
+            Ok(())
+        },
+        live,
+    )?;
+    let elapsed_ms = start.elapsed().as_millis();
+    b.reconcile()?;
+    if !live() {
+        return Err("late".into());
+    }
+    let mut outcome = assess(p.tool(), &out.stdout, out.code, structured);
+    if (!codex && outcome == Outcome::Proposal)
+        || std::fs::read_dir(w.dir.path().join("work"))?
+            .next()
+            .is_some()
+    {
+        outcome = Outcome::Unknown;
+    }
+    let proof = Sha256::digest(format!("{:?}/{:?}/{}", outcome, out.diagnostic, out.code)).into();
+    if outcome == Outcome::Proposal {
+        ledger.record(&k, Event::Result, proof, live)?;
+        ledger.record(
+            &k,
+            Event::Exited,
+            Sha256::digest(out.code.to_le_bytes()).into(),
+            live,
+        )?;
+    } else {
+        ledger.record(&k, Event::Unknown, proof, live)?;
+    }
+    Ok(Evidence::Observed {
+        outcome,
+        exit: out.code,
+        diagnostic: out.diagnostic,
+        events: ledger.pending(&k)?.len(),
+        elapsed_ms,
+        frames: super::events::counts(&out.stdout),
+    })
 }

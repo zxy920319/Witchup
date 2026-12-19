@@ -123,6 +123,14 @@ impl Ledger {
         )?;
         Ok(Self(c))
     }
+    pub(crate) fn existing(&self, k: &Intent) -> Result<Option<String>> {
+        let row=self.0.query_row("SELECT phase,execution=?3 AND snapshot=?4 AND workspace=?5 AND digest=?6 AND lease=?7 AND expires=?8 FROM turns WHERE device=?1 AND request=?2",params![k.device,k.request,k.execution,k.snapshot,k.workspace,k.digest,k.lease,k.expires],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?))).optional()?;
+        match row {
+            Some((s, true)) => Ok(Some(s)),
+            Some(_) => Err("conflicting request".into()),
+            None => Ok(None),
+        }
+    }
     pub fn admit(
         &mut self,
         k: &Intent,
@@ -291,6 +299,16 @@ impl Ledger {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?
             .collect::<rusqlite::Result<_>>()?)
+    }
+    pub(crate) fn uncertain(&self, k: &Intent, proof: [u8; 32]) -> Result<(i64, bool)> {
+        if self.existing(k)?.as_deref() != Some("unknown") {
+            return Err("no matching evidence".into());
+        }
+        Ok(self.0.query_row(
+            "SELECT seq,ack FROM turn_events WHERE execution=? AND kind='uncertain' AND proof=?",
+            params![k.execution, proof],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
     }
     pub fn acknowledge(&self, k: &Intent, seq: i64) -> Result<()> {
         if self.0.execute("UPDATE turn_events SET ack=1 WHERE seq=? AND execution IN (SELECT execution FROM turns WHERE device=? AND request=? AND execution=? AND snapshot=? AND lease=? AND workspace=? AND digest=? AND expires=?)",params![seq,k.device,k.request,k.execution,k.snapshot,k.lease,k.workspace,k.digest,k.expires])?!=1{return Err("wrong event".into())}

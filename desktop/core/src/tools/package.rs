@@ -396,6 +396,14 @@ impl Package {
     pub fn tool(&self) -> Tool {
         self.tool
     }
+    pub(super) fn hash(&self) -> [u8; 32] {
+        let hex = if self.tool == Tool::Codex {
+            CODEX
+        } else {
+            HOST
+        };
+        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+    }
     pub fn executable(&self) -> &Path {
         &self.image
     }
