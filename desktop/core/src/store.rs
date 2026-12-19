@@ -113,6 +113,8 @@ pub(crate) fn difference(
 }
 #[derive(Serialize, Debug)]
 pub struct Item {
+    pub entry: i64,
+    pub advice: Option<String>,
     pub path: String,
     pub bytes: u64,
     pub allocated: Option<u64>,
@@ -137,6 +139,10 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
     let c = Connection::open(dir.join("inventory.db"))?;
     c.execute_batch("PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS entries(run INTEGER,path TEXT,bytes INTEGER,allocated INTEGER,category TEXT,digest BLOB,PRIMARY KEY(run,path));
+ CREATE TABLE IF NOT EXISTS locations(run INTEGER,entry INTEGER,stamp BLOB NOT NULL,advice TEXT NOT NULL,PRIMARY KEY(run,entry));
+ CREATE TRIGGER IF NOT EXISTS forget_location AFTER DELETE ON entries BEGIN
+ DELETE FROM locations WHERE run=OLD.run AND entry=OLD.rowid;
+ END;
  CREATE INDEX IF NOT EXISTS by_size ON entries(run,bytes DESC,path);
  CREATE INDEX IF NOT EXISTS by_digest ON entries(run,digest);
  CREATE TABLE IF NOT EXISTS checkpoint(run INTEGER PRIMARY KEY,files INTEGER,bytes INTEGER);
@@ -261,7 +267,7 @@ pub fn selected_page(
         return Err("invalid filter".into());
     }
     published(dir, id, |tx| {
-        let mut s=tx.prepare("SELECT e.path,e.bytes,e.allocated,e.category,EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path) FROM entries e WHERE run=?1 AND (?4=0 OR category IN ('model','model_partial','model_disabled','model_blob')) AND instr(lower(path),lower(?2))>0 AND (?5 IS NULL OR (e.bytes>=?5 AND EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path))) ORDER BY bytes DESC,path LIMIT 51 OFFSET ?3")?;
+        let mut s=tx.prepare("SELECT e.path,e.bytes,e.allocated,e.category,EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path),e.rowid,(SELECT advice FROM locations WHERE run=e.run AND entry=e.rowid) FROM entries e WHERE run=?1 AND (?4=0 OR category IN ('model','model_partial','model_disabled','model_blob')) AND instr(lower(path),lower(?2))>0 AND (?5 IS NULL OR (e.bytes>=?5 AND EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path))) ORDER BY bytes DESC,path LIMIT 51 OFFSET ?3")?;
         Ok(
             s.query_map(params![id, filter, offset, models, duplicate_min], |r| {
                 let path: String = r.get(0)?;
@@ -273,13 +279,15 @@ pub fn selected_page(
                     allocated: r.get(2)?,
                     category,
                     duplicate: r.get(4)?,
+                    entry: r.get(5)?,
+                    advice: r.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?,
         )
     })
 }
-fn published<T>(
+pub(crate) fn published<T>(
     dir: &Path,
     id: i64,
     read: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,

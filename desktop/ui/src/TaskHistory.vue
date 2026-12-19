@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from "vue";
+import Schedule from "./Schedule.vue";
+import { useInventory } from "./inventory";
+const inventory = useInventory();
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, Search } from "@lucide/vue";
 const emit = defineEmits<{ open: [cursor: number[]] }>();
@@ -78,20 +81,26 @@ const filtered = computed(() =>
   ),
 );
 watch([query, tool, filter], () => (page.value = 0));
+let generation = 0;
 async function refresh() {
-  if (loading.value) return;
+  const turn = ++generation;
   loading.value = true;
   tasks.value = [];
   failed.value = false;
   page.value = 0;
   try {
-    tasks.value = await invoke<Task[]>("recent_tasks");
+    const rows = await invoke<Task[]>("recent_tasks");
+    if (generation === turn) tasks.value = rows;
   } catch {
-    failed.value = true;
+    if (generation === turn) failed.value = true;
   } finally {
-    loading.value = false;
+    if (generation === turn) loading.value = false;
   }
 }
+watch(
+  () => inventory.state.proposal?.phase,
+  () => void refresh(),
+);
 onMounted(refresh);
 </script>
 <template>
@@ -105,6 +114,7 @@ onMounted(refresh);
         <RefreshCw />刷新
       </button>
     </header>
+    <Schedule />
     <section>
       <div class="tools">
         <div class="search">

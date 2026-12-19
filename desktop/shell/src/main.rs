@@ -16,9 +16,15 @@ include!(concat!(env!("OUT_DIR"), "/worker.rs"));
 mod proposal;
 #[cfg(feature = "smoke")]
 mod smoke;
+mod vault;
 
 #[derive(Default)]
 struct Job {
+    schedule: Option<witchup_core::tools::proposal::Schedule>,
+    pairing: bool,
+    schedule_error: bool,
+    copy: vault::CopyState,
+    copy_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     card: Option<proposal::Card>,
     startup_check: Option<Observation>,
     grant: Option<Grant>,
@@ -59,6 +65,10 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
 }
 #[derive(Serialize)]
 struct View {
+    schedule: Option<witchup_core::tools::proposal::Schedule>,
+    pairing: bool,
+    schedule_error: bool,
+    copy: vault::CopyState,
     proposal: Option<proposal::Card>,
     startup_check: Option<Observation>,
     busy: bool,
@@ -78,6 +88,10 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
     }
     View {
         proposal: job.card.clone(),
+        schedule: job.schedule.clone(),
+        pairing: job.pairing,
+        schedule_error: job.schedule_error,
+        copy: job.copy.clone(),
         startup_check: job.startup_check,
         busy: job.grant.is_some(),
         paused: job.paused,
@@ -154,7 +168,7 @@ async fn pick_scan(
         .map_err(|_| "无法读取该位置，或该目录受保护")?;
     {
         let mut j = state.job.lock().unwrap();
-        if j.quitting || j.paused || j.grant.is_some() {
+        if j.quitting || j.paused || j.grant.is_some() || j.copy_stop.is_some() {
             return Err("当前无法开始新扫描".into());
         }
         j.grant = Some(grant.clone());
@@ -238,6 +252,10 @@ fn main() {
             // Only a native launcher may select a scoped plan, never the WebView.
             if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--desktop-proposal") {
                 proposal::start(app.state::<Arc<Desktop>>().inner().clone(), input);
+            } else if cfg!(debug_assertions)
+                && std::env::args_os().skip(1).eq(["--desktop-schedule"])
+            {
+                proposal::load_schedule(app.state::<Arc<Desktop>>().inner().clone());
             } else if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--check-active") {
                 let d = app.state::<Arc<Desktop>>().inner().clone();
                 d.job.lock().unwrap().startup_check = Some(Observation::Checking);
@@ -292,13 +310,13 @@ fn main() {
                         "exit" => {
                             let busy = {
                                 let j = d.job.lock().unwrap();
-                                j.grant.is_some() || j.delegated()
+                                j.grant.is_some() || j.delegated() || j.copy_stop.is_some()
                             };
                             if busy
                                 && rfd::MessageDialog::new()
                                     .set_title("退出 Witchup")
                                     .set_description(
-                                        "退出将停止本次受托任务和扫描，并保留本机记录。",
+                                        "退出将停止本次受托任务、扫描和暂存，并保留本机记录。",
                                     )
                                     .set_buttons(rfd::MessageButtons::OkCancel)
                                     .show()
@@ -309,6 +327,9 @@ fn main() {
                             {
                                 let mut j = d.job.lock().unwrap();
                                 j.quitting = true;
+                                if let Some(stop) = &j.copy_stop {
+                                    stop.store(true, std::sync::atomic::Ordering::Release)
+                                }
                                 j.stop_proposal();
                             }
                             stop(&d);
@@ -317,7 +338,7 @@ fn main() {
                                 let d = app.state::<Arc<Desktop>>();
                                 while {
                                     let j = d.job.lock().unwrap();
-                                    j.grant.is_some() || j.delegated()
+                                    j.grant.is_some() || j.delegated() || j.copy_stop.is_some()
                                 } {
                                     std::thread::sleep(std::time::Duration::from_millis(50))
                                 }
@@ -345,6 +366,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            proposal::pair_local,
+            proposal::dispatch,
             proposal::approve_proposal,
             proposal::apply_filter_change,
             proposal::stop_proposal,
@@ -352,6 +375,9 @@ fn main() {
             proposal::latest_answer,
             scans,
             results,
+            vault::locate,
+            vault::stage_copy,
+            vault::cancel_copy,
             folders,
             proposal::recent_tasks,
             proposal::selected_answer,

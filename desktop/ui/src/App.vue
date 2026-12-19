@@ -2,6 +2,7 @@
 import { ref, onMounted, onUnmounted, watch } from "vue";
 import {
   Activity,
+  FolderSync,
   ListChecks,
   HardDrive,
   History,
@@ -23,6 +24,9 @@ import Proposal from "./Proposal.vue";
 import TaskHistory from "./TaskHistory.vue";
 import FolderUsage from "./FolderUsage.vue";
 const saved = ref<InstanceType<typeof SavedAnswer>>();
+import FileReview from "./FileReview.vue";
+import Staging from "./Staging.vue";
+const staging = ref(false);
 const tasks = ref(false);
 const folders = ref(false);
 const monitoring = ref(false);
@@ -76,6 +80,7 @@ async function tick() {
       document.hidden
         ? 4000
         : store.busy ||
+            store.state.copy?.phase === "copying" ||
             (store.state.proposal &&
               ![
                 "proposed",
@@ -101,10 +106,11 @@ watch([() => store.models, () => store.minimum], () => {
 });
 function keys(e: KeyboardEvent) {
   if (e.altKey && e.key === "Home") {
+    staging.value = false;
     tasks.value = false;
     folders.value = false;
   }
-  if (tasks.value) return;
+  if (tasks.value || staging.value) return;
   if (
     e.ctrlKey &&
     e.key === "f" &&
@@ -154,21 +160,23 @@ onUnmounted(() => {
     </div>
     <p>本机存储</p>
     <button
-      :class="{ selected: !historyView && !monitoring && !tasks }"
+      :class="{ selected: !historyView && !monitoring && !tasks && !staging }"
       @click="
         historyView = false;
         monitoring = false;
         tasks = false;
+        staging = false;
       "
     >
       <HardDrive />文件盘点
     </button>
     <button
-      :class="{ selected: historyView && !monitoring && !tasks }"
+      :class="{ selected: historyView && !monitoring && !tasks && !staging }"
       @click="
         historyView = true;
         monitoring = false;
         tasks = false;
+        staging = false;
       "
     >
       <History />扫描历史
@@ -178,9 +186,21 @@ onUnmounted(() => {
       @click="
         monitoring = true;
         tasks = false;
+        staging = false;
       "
     >
       <Activity />本机监控
+    </button>
+    <button
+      data-staging
+      :class="{ selected: staging }"
+      @click="
+        tasks = false;
+        monitoring = false;
+        staging = true;
+      "
+    >
+      <FolderSync />跨卷暂存
     </button>
     <p>Assistant</p>
     <button
@@ -188,13 +208,14 @@ onUnmounted(() => {
       :class="{ selected: tasks }"
       @click="
         tasks = true;
+        staging = false;
         monitoring = false;
       "
     >
       <ListChecks />受托任务
     </button>
     <SavedAnswer ref="saved" />
-    <small><ShieldCheck />本机只读模式</small>
+    <small><ShieldCheck />文件操作需授权</small>
   </aside>
   <Proposal
     v-if="store.state.proposal"
@@ -202,7 +223,8 @@ onUnmounted(() => {
     :paused="store.state.paused"
     @refresh="store.refresh"
   />
-  <TaskHistory v-if="tasks" @open="saved?.select($event)" />
+  <Staging v-if="staging" />
+  <TaskHistory v-else-if="tasks" @open="saved?.select($event)" />
   <LocalMonitor v-else-if="monitoring" />
   <main v-else>
     <header>
@@ -339,9 +361,7 @@ onUnmounted(() => {
         {{ store.last.change.delta >= 0 ? "+" : "−"
         }}{{ size(Math.abs(store.last.change.delta)) }}。
         <template v-if="store.last.change.same_size">
-          大小相同的文件中，{{
-            store.last.change.same_size.changed
-          }}
+          大小相同的文件中，{{ store.last.change.same_size.changed }}
           项内容变化，
           {{ store.last.change.same_size.unverified }} 项未核对内容。
         </template>
@@ -365,7 +385,7 @@ onUnmounted(() => {
         :id="store.last.id"
         :size="size"
       />
-      <section v-else>
+      <section v-else style="overflow-x: auto">
         <div class="tools">
           <label
             ><input
@@ -404,6 +424,7 @@ onUnmounted(() => {
               <th v-if="store.models">标注精度</th>
               <th>逻辑大小</th>
               <th>分配空间</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -423,6 +444,13 @@ onUnmounted(() => {
               <td v-if="store.models">{{ file.precision || "未知" }}</td>
               <td>{{ size(file.bytes) }}</td>
               <td>{{ size(file.allocated) }}</td>
+              <td>
+                <FileReview
+                  :key="store.last.id + '-' + file.entry"
+                  :file="file"
+                  :id="store.last.id"
+                />
+              </td>
             </tr>
           </tbody>
         </table>

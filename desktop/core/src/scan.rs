@@ -174,7 +174,147 @@ pub struct Grant {
     pins: Arc<Vec<File>>,
     _exclusion_pins: Arc<Vec<File>>,
 }
+fn review(path: &Path, file: &File) -> &'static str {
+    let parts = path
+        .components()
+        .map(|p| p.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if parts.iter().any(|p| {
+        matches!(
+            p.as_str(),
+            "documents"
+                | "windows"
+                | "program files"
+                | "program files (x86)"
+                | "programdata"
+                | "outputs"
+                | "inputs"
+                | ".git"
+                | "worktrees"
+                | "blobs"
+                | "snapshots"
+                | "xwechat_files"
+        )
+    }) || matches!(
+        ext.as_str(),
+        "vhdx"
+            | "img"
+            | "sys"
+            | "db"
+            | "sqlite"
+            | "sqlite3"
+            | "vmdk"
+            | "vdi"
+            | "safetensors"
+            | "gguf"
+            | "ckpt"
+            | "pt"
+            | "onnx"
+            | "pth"
+    ) || links(file).ok() != Some(1)
+    {
+        return "protect";
+    }
+    let Ok(age) = file
+        .metadata()
+        .and_then(|m| m.modified())
+        .map(|t| t.elapsed().unwrap_or_default().as_secs() / 86400)
+    else {
+        return "keep";
+    };
+    if age >= 14
+        && matches!(
+            ext.as_str(),
+            "part" | "crdownload" | "incomplete" | "downloadinprogress"
+        )
+    {
+        return "download";
+    }
+    if age >= 30
+        && matches!(ext.as_str(), "tmp" | "dmp" | "log")
+        && parts
+            .iter()
+            .any(|s| matches!(s.as_str(), "cache" | "logs" | "temp" | "crashdumps" | "tmp"))
+    {
+        return "temporary";
+    }
+    "keep"
+}
+fn location_stamp(file: &File, relative: &str) -> Result<[u8; 32]> {
+    let mut info = FILE_ID_INFO::default();
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    let meta = file.metadata()?;
+    let mut h = Sha256::new();
+    h.update(info.VolumeSerialNumber.to_le_bytes());
+    h.update(info.FileId.Identifier);
+    h.update(meta.creation_time().to_le_bytes());
+    h.update(meta.last_write_time().to_le_bytes());
+    h.update(meta.len().to_le_bytes());
+    h.update(relative);
+    Ok(h.finalize().into())
+}
 impl Grant {
+    /// Resolve an integer from the published inventory under a new native grant.
+    /// Keep every ancestor and the leaf pinned until Shell has consumed the ID.
+    pub fn locate(
+        &self,
+        dir: &Path,
+        id: i64,
+        entry: i64,
+        show: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        self.check_root()?;
+        let scope: Vec<u8> =
+            control(dir)?
+                .query_row("SELECT scope FROM baselines WHERE id=?", [id], |r| r.get(0))?;
+        if self.scope()? != scope {
+            return Err("wrong scan root".into());
+        }
+        crate::store::published(dir, id, |tx| {
+            let (relative,stamp):(String,Vec<u8>)=tx.query_row("SELECT e.path,l.stamp FROM entries e JOIN locations l ON l.run=e.run AND l.entry=e.rowid WHERE e.run=? AND e.rowid=?",params![id,entry],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            if relative.contains(['/', ':', '\0'])
+                || relative.split('\\').any(|p| {
+                    p.is_empty()
+                        || p.ends_with([' ', '.'])
+                        || private(p)
+                        || p.chars().any(char::is_control)
+                })
+            {
+                return Err("unsupported entry".into());
+            }
+            let path = self.root.join(&relative);
+            if !path.starts_with(&self.root)
+                || self
+                    .excludes
+                    .iter()
+                    .any(|e| Path::new(&path.to_string_lossy().to_lowercase()).starts_with(e))
+            {
+                return Err("excluded".into());
+            }
+            let _pins = local_directory(path.parent().ok_or("missing parent")?)?;
+            let file = open(&path, false)?;
+            if links(&file)? != 1 || location_stamp(&file, &relative)?[..] != stamp {
+                return Err("changed entry".into());
+            }
+            self.check_root()?;
+            show(&path)
+        })
+    }
     fn check_root(&self) -> Result<()> {
         self.check()?;
         let current = open(&self.root, true)?;
@@ -422,6 +562,18 @@ impl Walker<'_> {
                 crate::models::category(Path::new(relative), result.logical, item.category),
                 digest.as_ref().map(|v| v.as_slice())
             ])?;
+            if let Ok(stamp) = location_stamp(&item.file, relative) {
+                self.db
+                    .prepare_cached(
+                        "INSERT INTO locations(run,entry,stamp,advice) VALUES(?,?,?,?)",
+                    )?
+                    .execute(params![
+                        self.summary.id,
+                        self.db.last_insert_rowid(),
+                        stamp,
+                        review(&item.path, &item.file)
+                    ])?;
+            }
             self.summary.files += 1;
             self.summary.bytes = self
                 .summary

@@ -244,6 +244,91 @@ fn uuid(id: [u8; 16]) -> String {
         &h[20..]
     )
 }
+/// One native handoff. The renderer can only confirm the current request.
+#[derive(Clone, Serialize)]
+pub struct Schedule {
+    pub project: String,
+    pub execution: String,
+    pub ticket: String,
+    pub request: String,
+    pub origin: Option<String>,
+    pub paired_locally: bool,
+    pub tool: &'static str,
+    #[serde(skip)]
+    target: Target,
+    #[serde(skip)]
+    bytes: std::sync::Arc<[u8]>,
+}
+impl Schedule {
+    pub fn parse(input: &[u8]) -> Result<Self> {
+        if input.len() > 6401 {
+            return Err("oversized schedule".into());
+        }
+        let n = input
+            .iter()
+            .position(|&b| b == b'\n')
+            .ok_or("missing origin")?;
+        let source = std::str::from_utf8(&input[..n])?;
+        let origin = if source == "-" {
+            None
+        } else {
+            let host = source.strip_prefix("https://").ok_or("invalid origin")?;
+            if host.is_empty()
+                || n > 256
+                || !host
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-:".contains(&c))
+            {
+                return Err("invalid host".into());
+            }
+            Some(source.to_owned())
+        };
+        let bytes = &input[n + 1..];
+        let plan = Plan::parse(bytes)?;
+        let target = plan.target;
+        if !target.valid() {
+            return Err("missing target".into());
+        }
+        let tool = match plan.capability {
+            Capability::CodexFilterChange
+            | Capability::CodexNativeCheck
+            | Capability::CodexText => "Codex",
+            Capability::DshNativeCheck | Capability::DshProposal => "DSH",
+            Capability::AgyNativeCheck | Capability::AgyText => "AGY",
+            _ => return Err("separate local opt-in required".into()),
+        };
+        Ok(Self {
+            project: uuid(target.project),
+            execution: uuid(target.execution),
+            ticket: uuid(target.ticket),
+            request: uuid(plan.request),
+            origin,
+            paired_locally: false,
+            tool,
+            target,
+            bytes: bytes.into(),
+        })
+    }
+    pub fn initialize(&self) -> Result<String> {
+        let origin = self.origin.as_deref().ok_or("existing binding only")?;
+        let client = Client::open(self.target)?;
+        let digest: [u8; 32] = canonical(&client.invoke(
+            &["desktop", "init", &self.project, &self.execution, origin],
+            b"",
+            || true,
+        )?)?;
+        Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    }
+    pub fn ready(&self) -> bool {
+        self.origin.is_none() || self.paired_locally
+    }
+    pub fn into_plan(self) -> Result<std::sync::Arc<[u8]>> {
+        if !self.ready() {
+            return Err("not initialized".into());
+        }
+        Ok(self.bytes)
+    }
+}
 struct Client {
     target: Target,
     _pins: Pins,
@@ -276,19 +361,26 @@ impl Client {
         data: &impl Serialize,
         live: impl Fn() -> bool,
     ) -> Result<Vec<u8>> {
+        self.invoke(
+            &[
+                "desktop",
+                op,
+                &uuid(self.target.project),
+                &uuid(self.target.execution),
+            ],
+            &serde_json::to_vec(data)?,
+            live,
+        )
+    }
+    fn invoke(&self, args: &[&str], input: &[u8], live: impl Fn() -> bool) -> Result<Vec<u8>> {
         let mut env = environment(&profile()?)?;
         env.insert("APPDATA".into(), std::env::var("APPDATA")?);
         let result = Run {
             single_process: true,
             image: &self.image,
             env,
-            args: &[
-                "desktop",
-                op,
-                &uuid(self.target.project),
-                &uuid(self.target.execution),
-            ],
-            input: &serde_json::to_vec(data)?,
+            args,
+            input,
             cwd: self.cwd.path(),
             timeout: Duration::from_secs(5),
         }
@@ -736,6 +828,55 @@ mod tests {
             baseline: [12; 32],
             input: dsh::fixture_digest(),
         }
+    }
+    #[test]
+    #[ignore = "requires a pinned Client beside the test executable and a disposable APPDATA"]
+    fn isolated_pair_setup() -> Result<()> {
+        let dir = std::env::var_os("APPDATA").ok_or("missing profile")?;
+        let root = Path::new(&dir);
+        if !root
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .starts_with("witchup-pair-test-")
+            || root.read_dir()?.next().is_some()
+        {
+            return Err("empty fixture required".into());
+        }
+        let input = format!(
+            "https://example.invalid\n{}",
+            serde_json::to_string(&sample())?
+        );
+        let plan = Schedule::parse(input.as_bytes())?;
+        let fingerprint = plan.initialize()?;
+        assert_eq!(fingerprint.len(), 64);
+        assert!(plan.initialize().is_err());
+        assert!(!serde_json::to_string(&plan)?.contains(&fingerprint));
+        Ok(())
+    }
+    #[test]
+    fn schedule_is_native_bounded_and_excludes_api() -> Result<()> {
+        let mut p = sample();
+        p.capability = Capability::DshProposal;
+        p.input = dsh::fixture_digest();
+        let data = serde_json::to_string(&p)?;
+        let init = Schedule::parse(format!("https://example.invalid\n{data}").as_bytes())?;
+        assert!(!init.ready());
+        assert!(init.into_plan().is_err());
+        let attached = Schedule::parse(format!("-\n{data}").as_bytes())?;
+        assert_eq!(&*attached.into_plan()?, data.as_bytes());
+        for origin in [
+            "https://user@host",
+            "http://host",
+            "https://host/path",
+            "https://host?key",
+        ] {
+            assert!(Schedule::parse(format!("{origin}\n{data}").as_bytes()).is_err())
+        }
+        p.capability = Capability::DshApiCheck;
+        p.input = native::commitment(Tool::Dsh, true)?;
+        assert!(Schedule::parse(format!("-\n{}", serde_json::to_string(&p)?).as_bytes()).is_err());
+        Ok(())
     }
     #[test]
     fn text_requires_exact_input_and_profile() -> Result<()> {

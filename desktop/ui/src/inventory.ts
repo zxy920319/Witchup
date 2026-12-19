@@ -24,6 +24,8 @@ export interface Scan {
   errors: number;
 }
 interface FileItem {
+  entry: number;
+  advice?: string | null;
   path: string;
   bytes: number;
   allocated: number | null;
@@ -32,6 +34,25 @@ interface FileItem {
   duplicate: boolean;
 }
 interface Snapshot {
+  copy?: {
+    phase: string;
+    files: number;
+    bytes: number;
+    verified: number;
+    copied: number;
+    rechecked: number;
+  };
+  schedule?: {
+    origin: string | null;
+    project: string;
+    ticket: string;
+    execution: string;
+    request: string;
+    tool: string;
+    paired_locally: boolean;
+  } | null;
+  pairing?: boolean;
+  schedule_error?: boolean;
   proposal?: import("./Proposal.vue").Proposal | null;
   startup_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
   sequence: number;

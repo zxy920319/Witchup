@@ -266,3 +266,78 @@ it("filters receipts locally and decrypts only an explicitly opened result", asy
   expect(view.text()).not.toContain("private");
   view.unmount();
 });
+it("sends only snapshot and entry identifiers for file location", async () => {
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockResolvedValueOnce([{ ...row, entry: 42 }])
+    .mockRejectedValueOnce(new Error("internal"));
+  const v = mount(App);
+  await flushPromises();
+  expect(v.text()).toContain("来源未知");
+  await v.get("details button").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenLastCalledWith("locate", { id: 1, entry: 42 });
+  expect(v.text()).toContain("无法定位");
+  expect(v.text()).not.toContain("internal");
+  v.unmount();
+});
+it("requests native staging without paths and renders the verified receipt", async () => {
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce({
+      ...init,
+      sequence: 2,
+      copy: { phase: "verified", files: 3, bytes: 15, copied: 2, rechecked: 1 },
+    })
+    .mockResolvedValueOnce([]);
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-staging]").trigger("click");
+  await v.get("header button").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("stage_copy");
+  expect(v.text()).toContain("新复制 2 个，复核已有 1 个");
+  v.unmount();
+});
+it("requires local setup before asking for dispatch, without sending the plan", async () => {
+  const schedule = {
+    tool: "Codex",
+    origin: "https://example.invalid",
+    ticket: "test",
+    request: "bound",
+    execution: "exec",
+    project: "proj",
+    paired_locally: false,
+  };
+  mock
+    .mockResolvedValueOnce({ ...init, schedule })
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([]);
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  expect(v.find("[data-dispatch]").exists()).toBe(false);
+  mock
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce({
+      ...init,
+      sequence: 2,
+      schedule: { ...schedule, paired_locally: true },
+    })
+    .mockResolvedValueOnce([]);
+  await v.get("main section button").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("pair_local", { request: "bound" });
+  mock
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce({ ...init, sequence: 2 });
+  await v.get("[data-dispatch]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("dispatch", { request: "bound" });
+  expect(v.text()).toContain("操作未开始");
+  v.unmount();
+});

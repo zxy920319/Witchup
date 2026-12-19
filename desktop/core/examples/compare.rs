@@ -21,6 +21,17 @@ fn main() -> Result<()> {
         .join("witchup-file-worker.exe");
     let digest = Sha256::digest(fs::read(&path)?).into();
     let image = Image { path, digest };
+    if env::args().nth(1).as_deref() == Some("--advice") {
+        let g = Grant::local(&root, &[], false)?;
+        let summary = scan(dir.path(), &image, &g, |_| {})?;
+        let rows = page(dir.path(), summary.id, "", 0)?;
+        let advice = rows
+            .into_iter()
+            .map(|r| (r.path, r.advice))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        println!("{}", serde_json::to_string(&advice)?);
+        return Ok(());
+    }
     if env::args().nth(1).as_deref() == Some("--daily") {
         for hash in [false, true] {
             let summary = scan(dir.path(), &image, &Grant::local(&root, &[], hash)?, |_| {})?;

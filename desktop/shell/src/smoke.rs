@@ -84,6 +84,19 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             },
         );
     }
+    if std::env::args_os().any(|a| a == "--desktop-schedule") {
+        if std::env::var("WITCHUP_TEST_WINDOW").as_deref() != Ok("decline") {
+            return Ok(96);
+        }
+        w.eval("document.querySelector('[data-tasks]')?.click()")?;
+        if !until(|| {
+            let _ = w.eval("document.querySelector('[data-dispatch]')?.click()");
+            state.job.lock().unwrap().card.is_some()
+        }) {
+            return Ok(97);
+        }
+        return proposal_test(&w, &state);
+    }
     if std::env::args_os().any(|a| a == "--desktop-proposal") {
         return proposal_test(&w, &state);
     }
@@ -117,7 +130,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     std::fs::create_dir(&root)?;
     std::fs::write(root.join("visible"), b"fixture")?;
     std::fs::create_dir_all(root.join("parent/child"))?;
-    std::fs::write(root.join("parent/child/copy"), b"fixture")?;
+    std::fs::write(root.join("parent/child/file with spaces"), b"fixture")?;
     let image = Image {
         path: std::env::current_exe()?.with_file_name("witchup-file-worker.exe"),
         digest: PIN.ok_or("no worker")?,
@@ -154,6 +167,48 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         w.url().is_ok_and(|s| s.fragment() == Some("drilled"))
     }) {
         return Ok(94);
+    }
+    w.eval("document.querySelector('[data-staging]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('main')?.textContent.includes('选择源和目标'))location.hash='staging'");
+        w.url().is_ok_and(|s| s.fragment() == Some("staging"))
+    }) {
+        return Ok(98);
+    }
+    let rows = witchup_core::page(&state.dir, first.id, "file with spaces", 0)?;
+    let entry = rows.first().ok_or("missing fixture")?.entry;
+    let renewed = Grant::local(&root, &[], false)?;
+    let name = root.join("parent/child/file with spaces");
+    let expected = std::fs::canonicalize(&name)?;
+    renewed.locate(&state.dir, first.id, entry, |path| {
+        assert_eq!(path, expected);
+        Ok(())
+    })?;
+    std::fs::rename(&name, name.with_extension("old"))?;
+    std::fs::write(&name, b"fixture")?;
+    if renewed
+        .locate(&state.dir, first.id, entry, |_| Ok(()))
+        .is_ok()
+    {
+        return Ok(95);
+    }
+    if std::env::var("WITCHUP_TEST_STAGE").as_deref() == Ok("1") {
+        let source = tmp.path().join("cache");
+        std::fs::create_dir(&source)?;
+        std::fs::write(source.join("test.bin"), b"fixture")?;
+        let target = tempfile::tempdir_in(std::env::current_exe()?.parent().ok_or("exe parent")?)?;
+        if !vault::rehearsal(state.inner().clone(), &source, target.path())
+            || std::fs::read(source.join("test.bin"))? != b"fixture"
+            || std::fs::read(target.path().join("test.bin"))? != b"fixture"
+        {
+            return Ok(99);
+        }
+        if !until(|| {
+            let _=w.eval("if(document.querySelector('main')?.textContent.includes('复核已有 1 个'))location.hash='rechecked'");
+            w.url().is_ok_and(|s| s.fragment() == Some("rechecked"))
+        }) {
+            return Ok(100);
+        }
     }
     Ok(0)
 }

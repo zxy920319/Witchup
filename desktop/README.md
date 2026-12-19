@@ -178,3 +178,17 @@ Use 仅看重复文件 after a content scan. At least two distinct paths in that
 For a reproducible Windows comparison, build the debug file worker and the compare example, then run `python -I validation/compare.py <vault-repo> --daily`. The driver extracts pinned legacy modules into a temporary directory, builds 74 files and compares three levels, page boundaries and same-size files with different middles. Allow about 130 MiB of temporary disk space.
 
 Open 受托任务 to read up to 100 recent local desktop admissions. Filter by tool, state or identifier, expand a ticket to inspect receipt timestamps and delivery status, and use 刷新 to reread. The page shows a local snapshot. It does not poll the provider or verify live process state. 查看结果 explicitly opens one saved text answer through the same checks as 上次文本结果. A delivered receipt alone cannot establish ticket acceptance.
+
+### Local review, selection and staging
+
+Expand 清理建议 on a file row. Review uses the scan-time age, extension, directory rules and link count. It cannot infer an active writer. 未知 and old rows without verification data are never considered safe to delete. 定位文件 asks for the original directory again. The host resolves only a published scan and integer entry, checks the scope and stored file identity, pins the path and asks Windows Shell to select the file. The feature declines unsupported long Shell paths and missing or replaced entries. Re-scan older inventories before locating.
+
+跨卷暂存 requests two independent native selections. It checks both trees and asks for native confirmation of the paths and totals. The queue retains original data and never switches a live path. After interruption, reselect the same directories for a new preview and receipt verification. Changed or unrecognized destinations require review. The development smoke option `WITCHUP_TEST_STAGE=1` requires two local volumes. It uses synthetic directories and a test confirmation callback for cancellation, first copy and rechecking the same destination.
+
+### Scheduling one native plan
+
+The debug launcher can start a fresh desktop instance with `--desktop-schedule`. Supply a single HTTPS origin or a single hyphen on the first line of stdin, one LF, then the existing canonical plan bytes including the optional text suffix. The hyphen selects an existing independent Client binding. The renderer cannot supply an origin, profile path, executable or plan. DSH API plans require the existing separate opt-in flow and are refused here.
+
+In 受托任务, choose 创建本机配对 for a fresh origin, verify the project and execution in the native window and have the owner independently confirm the displayed fingerprint with the Hub. This creates a local slot only. The pinned Client refuses replacement. 请求一次调度 consumes the local handoff once. The Hub controls dispatch and the operator still approves execution separately. There is no automatic replay, multi-slot scheduling or implicit credential import. Receipt history refreshes when the active phase changes.
+
+Run `python -I validation/assistant_daily.py <public-repo> <internal-repo>` for the two pinned legacy test sets. The suites use mocked transports, temporary ledgers and no installed runtime. The installation refusal check does not exercise successful legacy pairing. The native pairing test requires a fresh disposable APPDATA and a pinned Client beside the test executable.

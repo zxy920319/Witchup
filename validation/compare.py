@@ -69,6 +69,29 @@ def desktop(root, old, standard):
     print("isolated desktop",values)
     assert values==[old["summary"][1],old["summary"][0],standard,old["protected"],old["duplicates"]*2,1,1,1]
 
+def advice():
+    from witchup_vault import engine
+    import time
+    labels = {"保护":"protect","核查下载":"download","旧临时文件":"temporary","保留":"keep"}
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
+        root = Path(tmp)
+        expected = {}
+        for folder, ext in [("Cache","tmp"), ("Logs","log"), ("CrashDumps","dmp"),
+                            ("src","part"), ("src","crdownload"), ("src","incomplete"),
+                            ("Documents","tmp"), ("models","gguf"), ("src","unknown")]:
+            for days in (13,14,29,30,31):
+                path = root / folder / f"{days}.{ext}"
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"fixture")
+                when = time.time() - days*86400 - 5
+                os.utime(path, (when,when))
+                label = engine.file_review(str(path), when, {}, {})[1]
+                expected[str(path.relative_to(root))] = labels[label]
+        actual = json.loads(subprocess.check_output([SCAN.with_name("compare.exe"), "--advice"], cwd=root))
+        assert actual == expected and set(actual.values())==set(labels.values())
+        print("daily V10-11 file_review cases=45 matched", {k:list(actual.values()).count(k) for k in labels.values()})
+
+
 def daily():
     from witchup_vault import CDrive, engine
     with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
@@ -160,6 +183,7 @@ def main(repo):
             return
         if "--daily" in sys.argv:
             daily()
+            advice()
             return
         for base in [None,Path("target").resolve()]:
             extended = "\\\\?\\" + str(base or tempfile.gettempdir())
