@@ -195,7 +195,7 @@ impl Local {
         }
         // A foreground request can overtake the last hidden-window sample.
         if !state.fresh(now) && now.elapsed() < SAMPLE_TTL {
-            state.publish(generation, now, raw);
+            state.publish(generation, now, raw)?;
         }
         state.history(generation)
     }
@@ -219,7 +219,7 @@ impl Local {
         if now.elapsed() >= SAMPLE_TTL {
             return None;
         }
-        Some(self.publish(generation, now, raw))
+        self.publish(generation, now, raw)
     }
 }
 const SAMPLE_TTL: Duration = Duration::from_secs(6);
@@ -277,7 +277,35 @@ impl Raw {
     }
 }
 impl Local {
-    fn publish(&mut self, generation: u64, now: Instant, raw: Raw) -> Reading {
+    fn publish(&mut self, generation: u64, now: Instant, raw: Raw) -> Option<Reading> {
+        let performance = self
+            .scope
+            .performance
+            .then(|| {
+                self.performance
+                    .get_or_insert_with(performance::Sampler::new)
+                    .poll()
+            })
+            .flatten();
+        let services = self
+            .scope
+            .services
+            .then(|| self.services.latest(now, generation))
+            .flatten();
+        // Timestamp the batch after its probes, without extending the
+        // freshness of the earliest reading if the system clock changes.
+        let at_ms: u64 = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis()
+            .try_into()
+            .ok()?;
+        let wall_age = at_ms.checked_sub(raw.at_ms)?;
+        let age = now.elapsed().max(Duration::from_millis(wall_age));
+        let ttl_ms = SAMPLE_TTL.checked_sub(age)?.as_millis() as u64;
+        if ttl_ms == 0 {
+            return None;
+        }
         if self
             .cached
             .is_some_and(|(then, _)| now.duration_since(then) > Duration::from_secs(15))
@@ -297,25 +325,15 @@ impl Local {
         }
         let reading = Reading {
             generation,
-            performance: if self.scope.performance {
-                self.performance
-                    .get_or_insert_with(performance::Sampler::new)
-                    .poll()
-            } else {
-                None
-            },
-            services: if self.scope.services {
-                self.services.latest(now, generation)
-            } else {
-                None
-            },
+            performance,
+            services,
             volume: self.volume.and_then(|(_, v)| v),
             receive_bps: rates.map(|r| r.0),
             send_bps: rates.map(|r| r.1),
             device: "local",
             source: "Win32",
-            at_ms: raw.at_ms,
-            ttl_ms: SAMPLE_TTL.as_millis() as u64,
+            at_ms,
+            ttl_ms,
             cpu_percent,
             available_bytes: raw.available_bytes,
             total_bytes: raw.total_bytes,
@@ -324,13 +342,34 @@ impl Local {
         self.cached = Some((now, reading));
         self.history.push_front(reading);
         self.history.truncate(30);
-        reading
+        Some(reading)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn volume_is_not_newer_than_its_batch_and_delays_consume_freshness() {
+        let mut local = Local::default();
+        let id = local.start_with(Scope::default());
+        let start = Instant::now();
+        let mut raw = Raw::collect(start, false, &|| true).unwrap();
+        raw.volume = Some(Some(Volume {
+            at_ms: raw.at_ms,
+            total: 100,
+            free: 5,
+        }));
+        raw.at_ms -= 1000;
+        let row = local.publish(id, start, raw).unwrap();
+        assert!(row.at_ms >= row.volume.unwrap().at_ms);
+        assert!(row.ttl_ms > 0 && row.ttl_ms <= 5000);
+        let mut late = Raw::collect(start, false, &|| true).unwrap();
+        late.at_ms -= 6000;
+        assert!(local.publish(id, start, late).is_none());
+        assert_eq!(local.history(id).unwrap().len(), 1);
+    }
+
     #[test]
     fn lost_start_reply_cannot_enable_tray_sampling_or_supersede_a_live_grant() {
         let mut local = Local::default();
