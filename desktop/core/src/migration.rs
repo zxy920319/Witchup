@@ -9,6 +9,7 @@ use rusqlite::{
 use sha2::{Digest, Sha256};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{collections::BTreeMap, fs::File, io::Read, os::windows::io::AsRawHandle, path::Path};
+use std::{path::PathBuf, sync::Arc};
 use windows_sys::Win32::Storage::FileSystem::*;
 type PhysicalId = (u64, [u8; 16]);
 mod preimage;
@@ -83,7 +84,11 @@ fn opaque(s: &str) -> String {
 }
 /// Historical references only. No address, login blob, executable, live
 /// permission, prompt or external adapter is copied to the archive.
-fn reference(kind: Kind, data: &[u8]) -> Result<(&'static str, serde_json::Value, bool)> {
+fn reference(
+    kind: Kind,
+    data: &[u8],
+    excluded: &[PathBuf],
+) -> Result<(&'static str, serde_json::Value, bool)> {
     use serde_json::json;
     Ok(match kind {
         Kind::Installation => {
@@ -131,7 +136,7 @@ fn reference(kind: Kind, data: &[u8]) -> Result<(&'static str, serde_json::Value
         }
         Kind::Development => {
             let v: Development = serde_json::from_slice(data)?;
-            if !scoped_path(&v.repo)
+            if !scoped_path(&v.repo, excluded)
                 || !uuid(&v.request)
                 || !uuid(&v.execution)
                 || v.base.len() != 40
@@ -226,14 +231,31 @@ struct Scope {
     version: u64,
     archived: bool,
 }
-fn scoped_path(value: &str) -> bool {
+fn folded(path: &Path) -> Result<PathBuf> {
+    let s = path.to_str().ok_or("unsupported legacy path")?;
+    Ok(PathBuf::from(
+        s.strip_prefix(r"\\?\").unwrap_or(s).to_lowercase(),
+    ))
+}
+
+// Historical paths may no longer exist. Never resolve them against the live filesystem.
+fn permitted(path: &Path, excluded: &[PathBuf]) -> bool {
+    use std::path::{Component, Prefix};
+    !path.components().any(|c| match c {
+        Component::Prefix(p) => {
+            !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) || !path.is_absolute()
+        }
+        Component::ParentDir => true,
+        Component::RootDir => !path.is_absolute(),
+        Component::Normal(name) => name
+            .to_str()
+            .is_none_or(|s| s.contains(':') || s.ends_with([' ', '.']) || crate::scan::private(s)),
+        Component::CurDir => false,
+    }) && folded(path).is_ok_and(|p| !excluded.iter().any(|root| p.starts_with(root)))
+}
+fn scoped_path(value: &str, excluded: &[PathBuf]) -> bool {
     let path = Path::new(value);
-    path.is_absolute()
-        && value.as_bytes().get(1) == Some(&b':')
-        && !path.components().any(|c| {
-            matches!(c, std::path::Component::ParentDir)
-                || crate::scan::private(&c.as_os_str().to_string_lossy())
-        })
+    path.is_absolute() && value.as_bytes().get(1) == Some(&b':') && permitted(path, excluded)
 }
 fn bounded_source(path: &Path) -> Result<Vec<u8>> {
     let _parents = crate::scan::local_directory(path.parent().ok_or("missing source directory")?)?;
@@ -259,14 +281,62 @@ fn document(path: &Path) -> Result<Vec<u8>> {
 #[derive(Default)]
 pub struct Freeze {
     files: BTreeMap<PhysicalId, Frozen>,
+    excluded: Arc<Vec<PathBuf>>,
+    _pins: Vec<File>,
 }
 impl Freeze {
+    pub fn with_exclusions(roots: &[PathBuf]) -> Result<Self> {
+        let mut freeze = Self::default();
+        for root in roots {
+            freeze._pins.extend(crate::scan::local_directory(root)?);
+            let paths = Arc::make_mut(&mut freeze.excluded);
+            paths.push(folded(root)?);
+            paths.push(folded(&root.canonicalize()?)?);
+        }
+        Ok(freeze)
+    }
+
+    fn check_source(&self, path: &Path, review: bool) -> Result<Vec<File>> {
+        let check = |p: &Path| -> Result<()> {
+            // Only preimage::read may open an explicitly named review-<digest>.dpapi.
+            let candidate = if review {
+                p.parent().ok_or("missing source directory")?
+            } else {
+                p
+            };
+            if !permitted(candidate, &self.excluded) {
+                return Err("excluded migration source".into());
+            }
+            Ok(())
+        };
+        check(path)?;
+        let mut pins =
+            crate::scan::local_directory(path.parent().ok_or("missing source directory")?)?;
+        // Keep the leaf from being swapped between alias validation and opening the reader.
+        let leaf = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if leaf.metadata()?.file_attributes()
+            & (FILE_ATTRIBUTE_REPARSE_POINT
+                | FILE_ATTRIBUTE_OFFLINE
+                | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+            != 0
+        {
+            return Err("unsupported source".into());
+        }
+        pins.push(leaf);
+        check(&path.canonicalize()?)?;
+        Ok(pins)
+    }
+
     pub fn snapshot(&mut self, path: &Path, source: [u8; 16]) -> Result<&Connection> {
         if source == [0; 16] || !path.is_absolute() {
             return Err("unbound source".into());
         }
-        let _parents =
-            crate::scan::local_directory(path.parent().ok_or("missing source directory")?)?;
+        let _parents = self.check_source(path, false)?;
         let pin = File::options()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -588,6 +658,18 @@ impl Stage {
         if !path.is_absolute() || origin == [0; 16] {
             return Err("unbound source".into());
         }
+        let excluded = freeze.excluded.clone();
+        // SQLite sources are checked by snapshot itself, including direct callers.
+        let _pins = match kind {
+            Kind::Activity
+            | Kind::Timeline
+            | Kind::Actions
+            | Kind::PublicReviews
+            | Kind::InternalReviews
+            | Kind::Public
+            | Kind::Internal => Vec::new(),
+            _ => freeze.check_source(path, matches!(kind, Kind::Review))?,
+        };
         let tx = self.0.transaction()?;
         let mut n = Counts::default();
         let mut add = |domain: &str, key: String, payload: Vec<u8>, pending: bool| -> Result<()> {
@@ -633,7 +715,7 @@ impl Stage {
             | Kind::Manifest
             | Kind::Development
             | Kind::Home => {
-                let (domain, row, pending) = reference(kind, &document(path)?)?;
+                let (domain, row, pending) = reference(kind, &document(path)?, &excluded)?;
                 add(
                     domain,
                     "reference".into(),
@@ -644,7 +726,7 @@ impl Stage {
             Kind::Bench => {
                 let notes: BTreeMap<String, String> = serde_json::from_slice(&document(path)?)?;
                 for (location, note) in notes {
-                    if !scoped_path(&location) || note.len() > 16384 {
+                    if !scoped_path(&location, &excluded) || note.len() > 16384 {
                         return Err("invalid benchmark".into());
                     }
                     add("D06", location, note.into_bytes(), false)?
@@ -653,7 +735,7 @@ impl Stage {
             Kind::Trees => {
                 let trees: Trees = serde_json::from_slice(&document(path)?)?;
                 for (location, (_, total, deps, _, _)) in trees.rows {
-                    if trees.time == 0 || !scoped_path(&location) || deps > total {
+                    if trees.time == 0 || !scoped_path(&location, &excluded) || deps > total {
                         return Err("invalid inventory".into());
                     }
                     add(
@@ -695,7 +777,7 @@ impl Stage {
                     .roots
                     .iter()
                     .chain(&config.flows)
-                    .all(|s| scoped_path(s))
+                    .all(|s| scoped_path(s, &excluded))
                 {
                     return Err("unsupported local reference".into());
                 }
@@ -712,7 +794,7 @@ impl Stage {
             Kind::Scopes => {
                 for (key, s) in serde_json::from_slice::<BTreeMap<String, Scope>>(&document(path)?)?
                 {
-                    if s.version == 0 || !scoped_path(&s.root) {
+                    if s.version == 0 || !scoped_path(&s.root, &excluded) {
                         return Err("invalid project reference".into());
                     }
                     add("D11", key, serde_json::to_vec(&s)?, true)?;
@@ -757,9 +839,18 @@ impl Stage {
                         return Err("invalid timeline payload".into());
                     }
                     crate::unique::check(&raw)?;
-                    let _: BTreeMap<String, u64> = serde_json::from_slice(&raw)?;
-                    let mut data =
-                        serde_json::to_vec(&(row.get::<_, String>(1)?, row.get::<_, f64>(2)?))?;
+                    let entries: BTreeMap<String, u64> = serde_json::from_slice(&raw)?;
+                    let scope: String = row.get(1)?;
+                    let base = Path::new(&scope);
+                    if !permitted(base, &excluded)
+                        || entries.keys().any(|key| {
+                            !permitted(Path::new(key), &excluded)
+                                || (base.is_absolute() && !permitted(&base.join(key), &excluded))
+                        })
+                    {
+                        return Err("excluded timeline reference".into());
+                    }
+                    let mut data = serde_json::to_vec(&(scope, row.get::<_, f64>(2)?))?;
                     data.push(0);
                     data.extend(compressed);
                     add("D02", row.get::<_, i64>(0)?.to_string(), data, false)?;
@@ -777,6 +868,9 @@ impl Stage {
                 let mut rules = c.prepare("SELECT path,rule FROM rules")?;
                 let mut rows = rules.query([])?;
                 while let Some(row) = rows.next()? {
+                    if !permitted(Path::new(&row.get::<_, String>(0)?), &excluded) {
+                        return Err("excluded rule reference".into());
+                    }
                     add(
                         "D03",
                         row.get(0)?,
@@ -790,6 +884,11 @@ impl Stage {
                 )?;
                 let mut rows = vault.query([])?;
                 while let Some(r) = rows.next()? {
+                    for column in [2, 3] {
+                        if !permitted(Path::new(&r.get::<_, String>(column)?), &excluded) {
+                            return Err("excluded vault reference".into());
+                        }
+                    }
                     let data = serde_json::to_vec(&(
                         r.get::<_, f64>(1)?,
                         r.get::<_, String>(2)?,
@@ -886,6 +985,117 @@ impl Stage {
 mod tests {
     use super::*;
     use std::{cell::Cell, fs, process::Command};
+
+    #[test]
+    fn excluded_action_paths_do_not_archive_earlier_preferences() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for column in ["rules", "path", "location"] {
+            let file = tmp.path().join(format!("{column}.db"));
+            let db = Connection::open(&file)?;
+            db.execute_batch("CREATE TABLE prefs(k,v);
+                INSERT INTO prefs VALUES('armed','true');
+                CREATE TABLE rules(path,rule);
+                CREATE TABLE vault(id,t,path,location,bytes,allocated,hash,state,kind,source);
+                INSERT INTO vault VALUES('a',1,'restore','item',7,NULL,'hash','held','test','local');")?;
+            let marker = r"C:\test\.DsH\external-marker-76934";
+            let sql = match column {
+                "rules" => "INSERT INTO rules VALUES(?1,'exclude')",
+                "path" => "UPDATE vault SET path=?1",
+                _ => "UPDATE vault SET location=?1",
+            };
+            db.execute(sql, [marker])?;
+            drop(db);
+            let mut stage = Stage::create()?;
+            let err = stage
+                .import(
+                    &mut Freeze::default(),
+                    &file,
+                    [1; 16],
+                    Kind::Actions,
+                    || true,
+                )
+                .err()
+                .unwrap();
+            assert!(matches!(
+                err.to_string().as_str(),
+                "excluded rule reference" | "excluded vault reference"
+            ));
+            assert_eq!(stage.count()?, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn migration_excludes_private_sources_and_rolls_back_references() -> Result<()> {
+        use std::io::Write;
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let custom = root.join("PrivateHome");
+        let marker = "external-marker-76934";
+        fs::create_dir(&custom)?;
+        let mut freeze = Freeze::with_exclusions(std::slice::from_ref(&custom))?;
+        let mut stage = Stage::create()?;
+        for dir in [
+            root.join(".CoDeX/sessions"),
+            root.join(".dsh"),
+            custom.clone(),
+        ] {
+            fs::create_dir_all(&dir)?;
+            let src = dir.join(format!("{marker}.json"));
+            fs::write(&src, serde_json::to_vec(&[marker])?)?;
+            let err = stage
+                .import(&mut freeze, &src, [1; 16], Kind::KnownRuntime, || true)
+                .err()
+                .unwrap();
+            assert_eq!(err.to_string(), "excluded migration source");
+            assert!(freeze.snapshot(&dir.join("missing.db"), [1; 16]).is_err());
+        }
+        assert_eq!(freeze.physical_count(), 0);
+        let src = root.join("bench.json");
+        let allowed = root.join("PrivateHome-copy");
+        let denied = root.join("privatehome").join(marker);
+        fs::write(
+            &src,
+            serde_json::to_vec(&BTreeMap::from([
+                (root.join("a"), "safe"),
+                (denied.clone(), marker),
+            ]))?,
+        )?;
+        assert!(
+            stage
+                .import(&mut freeze, &src, [2; 16], Kind::Bench, || true)
+                .is_err()
+        );
+        assert_eq!(stage.count()?, 0);
+        fs::write(
+            &src,
+            serde_json::to_vec(&BTreeMap::from([(allowed, "safe")]))?,
+        )?;
+        stage.import(&mut freeze, &src, [2; 16], Kind::Bench, || true)?;
+        let before = stage.manifest()?;
+        let timeline = root.join("history.sqlite");
+        let db = Connection::open(&timeline)?;
+        db.execute_batch(
+            "CREATE TABLE snapshots(id INTEGER PRIMARY KEY, scope TEXT,t REAL,payload BLOB)",
+        )?;
+        for key in ["safe", denied.to_str().unwrap()] {
+            let mut writer = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+            writer.write_all(&serde_json::to_vec(&BTreeMap::from([(key, 1)]))?)?;
+            db.execute(
+                "INSERT INTO snapshots(scope,t,payload) VALUES('local',1,?1)",
+                [writer.finish()?],
+            )?;
+        }
+        drop(db);
+        let err = stage
+            .import(&mut freeze, &timeline, [3; 16], Kind::Timeline, || true)
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), "excluded timeline reference");
+        assert!(stage.manifest()? == before);
+        assert_eq!(stage.restore_copy(&before, || true)?.count()?, 1);
+        Ok(())
+    }
 
     #[test]
     fn restored_data_requires_original_contents_and_disposition() -> Result<()> {
