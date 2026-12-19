@@ -307,6 +307,7 @@ it("requests native staging without paths and renders the verified receipt", asy
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("stage_copy", { cache: true });
   await v.get("[data-shared-cache]").setValue(true);
+  expect(v.text()).toContain("必须全部核对，漏选时停止");
   await v.get("[data-stage-cache]").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("stage_copy", {

@@ -384,12 +384,15 @@ fn offline_dependencies() -> Result<()> {
         path,
     };
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../validation/offline_deps.py");
-    for (tool, mode) in [
+    for (tool, case) in [
         ("uv", "copy"),
         ("pnpm", "copy"),
         ("uv", "hardlink"),
         ("pnpm", "hardlink"),
+        ("uv", "multi"),
+        ("pnpm", "multi"),
     ] {
+        let mode = if case == "multi" { "hardlink" } else { case };
         let d = tempfile::Builder::new().prefix("probe057-").tempdir()?;
         let root = d.path();
         let state = tempfile::tempdir()?;
@@ -449,6 +452,23 @@ fn offline_dependencies() -> Result<()> {
             // Ordinary staging must still reject package-specific metadata.
             let original = a;
             let replacement = other.path();
+            let second = tempfile::tempdir()?;
+            let extra = second.path().join(if tool == "uv" {
+                ".venv"
+            } else {
+                "node_modules"
+            });
+            if case == "multi" {
+                fs::create_dir(&extra)?;
+                fs::hard_link(
+                    root.join(if tool == "uv" {
+                        ".venv/Lib/site-packages/demo_pkg.py"
+                    } else {
+                        "node_modules/demo-pkg/index.js"
+                    }),
+                    extra.join("shared"),
+                )?;
+            }
             assert!(
                 CopyPreview::inspect(CopyRoots::select(&original, replacement, &[])?, &stop)
                     .is_err()
@@ -461,7 +481,25 @@ fn offline_dependencies() -> Result<()> {
                     } else {
                         "node_modules"
                     });
-                    CopyPreview::shared_cache(roots, &dep, ledger.path(), &stop)
+                    if case == "multi" {
+                        assert!(
+                            CopyPreview::shared_cache(
+                                CopyRoots::select(&original, replacement, &[])?,
+                                &dep,
+                                ledger.path(),
+                                &stop
+                            )
+                            .is_err()
+                        );
+                        CopyPreview::shared_caches(
+                            roots,
+                            &[dep, extra.clone()],
+                            ledger.path(),
+                            &stop,
+                        )
+                    } else {
+                        CopyPreview::shared_cache(roots, &dep, ledger.path(), &stop)
+                    }
                 } else {
                     CopyPreview::cache(roots, &stop)
                 }
@@ -554,7 +592,7 @@ fn offline_dependencies() -> Result<()> {
                 fs::read(root.join(module))?,
                 fs::read(fresh.path().join(module))?
             );
-            println!("tool={tool} independent offline install matched");
+            println!("tool={tool} case={case} independent offline install matched");
         }
         let mut cmd = if tool == "uv" {
             let mut c = Command::new(root.join(".venv/Scripts/python.exe"));
@@ -918,5 +956,69 @@ fn no_cache_exception_outside_verified_scope() -> Result<()> {
     fs::write(src.join("v11/index.db-wal"), b"active")?;
     assert!(inspect().is_err());
     assert_eq!(fs::read(alias)?, b"data");
+    Ok(())
+}
+
+#[test]
+fn shared_consumers_require_complete_stable_selection() -> Result<()> {
+    use std::sync::atomic::AtomicBool;
+    use witchup_core::transfer::{CopyPreview, CopyRoots};
+    let temp = tempfile::tempdir()?;
+    let dest = tempfile::tempdir_in(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("target"),
+    )?;
+    let state = tempfile::tempdir()?;
+    let src = temp.path().join("cache");
+    let a = temp.path().join("a/.venv");
+    let b = temp.path().join("b/.venv");
+    let nested = a.join("node_modules");
+    for p in [&nested, &b, &src.join("archive-v0")] {
+        fs::create_dir_all(p)?;
+    }
+    let item = src.join("archive-v0/item");
+    fs::write(&item, b"data")?;
+    fs::hard_link(&item, a.join("first"))?;
+    let alias = b.join("second");
+    fs::hard_link(&item, &alias)?;
+    let stop = AtomicBool::new(false);
+    let inspect = |deps: &[std::path::PathBuf]| {
+        CopyPreview::shared_caches(
+            CopyRoots::select(&src, dest.path(), &[])?,
+            deps,
+            state.path(),
+            &stop,
+        )
+    };
+    let mut deps = [a.clone(), b.clone()];
+    assert!(inspect(&deps[..1]).is_err());
+    assert!(inspect(&[a.clone(), a.clone()]).is_err());
+    assert!(inspect(&[a, b, nested]).is_err());
+    let preview = inspect(&deps)?;
+    fs::remove_file(&alias)?;
+    fs::write(&alias, b"data")?;
+    let outside = temp.path().join("outside");
+    fs::hard_link(&item, &outside)?;
+    assert!(inspect(&deps).is_err());
+    assert!(
+        preview
+            .stage_cache(state.path(), &stop, |_| {}, || true)
+            .is_err()
+    );
+    assert!(dest.path().read_dir()?.next().is_none());
+    fs::remove_file(outside)?;
+    fs::remove_file(&alias)?;
+    fs::hard_link(&item, &alias)?;
+    inspect(&deps)?.stage_cache(state.path(), &stop, |_| {}, || true)?;
+    deps.reverse();
+    assert!(inspect(&deps)?.cache_on_target(state.path())?);
+    inspect(&deps)?.switch_cache(state.path(), &stop, false, || true)?;
+    assert!(!inspect(&deps)?.cache_on_target(state.path())?);
+    fs::write(alias, b"changed")?;
+    assert_eq!(fs::read(item)?, b"changed");
+    assert_eq!(fs::read(dest.path().join("archive-v0/item"))?, b"data");
     Ok(())
 }

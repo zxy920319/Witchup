@@ -99,7 +99,7 @@ impl Stop<'_> {
 /// Receipts contain opaque keys only and are never interpreted as paths.
 pub struct CopyPreview {
     cache: bool,
-    aliases: Option<(Grant, crate::review::SharedStore)>,
+    aliases: Option<(Vec<Grant>, crate::review::SharedStore)>,
     pair: Option<crate::review::CheckoutPair>,
     source: Grant,
     target: Grant,
@@ -128,27 +128,60 @@ impl CopyPreview {
         state: &Path,
         cancel: &AtomicBool,
     ) -> Result<Self> {
-        let grant = Grant::local(dependency, &[state.to_owned()], true)?;
-        let dep = grant.staging_root()?;
-        if !matches!(
-            dep.file_name().and_then(|v| v.to_str()),
-            Some(".venv" | "node_modules")
-        ) {
-            return Err("select a dependency directory".into());
+        Self::shared_caches(roots, &[dependency.to_owned()], state, cancel)
+    }
+    pub fn shared_caches(
+        roots: CopyRoots,
+        dependencies: &[PathBuf],
+        state: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        if dependencies.is_empty() || dependencies.len() > 16 {
+            return Err("dependency selection limit".into());
         }
         let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-        for root in [roots.source.staging_root()?, roots.target.staging_root()?] {
-            if fold(root).starts_with(fold(dep)) || fold(dep).starts_with(fold(root)) {
+        let mut paths = vec![
+            fold(roots.source.staging_root()?),
+            fold(roots.target.staging_root()?),
+        ];
+        let mut grants = BTreeMap::new();
+        for dependency in dependencies {
+            let grant = Grant::local(dependency, &[state.to_owned()], true)?;
+            let dep = grant.staging_root()?;
+            if !matches!(
+                dep.file_name().and_then(|v| v.to_str()),
+                Some(".venv" | "node_modules")
+            ) {
+                return Err("select a dependency directory".into());
+            }
+            let folded = fold(dep);
+            if paths
+                .iter()
+                .any(|p| p.starts_with(&folded) || folded.starts_with(p))
+            {
                 return Err("overlapping dependency".into());
             }
+            paths.push(folded);
+            if grants.insert(identity(&open(dep, true)?)?, grant).is_some() {
+                return Err("duplicate dependency".into());
+            }
         }
-        let store = crate::review::SharedStore::collect(Some(dep), state, &|| {
-            !cancel.load(Ordering::Acquire)
-                && grant.active()
-                && roots.source.active()
-                && roots.target.active()
-        })?;
-        Self::inspect_bound(roots, cancel, None, true, Some((grant, store)))
+        let mut store = crate::review::SharedStore::default();
+        for grant in grants.values() {
+            store.include(grant.staging_root()?, state, &|| {
+                !cancel.load(Ordering::Acquire)
+                    && grant.active()
+                    && roots.source.active()
+                    && roots.target.active()
+            })?;
+        }
+        Self::inspect_bound(
+            roots,
+            cancel,
+            None,
+            true,
+            Some((grants.into_values().collect(), store)),
+        )
     }
     pub fn checkouts(
         roots: CopyRoots,
@@ -172,7 +205,7 @@ impl CopyPreview {
         cancel: &AtomicBool,
         pair: Option<crate::review::CheckoutPair>,
         cache: bool,
-        aliases: Option<(Grant, crate::review::SharedStore)>,
+        aliases: Option<(Vec<Grant>, crate::review::SharedStore)>,
     ) -> Result<Self> {
         let CopyRoots { source, target } = roots;
         let cancel = &Stop(&source, &target, cancel);
@@ -187,11 +220,13 @@ impl CopyPreview {
         }
         // Preserve the v1 queue and rollback keys for ordinary offline caches.
         // Only a separately granted dependency needs an extra binding.
-        if let Some((grant, _)) = &aliases {
-            let dep = grant.staging_root()?;
-            h.update(b"shared-dependency-v1");
-            h.update(key(dep));
-            h.update(identity(&open(dep, true)?)?);
+        if let Some((grants, _)) = &aliases {
+            for grant in grants {
+                let dep = grant.staging_root()?;
+                h.update(b"shared-dependency-v1");
+                h.update(key(dep));
+                h.update(identity(&open(dep, true)?)?);
+            }
         }
         let mut ids = Vec::new();
         for p in [a, b] {
@@ -215,8 +250,11 @@ impl CopyPreview {
             cancel.check()?;
             h.update(key(p));
             h.update(item.identity);
-            if item.shared {
+            if item.link_count == 2 {
                 h.update(b"two-links")
+            } else if item.link_count > 2 {
+                h.update(b"consumers");
+                h.update(item.link_count.to_le_bytes())
             }
             h.update(item.modified.to_le_bytes());
             h.update([u8::from(item.digest.is_some())]);
@@ -413,10 +451,12 @@ impl CopyPreview {
             } else {
                 open(&from, true)?
             };
-            let _alias = if proof.shared {
-                let (grant, store) = self.aliases.as_ref().ok_or("missing shared binding")?;
-                grant.staging_root()?;
-                Some(store.verify(&from, src.try_clone()?)?)
+            let _alias = if proof.link_count > 1 {
+                let (grants, store) = self.aliases.as_ref().ok_or("missing shared binding")?;
+                for grant in grants {
+                    grant.staging_root()?;
+                }
+                Some(store.pin_consumers(&src, proof.link_count)?)
             } else {
                 None
             };

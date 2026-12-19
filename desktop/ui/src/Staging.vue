@@ -104,7 +104,8 @@ async function action(stop: boolean, checkout = false, cache = false) {
         />另选 .venv 或 node_modules 核对硬链接</label
       >
       <p v-if="shared">
-        仅接受两端身份一致且只有两个链接的包文件。目标为独立副本，原依赖保持不变。回退时需再次选择同一依赖目录。
+        逐个选择 1–16 个项目的依赖目录。每个包文件最多 64
+        个硬链接，必须全部核对，漏选时停止。目标为独立副本，原依赖保持不变。回退时重选同一组目录，顺序不限。
       </p>
       <button
         data-stage-cache

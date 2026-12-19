@@ -129,7 +129,7 @@ pub(crate) fn junction(path: &Path, target: &Path) -> Result<()> {
 
 #[derive(PartialEq, Debug, Clone)]
 struct Proof {
-    shared: bool,
+    link_count: u32,
     identity: [u8; 16],
     modified: u64,
     digest: Option<[u8; 32]>,
@@ -259,19 +259,19 @@ fn tree_manifest(
             if index {
                 queue::verify_index(&e.path(), &f)?;
             }
-            let shared = !m.is_dir() && links(&f)? != 1;
+            let link_count = if m.is_dir() { 1 } else { links(&f)? };
             let digest = if m.is_dir() {
                 visit(root, &p, out, cancel, linked, scope)?;
                 None
             } else {
-                let _alias = if shared {
+                let _alias = if link_count != 1 {
                     let CacheScope::Source(Some(store)) = scope else {
                         return Err("shared file".into());
                     };
                     if !p.starts_with("archive-v0") && !p.starts_with("v11/files") {
                         return Err("unexpected shared metadata".into());
                     }
-                    Some(store.verify(&e.path(), f.try_clone()?)?)
+                    Some(store.pin_consumers(&f, link_count)?)
                 } else {
                     None
                 };
@@ -294,7 +294,7 @@ fn tree_manifest(
             out.insert(
                 p,
                 Proof {
-                    shared,
+                    link_count,
                     identity: info.FileId.Identifier,
                     modified: f.metadata()?.last_write_time(),
                     digest,
@@ -323,7 +323,7 @@ fn verified_copy_file(
 ) -> Result<(File, [u8; 32])> {
     let mut f = open(path, false)?;
     let meta = f.metadata()?;
-    if links(&f)? != if source && proof.shared { 2 } else { 1 }
+    if links(&f)? != if source { proof.link_count } else { 1 }
         || meta.file_attributes() & (FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_SYSTEM) != 0
     {
         return Err("unsupported copy source".into());
@@ -510,7 +510,7 @@ mod rehearsal {
                 original.insert(
                     PathBuf::from(row.get::<_, String>(0)?),
                     Proof {
-                        shared: false,
+                        link_count: 1,
                         identity: row.get(1)?,
                         modified: row.get(2)?,
                         digest: row.get(3)?,

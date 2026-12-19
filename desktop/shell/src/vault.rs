@@ -187,17 +187,45 @@ pub async fn stage_copy(
         active.update(|s| s.phase = "cancelled");
         return Ok(());
     };
-    let main = if shared == Some(true) {
-        if !visible(&window) || stop.load(Ordering::Acquire) {
-            return Ok(());
+    let mut dependencies = Vec::new();
+    if shared == Some(true) {
+        loop {
+            if !visible(&window) || stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let Some(dep) = pick("仅选择允许核对硬链接的 .venv 或 node_modules 目录").await
+            else {
+                active.update(|s| s.phase = "cancelled");
+                return Ok(());
+            };
+            dependencies.push(dep.path().to_owned());
+            if dependencies.len() == 16 {
+                break;
+            }
+            if !visible(&window) || stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let message = format!(
+                "已选 {} 个依赖目录。是否继续选择另一个项目的依赖目录？选择“否”开始核对，选择“取消”退出。",
+                dependencies.len()
+            );
+            let answer = rfd::AsyncMessageDialog::new()
+                .set_title("核对共享缓存")
+                .set_description(message)
+                .set_buttons(rfd::MessageButtons::YesNoCancel)
+                .show()
+                .await;
+            match answer {
+                rfd::MessageDialogResult::Yes => continue,
+                rfd::MessageDialogResult::No => break,
+                _ => {
+                    active.update(|s| s.phase = "cancelled");
+                    return Ok(());
+                }
+            }
         }
-        let Some(dep) = pick("仅选择允许核对硬链接的 .venv 或 node_modules 目录").await
-        else {
-            active.update(|s| s.phase = "cancelled");
-            return Ok(());
-        };
-        Some(dep)
-    } else if linked {
+    }
+    let main = if linked {
         let Some(main) = pick("选择这两棵工作树所属的主仓库").await else {
             active.update(|s| s.phase = "cancelled");
             return Ok(());
@@ -231,7 +259,11 @@ pub async fn stage_copy(
             stop,
             source.path(),
             target.path(),
-            (main.as_ref().map(|m| m.path()), cache == Some(true)),
+            (
+                main.as_ref().map(|m| m.path()),
+                cache == Some(true),
+                dependencies.as_slice(),
+            ),
             || visible(&window),
             |prompt| {
                 rfd::MessageDialog::new()
@@ -251,11 +283,11 @@ fn run_stage(
     stop: Arc<AtomicBool>,
     a: &std::path::Path,
     b: &std::path::Path,
-    mode: (Option<&std::path::Path>, bool),
+    mode: (Option<&std::path::Path>, bool, &[std::path::PathBuf]),
     visible: impl Fn() -> bool,
     confirm: impl FnOnce(String) -> bool,
 ) {
-    let (main, cache) = mode;
+    let (main, cache, dependencies) = mode;
     let live = || {
         let j = active.0.job.lock().unwrap();
         !j.paused && !j.quitting && !stop.load(Ordering::Acquire)
@@ -267,8 +299,8 @@ fn run_stage(
 
     let Ok(plan) =
         CopyRoots::select(a, b, std::slice::from_ref(&active.0.dir)).and_then(|r| match main {
-            Some(dependency) if cache => {
-                CopyPreview::shared_cache(r, dependency, &active.0.dir, &stop)
+            None if cache && !dependencies.is_empty() => {
+                CopyPreview::shared_caches(r, dependencies, &active.0.dir, &stop)
             }
             Some(repo) => CopyPreview::checkouts(r, repo, &active.0.dir, &stop),
             None if cache => CopyPreview::cache(r, &stop),
@@ -303,9 +335,10 @@ fn run_stage(
         } else {
             "复制、复核后切换到目标目录"
         };
-        let dep = main
+        let dep = dependencies
+            .iter()
             .map(|p| format!("仅核对共享文件身份 {}\n", p.display()))
-            .unwrap_or_default();
+            .collect::<String>();
         format!(
             "{dep}共享缓存演练 · 请确认已停止所有写入。{mode}。仅修改桌面演练配置，保留两份缓存，不更改工具设置。pnpm 项目链接仅留在源端。\n源 {}\n目标 {}\n{} 个文件，{} 字节",
             a.display(),
@@ -373,7 +406,7 @@ pub fn rehearsal(d: Arc<Desktop>, source: &std::path::Path, target: &std::path::
             } else {
                 target
             },
-            (None, expected.starts_with("cache_")),
+            (None, expected.starts_with("cache_"), &[]),
             || true,
             |s| allow && s.contains("1 个文件"),
         );
