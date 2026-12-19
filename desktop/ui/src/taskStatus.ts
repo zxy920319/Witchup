@@ -16,3 +16,8 @@ export const taskStatus = {
   proposed: "单轮提案已送达，未应用更改",
   unknown: "结果待核对。请保留本机记录，勿重复派发。",
 };
+export function taskMessage(phase: keyof typeof taskStatus, native = false) {
+  return native && phase === "proposed"
+    ? "已向 Hub 发送完成回执"
+    : taskStatus[phase];
+}

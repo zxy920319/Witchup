@@ -254,6 +254,11 @@ impl Binding {
         let op = format!(
             "{}/{}/{}/{}/{:?}",
             match sample {
+                super::harness::Sample::Native if tool == super::Tool::Agy =>
+                    "trusted-stream-input-v1",
+                super::harness::Sample::Native => "trusted-one-shot-v1",
+                super::harness::Sample::DshApi => "trusted-dsh-catalog-receipt-check-v1",
+                super::harness::Sample::NativeStop => "trusted-cancel-v1",
                 super::harness::Sample::Counter => "count-proposal",
                 super::harness::Sample::Notices => "notice-audit",
                 super::harness::Sample::Confirm => "notice-template-confirmation",

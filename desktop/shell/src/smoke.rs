@@ -540,6 +540,9 @@ fn proposal_test(w: &tauri::WebviewWindow, d: &Desktop) -> witchup_core::Result<
     let mode = std::env::var("WITCHUP_TEST_WINDOW")?;
     let expected = match mode.as_str() {
         "success" if std::env::var_os("WITCHUP_TEST_CODEX_BASELINE").is_some() => Phase::Applied,
+        "unconfirmed" if std::env::var("WITCHUP_TEST_NATIVE_CHECK").as_deref() == Ok("dsh") => {
+            Phase::Unknown
+        }
         "success" => Phase::Proposed,
         "decline" => Phase::Declined,
         "local" | "remote" | "offline" => Phase::Stopped,
@@ -552,6 +555,21 @@ fn proposal_test(w: &tauri::WebviewWindow, d: &Desktop) -> witchup_core::Result<
         let Some(phase) = d.job.lock().unwrap().card.as_ref().map(|c| c.phase) else {
             return Ok(84);
         };
+        let native = d
+            .job
+            .lock()
+            .unwrap()
+            .card
+            .as_ref()
+            .and_then(|c| c.native_fixture());
+        if phase == Phase::Review
+            && native.map(|(t, _)| t) != std::env::var("WITCHUP_TEST_NATIVE_CHECK").ok().as_deref()
+        {
+            return Ok(87);
+        }
+        if phase == Phase::Proposed && native.is_some_and(|(_, verified)| !verified) {
+            return Ok(88);
+        }
         match phase {
             Phase::Review if mode == "decline" => {
                 w.eval("document.querySelector('[data-phase=review] [data-stop]')?.click()")?
@@ -579,6 +597,7 @@ fn proposal_test(w: &tauri::WebviewWindow, d: &Desktop) -> witchup_core::Result<
             p if p.finished() => {
                 return Ok(
                     if p == expected
+                        && (mode != "unconfirmed" || (running && native == Some(("dsh", false))))
                         && (mode != "local" || running)
                         && (mode != "offline" || pending)
                     {

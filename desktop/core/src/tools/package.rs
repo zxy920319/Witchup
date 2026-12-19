@@ -110,6 +110,7 @@ const NATIVE: &[(&str, u64, &str)] = &[
     ),
 ];
 
+const AGY: &str = "e138fae489e8a44b1ea1f77f6c2f33de0b30c5223580ab099f9f657445497ae1";
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
@@ -411,6 +412,12 @@ impl Package {
                 }
                 (exe, Some(path.join(CLI.replace('/', r"\"))))
             }
+            Tool::Agy => {
+                let exe = home.join(r"AppData\Local\agy\bin\agy.exe");
+                let f = pins.file(&exe, AGY)?;
+                signed(&exe, &f)?;
+                (exe, None)
+            }
             _ => return Err("no reviewed profile".into()),
         };
         let package = Self {
@@ -434,7 +441,9 @@ impl Package {
         self.tool
     }
     pub fn hash(&self) -> [u8; 32] {
-        let hex = if self.tool == Tool::Codex {
+        let hex = if self.tool == Tool::Agy {
+            AGY
+        } else if self.tool == Tool::Codex {
             CODEX
         } else {
             HOST

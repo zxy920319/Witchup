@@ -38,6 +38,19 @@ it("requests a basic scope without optional service or PDH queries", async () =>
   expect(v.find('option[value="gpu"]').exists()).toBe(false);
   v.unmount();
 });
+it("keeps a native completion receipt distinct from a delivered code proposal", async () => {
+  call
+    .mockResolvedValueOnce(7)
+    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+  const v = mount(LocalMonitor, { props: { phase: "proposed", native: true } });
+  await v.get("[data-monitor-start]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("已向 Hub 发送完成回执");
+  expect(v.text()).not.toContain("单轮提案");
+  await v.setProps({ native: false });
+  expect(v.text()).toContain("单轮提案已送达");
+  v.unmount();
+});
 it("keeps one confirmed request separate from host processes and external activity", async () => {
   const v = mount(LocalMonitor, { props: { phase: "running" } });
   call

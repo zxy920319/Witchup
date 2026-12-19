@@ -296,6 +296,7 @@ onUnmounted(() => {
     :busy="!store.stale && store.state.busy"
     :files="store.state.progress?.files"
     :phase="store.stale ? undefined : store.state.proposal?.phase"
+    :native="store.state.proposal?.native"
     :last="store.last"
   />
   <main v-if="!monitoring">

@@ -58,6 +58,10 @@ pub enum Capability {
     Snapshot,
     CodexProposal,
     CodexFilterChange,
+    CodexNativeCheck,
+    DshNativeCheck,
+    DshApiCheck,
+    AgyNativeCheck,
     DshProposal,
     Reconcile { original: [u8; 32] },
 }
@@ -122,7 +126,13 @@ impl Request {
             || self.baseline == [0; 32]
             || !matches!(
                 self.grant.offer.capability,
-                Capability::CodexProposal | Capability::DshProposal | Capability::CodexFilterChange
+                Capability::CodexProposal
+                    | Capability::DshProposal
+                    | Capability::CodexFilterChange
+                    | Capability::CodexNativeCheck
+                    | Capability::DshNativeCheck
+                    | Capability::DshApiCheck
+                    | Capability::AgyNativeCheck
             )
         {
             return Err("proposal not authorized".into());

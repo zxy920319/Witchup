@@ -30,6 +30,8 @@ Before starting, uncheck either optional group to omit its native queries for th
 
 Open 本次任务活动 on a delegated request to see up to 32 phase changes for that card. Each entry contains an ordinal, local timestamp and phase. A rebuilt view receives the same list. Repeated notifications of the same phase do not add an entry. Activity is memory-only and cannot approve or replay an action. A stalled status snapshot prevents new approvals until the host responds again.
 
+The [native session and result contract](HARNESS-DECISION.md) describes the local approval boundary and the current one-turn verification scope.
+
 ## Build and test
 
 Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.
@@ -70,7 +72,7 @@ After building the regular Worker and UI, run `cargo test --locked -p witchup-de
 - The host enumerates authorised directories and holds directory handles while descending. The [rf-win notices](core/THIRD_PARTY.md) describe the adapted Windows listing logic. The host supplies the independent Worker with file handles. By default they grant attributes only. A content read requires a hashing request and an eligible file.
 - The Worker runs in a [less privileged AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) with no capabilities. The host creates it suspended in a single-process job, verifies the token and job, records the launch and checks the grant. It provides only two inherited pipe handles. The binary protocol binds each fixed-size response to a job and sequence. A failed launch, invalid response or interrupted scan cannot publish a partial page.
 - The local preview data directory contains witchup.db for scan receipts and historical totals, and inventory.db for rebuildable relative names and optional hashes. Startup reconciles unfinished scans without replay. File allocation is per path. Hard links may count more than once. Trends compare complete scans of the same volume, directory and exclusion set. If a volume goes missing, no inferred deletion is published.
-- The preview does not install services, migrate daily data, delete files or dispatch tools. No cloud provider, account or remote connection is needed for inventory. Network paths and volume-wide USN enumeration remain unavailable in this strict traversal.
+- Ordinary inventory does not install services, migrate daily data, delete files or dispatch tools. No cloud provider, account or remote connection is needed for inventory. Network paths and volume-wide USN enumeration remain unavailable in this strict traversal.
 
 For the legacy comparison, build both probes with `cargo build --locked --example scan --example compare`. Follow the [fixture prerequisites](../validation/README.md) and add `--desktop` to the comparison command.
 
@@ -78,7 +80,7 @@ For a local throughput sample build `cargo build --locked -p witchup-core --exam
 
 The copy rehearsal requires the system temporary directory and the repository's target directory on separate local NTFS volumes. It uses disposable cache directories only. It checks CopyFile2, source and destination manifests, Junction creation, interruption and recovery from persisted records. There is no live switch command. The post-completion review tests use Git for Windows and generated repositories only. The review library expects trusted local Git and occupancy evidence and grants no removal authority.
 
-The Task Coordinator stores local intent, receipt, evidence digests and acknowledgement state in the control database. Startup marks ambiguous interrupted work for reconciliation and reserves its workspace. Run `cargo test --locked -p witchup-core --test round` for the one-shot process fixture. The test uses an isolated child and a disposable effect file. Baseline identities and the successful delivery chain use synthetic evidence. The preview has no live model dispatcher, Hub reporter or proposal writer. Only trusted host code may supply scope, permission and evidence to the library.
+The Task Coordinator stores local intent, receipt, evidence digests and acknowledgement state in the control database. Startup marks ambiguous interrupted work for reconciliation and reserves its workspace. Run `cargo test --locked -p witchup-core --test round` for the one-shot process fixture. The test uses an isolated child and a disposable effect file. Baseline identities and the successful delivery chain use synthetic evidence. This synthetic test has no live model dispatcher, Hub reporter or proposal writer. Only trusted host code may supply scope, permission and evidence to the library.
 
 The offline `installed` example accepts six pairs of locally selected executable paths and observed versions in Codex, DSH, Claude, Gemini, Antigravity and OpenCode order. Use `- -` for an unavailable tool. It records file identity and SHA-256 in memory, checks for replacement, and reports each entry independently. It never invokes a tool. Wrappers and paths through reparse points remain unverified. The segmented JSON tests use synthetic normalized events only. No account or native tool protocol is certified by these tests.
 
@@ -138,6 +140,12 @@ For Codex 0.175.0, the fixed numeric sample can distinguish the exact developmen
 Run `cargo run --locked -p witchup-core --example profiles -- --dsh-local` for the installed DSH 0.3.0-rc.2 contract. It requires the reviewed bundle, creates an empty profile and synthetic credential, and uses the isolated transport below. The gateway and remote access service are both disabled. A request advertising tools or including the credential marker in its body is rejected. The pinned release uses final.text. This checks native Headless configuration and protocol only. No real account, externally hosted model or comprehensive Windows read isolation is attested.
 
 DSH also runs with a one-process job and the Windows child-process restriction. The supervisor reads the mitigation back while the process is suspended. The test binary attempts a second copy of itself under that policy and requires Windows error 367. The profile uses inherited pipes with no console. The LPAC checks below cover file and socket access separately. Keep real-account dispatch unavailable.
+
+### Trusted native checks
+
+The debug host supports separate codex_native_check, agy_native_check and dsh_native_check plans for one fixed arithmetic question. Use the profiles example's `--native-digests` option to inspect reviewed executable and input commitments. These offers have no application step. The local ledger stores a typed number and scoped session fingerprint after verification. The UI shows the result only on the matching approved card. The Hub gets lifecycle receipts.
+
+The separate dsh_api_check plan requires the exact local arguments `--desktop-proposal --approve-dsh-api` in that order plus visible approval. The launcher removes DEEPSEEK_API_KEY from its process environment before WebView startup. Only explicit opt-in retains a short-lived, single-use memory buffer for the pinned DSH process. Keep the temporary Hub and test driver free of this variable. The Windows test driver writes a disposable witchup-test.plan under its test profile. Supply its exact bytes over stdin to the independent window with that profile as APPDATA and return the numeric process exit in witchup-test.plan.exit. A line terminator changes the frame. Use only a disposable pairing, explicit billing consent and the reviewed release. See the [trust contract](HARNESS-DECISION.md).
 
 ### Desktop delegation rehearsal
 
