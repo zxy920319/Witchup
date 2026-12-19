@@ -29,6 +29,7 @@ struct Job {
     failure: bool,
 }
 struct Desktop {
+    rebuilding: std::sync::atomic::AtomicBool,
     monitor: Mutex<Local>,
     revoked: Mutex<Option<tauri::ipc::Channel<u64>>>,
     background: Mutex<Option<std::sync::mpsc::Sender<()>>>,
@@ -175,7 +176,13 @@ async fn results(
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        page(&dir, id, &filter, offset).map_err(|_| "索引不可用，请重新扫描".into())
+        let rows =
+            page(&dir, id, &filter, offset).map_err(|_| "索引不可用，请重新扫描".to_owned())?;
+        #[cfg(feature = "smoke")]
+        if !rows.is_empty() {
+            smoke::RESULT_ID.store(id, std::sync::atomic::Ordering::Release);
+        }
+        Ok(rows)
     })
     .await
     .map_err(|_| "结果读取中断")?
@@ -240,6 +247,7 @@ fn cancel(state: State<Arc<Desktop>>) {
     stop(&state)
 }
 fn show(app: &AppHandle) {
+    use std::sync::atomic::Ordering;
     if let Some(w) = app.get_webview_window("main") {
         if w.show().is_ok()
             && let Some(state) = app.try_state::<Arc<Desktop>>()
@@ -249,6 +257,28 @@ fn show(app: &AppHandle) {
         }
         let _ = w.unminimize();
         let _ = w.set_focus();
+    } else if let Some(state) = app.try_state::<Arc<Desktop>>()
+        && !state.job.lock().unwrap().quitting
+        && !state.rebuilding.swap(true, Ordering::AcqRel)
+    {
+        // WebView2 creation must not block a Windows menu callback.
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<Arc<Desktop>>();
+            if !state.job.lock().unwrap().quitting
+                && app.get_webview_window("main").is_none()
+                && let Some(config) = app.config().app.windows.iter().find(|c| c.label == "main")
+                && tauri::WebviewWindowBuilder::from_config(&app, config)
+                    .and_then(|b| b.build())
+                    .is_err()
+            {
+                rfd::MessageDialog::new()
+                    .set_title("Witchup")
+                    .set_description("主窗口未能恢复，可从托盘重试。")
+                    .show();
+            }
+            state.rebuilding.store(false, Ordering::Release);
+        });
     }
 }
 fn main() {
@@ -264,6 +294,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
+                rebuilding: Default::default(),
                 monitor: Mutex::default(),
                 revoked: Mutex::default(),
                 background: Mutex::default(),
@@ -376,6 +407,14 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, event| {
+            if w.label() != "main" {
+                return;
+            }
+            if matches!(event, tauri::WindowEvent::Destroyed)
+                && let Some(state) = w.try_state::<Arc<Desktop>>()
+            {
+                let _ = revoke_local(&state, None);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 if w.hide().is_ok()
@@ -398,8 +437,19 @@ fn main() {
             read_local,
             stop_local
         ])
-        .run(tauri::generate_context!());
-    if result.is_err() {
+        .build(tauri::generate_context!());
+    if let Ok(app) = result {
+        app.run(|_, event| {
+            // Losing the last window leaves the tray and existing jobs alive.
+            // Explicit app.exit(code) still exits, including smoke failures.
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = event
+            {
+                api.prevent_exit();
+            }
+        });
+    } else {
         rfd::MessageDialog::new()
             .set_title("Witchup 无法启动")
             .set_description("请检查 WebView2 运行时及本机数据目录是否可用。")

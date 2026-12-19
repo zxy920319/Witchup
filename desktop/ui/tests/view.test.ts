@@ -35,6 +35,36 @@ const row = {
   category: "other",
   duplicate: false,
 };
+it("retries failed history and results without a new job or sequence", async () => {
+  const store = useInventory();
+  mock
+    .mockResolvedValueOnce(init)
+    .mockRejectedValueOnce("history unavailable")
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockRejectedValueOnce("page unavailable")
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([row])
+    .mockResolvedValueOnce(init);
+  await store.refresh();
+  expect(store.error).toBe("history unavailable");
+  await store.refresh();
+  expect(store.error).toBe("page unavailable");
+  await store.refresh();
+  await store.refresh();
+  expect(store.files).toEqual([row]);
+  expect(store.error).toBe("");
+  expect(mock.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "snapshot",
+    "scans",
+    "snapshot",
+    "scans",
+    "results",
+    "snapshot",
+    "results",
+    "snapshot",
+  ]);
+});
 it("keeps the metric, range and file filter through a round trip, with one active grant", async () => {
   const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   const now = Date.now();

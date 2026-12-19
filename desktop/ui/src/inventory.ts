@@ -53,10 +53,15 @@ export const useInventory = defineStore("inventory", () => {
   const pending = ref(false);
   const busy = computed(() => pending.value || state.value.busy);
   let generation = 0;
+  let retryPage = false;
+  let retryHistory = false;
+  let historyRequest = 0;
+  let refreshError = "";
   async function load(start = 0) {
     const current = ++generation,
       query = filter.value;
     const id = last.value?.id;
+    retryPage = false;
     files.value = [];
     more.value = false;
     offset.value = start;
@@ -77,25 +82,50 @@ export const useInventory = defineStore("inventory", () => {
         error.value = "";
       }
     } catch (e) {
-      if (current === generation && filter.value === query)
+      if (
+        current === generation &&
+        filter.value === query &&
+        last.value?.id === id
+      ) {
+        retryPage = true;
         error.value = String(e);
+      }
     }
   }
   async function refresh() {
+    let request: number | undefined;
     try {
       const next = await invoke<Snapshot>("snapshot");
       const previous = state.value;
-      if (next.sequence <= previous.sequence) return;
-      state.value = next;
-      if (previous.sequence < 0 || !next.busy) {
+      if (next.sequence < previous.sequence) return;
+      const changed = next.sequence > previous.sequence;
+      if (changed) state.value = next;
+      if (retryHistory || (changed && (previous.sequence < 0 || !next.busy))) {
+        request = ++historyRequest;
+        retryHistory = false;
         const id = last.value?.id;
         const rows = await invoke<Scan[]>("scans");
-        if (state.value.sequence !== next.sequence) return;
+        if (request !== historyRequest) return;
+        if (state.value.sequence !== next.sequence) {
+          retryHistory = true;
+          return;
+        }
         history.value = rows;
-        if (id !== last.value?.id) await load();
+        if (id !== last.value?.id) {
+          await load();
+          return;
+        }
       }
+      if (error.value === refreshError) error.value = "";
+      refreshError = "";
+      if (retryPage) await load(offset.value);
     } catch (e) {
-      error.value = String(e);
+      if (request !== undefined) {
+        if (request !== historyRequest) return;
+        retryHistory = true;
+      }
+      refreshError = String(e);
+      error.value = refreshError;
     }
   }
   async function start(hash: boolean) {

@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub static READY: AtomicBool = AtomicBool::new(false);
+pub static RESULT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 fn until(test: impl Fn() -> bool) -> bool {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(12) {
@@ -120,7 +121,25 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     {
         return Ok(94);
     }
-    state.monitor.lock().unwrap().end(next);
+    w.destroy()?;
+    if !until(|| {
+        app.get_webview_window("main").is_none() && state.monitor.lock().unwrap().active().is_none()
+    }) {
+        return Ok(95);
+    }
+    RESULT_ID.store(0, Ordering::Release);
+    show(app);
+    show(app);
+    if !until(|| RESULT_ID.load(Ordering::Acquire) == first.id) {
+        return Ok(96);
+    }
+    if app.webview_windows().len() != 1
+        || app.tray_by_id("witchup").is_none()
+        || history(&state.dir)?.len() != 1
+        || state.monitor.lock().unwrap().active().is_some()
+    {
+        return Ok(97);
+    }
     Ok(0)
 }
 
