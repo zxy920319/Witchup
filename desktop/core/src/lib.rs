@@ -2,6 +2,7 @@
 #![cfg(windows)]
 pub mod coordinator;
 pub mod delegation;
+pub mod explanation;
 mod listing;
 pub mod migration;
 pub mod monitor;

@@ -138,6 +138,38 @@ fn desktop_reconnect_fences_older_authority() -> Result<()> {
     Ok(())
 }
 #[test]
+fn offline_stop_during_approval_is_generation_bound() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut ledger = Ledger::open(d.path())?;
+    let mut desk = Desktop::open(d.path(), target())?;
+    let g = issue(desk.offer(Capability::DshProposal)?, 1);
+    let stop = desk.accept(g)?;
+    let req = request(g);
+    let (begin, receiver) = std::sync::mpsc::sync_channel(0);
+    let (done, stopped) = std::sync::mpsc::sync_channel(0);
+    let listener = stop.clone();
+    let thread = std::thread::spawn(move || {
+        receiver.recv().unwrap();
+        listener.invalidate();
+        done.send(()).unwrap();
+    });
+    let state = desk.admit(&mut ledger, &req, true, |_| {
+        begin.send(()).unwrap();
+        stopped.recv().unwrap();
+        true
+    });
+    thread.join().unwrap();
+    assert!(state.is_err());
+    assert!(!stop.valid());
+    desk.disconnect()?;
+    let recovery = issue(desk.reconcile_offer(&req)?, 2);
+    let active = desk.accept(recovery)?;
+    stop.invalidate();
+    assert!(active.valid());
+    assert!(desk.pending(&ledger, &req)?.is_empty());
+    Ok(())
+}
+#[test]
 fn recovery_grant_cannot_relaunch_or_ack_a_different_request() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut ledger = Ledger::open(d.path())?;

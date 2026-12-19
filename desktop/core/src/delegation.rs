@@ -169,11 +169,17 @@ pub struct Permit {
     deadline: Instant,
 }
 impl Permit {
+    /// Stop this generation from the native cancellation listener even
+    /// while the coordinator is blocked. The owner calls disconnect to audit
+    /// the withdrawal before offering another generation.
+    pub fn invalidate(&self) {
+        self.alive.store(false, Ordering::Release);
+    }
     /// Safe to poll on every read/launch callback without opening SQLite.
     pub fn valid(&self) -> bool {
         let t = now();
         if t < self.grant.issued || t >= self.grant.expires || Instant::now() >= self.deadline {
-            self.alive.store(false, Ordering::Release)
+            self.invalidate()
         }
         self.alive.load(Ordering::Acquire)
     }
@@ -288,7 +294,7 @@ impl Desktop {
     pub fn disconnect(&mut self) -> Result<()> {
         self.offer = None;
         if let Some(p) = self.current.take() {
-            p.alive.store(false, Ordering::Release);
+            p.invalidate();
             self.db.execute(
                 "INSERT INTO desktop_audit(scope,epoch,action) VALUES(?,?,'withdrawn')",
                 params![self.target.scope(), p.grant.epoch],
@@ -313,7 +319,7 @@ impl Desktop {
     ) -> Result<Accepted> {
         let p = self.current.as_ref().ok_or("offline")?;
         let intent = r.intent()?;
-        let live = || p.matches(r) && approved(r);
+        let live = || p.matches(r) && approved(r) && p.valid();
         let state = ledger.admit(&intent, ready, live)?;
         Ok(match state {
             Admission::New => Accepted::New {
@@ -397,7 +403,7 @@ impl Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         if let Some(p) = self.current.take() {
-            p.alive.store(false, Ordering::Release)
+            p.invalidate()
         }
     }
 }

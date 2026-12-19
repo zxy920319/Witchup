@@ -250,7 +250,7 @@ pub fn delegated_fixture(
         Accepted::Existing(_) => return Ok(None),
         Accepted::Wait => return Err("busy".into()),
     };
-    let live = || permit.matches(r) && approval(r);
+    let live = || permit.matches(r) && approval(r) && permit.valid();
     ledger.record(&intent, Event::Approved, intent.digest, live)?;
     let report = isolated(
         p,

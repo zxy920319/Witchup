@@ -24,6 +24,10 @@ def assistant(repo, rev, dest):
     for path in git(repo, "ls-tree", "--name-only", rev).decode().splitlines():
         if path.endswith(".ts") or path in ("package.json", "win32-x64.json"):
             (dest / path).write_bytes(git(repo, "show", rev + ":" + path))
+    subprocess.run(["node", "--input-type=module", "-e",
+                    Path(__file__).with_name("followup.mjs").read_text(encoding="utf-8")],
+                   cwd=dest, check=True, env={**os.environ,"WITCHUP_ASSISTANT_HOME":str(dest),
+                                             "FIXTURE_VARIANT":dest.name})
     # Exercise the actual ledger with a local callback. Keep IDs identical
     # across versions to detect accidental overwrites in the new archive.
     subprocess.run(["node", "--input-type=module", "-e", """

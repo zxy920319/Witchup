@@ -73,6 +73,8 @@ The two disposable datasets include review-provider preferences, optional Home r
 
 The original Vault writes a synthetic CurrentUser journal. Rust checks the batch identifier, state and bounds, stages the original ciphertext as pending and refuses a damaged or mismatched journal. The driver sends a byte-identical copy through the old rollback routine inside a disposable project. It checks a changed destination, recovery from the interrupted state, exact UTF-8 bytes and a second rollback. The original journal must remain unchanged. This test grants no write authority to the importer.
 
+The same driver runs both legacy explanation functions with injected evidence and inference callbacks. Compare with `cargo test --locked -p witchup-core --test explanation`. The native core retains a fixed CPU or Git summary and at most three pairs of messages in memory. Closing, changing the selection, revocation and expiry invalidate that context. A new selection starts empty. These fixtures exercise provider boundaries without contacting a model or migrating any conversation. UI integration and the other evidence types remain open.
+
 Duplicate JSON keys cause rejection before projection in the Client, native event parser and staged documents. A one-shot diagnostic that does not return a new clean proposal now exits unsuccessfully, including cases with a zero tool exit code and advisory items. Reporting an unresolved observation does not authorize applying it.
 
 ### Optional startup check
