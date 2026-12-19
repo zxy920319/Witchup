@@ -1,28 +1,9 @@
 //! A sacrificial LPAC child returns one good frame, then dies mid-frame.
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::{Read, Write},
-    os::windows::io::FromRawHandle,
-    path::Path,
-};
+use std::{fs, path::Path};
+#[path = "support/truncated.rs"]
+mod truncated;
 use witchup_core::{Grant, Image, Result, history, page, recover, scan};
-fn broken_worker() -> Result<()> {
-    let mut input = std::io::stdin().lock();
-    let mut output = std::io::stdout().lock();
-    let mut request = [0; 32];
-    for n in 0..2 {
-        input.read_exact(&mut request)?;
-        let handle = u64::from_le_bytes(request[24..].try_into()?);
-        let file = unsafe { fs::File::from_raw_handle(handle as *mut _) };
-        let mut reply = [0; 72];
-        reply[..24].copy_from_slice(&request[..24]);
-        reply[24..32].copy_from_slice(&file.metadata()?.len().to_le_bytes());
-        output.write_all(&reply[..if n == 0 { 72 } else { 18 }])?;
-        output.flush()?;
-    }
-    std::process::exit(42)
-}
 fn image(path: &Path) -> Result<Image> {
     Ok(Image {
         path: path.to_owned(),
@@ -31,7 +12,7 @@ fn image(path: &Path) -> Result<Image> {
 }
 fn main() -> Result<()> {
     if std::env::var_os("WITCHUP_ISOLATED").is_some() {
-        return broken_worker();
+        return truncated::broken_worker();
     }
     let exe = std::env::current_exe()?;
     let real = image(

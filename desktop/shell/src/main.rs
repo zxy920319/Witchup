@@ -166,6 +166,9 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
     let job = state.job.lock().unwrap();
     #[cfg(feature = "smoke")]
     if job.startup_check != Some(Observation::Checking) {
+        if let Some(s) = &job.last {
+            smoke::LIVE_ID.store(s.id, std::sync::atomic::Ordering::Release);
+        }
         smoke::READY.store(true, std::sync::atomic::Ordering::Release);
     }
     View {
@@ -183,7 +186,12 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
 async fn scans(state: State<'_, Arc<Desktop>>) -> Result<Vec<Summary>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        history(&dir).map_err(|_| "无法读取本机历史".into())
+        let rows = history(&dir).map_err(|_| "无法读取本机历史".to_owned())?;
+        #[cfg(feature = "smoke")]
+        if let Some(s) = rows.first().filter(|s| s.status == "interrupted") {
+            smoke::INTERRUPTED_ID.store(s.id, std::sync::atomic::Ordering::Release);
+        }
+        Ok(rows)
     })
     .await
     .map_err(|_| "历史读取中断")?
@@ -229,8 +237,17 @@ async fn pick_scan(state: State<'_, Arc<Desktop>>, hash: bool) -> Result<bool, S
     };
     let grant = Grant::local(folder.path(), std::slice::from_ref(&state.dir), hash)
         .map_err(|_| "无法读取该位置，或该目录受保护")?;
+    begin_scan(state.inner().clone(), image, grant, |_| {})?;
+    Ok(true)
+}
+fn begin_scan(
+    desktop: Arc<Desktop>,
+    image: Image,
+    grant: Grant,
+    mut observed: impl FnMut(&Summary) + Send + 'static,
+) -> Result<(), String> {
     {
-        let mut j = state.job.lock().unwrap();
+        let mut j = desktop.job.lock().unwrap();
         if j.quitting || j.paused || j.grant.is_some() {
             return Err("当前无法开始新扫描".into());
         }
@@ -239,13 +256,14 @@ async fn pick_scan(state: State<'_, Arc<Desktop>>, hash: bool) -> Result<bool, S
         j.last = None;
         j.failure = false;
     }
-    let desktop = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let res = scan(&desktop.dir, &image, &grant, |s| {
             let mut j = desktop.job.lock().unwrap();
             if grant.active() {
                 j.last = Some(s.clone());
-                j.sequence += 1
+                j.sequence += 1;
+                drop(j);
+                observed(s);
             }
         });
         let mut j = desktop.job.lock().unwrap();
@@ -254,7 +272,7 @@ async fn pick_scan(state: State<'_, Arc<Desktop>>, hash: bool) -> Result<bool, S
         j.last = None;
         j.sequence += 1;
     });
-    Ok(true)
+    Ok(())
 }
 fn stop(d: &Desktop) {
     let mut j = d.job.lock().unwrap();

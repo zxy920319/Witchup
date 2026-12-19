@@ -7,7 +7,7 @@ fn main() {
         .join(env::var("PROFILE").unwrap())
         .join("witchup-file-worker.exe");
     println!("cargo:rerun-if-changed={}", path.display());
-    let hash = fs::read(path)
+    let hash = fs::read(&path)
         .ok()
         .map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)));
     fs::write(
@@ -15,5 +15,17 @@ fn main() {
         format!("const PIN: Option<[u8;32]> = {hash:?};"),
     )
     .unwrap();
+    if env::var_os("CARGO_FEATURE_SMOKE").is_some() {
+        let fixture = path.with_file_name("examples").join("truncated_worker.exe");
+        println!("cargo:rerun-if-changed={}", fixture.display());
+        let hash = fs::read(fixture)
+            .ok()
+            .map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)));
+        fs::write(
+            out.join("fault.rs"),
+            format!("const FAULT_PIN: Option<[u8;32]> = {hash:?};"),
+        )
+        .unwrap();
+    }
     tauri_build::build()
 }

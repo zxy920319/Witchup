@@ -7,6 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 pub static READY: AtomicBool = AtomicBool::new(false);
+include!(concat!(env!("OUT_DIR"), "/fault.rs"));
+pub static LIVE_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+pub static INTERRUPTED_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 pub static RESULT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 fn until(test: impl Fn() -> bool) -> bool {
     let start = Instant::now();
@@ -102,6 +105,9 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if first.files != 1 || first.bytes != 7 {
         return Ok(76);
     }
+    if std::env::args_os().any(|arg| arg == "--fault") {
+        return rebuild_during_scan(app, &w, &root, first.id);
+    }
     let mut second = Command::new(std::env::current_exe()?)
         .arg("--second")
         .spawn()?;
@@ -186,6 +192,83 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         state.monitor.lock().unwrap().active().is_none()
     }) {
         return Ok(101);
+    }
+    Ok(0)
+}
+
+fn rebuild_during_scan(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    root: &std::path::Path,
+    baseline: i64,
+) -> witchup_core::Result<i32> {
+    use std::sync::mpsc::sync_channel;
+    let state = app.state::<Arc<Desktop>>();
+    std::fs::write(root.join("second"), b"new")?;
+    let image = Image {
+        path: std::env::current_exe()?
+            .with_file_name("examples")
+            .join("truncated_worker.exe"),
+        digest: FAULT_PIN.ok_or("build the truncated_worker example first")?,
+    };
+    let (progress, events) = sync_channel(4);
+    let (resume, gate) = sync_channel(1);
+    let before = state.job.lock().unwrap().sequence;
+    begin_scan(
+        state.inner().clone(),
+        image,
+        Grant::local(root, &[], false)?,
+        move |s| {
+            let _ = progress.try_send((s.id, s.files));
+            if s.files == 1 {
+                // Hold the first good result until the new view has observed the job.
+                let _ = gate.recv_timeout(Duration::from_secs(30));
+            }
+        },
+    )?;
+    let (id, files) = events.recv_timeout(Duration::from_secs(10))?;
+    if id == baseline || files != 0 || events.recv_timeout(Duration::from_secs(10))? != (id, 1) {
+        return Ok(105);
+    }
+    window.destroy()?;
+    if !until(|| app.get_webview_window("main").is_none()) {
+        return Ok(106);
+    }
+    LIVE_ID.store(0, Ordering::Release);
+    RESULT_ID.store(0, Ordering::Release);
+    show(app);
+    show(app);
+    if !until(|| LIVE_ID.load(Ordering::Acquire) == id) {
+        return Ok(107);
+    }
+    resume.send(())?;
+    if !until(|| {
+        INTERRUPTED_ID.load(Ordering::Acquire) == id
+            && RESULT_ID.load(Ordering::Acquire) == baseline
+    }) {
+        return Ok(108);
+    }
+    let rows = history(&state.dir)?;
+    if rows.len() != 2
+        || rows[0].id != id
+        || rows[0].status != "interrupted"
+        || rows[1].id != baseline
+        || rows[1].status != "complete"
+        || page(&state.dir, id, "", 0).is_ok()
+        || page(&state.dir, baseline, "", 0)?.len() != 1
+        || app.webview_windows().len() != 1
+    {
+        return Ok(109);
+    }
+    let job = state.job.lock().unwrap();
+    // Admission, initial progress, first file, interruption. No retry or partial page.
+    if job.sequence != before + 4
+        || job.grant.is_some()
+        || !job.failure
+        || job.last.is_some()
+        || events.try_recv().is_ok()
+    {
+        return Ok(110);
     }
     Ok(0)
 }

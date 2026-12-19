@@ -24,6 +24,18 @@ Start the preview with `target/debug/witchup-desktop.exe`. Use a disposable fold
 
 To run the optional desktop smoke test, close the preview first. Run `cargo run --locked -p witchup-desktop --features smoke`. This build opens a real webview, checks the IPC handshake and tray, hides the window, scans synthetic data, launches a second instance, revokes monitoring, destroys the main window and issues two restore requests. The rebuilt view must query the same completed scan without restarting monitoring or duplicating the window or history row. The smoke identifier is scoped to the build directory so tests in parallel worktrees do not wake each other. The restored WebView also starts monitoring, handles a tray revocation and stops a fresh grant from the page. Rebuild without the smoke feature for interactive use.
 
+### Interrupted scan during window reconstruction
+
+Build the regular Worker first. Then run the following in a debug checkout with a built UI.
+
+```powershell
+cargo build --locked -p witchup-core --example truncated_worker
+cargo run --locked -p witchup-desktop --features smoke -- --fault
+cargo build --locked -p witchup-desktop
+```
+
+The smoke build pins a separate test child that returns one complete response and exits partway through the next. The host destroys the window after the first file. It waits for the restored view to query the in-flight ID before continuing. Exit code zero requires one interruption for that ID, the original completed page, rejection of the partial page and exactly four host state transitions. Only the smoke build accepts this test mode. The production picker has no image parameter.
+
 ## Boundaries
 
 - The webview requests a native picker. It cannot provide a scan path or executable. A selection authorizes one traversal. Known private roots, offline entries, links and sensitive file names are skipped. Unknown custom locations need explicit exclusions at the core boundary. Keep private data outside test roots.
