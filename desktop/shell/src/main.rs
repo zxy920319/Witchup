@@ -229,11 +229,17 @@ async fn results(
     id: i64,
     filter: String,
     offset: u32,
+    models_only: Option<bool>,
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let query = if models_only == Some(true) {
+            witchup_core::model_page
+        } else {
+            page
+        };
         let rows =
-            page(&dir, id, &filter, offset).map_err(|_| "索引不可用，请重新扫描".to_owned())?;
+            query(&dir, id, &filter, offset).map_err(|_| "索引不可用，请重新扫描".to_owned())?;
         #[cfg(feature = "smoke")]
         if !rows.is_empty() {
             smoke::RESULT_ID.store(id, std::sync::atomic::Ordering::Release);

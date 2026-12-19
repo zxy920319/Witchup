@@ -101,7 +101,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }
     let root = tmp.path().join("sample");
     std::fs::create_dir(&root)?;
-    std::fs::write(root.join("visible"), b"fixture")?;
+    std::fs::write(root.join("fixture.gguf"), b"fixture")?;
     let image = Image {
         path: std::env::current_exe()?.with_file_name("witchup-file-worker.exe"),
         digest: PIN.ok_or("no worker")?,
@@ -211,7 +211,15 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !until(|| {
         let _ = restored.eval(
             r#"
-          if (!document.querySelector('main .timeline ol time')) {
+          if (document.querySelector('[data-return]')) {
+            if (document.querySelector('[data-model-filter]')?.getAttribute('aria-pressed') === 'true'
+                && document.querySelector('td[title="fixture.gguf"]')) {
+              document.body.dataset.checkedModel = 'yes';
+              document.querySelector('[data-return]').click();
+            }
+          } else if (!document.body.dataset.checkedModel) {
+            document.querySelector('[data-model-files]')?.click();
+          } else if (!document.querySelector('main .timeline ol time')) {
             document.querySelector('main .service button[aria-expanded=false]')?.click();
           } else if (document.querySelector('main .tree tbody tr') &&
                      document.querySelector('main .reserve input')) {

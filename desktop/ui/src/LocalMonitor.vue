@@ -13,7 +13,10 @@ defineProps<{
   phase?: Proposal["phase"];
   last?: Scan;
 }>();
-const emit = defineEmits<{ active: [boolean]; inventory: [boolean] }>();
+const emit = defineEmits<{
+  active: [boolean];
+  inventory: [boolean, boolean?];
+}>();
 defineExpose({ stop });
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Activity, Square } from "@lucide/vue";
@@ -409,6 +412,20 @@ const time = (n: number) =>
         :now="latest.at_ms"
         :stale="stale"
       />
+      <section class="tools storage">
+        <div>
+          <h2>本机模型</h2>
+          <span>驻留未知 · 推理活动未知 · 未连接模型服务</span>
+          <p v-if="!last">尚无已完成的目录盘点。</p>
+        </div>
+        <button
+          data-model-files
+          v-if="last"
+          @click="emit('inventory', false, true)"
+        >
+          查看已盘点的模型文件
+        </button>
+      </section>
       <section class="tools storage">
         <div>
           <h2>Windows 系统盘</h2>

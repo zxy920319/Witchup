@@ -22,13 +22,14 @@ const monitoring = ref(false);
 const monitorActive = ref(false);
 const monitor = ref<InstanceType<typeof LocalMonitor>>();
 let returnPoint: { top: number; focus: HTMLElement | null } | null = null;
-function openInventory(history: boolean) {
+function openInventory(history: boolean, modelsOnly = false) {
   returnPoint = {
     top: window.scrollY,
     focus: document.activeElement as HTMLElement | null,
   };
   monitoring.value = false;
   historyView.value = history;
+  if (!history) void store.showModels(modelsOnly);
   nextTick(() => {
     window.scrollTo(0, 0);
     document.querySelector<HTMLElement>("[data-return]")?.focus();
@@ -322,7 +323,15 @@ onUnmounted(() => {
       </p>
       <section>
         <div class="tools">
-          <h2>文件明细</h2>
+          <h2>{{ store.modelsOnly ? "模型文件" : "文件明细" }}</h2>
+          <button
+            class="outline"
+            data-model-filter
+            :aria-pressed="store.modelsOnly"
+            @click="store.showModels(!store.modelsOnly)"
+          >
+            {{ store.modelsOnly ? "显示全部文件" : "只看模型文件" }}
+          </button>
           <div class="search">
             <Search /><input
               ref="search"
@@ -333,6 +342,10 @@ onUnmounted(() => {
             />
           </div>
         </div>
+        <p v-if="store.modelsOnly" class="meta">
+          仅按最近一次成功盘点的文件扩展名筛选，包括 GGUF、SafeTensors、ONNX 和
+          CKPT。模型驻留和推理活动未知。
+        </p>
         <table>
           <thead>
             <tr>

@@ -14,5 +14,5 @@ pub mod tools;
 mod transfer;
 mod unique;
 pub use scan::{Grant, Image, scan, scan_measured};
-pub use store::{Item, Summary, history, page, recover};
+pub use store::{Item, Summary, history, model_page, page, recover};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

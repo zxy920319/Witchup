@@ -50,6 +50,12 @@ export const useInventory = defineStore("inventory", () => {
   const error = ref("");
   const offset = ref(0);
   const filter = ref("");
+  const modelsOnly = ref(false);
+  async function showModels(value: boolean) {
+    if (modelsOnly.value === value) return;
+    modelsOnly.value = value;
+    await load();
+  }
   const pending = ref(false);
   const busy = computed(() => pending.value || state.value.busy);
   let generation = 0;
@@ -70,6 +76,7 @@ export const useInventory = defineStore("inventory", () => {
       const result = await invoke<FileItem[]>("results", {
         id,
         filter: query,
+        modelsOnly: modelsOnly.value,
         offset: start,
       });
       if (
@@ -157,6 +164,8 @@ export const useInventory = defineStore("inventory", () => {
     error,
     offset,
     filter,
+    modelsOnly,
+    showModels,
     busy,
     pending,
     load,

@@ -165,6 +165,28 @@ it("keeps stale pages out when a filter changes", async () => {
   await earlier;
   expect(store.files[0].path).toBe("new.txt");
 });
+it("queries model files without implying residency and rejects late unfiltered results", async () => {
+  const store = useInventory();
+  store.history = [summary];
+  store.filter = "demo";
+  let done!: (rows: unknown[]) => void;
+  mock.mockImplementationOnce(() => new Promise((r) => (done = r)));
+  const earlier = store.load();
+  mock.mockResolvedValueOnce([
+    { ...row, path: "demo.gguf", category: "model" },
+  ]);
+  await store.showModels(true);
+  done([row]);
+  await earlier;
+  expect(mock).toHaveBeenLastCalledWith("results", {
+    id: 1,
+    filter: "demo",
+    offset: 0,
+    modelsOnly: true,
+  });
+  expect(store.files.map((f) => f.path)).toEqual(["demo.gguf"]);
+  expect(store.filter).toBe("demo");
+});
 it("uses a sentinel row and never requests an empty next page", async () => {
   const store = useInventory();
   store.history = [summary];

@@ -12,6 +12,8 @@ Select a service to review its observations within the current in-memory history
 
 The Desktop process tree is a separate one-shot view inside an active local subscription. Windows Tool Help enumerates process relationships in memory. The host checks creation times along its own branch and returns at most 64 process IDs, parent IDs and thread counts. Unrelated processes, command lines and names are excluded from the response. The view clears on navigation, revocation or after 15 seconds. A parent relationship grants no authority to control that process.
 
+Model files opens a read-only category filter on the latest completed directory inventory. It combines the current path search with extension-based classification before pagination. File sizes and counts in the header describe the whole scan. The filter neither reads weights nor queries a running model server.
+
 ## Build and test
 
 Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.

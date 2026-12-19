@@ -143,6 +143,18 @@ pub fn recover(dir: &Path) -> Result<()> {
     Ok(())
 }
 pub fn page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>> {
+    filtered_page(dir, id, filter, offset, false)
+}
+pub fn model_page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>> {
+    filtered_page(dir, id, filter, offset, true)
+}
+fn filtered_page(
+    dir: &Path,
+    id: i64,
+    filter: &str,
+    offset: u32,
+    models_only: bool,
+) -> Result<Vec<Item>> {
     if filter.len() > 512 {
         return Err("filter too long".into());
     }
@@ -166,8 +178,13 @@ pub fn page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>>
     )? {
         return Err("rebuild required".into());
     }
-    let mut s=tx.prepare("SELECT e.path,e.bytes,e.allocated,e.category,EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path) FROM entries e WHERE run=?1 AND instr(lower(path),lower(?2))>0 ORDER BY bytes DESC,path LIMIT 51 OFFSET ?3")?;
-    Ok(s.query_map(params![id, filter, offset], |r| {
+    let mut s = tx.prepare(
+        "SELECT e.path,e.bytes,e.allocated,e.category,
+        EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path)
+        FROM entries e WHERE run=?1 AND (?4=0 OR e.category='model')
+        AND instr(lower(path),lower(?2))>0 ORDER BY bytes DESC,path LIMIT 51 OFFSET ?3",
+    )?;
+    Ok(s.query_map(params![id, filter, offset, models_only], |r| {
         Ok(Item {
             path: r.get(0)?,
             bytes: r.get(1)?,

@@ -12,6 +12,38 @@ fn image() -> Image {
     Image { path, digest }
 }
 #[test]
+fn models_are_scoped_and_filtered_before_paging() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let dir = state.path();
+    recover(dir)?;
+    for i in 0..55 {
+        fs::write(root.path().join(format!("larger-{i}.txt")), b"ordinary")?;
+    }
+    for i in 0..52 {
+        fs::write(root.path().join(format!("fixture-{i}.gguf")), b"m")?;
+    }
+    fs::write(root.path().join("not.gguf.txt"), b"ordinary")?;
+    let grant = || Grant::local(root.path(), &[], false);
+    let first = scan(dir, &image(), &grant()?, |_| {})?;
+    assert!(
+        page(dir, first.id, "", 0)?
+            .iter()
+            .all(|i| i.category != "model")
+    );
+    let models = witchup_core::model_page(dir, first.id, "", 0)?;
+    assert_eq!(models.len(), 51);
+    assert!(models.iter().all(|i| i.category == "model"));
+    assert_eq!(witchup_core::model_page(dir, first.id, "", 50)?.len(), 2);
+    assert_eq!(
+        witchup_core::model_page(dir, first.id, "fixture-21", 0)?.len(),
+        1
+    );
+    scan(dir, &image(), &grant()?, |_| {})?;
+    assert!(witchup_core::model_page(dir, first.id, "", 0).is_err());
+    Ok(())
+}
+#[test]
 fn av03_av40_snapshot() -> Result<()> {
     let state = tempfile::tempdir()?;
     let dir = state.path();
