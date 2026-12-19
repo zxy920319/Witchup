@@ -30,6 +30,8 @@ $plan | ConvertTo-Json -Depth 4 -Compress | & $desktop --migration-preflight
 
 For flat quarantine stores, explicitly supply a `hold` path on the vault source. Only a direct .witchup-vault-hold or .disksense-hold child is accepted. Missing files, mismatched sizes or hashes, unselected holds and unmatched items are reported by count. No files are moved. Other layouts need separate reconciliation.
 
+For a repeat check retain the first report outside both data stores. Add its 64-character `checkpoint` as `expected_checkpoint` to the same selection, preserving source and exclusion order. Exit 32 with `matches_checkpoint: false` takes precedence over pending rows. Stop recovery and reconcile both states. Never silently replace the first checkpoint. Invalid checkpoints or unreadable sources return 31. A match can still return 30. This compares the selected roots, inputs, staged records and quarantine counts across runs. It cannot detect writes outside the import coverage, attest to the target database, lock writers or authorize restoration.
+
 For the two disposable datasets, build the release example with `cargo build --offline --locked --release -p witchup-core --example migrate`. Run the [legacy staging rehearsal](../README.md#legacy-staging-rehearsal) with `--desktop <extracted host>` appended. Only the fixture driver uses Python and pywin32.
 
 ## Clean-machine checkpoints

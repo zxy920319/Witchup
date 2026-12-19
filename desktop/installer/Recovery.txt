@@ -40,3 +40,7 @@ It checks known files only and never activates the archive. Example input
 Use public and internal for the respective legacy Assistant Home folders.
 Code 30 indicates unresolved records or missing files. Code 31 rejects an
 unsafe, unreadable or ambiguous source. Even code 0 cannot authorize cutover.
+Keep the first report separately. After interruption, supply its checkpoint
+as expected_checkpoint with the identical selection and exclusions. Code 32
+means the selection or staged evidence changed. Keep both versions and the
+original report. Do not overwrite or automatically accept the newer state.

@@ -3,6 +3,7 @@
 use super::{Counts, Freeze, Kind, PhysicalId, Stage, permitted};
 use crate::Result;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
@@ -13,14 +14,14 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
 };
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Role {
     Vault,
     Public,
     Internal,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Source {
     role: Role,
@@ -35,9 +36,22 @@ struct Plan {
     exclusions: Vec<PathBuf>,
     #[serde(default)]
     review: Option<PathBuf>,
+    #[serde(default, deserialize_with = "checkpoint")]
+    expected_checkpoint: Option<String>,
+}
+fn checkpoint<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(serde::de::Error::custom("invalid checkpoint"));
+    }
+    Ok(Some(value.to_ascii_lowercase()))
 }
 #[derive(Serialize)]
 struct Report {
+    checkpoint: String,
+    matches_checkpoint: Option<bool>,
     holds: Holds,
     roots: usize,
     aliases: usize,
@@ -175,6 +189,7 @@ fn probe(plan: Plan) -> Result<Report> {
     let mut roots = BTreeMap::<PhysicalId, (Role, Option<PathBuf>)>::new();
     let mut holds = Holds::default();
     let mut pins = Vec::new();
+    let mut identities = Vec::new();
     let mut missing = 0;
     let mut inputs = Vec::new();
     for source in &plan.sources {
@@ -200,6 +215,7 @@ fn probe(plan: Plan) -> Result<Report> {
             return Err("unknown directory".into());
         }
         let key = (id.VolumeSerialNumber, id.FileId.Identifier);
+        identities.push(key);
         if let Some(root) = &source.hold
             && (source.role != Role::Vault
                 || root.parent() != Some(path.as_path())
@@ -239,7 +255,7 @@ fn probe(plan: Plan) -> Result<Report> {
             return Err("no known input".into());
         }
     }
-    if let Some(review) = plan.review {
+    if let Some(review) = &plan.review {
         if !plan
             .sources
             .iter()
@@ -247,7 +263,7 @@ fn probe(plan: Plan) -> Result<Report> {
         {
             return Err("unbound journal".into());
         }
-        inputs.push((review, Kind::Review))
+        inputs.push((review.clone(), Kind::Review))
     }
     let mut totals = Counts::default();
     for (i, (path, kind)) in inputs.iter().enumerate() {
@@ -287,7 +303,26 @@ fn probe(plan: Plan) -> Result<Report> {
     if restored.manifest()? != manifest {
         return Err("unverified restore".into());
     }
+    // Include empty inputs and physical root identity, even when the row counts
+    // and staged data are identical. Never emit source paths or record keys.
+    let evidence = serde_json::to_vec(&(
+        "witchup-preflight-v1",
+        &plan.sources,
+        &plan.review,
+        &plan.exclusions,
+        identities,
+        inputs.iter().map(|(path, _)| path).collect::<Vec<_>>(),
+        manifest.digest,
+        &holds,
+        totals.failed,
+        totals.duplicate,
+    ))?;
+    let checkpoint = format!("{:x}", Sha256::digest(evidence));
     Ok(Report {
+        matches_checkpoint: plan
+            .expected_checkpoint
+            .map(|expected| expected == checkpoint),
+        checkpoint,
         holds,
         roots: roots.len(),
         aliases: plan.sources.len() - roots.len(),
@@ -319,6 +354,9 @@ pub fn run() -> i32 {
         Ok(report) => {
             if serde_json::to_writer(&mut out, &report).is_err() || writeln!(out).is_err() {
                 return 31;
+            }
+            if report.matches_checkpoint == Some(false) {
+                return 32;
             }
             let h = &report.holds;
             if report.pending
@@ -378,6 +416,32 @@ fn missing_changed_and_extra_holds_stay_in_place() -> Result<()> {
     assert!(reconcile_hold(&db, Some(&root), &[], &mut Holds::default()).is_err());
     assert_eq!(std::fs::read(root.join("changed"))?, b"modified");
     assert_eq!(std::fs::read(root.join("unlisted"))?, b"other");
+    Ok(())
+}
+#[test]
+fn checkpoint_binds_selection_and_rejects_malformed_resume() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut plan =
+        serde_json::json!({"sources":[{"role":"vault","root":temp.path()}],"exclusions":[]});
+    std::fs::write(temp.path().join("jobs.json"), b"{}")?;
+    let run = |p: &serde_json::Value| read(p.to_string().as_bytes());
+    let initial = run(&plan)?;
+    assert_eq!(initial.matches_checkpoint, None);
+    for bad in [
+        serde_json::Value::Null,
+        serde_json::json!("x".repeat(64)),
+        serde_json::json!(""),
+    ] {
+        plan["expected_checkpoint"] = bad;
+        assert!(run(&plan).is_err());
+    }
+    plan["expected_checkpoint"] = initial.checkpoint.into();
+    assert_eq!(run(&plan)?.matches_checkpoint, Some(true));
+    let alias = plan["sources"][0].clone();
+    plan["sources"].as_array_mut().unwrap().push(alias);
+    let changed = run(&plan)?;
+    assert_eq!(changed.matches_checkpoint, Some(false));
+    assert!(!changed.cutover);
     Ok(())
 }
 #[test]

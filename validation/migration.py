@@ -281,6 +281,27 @@ def main():
                         assert (alternate / "item").read_bytes() == b"changed"
                         assert (root / ".witchup-vault-hold" / "item").read_bytes() == b"fixture"
                         assert preflight(plan) == report
+                        resume = dict(plan, expected_checkpoint=report["checkpoint"])
+                        assert preflight(resume)["matches_checkpoint"] is True
+                        preflight(dict(plan, expected_checkpoint=None), 31)
+                        # Commit a same-count update into the live synthetic WAL.
+                        # Restoring a stale snapshot must never undo that write.
+                        with db:
+                            db.execute("UPDATE rules SET rule='include' WHERE path='wal-only'")
+                        changed = preflight(resume, 32)
+                        assert changed["matches_checkpoint"] is False
+                        assert changed["domains"] == report["domains"]
+                        assert db.execute("SELECT rule FROM rules WHERE path='wal-only'").fetchone() == ("include",)
+                        with db:
+                            db.execute("INSERT INTO rules VALUES('after-freeze','exclude')")
+                        assert preflight(resume, 32)["rows"] == report["rows"] + 1
+                        assert db.execute("SELECT COUNT(*) FROM rules").fetchone() == (3,)
+                        # Only the fixture writer resets the test data for the legacy probe.
+                        with db:
+                            db.execute("DELETE FROM rules WHERE path='after-freeze'")
+                            db.execute("UPDATE rules SET rule='exclude' WHERE path='wal-only'")
+                        assert preflight(resume)["matches_checkpoint"] is True
+                        print("PASS packaged checkpoint, same-count WAL update and new rule retained")
                         print("PASS packaged unavailable source, missing and changed hold, repeat after recovery")
                         print("PASS packaged preflight, 47 rows, 21 pending, duplicate root collapsed, no switch")
                     subprocess.run([probe], cwd=root, check=True)
