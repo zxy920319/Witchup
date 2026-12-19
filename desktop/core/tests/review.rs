@@ -291,6 +291,26 @@ fn reversible_dependencies() -> Result<()> {
         fs::write(root.join(b), "lock")?;
         fs::create_dir(&dep)?;
         fs::write(dep.join("lib"), "original")?;
+        git(root, &["add", "-f", &format!("{folder}/lib")]);
+        assert!(plan(false).is_err());
+        git(root, &["restore", "--staged", "--", folder]);
+        let cache = tempfile::tempdir()?;
+        let alias = cache.path().join("entry");
+        fs::hard_link(dep.join("lib"), &alias)?;
+        assert!(plan(false).is_err());
+        let approved = Selection::finished(root, true)?.with_dependency_store(cache.path())?;
+        let shared = |restore| approved.dependencies(&main, dir, &image, tool, restore, &|| true);
+        assert_eq!(shared(false)?.shared(), 1);
+        let third = d.path().join("extra");
+        fs::hard_link(&alias, &third)?;
+        assert!(shared(false).is_err());
+        fs::remove_file(third)?;
+        shared(false)?.apply(&|| true)?;
+        assert_eq!(fs::read(&alias)?, b"original");
+        assert!(plan(true).is_err());
+        shared(true)?.apply(&|| true)?;
+        assert_eq!(fs::read(&alias)?, b"original");
+        fs::remove_file(alias)?;
         let reader = File::open(dep.join("lib"))?;
         assert_eq!(scope.estimate(dir, || true)?.busy, 1);
         assert!(plan(false).is_err());
@@ -299,7 +319,7 @@ fn reversible_dependencies() -> Result<()> {
         assert_eq!(first.totals(), (1, 8));
         fs::write(root.join("late"), "after preview")?;
         assert!(first.apply(&|| true).is_err());
-        assert!(dep.exists() && !held.parent().unwrap().exists());
+        assert!(dep.exists() && !held.exists());
         fs::write(root.join(".env"), "synthetic")?;
         assert!(plan(false).is_err());
         fs::remove_file(root.join(".env"))?;
@@ -364,7 +384,12 @@ fn offline_dependencies() -> Result<()> {
         path,
     };
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../validation/offline_deps.py");
-    for tool in ["uv", "pnpm"] {
+    for (tool, mode) in [
+        ("uv", "copy"),
+        ("pnpm", "copy"),
+        ("uv", "hardlink"),
+        ("pnpm", "hardlink"),
+    ] {
         let d = tempfile::Builder::new().prefix("probe057-").tempdir()?;
         let root = d.path();
         let state = tempfile::tempdir()?;
@@ -381,14 +406,31 @@ fn offline_dependencies() -> Result<()> {
                 .arg(tool)
                 .arg(exe)
                 .arg(state.path())
+                .arg(mode)
                 .current_dir(root)
                 .status()?
                 .success()
         );
-        let scope = Selection::finished(root, true)?;
+        let ledger = tempfile::tempdir()?;
+        let mut scope = Selection::finished(root, true)?;
+        if mode == "hardlink" {
+            scope = scope.with_dependency_store(&state.path().join(if tool == "uv" {
+                "cache"
+            } else {
+                "store"
+            }))?;
+        }
         for restore in [false, true] {
-            let plan = scope.dependencies(&scope, state.path(), &image, tool, restore, &|| true)?;
-            println!("tool={tool} restore={restore} totals={:?}", plan.totals());
+            let plan =
+                scope.dependencies(&scope, ledger.path(), &image, tool, restore, &|| true)?;
+            println!(
+                "tool={tool} mode={mode} restore={restore} shared={} totals={:?}",
+                plan.shared(),
+                plan.totals()
+            );
+            if mode == "hardlink" {
+                assert!(plan.shared() > 0);
+            }
             plan.apply(&|| true)?;
         }
         let mut cmd = if tool == "uv" {
@@ -416,5 +458,97 @@ fn offline_dependencies() -> Result<()> {
                 .success()
         );
     }
+    Ok(())
+}
+#[test]
+fn local_commit_containment() -> Result<()> {
+    let base = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let repo = base.path().join("repo");
+    let linked = base.path().join("linked");
+    git(base.path(), &["init", "-b", "main", "repo"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "base"]);
+    git(
+        &repo,
+        &["worktree", "add", "-b", "feature", linked.to_str().unwrap()],
+    );
+    let main = Selection::finished(&repo, true)?;
+    let selection = Selection::finished(&linked, true)?;
+    let check = || selection.local_delivery(&main, state.path(), || true);
+    assert_eq!(check()?.included, Some(true));
+    git(&linked, &["commit", "--allow-empty", "-m", "new"]);
+    assert_eq!(check()?.included, Some(false));
+    git(&repo, &["worktree", "lock", linked.to_str().unwrap()]);
+    assert!(check().is_err());
+    git(&repo, &["worktree", "unlock", linked.to_str().unwrap()]);
+    git(&repo, &["merge", "--no-ff", "feature", "-m", "fixture"]);
+    assert_eq!(check()?.included, Some(true));
+    assert!(
+        selection
+            .local_delivery(&main, state.path(), || false)
+            .is_err()
+    );
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+    let path = repo.join(".git/objects").join(&tip[..2]).join(&tip[2..]);
+    fs::rename(&path, path.with_extension("saved"))?;
+    assert_eq!(check()?.included, None);
+    Ok(())
+}
+#[test]
+fn compact_verified_hold_only() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let path = std::env::current_exe()?
+        .ancestors()
+        .find(|p| p.ends_with("debug") || p.ends_with("release"))
+        .unwrap()
+        .join("witchup-file-worker.exe");
+    let image = witchup_core::Image {
+        digest: Sha256::digest(fs::read(&path)?).into(),
+        path,
+    };
+    let temp = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let root = temp.path();
+    git(root, &["init", "-b", "main"]);
+    fs::write(root.join(".gitignore"), ".venv/\n")?;
+    fs::write(root.join("pyproject.toml"), "fixture")?;
+    fs::write(root.join("uv.lock"), "fixture")?;
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "fixture"]);
+    let deps = root.join(".venv");
+    fs::create_dir(&deps)?;
+    let bytes = vec![42u8; 2 * 1024 * 1024];
+    fs::write(deps.join("large.bin"), &bytes)?;
+    let cache = tempfile::tempdir()?;
+    let package = cache.path().join("shared.bin");
+    fs::write(&package, vec![13u8; 3 * 1024 * 1024])?;
+    fs::hard_link(&package, deps.join("shared.bin"))?;
+    let scope = Selection::finished(root, true)?.with_dependency_store(cache.path())?;
+    let plan = |restore| scope.dependencies(&scope, state.path(), &image, "uv", restore, &|| true);
+    assert!(plan(false)?.compression_candidate(true).is_none());
+    plan(false)?.apply(&|| true)?;
+    assert!(plan(true)?.change_compression(true, &|| false).is_err());
+    let before = plan(true)?;
+    assert_eq!(
+        before.compression_candidate(true).unwrap().0,
+        Path::new(".venv/large.bin")
+    );
+    let held = root.join(".witchup-held-uv/payload/large.bin");
+    let late = cache.path().join("late");
+    fs::hard_link(&held, &late)?;
+    assert!(before.change_compression(true, &|| true).is_err());
+    fs::remove_file(late)?;
+    let saved = plan(true)?.change_compression(true, &|| true)?;
+    assert!(plan(true)?.compression_candidate(true).is_none());
+    assert_eq!(fs::read(&package)?, vec![13u8; 3 * 1024 * 1024]);
+    println!("allocated {} -> {}", saved.before, saved.after);
+    assert!(saved.after < saved.before);
+    let restored = plan(true)?.change_compression(false, &|| true)?;
+    assert_eq!(
+        (restored.before, restored.after),
+        (saved.after, saved.before)
+    );
+    plan(true)?.apply(&|| true)?;
+    assert_eq!(fs::read(deps.join("large.bin"))?, bytes);
     Ok(())
 }

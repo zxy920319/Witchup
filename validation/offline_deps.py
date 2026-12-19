@@ -4,7 +4,8 @@ from pathlib import Path
 
 root = Path.cwd()
 assert root.name.startswith("probe057-")
-tool, exe, state = sys.argv[1:]
+tool, exe, state, mode = sys.argv[1:]
+assert mode in {'copy', 'hardlink'}
 exe, state = Path(exe), Path(state)
 assert exe.is_absolute() and exe.name.lower() == tool + ".exe"
 assert tool in {"pnpm", "uv"} and state.is_dir()
@@ -33,7 +34,7 @@ if tool=="uv":
         archive.writestr(meta+"RECORD","".join(rows)+meta+"RECORD,,\n")
     Path("pyproject.toml").write_text('[project]\nname="probe"\nversion="1.0"\nrequires-python=">=3.12"\ndependencies=["demo-pkg"]\n[tool.uv.sources]\ndemo-pkg={path="'+filename+'"}\n')
     run("lock","--offline","--python",sys.executable)
-    run("sync","--offline","--frozen","--no-install-project","--no-build","--link-mode","copy","--python",sys.executable)
+    run("sync","--offline","--frozen","--no-install-project","--no-build","--link-mode",mode,"--python",sys.executable)
 else:
     with tarfile.open("fixture.tgz","w:gz") as archive:
         for name,value in {"package.json":b'{"name":"demo-pkg","version":"1.0.0"}',
@@ -44,6 +45,6 @@ else:
     Path("package.json").write_text(json.dumps({"name":"probe","version":"1.0.0","private":True,
                                                "dependencies":{"demo-pkg":"file:fixture.tgz"}}))
     flags=["install","--offline","--ignore-scripts","--store-dir",str(state/"store"),
-           "--package-import-method=copy","--config.node-linker=hoisted"]
+           "--package-import-method="+mode,"--config.node-linker=hoisted"]
     run(*flags,"--lockfile-only","--no-frozen-lockfile")
     run(*flags,"--frozen-lockfile")

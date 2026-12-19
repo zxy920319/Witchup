@@ -298,41 +298,93 @@ pub async fn completed_estimate(
     }).await.map_err(|_|"interrupted")?
 }
 #[tauri::command]
+pub async fn local_delivery(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<witchup_core::review::LocalDelivery>, String> {
+    let d = state.inner().clone();
+    if !check(&window, &d) {
+        return Err("busy".into());
+    }
+    tauri::async_runtime::spawn_blocking(move ||{
+        use witchup_core::review::Selection;
+        let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
+        let live=||check(&window,&d);
+        if !live(){return Err("busy".to_owned())}
+        let Some(root)=rfd::FileDialog::new().set_title("选择已完工的附加工作树").pick_folder() else{return Ok(None)};
+        let Some(main)=rfd::FileDialog::new().set_title("选择主仓库，以当前检出的分支为目标").pick_folder() else{return Ok(None)};
+        let question=format!("只读检查本地 Git 登记、分支及提交对象？\n完工工作树 {}\n目标仓库 {}\n不联网，不执行 Git 或仓库脚本。",root.display(),main.display());
+        if !live() || !confirm(question){return Ok(None)}
+        let scope=Selection::finished(&root,true).map_err(|_|"scope")?;
+        let repo=Selection::finished(&main,true).map_err(|_|"repository")?;
+        let result=scope.local_delivery(&repo,&d.dir,live).map_err(|_|"unknown")?;
+        if !live(){return Err("revoked".into())}
+        Ok(Some(result))
+    }).await.map_err(|_|"interrupted")?
+}
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum DependencyResult {
+    Bytes(u64),
+    Space(witchup_core::review::SpaceChange),
+}
+#[tauri::command]
 pub async fn completed_dependencies(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     tool: String,
     restore: bool,
-) -> Result<Option<u64>, String> {
+    shared: Option<bool>,
+    compress: Option<bool>,
+) -> Result<Option<DependencyResult>, String> {
     let d = state.inner().clone();
     let folder = match tool.as_str() {
         "pnpm" => "node_modules",
         "uv" => ".venv",
         _ => return Err("unknown".into()),
     };
-    if !check(&window, &d) {
+    if !check(&window, &d) || (compress.is_some() && !restore) {
         return Err("busy".into());
     }
-    tauri::async_runtime::spawn_blocking(move||{
+    tauri::async_runtime::spawn_blocking(move || {
         use witchup_core::review::Selection;
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         let live=||check(&window,&d);
         if !live(){return Err("busy".to_owned())}
         let Some(root)=rfd::FileDialog::new().set_title("选择已完工的工作树根目录").pick_folder() else{return Ok(None)};
-        let action=if restore{"恢复"}else{"暂存"};
+        let action=match compress{
+            Some(true)=>"压缩", Some(false)=>"解压",None if restore=>"恢复",None=>"暂存"
+        };
         let held=format!(".witchup-held-{tool}/payload");
         let (src,dst)=if restore{(held.as_str(),folder)}else{(folder,held.as_str())};
-        if !live() || !confirm(format!("确认该工作已结束，允许检查文件占用、Git 标记与锁，并用隔离进程校验依赖、清单、HEAD 和索引？\n{}\n预览{action} {src}，暂不移动。",root.display())) {return Ok(None)}
-        let scope=Selection::finished(&root,true).map_err(|_|"scope")?;
+        let intro=format!("确认该工作已结束，允许检查文件占用、Git 标记、跟踪状态和锁，并用隔离进程校验依赖、清单、HEAD 和索引？\n{}\n预览{action} {src}，暂不移动。",root.display());
+        if !live() || !confirm(intro) {return Ok(None)}
+        let mut scope=Selection::finished(&root,true).map_err(|_|"scope")?;
         let repo=if std::fs::symlink_metadata(root.join(".git")).is_ok_and(|m|m.is_file()){
             let Some(main)=rfd::FileDialog::new().set_title("选择对应主仓库，核对 Git 登记、分支与锁").pick_folder() else{return Ok(None)};
             Selection::finished(&main,true).map_err(|_|"repository")?
         }else{Selection::finished(&root,true).map_err(|_|"repository")?};
+        if shared==Some(true){
+            let Some(cache)=rfd::FileDialog::new().set_title("仅选择对应的包缓存目录").pick_folder() else{return Ok(None)};
+            let question=format!("允许枚举此目录内的文件标识，核对只有两处链接的共享依赖？\n{}\n不会修改缓存。",cache.display());
+            if !live() || !confirm(question){return Ok(None)}
+            scope=scope.with_dependency_store(&cache).map_err(|_|"store")?;
+        }
         let image=image()?;
         let plan=scope.dependencies(&repo,&d.dir,&image,&tool,restore,&live).map_err(|_|"unavailable")?;
+        if let Some(mode)=compress{
+            let (key,bytes)=plan.compression_candidate(mode).ok_or("no_candidate")?;
+            let file=root.join(&held).join(key.strip_prefix(folder).map_err(|_|"path")?);
+            let question=format!("确认对以下单个独立暂存文件执行 NTFS {action}？\n{}\n逻辑大小 {bytes} 字节。解压需要可用空间。不会删除文件或修改共享缓存。",file.display());
+            if !live() || !confirm(question){return Ok(None)}
+            let result=plan.change_compression(mode,&live).map_err(|_|"recheck")?;
+            return Ok(Some(DependencyResult::Space(result)))
+        }
         let (files,bytes)=plan.totals();
-        if !live() || !confirm(format!("确认{action}以下依赖目录？\n{}\n{src} → {dst}\n{files} 个文件，共 {bytes} 字节。在原目录下使用带 .gitignore 的暂存目录，释放空间为 0。不会安装依赖或覆盖文件。",root.display())) {return Ok(None)}
+        let count=plan.shared();
+        let question=format!("确认{action}以下依赖目录？\n{}\n{src} → {dst}\n{files} 个文件，共 {bytes} 字节，其中 {count} 个共享文件。在原目录下使用带 .gitignore 的暂存目录，释放空间为 0。不会安装依赖或覆盖文件。",root.display());
+        if !live() || !confirm(question){return Ok(None)}
         plan.apply(&live).map_err(|_|"recheck")?;
-        Ok(Some(bytes))
+        Ok(Some(DependencyResult::Bytes(bytes)))
     }).await.map_err(|_|"interrupted")?
 }

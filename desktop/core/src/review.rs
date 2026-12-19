@@ -34,7 +34,7 @@ mod estimate;
 pub use estimate::Estimate;
 #[path = "dependencies.rs"]
 mod dependencies;
-pub use dependencies::DependencyPlan;
+pub use dependencies::{DependencyPlan, LocalDelivery, SpaceChange};
 struct Identity(u64, [u8; 16]);
 fn identity(f: &File) -> Result<Identity> {
     let mut id = FILE_ID_INFO::default();
@@ -114,6 +114,7 @@ fn visit(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, [u8; 32]>) -> Resu
 pub struct Selection {
     root: PathBuf,
     _pins: Vec<File>,
+    store: Option<PathBuf>,
 }
 #[derive(PartialEq, Eq)]
 pub struct Preview {
@@ -141,7 +142,11 @@ impl Selection {
         {
             return Err("outside local scope".into());
         }
-        Ok(Self { root, _pins: pins })
+        Ok(Self {
+            root,
+            _pins: pins,
+            store: None,
+        })
     }
     pub fn preview(&self, facts: GitFacts) -> Result<Preview> {
         let oid = |s: &str| {

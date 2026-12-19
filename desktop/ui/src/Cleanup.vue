@@ -49,30 +49,73 @@ type Estimate = {
 const estimate = ref<Estimate | null>(null);
 const dependencyTool = ref("uv");
 const dependencyMessage = ref("");
-async function moveDependencies(restore: boolean) {
+const useStore = ref(false);
+const delivery = ref("");
+async function checkDelivery() {
+  if (busy.value || inventory.busy) return;
+  busy.value = true;
+  discard();
+  estimate.value = null;
+  delivery.value = "";
+  try {
+    const result = await invoke<{
+      head: string;
+      target: string;
+      checked: number;
+      included: boolean | null;
+    } | null>("local_delivery");
+    if (result && active) {
+      const state =
+        result.included === null
+          ? "证据不足"
+          : result.included
+            ? "已包含"
+            : "未包含";
+      delivery.value = `本地目标 ${result.target.slice(0, 10)}  ·  ${state}  ·  工作树 ${result.head.slice(0, 10)}，检查了 ${result.checked} 个提交对象。`;
+    }
+  } catch {
+    delivery.value = "无法确认本地提交关系，请检查工作树登记、分支和访问权限。";
+  } finally {
+    busy.value = false;
+  }
+}
+async function moveDependencies(restore: boolean, compress?: boolean) {
+  delivery.value = "";
   if (busy.value || inventory.busy) return;
   busy.value = true;
   discard();
   estimate.value = null;
   dependencyMessage.value = "";
   try {
-    const size = await invoke<number | null>("completed_dependencies", {
+    const size = await invoke<
+      number | { before: number; after: number } | null
+    >("completed_dependencies", {
+      ...(useStore.value ? { shared: true } : {}),
+      ...(compress === undefined ? {} : { compress }),
       tool: dependencyTool.value,
       restore,
     });
+    if (size !== null && typeof size === "object") {
+      const delta = size.before - size.after;
+      dependencyMessage.value = `已核验文件占用 ${size.before.toLocaleString()} → ${size.after.toLocaleString()} 字节，${delta >= 0 ? "释放" : "增加"} ${Math.abs(delta).toLocaleString()} 字节。`;
+      return;
+    }
     dependencyMessage.value =
       size == null
         ? "已取消。"
         : `已${restore ? "恢复" : "暂存"}并核验 ${size.toLocaleString()} 字节，释放空间为 0。`;
-  } catch {
+  } catch (error) {
     dependencyMessage.value =
-      "操作未确认。请检查占用、Git 锁、保护规则、清单与原目录和暂存目录，保留两处内容。";
+      error === "no_candidate"
+        ? "没有符合条件的独立暂存文件。"
+        : "操作未确认。请检查占用、Git 锁、保护规则、清单与原目录和暂存目录，保留两处内容。";
   } finally {
     if (active) await load();
     busy.value = false;
   }
 }
 async function inspectTree() {
+  delivery.value = "";
   if (busy.value) return;
   busy.value = true;
   estimate.value = null;
@@ -105,6 +148,8 @@ const actions: Record<string, string> = {
   purge: "永久清除",
   expire: "到期清除",
   low: "低风险清除",
+  compress: "压缩暂存文件",
+  expand: "解压暂存文件",
   dependency_hold: "暂存依赖",
   dependency_restore: "恢复依赖",
 };
@@ -277,6 +322,7 @@ async function act(action: string, id = 0) {
       <label v-for="row in preview.rows" :key="row.entry"
         ><input
           type="checkbox"
+          data-cleanup-entry
           v-model="selected"
           :value="row.entry"
           :disabled="
@@ -395,12 +441,33 @@ async function act(action: string, id = 0) {
           仅为逻辑大小。占用为检查时的共享冲突数，无法证明没有任务运行。尚未核验工具、交付或可恢复性，不能据此判断可释放空间。
         </p>
       </div>
+      <h3>本地提交核对</h3>
+      <p>
+        以主仓库当前检出的分支为目标。此检查不联网，不能确认远端 PR
+        已合并或授权移除工作树。
+      </p>
+      <button
+        data-tree-delivery
+        :disabled="busy || inventory.busy"
+        @click="checkDelivery"
+      >
+        选择附加工作树和主仓库…
+      </button>
+      <p role="status" v-if="delivery">{{ delivery }}</p>
       <h3>依赖目录暂存与恢复</h3>
       <p>
         仅在你选定的完工目录内改名，保留原始文件，释放空间为
-        0。存在链接、保护文件、占用或清单变化时停止。暂存后可重新选择同一目录恢复。
+        0。存在跟踪文件、未核实链接、保护文件、占用或清单变化时停止。暂存后可重新选择同一目录恢复。
       </p>
       <div class="tools">
+        <label
+          ><input
+            type="checkbox"
+            data-dep-store
+            v-model="useStore"
+            :disabled="busy"
+          />另选包缓存核对双硬链接</label
+        >
         <select
           data-dep-tool
           aria-label="依赖目录"
@@ -423,6 +490,26 @@ async function act(action: string, id = 0) {
           @click="moveDependencies(true)"
         >
           核对并恢复依赖…
+        </button>
+      </div>
+      <p>
+        可单独压缩或解压已暂存的文件。每次预览一个最大的合格文件，至少 64
+        KiB，跳过共享文件。以操作前后实际占用为准。
+      </p>
+      <div class="tools">
+        <button
+          data-dep-compress
+          :disabled="busy || inventory.busy"
+          @click="moveDependencies(true, true)"
+        >
+          预览 NTFS 压缩…
+        </button>
+        <button
+          data-dep-expand
+          :disabled="busy || inventory.busy"
+          @click="moveDependencies(true, false)"
+        >
+          预览解压…
         </button>
       </div>
       <p role="status" v-if="dependencyMessage">{{ dependencyMessage }}</p>

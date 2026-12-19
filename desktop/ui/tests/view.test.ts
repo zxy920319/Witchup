@@ -365,7 +365,8 @@ it("starts cleanup with no selection and submits only the remaining entry", asyn
   await v.get("[data-preview]").trigger("click");
   await flushPromises();
   expect(v.text()).toContain("已选 0 项");
-  const inputs = v.findAll("main label input");
+  const inputs = v.findAll("[data-cleanup-entry]");
+  expect(inputs).toHaveLength(2);
   await inputs[0].setValue(true);
   await inputs[1].setValue(true);
   await inputs[0].setValue(false);
@@ -377,7 +378,7 @@ it("starts cleanup with no selection and submits only the remaining entry", asyn
     entries: [2],
   });
   expect(v.text()).toContain("未确认 · two.log");
-  expect(v.findAll("main label input")).toHaveLength(0);
+  expect(v.findAll("[data-cleanup-entry]")).toHaveLength(0);
   v.unmount();
 });
 it("invalidates the cleanup selection on leaving the view", async () => {
@@ -666,5 +667,40 @@ it("requests a separate native dependency preview and handles conflicts", async 
     restore: true,
   });
   expect(v.text()).toContain("保留两处内容");
+  v.unmount();
+});
+it("keeps local ancestry distinct from remote delivery and reports measured allocations", async () => {
+  mock.mockImplementation(async (op, args) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "local_delivery")
+      return { head: "aa", target: "bb", checked: 3, included: null };
+    if (op === "completed_dependencies")
+      return (args as { compress: boolean }).compress
+        ? { before: 4096, after: 2048 }
+        : { before: 2048, after: 4096 };
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  await v.get("[data-tree-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("证据不足");
+  expect(v.text()).toContain("不能确认远端");
+  await v.get("[data-dep-store]").setValue(true);
+  await v.get("[data-dep-compress]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("completed_dependencies", {
+    tool: "uv",
+    restore: true,
+    shared: true,
+    compress: true,
+  });
+  expect(v.text()).toContain("释放 " + (2048).toLocaleString() + " 字节");
+  await v.get("[data-dep-expand]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("增加 " + (2048).toLocaleString() + " 字节");
   v.unmount();
 });

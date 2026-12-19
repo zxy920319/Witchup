@@ -5,7 +5,7 @@ from pathlib import Path
 def git(root,*args):
     return subprocess.check_output(["git","-C",root,"-c","user.name=Fixture",
         "-c","user.email=test@example.invalid","-c","commit.gpgsign=false",
-        "-c","core.hooksPath=NUL", *args],text=True,stderr=subprocess.PIPE).strip()
+        "-c","core.hooksPath=NUL", *args],text=True,stderr=subprocess.STDOUT if "--dry-run" in args else subprocess.PIPE).strip()
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).digest()
@@ -88,6 +88,22 @@ def exercise(base,other):
         for path,(_,sha) in snap[2].items():
             assert digest(tree/path)==sha
         assert git(tree,"branch","--show-current")==snap[1]
+    # Move only the generated fixture while testing stale registration preview.
+    # An absent checkout may be an offline volume. Never prune on that evidence.
+    tree = base/"merged"
+    saved = base/"parked"
+    previous = preview(tree)
+    dry = ("worktree","prune","--dry-run","--verbose","--expire=now")
+    assert not git(root,*dry)
+    tree.rename(saved)
+    try:
+        stale = git(root,*dry)
+        assert "merged" in stale and "lock" not in stale, stale
+        assert git(root,*dry)==stale
+    finally:
+        saved.rename(tree)
+    assert not git(root,*dry) and preview(tree)==previous
+    print("V58 stale registration reported twice, recovered before approval, no prune")
     print("AV05 main + 11 worktrees preserved; recovery=in place; reclaimed=0")
 if __name__=="__main__":
     with tempfile.TemporaryDirectory(dir=Path("target").resolve()) as tmp,tempfile.TemporaryDirectory() as other:

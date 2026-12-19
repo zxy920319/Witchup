@@ -5,6 +5,30 @@ use rusqlite::{OptionalExtension, params};
 use std::os::windows::fs::OpenOptionsExt;
 use witchup_file_worker::{Request, Worker};
 
+#[path = "local_git.rs"]
+mod local_git;
+pub use local_git::LocalDelivery;
+#[path = "compact_hold.rs"]
+mod compact_hold;
+#[path = "shared_store.rs"]
+mod shared_store;
+pub use compact_hold::SpaceChange;
+fn check_scope(dir: &Path, root: &Path, main: &Path) -> Result<()> {
+    let mut exclusions = cleanup::exclusions(dir)?;
+    exclusions.push(dir.canonicalize()?);
+    for p in [root, main] {
+        let folded = PathBuf::from(p.to_string_lossy().to_lowercase());
+        if p.parent().and_then(Path::parent).is_none()
+            || exclusions.iter().any(|e| {
+                let e = PathBuf::from(e.to_string_lossy().to_lowercase());
+                folded.starts_with(&e) || e.starts_with(&folded)
+            })
+        {
+            return Err("protected root".into());
+        }
+    }
+    Ok(())
+}
 const UNSAFE: u32 = FILE_ATTRIBUTE_REPARSE_POINT
     | FILE_ATTRIBUTE_OFFLINE
     | FILE_ATTRIBUTE_ENCRYPTED
@@ -100,7 +124,9 @@ fn git_dir(root: &Path, main: &Path) -> Result<PathBuf> {
         return Err("wrong repository".into());
     }
     let _pins = local_directory(&admin)?;
-    if !same(&marker, &marker_text(&admin.join("gitdir"))?) {
+    if marker_text(&admin.join("commondir"))? != r"..\.."
+        || !same(&marker, &marker_text(&admin.join("gitdir"))?)
+    {
         return Err("wrong checkout".into());
     }
     Ok(admin)
@@ -110,10 +136,13 @@ fn git_dir(root: &Path, main: &Path) -> Result<PathBuf> {
 struct Snapshot {
     files: BTreeMap<PathBuf, [u8; 32]>,
     count: u64,
+    standalone: BTreeMap<PathBuf, (u64, bool)>,
+    shared: u64,
     bytes: u64,
 }
 struct Probe<'a> {
     worker: Worker,
+    store: shared_store::Store,
     live: &'a dyn Fn() -> bool,
     seq: u64,
     out: Snapshot,
@@ -153,9 +182,30 @@ impl Probe<'_> {
             }
         } else {
             let f = exclusive(path)?;
-            if links(&f)? != 1 {
-                return Err("shared".into());
-            }
+            let (f, _pins) = match links(&f)? {
+                1 => {
+                    if is_dep
+                        && f.metadata()?.len() >= 65536
+                        && f.metadata()?.file_attributes()
+                            & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_READONLY)
+                            == 0
+                    {
+                        self.out.standalone.insert(
+                            key.to_owned(),
+                            (
+                                f.metadata()?.len(),
+                                f.metadata()?.file_attributes() & FILE_ATTRIBUTE_COMPRESSED != 0,
+                            ),
+                        );
+                    }
+                    (f, Vec::new())
+                }
+                2 if is_dep => {
+                    self.out.shared += 1;
+                    self.store.verify(path, f)?
+                }
+                _ => return Err("unverified shared link".into()),
+            };
             h.update(id(&f)?);
             let meta = f.metadata()?;
             h.update(meta.last_write_time().to_le_bytes());
@@ -234,6 +284,9 @@ impl Selection {
     }
 }
 impl DependencyPlan<'_> {
+    pub fn shared(&self) -> u64 {
+        self.before.shared
+    }
     pub fn totals(&self) -> (u64, u64) {
         (self.before.count, self.before.bytes)
     }
@@ -287,19 +340,7 @@ impl DependencyPlan<'_> {
     ) -> Result<Snapshot> {
         let root = &self.root.root;
         let main = &self.main.root;
-        let mut exclusions = cleanup::exclusions(self.dir)?;
-        exclusions.push(self.dir.canonicalize()?);
-        for p in [root, main] {
-            let folded = PathBuf::from(p.to_string_lossy().to_lowercase());
-            if p.parent().and_then(Path::parent).is_none()
-                || exclusions.iter().any(|e| {
-                    let e = PathBuf::from(e.to_string_lossy().to_lowercase());
-                    folded.starts_with(&e) || e.starts_with(&folded)
-                })
-            {
-                return Err("protected root".into());
-            }
-        }
+        check_scope(self.dir, root, main)?;
         let _wrapper = self.wrapper(false)?;
         if !live() || !absent(&self.path(!held)) {
             return Err("occupied".into());
@@ -335,6 +376,7 @@ impl DependencyPlan<'_> {
             }
         }
         let mut probe = Probe {
+            store: shared_store::Store::collect(self.root.store.as_deref(), self.dir, live)?,
             fence,
             worker: Worker::spawn(&self.image.path, self.image.digest, |_| Ok(()))?,
             live,
@@ -342,6 +384,7 @@ impl DependencyPlan<'_> {
             out: Snapshot::default(),
         };
         probe.walk(&tip, Path::new(".git/tip"), false, true)?;
+        local_git::untracked(&exclusive(&admin.join("index"))?, self.name, self.held)?;
         for name in ["HEAD", "index"] {
             let path = admin.join(name);
             if !fs::symlink_metadata(&path)?.is_file() {
@@ -483,6 +526,7 @@ impl DependencyPlan<'_> {
                 let _tip = exclusive(&tip)?;
                 let _head = exclusive(&admin.join("HEAD"))?;
                 let _index = exclusive(&admin.join("index"))?;
+                local_git::untracked(&_index, self.name, self.held)?;
                 if ["index.lock", "HEAD.lock", "locked"]
                     .iter()
                     .any(|name| !absent(&admin.join(name)))

@@ -414,6 +414,7 @@ fn main() {
             cleanup::cleanup_records,
             cleanup::completed_estimate,
             cleanup::completed_dependencies,
+            cleanup::local_delivery,
             cleanup::cleanup_pick,
             cleanup::cleanup_probe,
             cleanup::cleanup_hold,
