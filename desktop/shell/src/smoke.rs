@@ -196,12 +196,21 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         if (activity && activity.querySelectorAll('li').length === 6 &&
             !document.querySelector('.proposal button')) {
             activity.querySelector('summary')?.click();
-            if (activity.open) document.querySelector('[data-monitor]')?.click();
+            if (activity.open) document.querySelector('aside button:nth-of-type(2)')?.click();
         }
     "#,
     )?;
     if !until(|| {
-        let _ = restored.eval("document.querySelector('[data-monitor-start]')?.click()");
+        let _ = restored.eval(r#"
+          const current = document.querySelector('button[data-scan-row]');
+          const back = document.querySelector('[data-back-history]');
+          if (current && !document.body.dataset.checkedHistory) current.click();
+          else if (back && document.activeElement === back && document.querySelector('td[title$="fixture.gguf"]')) {
+            document.body.dataset.checkedHistory = 'yes';
+            back.click();
+          } else if (current && current === document.activeElement) document.querySelector('[data-monitor]')?.click();
+          else document.querySelector('[data-monitor-start]')?.click();
+        "#);
         state.monitor.lock().unwrap().active().is_some()
     }) {
         return Ok(98);

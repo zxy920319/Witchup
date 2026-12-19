@@ -28,8 +28,30 @@ function updateStop(status: string, retry: boolean) {
   retryStop.value = retry;
 }
 const monitor = ref<InstanceType<typeof LocalMonitor>>();
+const historyPoint = ref<{ id: number; top: number }>();
+function openResult(id: number) {
+  if (store.last?.id !== id) return;
+  historyPoint.value = { id, top: window.scrollY };
+  historyView.value = false;
+  nextTick(() =>
+    document.querySelector<HTMLElement>("[data-back-history]")?.focus(),
+  );
+}
+function backToHistory() {
+  const saved = historyPoint.value;
+  historyPoint.value = undefined;
+  historyView.value = true;
+  nextTick(() => {
+    if (!saved) return;
+    document
+      .querySelector<HTMLElement>("[data-scan-row='" + saved.id + "']")
+      ?.focus({ preventScroll: true });
+    window.scrollTo(0, saved.top);
+  });
+}
 let returnPoint: { top: number; focus: HTMLElement | null } | null = null;
 function openInventory(history: boolean, modelsOnly = false) {
+  historyPoint.value = undefined;
   returnPoint = {
     top: window.scrollY,
     focus: document.activeElement as HTMLElement | null,
@@ -43,6 +65,7 @@ function openInventory(history: boolean, modelsOnly = false) {
   });
 }
 function openMonitor() {
+  historyPoint.value = undefined;
   monitoring.value = true;
   const saved = returnPoint;
   returnPoint = null;
@@ -122,6 +145,7 @@ function keys(e: KeyboardEvent) {
     search.value?.focus();
   }
   if (e.altKey && e.key === "Home") {
+    historyPoint.value = undefined;
     historyView.value = false;
     monitoring.value = false;
   }
@@ -162,6 +186,7 @@ onUnmounted(() => {
     <button
       :class="{ selected: !historyView && !monitoring }"
       @click="
+        historyPoint = undefined;
         historyView = false;
         monitoring = false;
       "
@@ -171,6 +196,7 @@ onUnmounted(() => {
     <button
       :class="{ selected: historyView && !monitoring }"
       @click="
+        historyPoint = undefined;
         historyView = true;
         monitoring = false;
       "
@@ -216,6 +242,16 @@ onUnmounted(() => {
     :last="store.last"
   />
   <main v-if="!monitoring">
+    <button v-if="historyPoint" data-back-history @click="backToHistory">
+      <ChevronLeft />返回扫描历史
+    </button>
+    <p
+      v-if="historyPoint && historyPoint.id !== store.last?.id"
+      role="status"
+      class="notice"
+    >
+      所选记录的明细已被更新，以下显示最近可查的盘点。
+    </p>
     <button v-if="returnPoint" data-return @click="openMonitor">
       <ChevronLeft />返回本机监控
     </button>
@@ -226,7 +262,7 @@ onUnmounted(() => {
           historyView
             ? "最近 50 次扫描记录"
             : store.last
-              ? "上次完成于 " + date(store.last.started)
+              ? "盘点开始于 " + date(store.last.started)
               : "选择一个本地文件夹，查看空间占用。"
         }}</span>
       </div>
@@ -305,7 +341,18 @@ onUnmounted(() => {
           </thead>
           <tbody>
             <tr v-for="row in store.history" :key="row.id">
-              <td>{{ date(row.started) }}</td>
+              <td>
+                <button
+                  v-if="row.id === store.last?.id"
+                  :data-scan-row="row.id"
+                  @click="openResult(row.id)"
+                >
+                  {{ date(row.started) }} · 查看明细
+                </button>
+                <span v-else tabindex="-1" :data-scan-row="row.id">{{
+                  date(row.started)
+                }}</span>
+              </td>
               <td>{{ labels[row.status] }}</td>
               <template v-if="row.status === 'complete'"
                 ><td>{{ row.files }}</td>
@@ -380,7 +427,7 @@ onUnmounted(() => {
           </div>
         </div>
         <p v-if="store.modelsOnly" class="meta">
-          仅按最近一次成功盘点的文件扩展名筛选，包括 GGUF、SafeTensors、ONNX 和
+          仅按当前盘点中的文件扩展名筛选，包括 GGUF、SafeTensors、ONNX 和
           CKPT。模型驻留和推理活动未知。
         </p>
         <SpaceMap

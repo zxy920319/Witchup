@@ -161,6 +161,56 @@ it("refreshes after a scan and navigates to local history", async () => {
   expect(view.text()).toContain("已完成");
   view.unmount();
 });
+it("opens only the indexed history row, preserves search and restores focus after replacement", async () => {
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([
+      { ...summary, id: 3, status: "cancelled" },
+      { ...summary, id: 2 },
+      summary,
+    ])
+    .mockResolvedValueOnce([row]);
+  const view = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    useInventory().filter = "demo";
+    await view.findAll("aside button")[1].trigger("click");
+    expect(view.findAll("button[data-scan-row]")).toHaveLength(1);
+    await view.get('button[data-scan-row="2"]').trigger("click");
+    await flushPromises();
+    expect(view.text()).toContain("盘点开始于");
+    expect(document.activeElement).toBe(
+      view.get("[data-back-history]").element,
+    );
+    expect(
+      (view.get('input[aria-label="搜索文件"]').element as HTMLInputElement)
+        .value,
+    ).toBe("demo");
+    mock
+      .mockResolvedValueOnce({ ...init, sequence: 2 })
+      .mockResolvedValueOnce([
+        { ...summary, id: 4 },
+        { ...summary, id: 2 },
+        summary,
+      ])
+      .mockResolvedValueOnce([{ ...row, path: "demo-new.txt" }]);
+    await useInventory().refresh();
+    expect(view.text()).toContain("所选记录的明细已被更新");
+    expect(view.text()).toContain("demo-new.txt");
+    await view.get("[data-back-history]").trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(
+      view.get('span[data-scan-row="2"]').element,
+    );
+    expect(view.get("button[data-scan-row]").attributes("data-scan-row")).toBe(
+      "4",
+    );
+  } finally {
+    view.unmount();
+    scroll.mockRestore();
+  }
+});
 it("expires a stalled task snapshot, retains local stop and accepts a fresh same-sequence reply", async () => {
   vi.useFakeTimers();
   const snapshot = {
