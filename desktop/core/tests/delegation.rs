@@ -207,6 +207,56 @@ fn recovery_grant_cannot_relaunch_or_ack_a_different_request() -> Result<()> {
     Ok(())
 }
 #[test]
+fn recovery_requires_an_atomic_matching_local_record() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut ledger = Ledger::open(d.path())?;
+    let mut desk = Desktop::open(d.path(), target())?;
+    let g = issue(desk.offer(Capability::DshProposal)?, 1);
+    desk.accept(g)?;
+    let req = request(g);
+    let db = rusqlite::Connection::open(d.path().join("witchup.db"))?;
+    db.execute_batch(
+        "CREATE TRIGGER reject_frame BEFORE INSERT ON desktop_requests
+        BEGIN SELECT RAISE(ABORT, 'fault'); END;",
+    )?;
+    assert!(desk.admit(&mut ledger, &req, true, |_| true).is_err());
+    assert!(desk.recovery_request(&ledger).is_err());
+    for table in ["turns", "turn_events", "desktop_requests"] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+    }
+    db.execute_batch("DROP TRIGGER reject_frame")?;
+    assert!(matches!(
+        desk.admit(&mut ledger, &req, true, |_| true)?,
+        Accepted::New { .. }
+    ));
+    drop(desk);
+    drop(ledger);
+    let mut ledger = Ledger::open(d.path())?;
+    let mut moved = target();
+    moved.revision += 1;
+    assert!(
+        Desktop::open(d.path(), moved)?
+            .recovery_request(&ledger)
+            .is_err()
+    );
+    let desk = Desktop::open(d.path(), target())?;
+    assert_eq!(desk.recovery_request(&ledger)?, req);
+    assert!(desk.admit(&mut ledger, &req, true, |_| true).is_err());
+    let mut changed = req;
+    changed.approval = [55; 16];
+    for bad in [serde_json::to_vec(&changed)?, vec![0]] {
+        db.execute("UPDATE desktop_requests SET frame=?", [bad])?;
+        assert!(desk.recovery_request(&ledger).is_err());
+    }
+    db.execute("DELETE FROM desktop_requests", [])?;
+    assert!(desk.recovery_request(&ledger).is_err());
+    Ok(())
+}
+#[test]
 fn fresh_poll_is_mandatory_and_failure_is_sticky() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut desk = Desktop::open(d.path(), target())?;

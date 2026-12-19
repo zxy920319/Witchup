@@ -114,6 +114,9 @@ impl Ledger {
         snapshot BLOB NOT NULL,workspace BLOB NOT NULL,digest BLOB NOT NULL,
         lease INTEGER NOT NULL,expires INTEGER NOT NULL,phase TEXT NOT NULL,
         pid INTEGER,birth INTEGER,UNIQUE(device,request));
+        CREATE TABLE IF NOT EXISTS desktop_requests(
+        execution BLOB PRIMARY KEY NOT NULL REFERENCES turns(execution),
+        frame BLOB NOT NULL CHECK(length(frame) BETWEEN 1 AND 4096));
         CREATE UNIQUE INDEX IF NOT EXISTS one_writer ON turns(workspace)
         WHERE phase NOT IN ('cancelled','complete');
         CREATE TABLE IF NOT EXISTS turn_events(
@@ -137,6 +140,21 @@ impl Ledger {
         dependencies_ready: bool,
         granted: impl Fn() -> bool,
     ) -> Result<Admission> {
+        self.admit_bound(k, dependencies_ready, granted, None)
+    }
+    pub(crate) fn desktop_frame(&self, execution: [u8; 16]) -> Result<Vec<u8>> {
+        Ok(self.0.query_row(
+            "SELECT frame FROM desktop_requests WHERE execution=? AND length(frame) BETWEEN 1 AND 4096",
+            [execution], |row| row.get(0),
+        )?)
+    }
+    pub(crate) fn admit_bound(
+        &mut self,
+        k: &Intent,
+        dependencies_ready: bool,
+        granted: impl Fn() -> bool,
+        frame: Option<&[u8]>,
+    ) -> Result<Admission> {
         if !granted()
             || k.lease <= 0
             || [k.device, k.request, k.snapshot, k.execution].contains(&[0; 16])
@@ -158,6 +176,12 @@ impl Ledger {
             "INSERT INTO turn_events(execution,kind) VALUES(?,'intent')",
             [k.execution],
         )?;
+        if let Some(frame) = frame {
+            tx.execute(
+                "INSERT INTO desktop_requests(execution,frame) VALUES(?,?)",
+                params![k.execution, frame],
+            )?;
+        }
         if !granted() {
             return Err("revoked".into());
         }

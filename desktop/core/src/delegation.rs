@@ -335,7 +335,8 @@ impl Desktop {
         let p = self.current.as_ref().ok_or("offline")?;
         let intent = r.intent()?;
         let live = || p.matches(r) && approved(r) && p.valid();
-        let state = ledger.admit(&intent, ready, live)?;
+        let frame = serde_json::to_vec(r)?;
+        let state = ledger.admit_bound(&intent, ready, live, Some(&frame))?;
         Ok(match state {
             Admission::New => Accepted::New {
                 permit: Box::new(p.clone()),
@@ -355,6 +356,19 @@ impl Desktop {
             return Err("snapshot denied".into());
         }
         Ok(self.target)
+    }
+    /// Recover only the typed metadata committed with the original intent.
+    /// This does not restore a permit or authorize any new work.
+    pub fn recovery_request(&self, ledger: &Ledger) -> Result<Request> {
+        let frame = ledger.desktop_frame(self.target.execution)?;
+        let req = Request::parse(&frame)?;
+        if req.grant.offer.target != self.target
+            || serde_json::to_vec(&req)? != frame
+            || ledger.existing(&req.intent()?)?.is_none()
+        {
+            return Err("unconfirmed recovery record".into());
+        }
+        Ok(req)
     }
     /// Mint a fresh challenge only for the exact locally confirmed request.
     /// The issuer must independently check the digest and the current target.

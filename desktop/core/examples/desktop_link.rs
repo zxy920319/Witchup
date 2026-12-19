@@ -49,15 +49,51 @@ struct Plan {
     input: [u8; 32],
 }
 fn main() -> Result<()> {
-    if std::env::args().nth(1).as_deref() != Some("--synthetic") {
-        return Err("test mode required".into());
+    match std::env::args().nth(1).as_deref() {
+        Some("--synthetic") => (),
+        Some("--synthetic-worker") => {
+            let dir = std::env::current_dir()?;
+            if dir.parent() != Some(std::env::temp_dir().as_path())
+                || !dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|s| s.starts_with("witchup-link-"))
+                || dir.read_dir()?.next().is_some()
+            {
+                return Err("empty temporary test directory required".into());
+            }
+            return execute(
+                &dir,
+                serde_json::from_str(&std::env::var("WITCHUP_LINK_TEST_TARGET")?)?,
+            );
+        }
+        _ => return Err("test mode required".into()),
     }
     let target: Target = read()?;
     let binding: [u8; 16] = read()?;
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::Builder::new().prefix("witchup-link-").tempdir()?;
+    // The supervisor knows only the fixture target and workspace binding.
+    // The execution process owns all grants, actual requests and receipts.
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .arg("--synthetic-worker")
+        .current_dir(dir.path())
+        .env(
+            "WITCHUP_LINK_TEST_TARGET",
+            serde_json::to_string(&(target, binding))?,
+        )
+        .status()?;
+    if status.success() {
+        return Ok(()); // Cancelled before admission.
+    }
+    if status.code() != Some(41) || line()? != b"recover" {
+        return Err("expected interrupted fixture".into());
+    }
+    recover(dir.path(), target)
+}
+fn execute(dir: &std::path::Path, (target, binding): (Target, [u8; 16])) -> Result<()> {
     let package = Registry::default().reviewed(Tool::Dsh, true)?;
-    let mut desktop = Desktop::open(dir.path(), target)?;
-    let mut ledger = Ledger::open(dir.path())?;
+    let mut desktop = Desktop::open(dir, target)?;
+    let mut ledger = Ledger::open(dir)?;
     let plan = Plan {
         target,
         capability: Capability::DshProposal,
@@ -112,14 +148,14 @@ fn main() -> Result<()> {
         return Err("missing receipts".into());
     }
     send(&pending[0])?;
-    drop(ledger);
-    drop(desktop);
-    if local.valid() || line()? != b"recover" {
-        return Err("expected disconnect".into());
-    }
-    let mut desktop = Desktop::open(dir.path(), target)?;
-    let ledger = Ledger::open(dir.path())?;
-    send(desktop.reconcile_offer(&selected)?)?;
+    // Skip destructors, including SQLite shutdown, before the first ACK.
+    std::process::exit(41)
+}
+fn recover(dir: &std::path::Path, target: Target) -> Result<()> {
+    let mut desktop = Desktop::open(dir, target)?;
+    let ledger = Ledger::open(dir)?;
+    let request = desktop.recovery_request(&ledger)?;
+    send(desktop.reconcile_offer(&request)?)?;
     desktop.accept(read()?)?;
     for receipt in desktop.pending(&ledger, &request)? {
         send(receipt)?;
