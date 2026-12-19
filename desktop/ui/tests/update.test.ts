@@ -5,6 +5,25 @@ import { beforeEach, expect, it, vi } from "vitest";
 import UpdateCheck from "../src/UpdateCheck.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
+it("reports preserved Skill differences and unknown optional tools without granting access", async () => {
+  call.mockResolvedValueOnce({
+    installation: { client: "matched", skill_revision: "different_preserved" },
+    tools: [
+      { tool: "codex", matched_version: "0.175.0" },
+      { tool: "gemini", matched_version: null },
+    ],
+  });
+  const view = mount(UpdateCheck);
+  expect(call).not.toHaveBeenCalled();
+  await view.get("[data-optional]").trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("已保留原文件");
+  expect(view.text()).toContain("0.175.0");
+  expect(view.text()).toContain("未核实");
+  expect(view.text()).toContain("未授予调用权限");
+  expect(call.mock.calls).toEqual([["optional_versions"]]);
+  view.unmount();
+});
 const pair = {
   decision: "defer",
   activity: { receipts: true, scans: false, unknown: true },

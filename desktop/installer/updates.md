@@ -27,6 +27,8 @@ Exit 50 rejects unreadable, incomplete or unverifiable inputs. Exit 0 means the 
 | New host, with or without a new Worker, idle sample | staged_self_check_required |
 | Wrong x64 PE, protocol other than WF01, digest failure, missing file or actual WinTrust publisher mismatch | verification_failed |
 
+The separate optional check compares the Client and its Skill with the reviewed Client build. Different Skill bytes can mean another revision or local edits. Neither is overwritten. Native package matches identify only reviewed file sets. Missing or unknown versions do not authorize a protocol or disable Desktop. No external tool, wrapper, login or sync is launched by this check.
+
 ## After an interrupted update
 
 Stop new writes and keep the original and updated stores separate. With writers closed, submit `{"operation":"checkpoint","directory":"D:\\test-data"}` before updating. Keep the returned checkpoint outside the directory. Use the same path on recovery. This reads witchup.db, optional inventory.db and their WAL and rollback journals. A busy writer or an unreadable input fails closed. Even ordinary checkpointing can change these bytes. A difference requires inspection and never establishes which version is newer.

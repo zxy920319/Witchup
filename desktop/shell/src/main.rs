@@ -356,6 +356,21 @@ struct AccessStatus {
 }
 
 #[tauri::command]
+async fn optional_versions(window: tauri::WebviewWindow) -> Result<impl Serialize, ()> {
+    let visible = || window.label() == "main" && window.is_visible().unwrap_or(false);
+    if !visible() {
+        return Err(());
+    }
+    let result = tauri::async_runtime::spawn_blocking(|| {
+        static CHECK: Mutex<()> = Mutex::new(());
+        let _guard = CHECK.try_lock().map_err(|_| ())?;
+        Ok::<_, ()>(witchup_core::tools::bridge::installation::optional_versions())
+    })
+    .await
+    .map_err(|_| ())??;
+    visible().then_some(result).ok_or(())
+}
+#[tauri::command]
 async fn preview_update(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<Desktop>>,
@@ -1110,6 +1125,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             preview_update,
+            optional_versions,
             access_status,
             model_settings_read,
             model_settings_update,

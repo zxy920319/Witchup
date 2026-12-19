@@ -5,12 +5,41 @@ use crate::scan::{local_directory, open};
 use std::{io::Write, path::Path, ptr::null_mut};
 use windows_sys::{Win32::System::Registry::*, core::w};
 
+// Exact bytes emitted by CLIENT_SHA256 into an empty disposable profile.
+const EMBEDDED_SKILL: &str = "f88eae3623f90b4d28b15b25bd5f97ea37ec8856047364b60c51e8b8a656d03c";
+fn skill_revision(path: &Path, expected: &str) -> &'static str {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let Some(parent) = path.parent() else {
+        return "unverified";
+    };
+    let Ok(_pins) = local_directory(parent) else {
+        return "unavailable";
+    };
+    let Ok(file) = open(path, false) else {
+        return "unavailable";
+    };
+    let mut bytes = Vec::new();
+    if crate::scan::links(&file).ok() != Some(1)
+        || file.take(262145).read_to_end(&mut bytes).is_err()
+        || bytes.len() > 262144
+    {
+        return "unverified";
+    }
+    if format!("{:x}", Sha256::digest(bytes)) == expected {
+        "matches_embedded"
+    } else {
+        "different_preserved"
+    }
+}
+
 #[derive(serde::Serialize)]
 struct Inventory {
     client: &'static str,
     path_entry: Option<usize>,
     uri: &'static str,
     skill: &'static str,
+    skill_revision: &'static str,
 }
 fn registration() -> Result<Option<String>, ()> {
     let mut value = [0u16; 2048];
@@ -75,6 +104,7 @@ fn inspect(
     Inventory {
         client,
         uri,
+        skill_revision: skill_revision(&skill, EMBEDDED_SKILL),
         skill: if present(&skill) {
             "present_preserved"
         } else {
@@ -124,6 +154,24 @@ fn legacy_presence() -> serde_json::Value {
         "session_desktop":desktop
     })
 }
+pub fn optional_versions() -> serde_json::Value {
+    use crate::tools::{ALL, harness::pinned_version, package::Package};
+    let client = profile().ok().map(|home| {
+        inspect(
+            &home,
+            &std::env::var_os("PATH").unwrap_or_default(),
+            registration(),
+            CLIENT_SHA256,
+        )
+    });
+    let tools = ALL.map(|tool| {
+        let version = pinned_version(tool)
+            .ok()
+            .filter(|_| Package::verify(tool).is_ok());
+        serde_json::json!({"tool":tool.name(),"matched_version":version})
+    });
+    serde_json::json!({"installation":client,"tools":tools,"protocol":"not_probed","tool_trust":"not_granted","changes":0})
+}
 pub fn run() -> i32 {
     let Ok(home) = profile() else { return 41 };
     let status = inspect(
@@ -148,10 +196,15 @@ fn no_client_and_unrelated_handlers_are_preserved() -> crate::Result<()> {
     let env = std::env::join_paths([home, &bin])?;
     let expected = format!("{:x}", Sha256::digest(b"fixture"));
     let absent = inspect(home, &env, Ok(None), &expected);
+    assert_eq!(absent.skill_revision, "unavailable");
     assert_eq!((absent.client, absent.uri), ("unavailable", "absent"));
     std::fs::create_dir_all(&bin)?;
     std::fs::create_dir_all(skill.parent().unwrap())?;
     std::fs::write(&skill, b"my edits")?;
+    assert_eq!(
+        skill_revision(&skill, &format!("{:x}", Sha256::digest(b"my edits"))),
+        "matches_embedded"
+    );
     let exe = bin.join("witchup.exe");
     std::fs::write(&exe, b"fixture")?;
     let matched = inspect(
@@ -166,6 +219,7 @@ fn no_client_and_unrelated_handlers_are_preserved() -> crate::Result<()> {
     );
     std::fs::write(&exe, b"other")?;
     let unknown = inspect(home, &env, Ok(Some("different".into())), &expected);
+    assert_eq!(unknown.skill_revision, "different_preserved");
     assert_eq!(
         (unknown.client, unknown.uri),
         ("unverified", "other_preserved")

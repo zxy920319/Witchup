@@ -31,6 +31,48 @@ type Report = {
 const report = ref<Report | null>(null);
 const busy = ref(false);
 const error = ref(false);
+const clients = {
+  matched: "与已核验版本一致",
+  unavailable: "未找到或无法读取",
+  unverified: "版本未核实",
+};
+const skills = {
+  unavailable: "未找到或无法读取",
+  unverified: "无法核对，保留原文件",
+  matches_embedded: "与已核验 Client 自带版本一致",
+  different_preserved: "与已核验 Client 自带版本不同，已保留原文件",
+};
+const names = {
+  codex: "Codex",
+  dsh: "DeepSeek Harness",
+  agy: "Antigravity CLI",
+  gemini: "Gemini CLI",
+  claude: "Claude Code",
+  opencode: "OpenCode",
+};
+type Optional = {
+  installation: {
+    client: keyof typeof clients;
+    skill_revision: keyof typeof skills;
+  } | null;
+  tools: { tool: keyof typeof names; matched_version: string | null }[];
+};
+const optional = ref<Optional | null>(null);
+const probing = ref(false);
+const probeError = ref(false);
+async function checkOptional() {
+  if (probing.value) return;
+  probing.value = true;
+  optional.value = null;
+  probeError.value = false;
+  try {
+    optional.value = await invoke<Optional>("optional_versions");
+  } catch {
+    probeError.value = true;
+  } finally {
+    probing.value = false;
+  }
+}
 async function compare() {
   if (busy.value) return;
   busy.value = true;
@@ -89,6 +131,41 @@ async function compare() {
         <p>仅核对本地文件，尚未验证发布记录。</p>
       </div>
     </div>
+    <div class="row">
+      <p>
+        核对独立 Client、Skill 和可选工具的本机文件。不会启动工具或修改配置。
+      </p>
+      <button
+        type="button"
+        class="outline"
+        data-optional
+        :disabled="probing"
+        @click="checkOptional"
+      >
+        {{ probing ? "正在核对文件…" : "检查可选工具" }}
+      </button>
+    </div>
+    <div aria-live="polite">
+      <p v-if="probeError">暂时无法核对可选工具，仍可比较桌面版本。</p>
+      <div v-if="optional" class="result">
+        <p>
+          Client · {{ clients[optional.installation?.client ?? "unavailable"] }}
+        </p>
+        <p>
+          Skill ·
+          {{ skills[optional.installation?.skill_revision ?? "unavailable"] }}
+        </p>
+        <dl>
+          <div v-for="tool in optional.tools" :key="tool.tool">
+            <dt>{{ names[tool.tool] }}</dt>
+            <dd>{{ tool.matched_version ?? "未核实" }}</dd>
+          </div>
+        </dl>
+        <p>
+          仅显示与已核验文件匹配的版本。未测试登录和协议，也未授予调用权限。
+        </p>
+      </div>
+    </div>
   </section>
 </template>
 <style scoped>
@@ -118,5 +195,20 @@ p {
   padding: 12px;
   border-radius: 8px;
   background: #f3eefb;
+}
+dl {
+  margin: 10px 0;
+  font-size: 14px;
+}
+dl div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 0;
+}
+dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 </style>
