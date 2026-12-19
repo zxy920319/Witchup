@@ -37,13 +37,18 @@ fn change_at(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Change>> {
 }
 pub(crate) fn difference(
     tx: &rusqlite::Transaction<'_>,
-    previous: i64,
+    (previous, files, total): (i64, u64, u64),
     now: i64,
 ) -> Result<Option<Change>> {
+    // Missing or truncated inventory must not turn into apparent growth.
+    // A successful full scan can still publish a new baseline without a delta.
     let Some(bytes) = tx
         .query_row(
-            "SELECT b.bytes-a.bytes FROM checkpoint a,checkpoint b WHERE a.run=? AND b.run=?",
-            params![previous, now],
+            "SELECT b.bytes-a.bytes FROM checkpoint a,checkpoint b
+             WHERE a.run=?1 AND b.run=?2 AND a.files=?3 AND a.bytes=?4
+             AND (SELECT count(*)=?3 AND count(bytes)=?3 AND coalesce(sum(bytes),0)=?4
+                  FROM entries WHERE run=?1)",
+            params![previous, now, files, total],
             |r| r.get(0),
         )
         .optional()?
@@ -150,18 +155,27 @@ pub fn page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>>
     let idx = inventory(dir)?;
     let valid = c
         .query_row(
-            "SELECT id FROM scans WHERE status='complete' ORDER BY id DESC LIMIT 1",
+            "SELECT id,files,bytes FROM scans WHERE status='complete' ORDER BY id DESC LIMIT 1",
             [],
-            |r| r.get::<_, i64>(0),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, u64>(2)?,
+                ))
+            },
         )
         .optional()?;
-    if valid != Some(id) {
+    let Some((latest, files, bytes)) = valid else {
+        return Err("snapshot expired".into());
+    };
+    if latest != id {
         return Err("snapshot expired".into());
     }
     let tx = idx.unchecked_transaction()?;
     if !tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=?)",
-        [id],
+        "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=? AND files=? AND bytes=?)",
+        params![id, files, bytes],
         |r| r.get::<_, bool>(0),
     )? {
         return Err("rebuild required".into());
@@ -177,4 +191,39 @@ pub fn page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>>
         })
     })?
     .collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn incomplete_baseline_does_not_report_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        control(dir.path())?.execute(
+            "INSERT INTO scans(id,status,files,bytes) VALUES(1,'complete',1,5)",
+            [],
+        )?;
+        let mut db = inventory(dir.path())?;
+        db.execute_batch(
+            "INSERT INTO entries(run,path,bytes,category) VALUES(1,'a',5,'other'),(2,'a',7,'other');
+        INSERT INTO checkpoint VALUES(1,1,5),(2,1,7);",
+        )?;
+        assert_eq!(page(dir.path(), 1, "", 0)?.len(), 1);
+        for damage in [
+            "DELETE FROM entries WHERE run=1",
+            "UPDATE entries SET bytes=6 WHERE run=1",
+            "UPDATE entries SET bytes=NULL WHERE run=1",
+            "DELETE FROM checkpoint WHERE run=1",
+            "UPDATE checkpoint SET files=2 WHERE run=1",
+        ] {
+            let tx = db.transaction()?;
+            assert_eq!(difference(&tx, (1, 1, 5), 2)?.unwrap().delta, 2);
+            tx.execute(damage, [])?;
+            assert!(difference(&tx, (1, 1, 5), 2)?.is_none());
+            tx.rollback()?;
+        }
+        db.execute("UPDATE checkpoint SET bytes=6 WHERE run=1", [])?;
+        assert!(page(dir.path(), 1, "", 0).is_err());
+        Ok(())
+    }
 }

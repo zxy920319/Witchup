@@ -22,6 +22,9 @@ windows-sys = { version = "0.61", features = [
 
 tempfile = "3"
 
+[dev-dependencies]
+witchup-file-worker = { path = "../file-worker", features = ["runtime-probe"] }
+
 [[test]]
 name = "fault"
 harness = false

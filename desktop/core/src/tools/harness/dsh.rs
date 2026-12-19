@@ -39,7 +39,7 @@ const DISABLE: &[&str] = &[
     "session-telemetry-otel",
     "session-title-llm",
 ];
-fn patch(port: u16) -> String {
+pub(in crate::tools) fn patch(port: u16) -> String {
     let mut rows = format!(
         "- id: credentials\n  disabled: false\n- id: authorization\n  disabled: false\n- id: deepseek-account\n  disabled: false\n- id: llm-deepseek\n  config:\n    baseURL: 'http://127.0.0.1:{port}/anthropic'\n"
     );

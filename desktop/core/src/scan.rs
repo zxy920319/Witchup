@@ -3,7 +3,7 @@ use crate::{
     listing::Entries,
     store::{Summary, control, inventory},
 };
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -409,12 +409,15 @@ fn run_scan(
     }
     let scope = grant.scope()?;
     let c = control(dir)?;
-    let previous = c.query_row(
-        "SELECT coalesce(max(id),0) FROM scans JOIN baselines USING(id)
- WHERE status='complete' AND scope=? AND errors=0 AND offline=0 AND links=0",
-        [&scope],
-        |r| r.get::<_, i64>(0),
-    )?;
+    let previous = c
+        .query_row(
+            "SELECT id,files,bytes FROM scans JOIN baselines USING(id)
+ WHERE status='complete' AND scope=? AND errors=0 AND offline=0 AND links=0
+ ORDER BY id DESC LIMIT 1",
+            [&scope],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
     c.execute("INSERT INTO scans(status) VALUES('pending')", [])?;
     let id = c.last_insert_rowid();
     let result = (|| -> Result<Summary> {
@@ -451,7 +454,11 @@ fn run_scan(
             "INSERT INTO checkpoint VALUES(?,?,?)",
             params![id, summary.files, summary.bytes],
         )?;
-        if previous > 0 && summary.errors == 0 && summary.offline == 0 && summary.links == 0 {
+        if let Some(previous) = previous
+            && summary.errors == 0
+            && summary.offline == 0
+            && summary.links == 0
+        {
             summary.change = crate::store::difference(&tx, previous, id)?;
         }
         grant.check()?;

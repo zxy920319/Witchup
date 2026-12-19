@@ -477,7 +477,49 @@ impl Stage {
     /// Restore into a separate inactive database and verify every record
     /// against a witness taken before the copy. Never switch live settings.
     pub fn restore_copy(&self, expected: &Manifest, live: impl Fn() -> bool) -> Result<Self> {
-        let mut copy = Connection::open_in_memory()?;
+        self.copy_into(Connection::open_in_memory()?, expected, &live)
+    }
+    /// Disposable rehearsal for the synthetic migration driver. No user
+    /// destination, in-place overwrite, persistent export or activation.
+    pub fn rehearse_reopen(&self, expected: &Manifest, live: impl Fn() -> bool) -> Result<Self> {
+        if !live() || self.manifest()? != *expected {
+            return Err("invalid backup witness".into());
+        }
+        let dir = tempfile::tempdir()?;
+        let _root = crate::scan::local_directory(dir.path())?;
+        let path = dir.path().join("archive.sqlite");
+        let pin = File::options()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)?;
+        let disk = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        disk.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL")?;
+        let saved = self.copy_into(disk, expected, &live)?;
+        saved.0.close().map_err(|(_, err)| err)?;
+        pin.sync_all()?;
+        if !live() {
+            return Err("reopen interrupted".into());
+        }
+        let reopened = Self(Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?);
+        if reopened.manifest()? != *expected {
+            return Err("disk witness mismatch".into());
+        }
+        let restored = reopened.restore_copy(expected, live)?;
+        drop((reopened, pin, _root));
+        dir.close()?;
+        Ok(restored)
+    }
+    fn copy_into(
+        &self,
+        mut copy: Connection,
+        expected: &Manifest,
+        live: &impl Fn() -> bool,
+    ) -> Result<Self> {
         {
             let backup = Backup::new(&self.0, &mut copy)?;
             loop {
@@ -856,6 +898,22 @@ mod tests {
             |s: &mut Stage, f: &mut Freeze| s.import(f, &src, [5; 16], Kind::KnownRuntime, || true);
         load(&mut stage, &mut freeze)?;
         let witness = stage.manifest()?;
+        for stop in 1..=6 {
+            let ticks = std::cell::Cell::new(0);
+            assert!(
+                stage
+                    .rehearse_reopen(&witness, || {
+                        ticks.set(ticks.get() + 1);
+                        ticks.get() < stop
+                    })
+                    .is_err()
+            );
+            assert_eq!(stage.manifest()?, witness);
+        }
+        assert_eq!(
+            stage.rehearse_reopen(&witness, || true)?.manifest()?,
+            witness
+        );
         assert!(stage.restore_copy(&witness, || false).is_err());
         for sql in [
             "UPDATE staged SET state='pending'",
@@ -864,6 +922,7 @@ mod tests {
         ] {
             let other = stage.restore_copy(&witness, || true)?;
             other.0.execute(sql, [])?;
+            assert!(other.rehearse_reopen(&witness, || true).is_err());
             assert!(other.restore_copy(&witness, || true).is_err());
         }
         stage

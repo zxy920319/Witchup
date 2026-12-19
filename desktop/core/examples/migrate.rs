@@ -100,7 +100,9 @@ fn main() -> Result<()> {
         } else {
             assert_eq!(Some(&manifest), witness.as_ref())
         }
-        stage = stage.restore_copy(witness.as_ref().unwrap(), || true)?;
+        stage = stage.rehearse_reopen(witness.as_ref().unwrap(), || true)?;
+        assert_eq!(stage.manifest()?, *witness.as_ref().unwrap());
+        println!("disk backup closed, reopened read-only, restored and compared");
         println!("stage pass {pass}: 47 rows, 21 unresolved, switch disabled");
     }
     let sealed = stage.archived([22; 16], "D12", &key)?.unwrap();

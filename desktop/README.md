@@ -113,6 +113,18 @@ For disposable automated testing only, build with `--features smoke` and use the
 
 The adapter remains limited to a synthetic identity, temporary workspace, no tool calls and a loopback model. Run `cargo run --locked -p witchup-core --example dsh_boundary` to check isolated file and loopback prerequisites using a separate LPAC probe. It does not open a credential store, change installation ACLs or run a model. A failed runtime or network prerequisite keeps account-backed work disabled. A probe cannot certify confinement of the installed application.
 
-### Archive verification
+### DSH isolation and independent Client checks
 
-The migration rehearsal compares per-domain dispositions and a manifest of ordered identities, revisions and content digests after restoring each pass into a separate inactive SQLite database. A changed payload cannot count as a duplicate just because its stored digest matches the source. Keep the original databases and encrypted journals intact. This check provides neither a live cutover nor a replacement for independently protected backups.
+On Windows x64 with the pinned installation, run `cargo test --locked -p witchup-core --lib dsh_lpac -- --ignored --nocapture`. The library test compares a zero-capability LPAC to a second disposable LPAC with the named [registryRead capability](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer). This capability can expose more than the Winsock catalog. It is limited to this experiment. The inventory Worker continues to require zero capabilities. No loopback exemptions, network capabilities, drive ACL changes or profile copies are used.
+
+The test holds the verified source files and stages 1,769 reviewed files without the command wrapper. It pins the staged bytes again. The package and work directory are read-only to the child. Temporary state goes to a separate low-integrity scratch directory. The supervisor checks LPAC, capability, image, Job membership and child restriction before resume. The Node path options depend on rejecting redirects in the staged tree. Native caching and local builds are disabled.
+
+On the reference machine, the second LPAC passed version and Headless flag checks and Winsock initialization. The positive-control listener was unreachable from the probe. The empty-profile turn still failed on a volume-root metadata check. The test requires this denial and fails on an unreviewed outcome. This result cannot authorize account access or establish general network isolation. [Headless authentication](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) remains separate from the Client grant.
+
+For the independent reverse direction, build `cargo build --locked -p witchup-core --example dsh_pin` and follow the companion Hub internal/desktop/README.md. This helper holds verified files open for the duration of a standalone Windows test. It neither launches DSH nor reads sessions. The Hub fixture uses a temporary extension in a new profile only. Never connect it to the Desktop child.
+
+### Inventory and archive verification
+
+For the active page, the index checkpoint must agree with the published file count and byte total. Before calculating changes, the previous checkpoint and the measured row count and byte sum must agree with the control database. If any of these checks fail, a full scan can publish a fresh baseline without reporting growth or deletions. This is a consistency check, not an incremental journal reader.
+
+The synthetic migration rehearsal writes a fresh temporary SQLite backup, flushes it, closes the writer, reopens it read-only and restores into a separate inactive database. Each step checks integrity and compares per-domain dispositions and a manifest of ordered identities, revisions and content digests. A changed payload cannot count as a duplicate just because its stored digest matches the source. Keep the original databases and encrypted journals intact. This check provides neither a live cutover nor a replacement for independently protected backups.

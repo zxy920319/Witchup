@@ -75,7 +75,7 @@ impl Sid {
         Ok(Self(sid, name))
     }
     // Only for the newly created disposable image. No user file or source ACL changes.
-    fn executable(&self, path: &Path) -> io::Result<()> {
+    fn image_access(&self, path: &Path, inherit: bool, scratch: bool) -> io::Result<()> {
         unsafe {
             let mut ptr = null_mut();
             check(ConvertSidToStringSidW(self.0, &mut ptr))?;
@@ -85,7 +85,12 @@ impl Sid {
                 len += 1
             }
             let id = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
-            let sddl = wide(format!("D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FRFX;;;{id})"));
+            let flags = if inherit { "OICI" } else { "" };
+            let rights = if scratch { "0x13019f" } else { "FRFX" };
+            let label = if scratch { "S:(ML;OICI;NW;;;LW)" } else { "" };
+            let sddl = wide(format!(
+                "D:P(A;{flags};FA;;;OW)(A;{flags};FA;;;SY)(A;{flags};{rights};;;{id}){label}"
+            ));
             let mut desc = null_mut();
             check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
@@ -96,10 +101,100 @@ impl Sid {
             let _desc = Local(desc);
             check(SetFileSecurityW(
                 wide(path).as_ptr(),
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION
+                    | if scratch {
+                        LABEL_SECURITY_INFORMATION
+                    } else {
+                        0
+                    },
                 desc,
             ))
         }
+    }
+}
+
+/// Test host only. The file worker never uses the catalog capability.
+#[cfg(feature = "runtime-probe")]
+pub struct RuntimeProbe {
+    sid: Sid,
+    dir: tempfile::TempDir,
+    catalog: Option<Local>,
+    group: Option<Box<SID_AND_ATTRIBUTES>>,
+}
+#[cfg(feature = "runtime-probe")]
+impl RuntimeProbe {
+    pub fn new(catalog: bool) -> io::Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("wu-")
+            .rand_bytes(24)
+            .tempdir()?;
+        let sid = Sid::new(dir.path().file_name().unwrap())?;
+        sid.image_access(dir.path(), true, false)?;
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir(&scratch)?;
+        sid.image_access(&scratch, true, true)?;
+        let catalog = catalog.then(Self::registry_read).transpose()?;
+        let group = catalog.as_ref().map(|s| {
+            Box::new(SID_AND_ATTRIBUTES {
+                Sid: s.0,
+                Attributes: 4,
+            })
+        });
+        Ok(Self {
+            sid,
+            dir,
+            catalog,
+            group,
+        })
+    }
+    fn registry_read() -> io::Result<Local> {
+        let (mut groups, mut caps) = (null_mut(), null_mut());
+        let (mut ng, mut nc) = (0, 0);
+        unsafe {
+            check(DeriveCapabilitySidsFromName(
+                windows_sys::w!("registryRead"),
+                &mut groups,
+                &mut ng,
+                &mut caps,
+                &mut nc,
+            ))?;
+            let _groups = Local(groups.cast());
+            let _caps = Local(caps.cast());
+            for i in 0..ng {
+                drop(Local(*groups.add(i as usize)))
+            }
+            if nc != 1 {
+                for i in 0..nc {
+                    drop(Local(*caps.add(i as usize)))
+                }
+                return Err(denied("unexpected registry SID count"));
+            }
+            Ok(Local(*caps))
+        }
+    }
+    pub fn root(&self) -> &Path {
+        self.dir.path()
+    }
+    // Pointers are valid only while this probe is alive.
+    pub fn capabilities(&self) -> SECURITY_CAPABILITIES {
+        SECURITY_CAPABILITIES {
+            AppContainerSid: self.sid.0,
+            CapabilityCount: u32::from(self.group.is_some()),
+            Capabilities: self
+                .group
+                .as_deref()
+                .map_or(null_mut(), |g| std::ptr::from_ref(g).cast_mut()),
+            ..Default::default()
+        }
+    }
+    pub fn check(&self, process: &OwnedHandle, job: &OwnedHandle) -> io::Result<u64> {
+        verify(
+            process.as_raw_handle(),
+            job.as_raw_handle(),
+            &self.sid,
+            self.catalog.as_ref().map(|s| s.0),
+        )
     }
 }
 
@@ -165,7 +260,7 @@ fn job() -> io::Result<OwnedHandle> {
         Ok(job)
     }
 }
-fn verify(handle: HANDLE, job: HANDLE, sid: &Sid) -> io::Result<u64> {
+fn verify(handle: HANDLE, job: HANDLE, sid: &Sid, expected: Option<PSID>) -> io::Result<u64> {
     unsafe {
         let mut yes = 0;
         check(IsProcessInJob(handle, job, &mut yes))?;
@@ -228,7 +323,12 @@ fn verify(handle: HANDLE, job: HANDLE, sid: &Sid) -> io::Result<u64> {
             size_of_val(&buf) as u32,
             &mut len,
         ))?;
-        if (*(buf.as_ptr().cast::<TOKEN_GROUPS>())).GroupCount != 0 {
+        let groups = &*buf.as_ptr().cast::<TOKEN_GROUPS>();
+        if groups.GroupCount != u32::from(expected.is_some())
+            || expected.is_some_and(|s| {
+                groups.Groups[0].Attributes & 4 == 0 || EqualSid(groups.Groups[0].Sid, s) == 0
+            })
+        {
             return Err(denied("unexpected capabilities"));
         }
         check(GetTokenInformation(
@@ -287,7 +387,7 @@ impl Worker {
         let mut dest = File::create_new(&path)?;
         io::copy(&mut File::open(exe)?, &mut dest)?;
         drop(dest);
-        sid.executable(&path)?;
+        sid.image_access(&path, false, false)?;
         let mut image = File::options().read(true).share_mode(1).open(&path)?;
         let mut hash = Sha256::new();
         io::copy(&mut image, &mut hash)?;
@@ -366,7 +466,7 @@ impl Worker {
             let thread = OwnedHandle::from_raw_handle(pi.hThread);
             let launch = Launch {
                 pid: pi.dwProcessId,
-                created: verify(pi.hProcess, jobs[0], &sid)?,
+                created: verify(pi.hProcess, jobs[0], &sid, None)?,
             };
             drop(attrs);
             let child = Self {
