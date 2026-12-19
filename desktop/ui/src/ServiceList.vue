@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { subscriptionGuard } from "./subscription";
 type Target = { device: string; source: string; generation: number };
 const states = {
   running: "运行中",
@@ -28,6 +29,7 @@ const latest = ref<ServiceSnapshot>();
 const filter = ref("");
 const selected = ref("");
 const disconnected = ref(false);
+const accepts = subscriptionGuard();
 // A missing poll clears the display, not the last observed timestamp.
 const clearedThrough = ref(-1);
 function matches(s: ServiceSnapshot) {
@@ -84,7 +86,6 @@ const identity = computed(() =>
 );
 watch(identity, () => {
   clearedThrough.value = -1;
-  disconnected.value = false;
   selected.value = "";
   latest.value = undefined;
   filter.value = "";
@@ -94,10 +95,7 @@ watch(
   () => {
     const s = props.snapshot,
       t = props.target;
-    if (props.offline) {
-      disconnected.value = true;
-      selected.value = "";
-    }
+    disconnected.value = !accepts(t, !props.offline);
     if (!t || !s || disconnected.value) {
       if (latest.value) clearedThrough.value = latest.value.at_ms;
       selected.value = "";

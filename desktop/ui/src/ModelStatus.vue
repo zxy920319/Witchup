@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { subscriptionGuard } from "./subscription";
 
 // Presentation only. The caller must supply an authorized target and observations.
 type Target = {
@@ -37,6 +38,7 @@ const identity = computed(() => {
   return t && JSON.stringify([t.device, t.source, t.model, t.generation]);
 });
 const disconnected = ref(false);
+const accepts = subscriptionGuard();
 const allowed = computed(
   () => props.connection === "connected" && !disconnected.value && props.target,
 );
@@ -46,10 +48,9 @@ watch(
   ([id, connection], [previous]) => {
     if (id !== previous) {
       sample.value = {};
-      disconnected.value = false;
     }
-    if (connection !== "connected") {
-      disconnected.value = true;
+    disconnected.value = !accepts(props.target, connection === "connected");
+    if (disconnected.value) {
       sample.value = {};
       return;
     }
@@ -70,6 +71,7 @@ watch(
         !s ||
         !Number.isSafeInteger(s.at_ms) ||
         s.at_ms < 0 ||
+        s.at_ms > 8640000000000000 ||
         !Number.isSafeInteger(props.now) ||
         s.at_ms > props.now ||
         !Number.isSafeInteger(s.ttl_ms) ||
