@@ -98,6 +98,7 @@ impl Stop<'_> {
 /// Native host only. Fresh grants and preview required even for recovery.
 /// Receipts contain opaque keys only and are never interpreted as paths.
 pub struct CopyPreview {
+    pair: Option<crate::review::CheckoutPair>,
     source: Grant,
     target: Grant,
     manifest: Manifest,
@@ -113,6 +114,30 @@ pub struct CopyReceipt {
 }
 impl CopyPreview {
     pub fn inspect(roots: CopyRoots, cancel: &AtomicBool) -> Result<Self> {
+        Self::inspect_bound(roots, cancel, None)
+    }
+    pub fn checkouts(
+        roots: CopyRoots,
+        main: &Path,
+        state: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        let pair = crate::review::CheckoutPair::new(
+            roots.source.staging_root()?,
+            roots.target.staging_root()?,
+            main,
+            state,
+        )?;
+        Self::inspect_bound(roots, cancel, Some(pair))
+    }
+    fn inspect_bound(
+        roots: CopyRoots,
+        cancel: &AtomicBool,
+        pair: Option<crate::review::CheckoutPair>,
+    ) -> Result<Self> {
         let CopyRoots { source, target } = roots;
         let cancel = &Stop(&source, &target, cancel);
         cancel.check()?;
@@ -120,6 +145,10 @@ impl CopyPreview {
         let b = target.staging_root()?;
         let mut h = Sha256::new();
         h.update(b"staging-v1");
+        if let Some(p) = &pair {
+            h.update(b"linked-checkout");
+            h.update(p.binding)
+        }
         let mut ids = Vec::new();
         for p in [a, b] {
             let id = identity(&open(p, true)?)?;
@@ -130,7 +159,7 @@ impl CopyPreview {
         if ids[0][..8] == ids[1][..8] {
             return Err("separate volumes required".into());
         }
-        let manifest = checked_tree(a, cancel)?;
+        let manifest = tree_manifest(a, cancel, pair.as_ref())?;
         let mut bytes = 0u64;
         let mut files = 0;
         for (p, item) in &manifest {
@@ -151,7 +180,7 @@ impl CopyPreview {
         if files == 0 {
             return Err("no files".into());
         }
-        let existing = checked_tree(b, cancel)?;
+        let existing = tree_manifest(b, cancel, pair.as_ref())?;
         if existing
             .iter()
             .any(|(p, old)| manifest.get(p).is_none_or(|m| m.digest != old.digest))
@@ -159,6 +188,7 @@ impl CopyPreview {
             return Err("occupied target".into());
         }
         Ok(Self {
+            pair,
             source,
             target,
             manifest,
@@ -183,6 +213,9 @@ impl CopyPreview {
         let state = fs::canonicalize(state)?;
         if state.starts_with(a) || state.starts_with(b) {
             return Err("overlapping state".into());
+        }
+        if let Some(p) = &self.pair {
+            p.review(&state)?;
         }
         let db = control(&state)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS staging_items(plan BLOB NOT NULL,item BLOB NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('queued','intent','verified')),object BLOB,PRIMARY KEY(plan,item))")?;
@@ -218,7 +251,9 @@ impl CopyPreview {
             }
         }
         tx.commit()?;
-        if checked_tree(a, cancel)? != self.manifest || checked_tree(b, cancel)? != self.existing {
+        if tree_manifest(a, cancel, self.pair.as_ref())? != self.manifest
+            || tree_manifest(b, cancel, self.pair.as_ref())? != self.existing
+        {
             return Err("preview expired".into());
         }
         let mut receipt = CopyReceipt::default();
@@ -227,6 +262,9 @@ impl CopyPreview {
         let mut pins = Vec::new();
         for (relative, proof) in &self.manifest {
             cancel.check()?;
+            if let Some(p) = &self.pair {
+                p.check()?;
+            }
             let (from, to) = (a.join(relative), b.join(relative));
             let _source = local_directory(from.parent().ok_or("source")?)?;
             let _dest = local_directory(to.parent().ok_or("target")?)?;
@@ -283,12 +321,18 @@ impl CopyPreview {
                 pins.push(src);
             }
         }
-        if checked_tree(a, cancel)? != self.manifest
-            || !same_data(&self.manifest, &checked_tree(b, cancel)?)
+        if tree_manifest(a, cancel, self.pair.as_ref())? != self.manifest
+            || !same_data(
+                &self.manifest,
+                &tree_manifest(b, cancel, self.pair.as_ref())?,
+            )
         {
             return Err("final verification failed".into());
         }
         cancel.check()?;
+        if let Some(p) = &self.pair {
+            p.review(&state)?;
+        }
         Ok(receipt)
     }
 }

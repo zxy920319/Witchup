@@ -20,12 +20,13 @@ const busy = computed(() =>
     copy.value?.phase || "",
   ),
 );
-async function action(stop: boolean) {
+async function action(stop: boolean, checkout = false) {
   if (!stop && pending.value) return;
   error.value = "";
   if (!stop) pending.value = true;
   try {
-    await invoke(stop ? "cancel_copy" : "stage_copy");
+    if (checkout) await invoke("stage_copy", { checkout: true });
+    else await invoke(stop ? "cancel_copy" : "stage_copy");
     await store.refresh();
   } catch {
     error.value = "操作未完成，请检查窗口和其他任务状态。";
@@ -55,6 +56,30 @@ async function action(stop: boolean) {
         选择源和目标
       </button>
     </header>
+    <section>
+      <h2>附加工作树跨卷恢复</h2>
+      <p>
+        选择已完工的源工作树、另一卷的目标工作树及对应主仓库。两棵树须使用不同分支、相同提交与索引。目标仅可含
+        Git 登记或本次已核验的副本。
+      </p>
+      <p>
+        复制包括未跟踪和忽略文件，发现保护项或冲突会停止。保留源树和双方 Git
+        登记。恢复时选择另一棵符合条件的空工作树，不覆盖原树。
+      </p>
+      <button
+        data-stage-tree
+        :disabled="
+          busy ||
+          pending ||
+          store.busy ||
+          store.state.paused ||
+          !store.state.ready
+        "
+        @click="action(false, true)"
+      >
+        选择两棵工作树…
+      </button>
+    </section>
     <section>
       <h2>复制与恢复</h2>
       <ol>

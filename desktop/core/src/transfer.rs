@@ -138,8 +138,25 @@ type Manifest = BTreeMap<PathBuf, Proof>;
 fn tree(root: &Path) -> Result<Manifest> {
     checked_tree(root, &AtomicBool::new(false))
 }
+#[cfg(test)]
 fn checked_tree(root: &Path, cancel: &impl Stopped) -> Result<Manifest> {
-    fn visit(root: &Path, rel: &Path, out: &mut Manifest, cancel: &impl Stopped) -> Result<()> {
+    tree_manifest(root, cancel, None)
+}
+fn tree_manifest(
+    root: &Path,
+    cancel: &impl Stopped,
+    pair: Option<&crate::review::CheckoutPair>,
+) -> Result<Manifest> {
+    if let Some(pair) = pair {
+        pair.check()?;
+    }
+    fn visit(
+        root: &Path,
+        rel: &Path,
+        out: &mut Manifest,
+        cancel: &impl Stopped,
+        linked: bool,
+    ) -> Result<()> {
         if rel.components().count() > 128 {
             return Err("too deep".into());
         }
@@ -152,6 +169,12 @@ fn checked_tree(root: &Path, cancel: &impl Stopped) -> Result<Manifest> {
             let e = e?;
             let name = e.file_name();
             let s = name.to_str().ok_or("unrepresentable")?;
+            if linked && rel.as_os_str().is_empty() && s == ".git" {
+                continue;
+            }
+            if linked && s.eq_ignore_ascii_case(".gitmodules") {
+                return Err("submodule".into());
+            }
             let p = rel.join(&name);
             if private(s)
                 || s.contains(':')
@@ -175,13 +198,19 @@ fn checked_tree(root: &Path, cancel: &impl Stopped) -> Result<Manifest> {
             if m.file_attributes()
                 & (FILE_ATTRIBUTE_REPARSE_POINT
                     | FILE_ATTRIBUTE_OFFLINE
+                    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
                     | FILE_ATTRIBUTE_ENCRYPTED
                     | FILE_ATTRIBUTE_SYSTEM)
                 != 0
             {
                 return Err("unsupported attribute".into());
             }
-            let mut f = open(&e.path(), m.is_dir())?;
+            let mut f = if linked && !m.is_dir() {
+                crate::review::checkout_file(&e.path())?
+            } else {
+                open(&e.path(), m.is_dir())?
+            };
             let mut info = FILE_ID_INFO::default();
             if unsafe {
                 GetFileInformationByHandleEx(
@@ -195,7 +224,7 @@ fn checked_tree(root: &Path, cancel: &impl Stopped) -> Result<Manifest> {
                 return Err(io::Error::last_os_error().into());
             }
             let digest = if m.is_dir() {
-                visit(root, &p, out, cancel)?;
+                visit(root, &p, out, cancel, linked)?;
                 None
             } else {
                 if links(&f)? != 1 {
@@ -229,7 +258,7 @@ fn checked_tree(root: &Path, cancel: &impl Stopped) -> Result<Manifest> {
         Ok(())
     }
     let mut out = Manifest::new();
-    visit(root, Path::new(""), &mut out, cancel)?;
+    visit(root, Path::new(""), &mut out, cancel, pair.is_some())?;
     Ok(out)
 }
 fn same_data(left: &Manifest, right: &Manifest) -> bool {

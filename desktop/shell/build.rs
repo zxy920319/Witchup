@@ -15,5 +15,15 @@ fn main() {
         format!("const PIN: Option<[u8;32]> = {hash:?};"),
     )
     .unwrap();
+    let gh = r"C:\Program Files\GitHub CLI\gh.exe";
+    println!("cargo:rerun-if-changed={gh}");
+    let gh_hash = fs::read(gh)
+        .ok()
+        .map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)));
+    fs::write(
+        out.join("github_cli.rs"),
+        format!("const GH_PIN: Option<[u8;32]> = {gh_hash:?};"),
+    )
+    .unwrap();
     tauri_build::build()
 }

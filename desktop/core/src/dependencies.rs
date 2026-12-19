@@ -68,7 +68,7 @@ fn marker_text(p: &Path) -> Result<String> {
 }
 // Check the local branch tip as well as symbolic HEAD. Packed or detached
 // references remain unknown. Accept only simple components under refs/heads.
-fn branch(main: &Path, admin: &Path) -> Result<(Vec<File>, PathBuf)> {
+fn branch_path(main: &Path, admin: &Path) -> Result<PathBuf> {
     let line = marker_text(&admin.join("HEAD"))?;
     let tail = line
         .strip_prefix(r"ref: refs\heads\")
@@ -88,6 +88,10 @@ fn branch(main: &Path, admin: &Path) -> Result<(Vec<File>, PathBuf)> {
         }
         path.push(piece);
     }
+    Ok(path)
+}
+fn branch(main: &Path, admin: &Path) -> Result<(Vec<File>, PathBuf)> {
+    let path = branch_path(main, admin)?;
     let pins = local_directory(path.parent().ok_or("branch")?)?;
     let mut lock = path.as_os_str().to_owned();
     lock.push(".lock");
@@ -565,5 +569,146 @@ impl DependencyPlan<'_> {
                 Ok(())
             },
         )
+    }
+}
+
+// The two existing linked registrations remain in place. No Git command,
+// new branch, worktree registration or automatic cutover is implied.
+pub(crate) struct CheckoutPair {
+    _pins: Vec<File>,
+    locks: Vec<PathBuf>,
+    ref_locks: Vec<PathBuf>,
+    pub(crate) binding: [u8; 32],
+    state: PathBuf,
+    roots: [PathBuf; 3],
+}
+impl CheckoutPair {
+    pub(crate) fn new(a: &Path, b: &Path, main: &Path, state: &Path) -> Result<Self> {
+        let selected = Selection::finished(main, true)?;
+        let main = &selected.root;
+        let mut pins = local_directory(main)?;
+        let mut locks = vec![main.join(".git")];
+        let mut common = None;
+        let mut names = Vec::new();
+        let mut ref_locks = Vec::new();
+        let mut binding = Sha256::new();
+        for root in [a, b] {
+            if root == main {
+                return Err("main checkout".into());
+            }
+            check_scope(state, root, main)?;
+            let admin = git_dir(root, main)?;
+            pins.extend(local_directory(&admin)?);
+            let (mut refs, tip) = branch(main, &admin)?;
+            pins.append(&mut refs);
+            if names.contains(&tip) {
+                return Err("same writer".into());
+            }
+            names.push(tip.clone());
+            let mut lock = tip.as_os_str().to_owned();
+            lock.push(".lock");
+            ref_locks.push(PathBuf::from(lock));
+            let mut reference = open(&tip, false)?;
+            if links(&reference)? != 1 || reference.metadata()?.len() > 64 {
+                return Err("invalid tip".into());
+            }
+            let mut sha = String::new();
+            std::io::Read::read_to_string(&mut std::io::Read::take(&mut reference, 64), &mut sha)?;
+            let sha = sha.trim_end();
+            if sha.len() != 40
+                || !sha.bytes().all(|v| v.is_ascii_hexdigit())
+                || sha.bytes().all(|v| v == b'0')
+            {
+                return Err("unsupported tip".into());
+            }
+            binding.update(sha);
+            pins.push(reference);
+            let index = open(&admin.join("index"), false)?;
+            if links(&index)? != 1 {
+                return Err("shared index".into());
+            }
+            let layout = local_git::untracked(&index, ".git", ".gitmodules")?;
+            binding.update(layout);
+            let revision = (sha.to_owned(), layout);
+            if common
+                .replace(revision.clone())
+                .is_some_and(|c| c != revision)
+            {
+                return Err("different revisions".into());
+            }
+            pins.push(index);
+            for path in [
+                root.join(".git"),
+                admin.join("gitdir"),
+                admin.join("commondir"),
+                admin.join("HEAD"),
+            ] {
+                let file = open(&path, false)?;
+                if links(&file)? != 1 {
+                    return Err("shared marker".into());
+                }
+                let expected = if path == root.join(".git") {
+                    format!("gitdir: {}", admin.display())
+                } else if path == admin.join("HEAD") {
+                    format!("ref: {}", tip.strip_prefix(main.join(".git"))?.display())
+                } else if path == admin.join("gitdir") {
+                    root.join(".git").display().to_string()
+                } else {
+                    r"..\..".to_string()
+                };
+                let mut value = String::new();
+                std::io::Read::read_to_string(&mut std::io::Read::take(&file, 4097), &mut value)?;
+                if value.len() > 4096
+                    || value.trim_end().replace('/', "\\") != expected.replace(r"\\?\", "")
+                {
+                    return Err("registration changed".into());
+                }
+                binding.update(value.as_bytes());
+                binding.update(id(&file)?);
+                pins.push(file);
+            }
+            locks.push(admin);
+        }
+        let pair = Self {
+            _pins: pins,
+            locks,
+            ref_locks,
+            binding: binding.finalize().into(),
+            state: state.to_owned(),
+            roots: [a.into(), b.into(), main.clone()],
+        };
+        pair.check()?;
+        Ok(pair)
+    }
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.ref_locks.iter().any(|lock| !absent(lock)) {
+            return Err("busy ref".into());
+        }
+        for repo in &self.locks {
+            for lock in [
+                "locked",
+                "index.lock",
+                "HEAD.lock",
+                "MERGE_HEAD",
+                "rebase-apply",
+                "rebase-merge",
+                "modules",
+                "CHERRY_PICK_HEAD",
+            ] {
+                if !absent(&repo.join(lock)) {
+                    return Err("busy checkout".into());
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn review(&self, state: &Path) -> Result<()> {
+        if state.canonicalize()? != self.state.canonicalize()? {
+            return Err("changed state".into());
+        }
+        for path in &self.roots[..2] {
+            check_scope(state, path, &self.roots[2])?
+        }
+        self.check()
     }
 }

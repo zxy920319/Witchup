@@ -300,6 +300,9 @@ it("requests native staging without paths and renders the verified receipt", asy
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("stage_copy");
   expect(v.text()).toContain("新复制 2 个，复核已有 1 个");
+  await v.get("[data-stage-tree]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("stage_copy", { checkout: true });
   v.unmount();
 });
 it("requires local setup before asking for dispatch, without sending the plan", async () => {
@@ -702,5 +705,28 @@ it("keeps local ancestry distinct from remote delivery and reports measured allo
   await v.get("[data-dep-expand]").trigger("click");
   await flushPromises();
   expect(v.text()).toContain("增加 " + (2048).toLocaleString() + " 字节");
+  v.unmount();
+});
+it("only queries an explicit pull and clears evidence on changes", async () => {
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "remote_delivery")
+      return { state: "merged", target: "main", head: "abc", included: true };
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  const url = "https://github.com/example/sample/pull/2";
+  await v.get("[data-pr-link]").setValue(url);
+  expect(mock.mock.calls.some(([op]) => op === "remote_delivery")).toBe(false);
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("remote_delivery", { url });
+  expect(v.text()).toContain("目标分支已包含合并提交");
+  await v.get("[data-pr-link]").setValue("");
+  expect(v.text()).not.toContain("目标分支已包含合并提交");
   v.unmount();
 });

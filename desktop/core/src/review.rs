@@ -4,6 +4,9 @@ use crate::{
     Result,
     scan::{links, open, private},
 };
+#[path = "github_delivery.rs"]
+mod github_delivery;
+pub use github_delivery::{PullRequest, RemoteEvidence};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -34,6 +37,14 @@ mod estimate;
 pub use estimate::Estimate;
 #[path = "dependencies.rs"]
 mod dependencies;
+pub(crate) use dependencies::CheckoutPair;
+pub(crate) fn checkout_file(p: &Path) -> Result<File> {
+    let f = dependencies::exclusive(p)?;
+    if !f.metadata()?.is_file() {
+        return Err("not a file".into());
+    }
+    Ok(f)
+}
 pub use dependencies::{DependencyPlan, LocalDelivery, SpaceChange};
 struct Identity(u64, [u8; 16]);
 fn identity(f: &File) -> Result<Identity> {

@@ -388,3 +388,27 @@ pub async fn completed_dependencies(
         Ok(Some(DependencyResult::Bytes(bytes)))
     }).await.map_err(|_|"interrupted")?
 }
+
+include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
+#[tauri::command]
+pub async fn remote_delivery(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    url: String,
+) -> Result<Option<witchup_core::review::RemoteEvidence>, String> {
+    let d = state.inner().clone();
+    if url.len() > 300 || !check(&window, &d) {
+        return Err("invalid".into());
+    }
+    let request = witchup_core::review::PullRequest::parse(&url).map_err(|_| "invalid")?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
+        let live=||check(&window,&d);
+        let pin=GH_PIN.ok_or("missing")?;
+        let prompt=format!("允许本次使用已安装的 GitHub CLI 联网只读查询以下 PR 及其目标分支的提交关系？\n{url}\n不发送本地路径、分支、文件或提交编号。");
+        if !live()||!confirm(prompt){return Ok(None)}
+        let evidence=request.lookup(pin,live).map_err(|_|"unknown")?;
+        if !live(){return Err("revoked".to_string())}
+        Ok(Some(evidence))
+    }).await.map_err(|_|"interrupted")?
+}

@@ -1,6 +1,8 @@
 //! Bounded local Git metadata checks. Never run commands from a checkout.
-//! Only ordinary SHA-1 repositories with loose commits are understood.
+//! Ordinary SHA-1 repositories with loose or indexed packed commits.
 use super::*;
+#[path = "git_pack.rs"]
+mod pack;
 use std::io::Read;
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
 
@@ -26,7 +28,8 @@ fn checksum(bytes: &[u8]) -> Result<[u8; 20]> {
 fn number(bytes: &[u8]) -> Result<usize> {
     Ok(u32::from_be_bytes(bytes.try_into()?) as usize)
 }
-fn inspect_index(bytes: &[u8], folder: &str, held: &str) -> Result<()> {
+fn inspect_index(bytes: &[u8], folder: &str, held: &str) -> Result<[u8; 32]> {
+    let mut layout = Sha256::new();
     if bytes.len() < 32 || &bytes[..4] != b"DIRC" || !matches!(number(&bytes[4..8])?, 2 | 3) {
         return Err("unsupported index".into());
     }
@@ -61,6 +64,10 @@ fn inspect_index(bytes: &[u8], folder: &str, held: &str) -> Result<()> {
         {
             return Err("tracked or ambiguous payload".into());
         }
+        layout.update(&entry[24..28]);
+        layout.update(&entry[40..60]);
+        layout.update(name.as_bytes());
+        layout.update([0]);
         let end = i + (63 + length).next_multiple_of(8);
         if !b
             .get(i + 62 + length..end)
@@ -80,9 +87,9 @@ fn inspect_index(bytes: &[u8], folder: &str, held: &str) -> Result<()> {
             return Err("truncated extension".into());
         }
     }
-    Ok(())
+    Ok(layout.finalize().into())
 }
-pub(super) fn untracked(file: &File, folder: &str, held: &str) -> Result<()> {
+pub(super) fn untracked(file: &File, folder: &str, held: &str) -> Result<[u8; 32]> {
     let mut index = Vec::new();
     file.take(16 * 1024 * 1024 + 1).read_to_end(&mut index)?;
     if index.len() > 16 * 1024 * 1024 {
@@ -96,7 +103,7 @@ fn oid(s: &str) -> Result<String> {
     }
     Ok(s.to_ascii_lowercase())
 }
-fn parents(repo: &Path, hash: &str) -> Result<Vec<String>> {
+fn loose(repo: &Path, hash: &str) -> Result<Vec<u8>> {
     let parent = repo.join(".git/objects").join(&hash[..2]);
     let _pins = local_directory(&parent)?;
     let f = exclusive(&parent.join(&hash[2..]))?;
@@ -107,6 +114,27 @@ fn parents(repo: &Path, hash: &str) -> Result<Vec<String>> {
     flate2::read::ZlibDecoder::new(f)
         .take(262145)
         .read_to_end(&mut data)?;
+    Ok(data)
+}
+fn parents(
+    repo: &Path,
+    hash: &str,
+    packs: &mut Option<Option<pack::Packs>>,
+) -> Result<Vec<String>> {
+    let data = match loose(repo, hash) {
+        Ok(bytes) => bytes,
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            packs
+                .get_or_insert_with(|| pack::Packs::load(repo).ok())
+                .as_mut()
+                .ok_or("no pack")?
+                .commit(hash)?
+        }
+        Err(e) => return Err(e),
+    };
     if data.len() > 262144 || hex(&checksum(&data)?) != hash {
         return Err("missing or changed commit".into());
     }
@@ -142,6 +170,71 @@ fn hex(input: &[u8]) -> String {
     }
     s
 }
+struct Tip {
+    path: PathBuf,
+    hash: String,
+    _pins: Vec<File>,
+}
+fn tip(main: &Path, admin: &Path) -> Result<Tip> {
+    let path = branch_path(main, admin)?;
+    let common = main.join(".git");
+    let mut pins = local_directory(&common)?;
+    let mut current = common.clone();
+    let mut missing = false;
+    for component in path.parent().ok_or("branch")?.strip_prefix(&common)? {
+        current.push(component);
+        if absent(&current) {
+            missing = true;
+            break;
+        }
+        pins.push(open(&current, true)?);
+    }
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    if !missing && !absent(Path::new(&lock)) {
+        return Err("ref busy".into());
+    }
+    let packed = missing || absent(&path);
+    let source = if packed {
+        common.join("packed-refs")
+    } else {
+        path.clone()
+    };
+    if packed && !absent(&common.join("packed-refs.lock")) {
+        return Err("refs busy".into());
+    }
+    let file = open(&source, false)?;
+    let limit = if packed { 4 * 1024 * 1024 } else { 64 };
+    if links(&file)? != 1 || file.metadata()?.len() > limit {
+        return Err("invalid ref".into());
+    }
+    let mut text = String::new();
+    (&file).take(limit + 1).read_to_string(&mut text)?;
+    let hash = if packed {
+        let name = path
+            .strip_prefix(&common)?
+            .to_str()
+            .ok_or("name")?
+            .replace('\\', "/");
+        let mut matches = text
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(_, key)| *key == name);
+        let value = oid(matches.next().ok_or("missing ref")?.0)?;
+        if matches.next().is_some() {
+            return Err("ambiguous ref".into());
+        }
+        value
+    } else {
+        oid(text.trim_end())?
+    };
+    pins.push(file);
+    Ok(Tip {
+        path,
+        hash,
+        _pins: pins,
+    })
+}
 #[derive(serde::Serialize)]
 pub struct LocalDelivery {
     pub head: String,
@@ -164,9 +257,9 @@ impl Selection {
         let admin = git_dir(&self.root, &main.root)?;
         let _admin = local_directory(&admin)?;
         let common = main.root.join(".git");
-        let (p1, source) = branch(&main.root, &admin)?;
-        let (p2, dest) = branch(&main.root, &common)?;
-        if source == dest {
+        let source = tip(&main.root, &admin)?;
+        let dest = tip(&main.root, &common)?;
+        if source.path == dest.path {
             return Err("same branch".into());
         }
         let available = || {
@@ -186,31 +279,22 @@ impl Selection {
         if !available() {
             return Err("git busy".into());
         }
-        let mut locks = vec![p1, p2];
+        let mut locks = Vec::new();
         for path in [
             admin.join("HEAD"),
             common.join("HEAD"),
-            source.clone(),
-            dest.clone(),
+            admin.join("commondir"),
             self.root.join(".git"),
             admin.join("gitdir"),
         ] {
             locks.push(vec![open(&path, false)?]);
         }
-        let read = |path: &Path| -> Result<String> {
-            let file = open(path, false)?;
-            if links(&file)? != 1 {
-                return Err("shared ref".into());
-            }
-            let mut s = String::new();
-            file.take(64).read_to_string(&mut s)?;
-            oid(s.trim_end())
-        };
-        let head = read(&source)?;
-        let target = read(&dest)?;
+        let head = source.hash.clone();
+        let target = dest.hash.clone();
+        let mut packs = None;
         let mut queue = std::collections::VecDeque::from([target.clone()]);
         let mut seen = std::collections::HashSet::new();
-        let mut included = parents(&main.root, &head).ok().map(|_| false);
+        let mut included = parents(&main.root, &head, &mut packs).ok().map(|_| false);
         while let Some(next) = queue.pop_front() {
             if !live() {
                 return Err("revoked".into());
@@ -222,7 +306,7 @@ impl Selection {
                 included = None;
                 break;
             }
-            let Ok(parents) = parents(&main.root, &next) else {
+            let Ok(parents) = parents(&main.root, &next, &mut packs) else {
                 included = None;
                 continue;
             };
@@ -236,10 +320,8 @@ impl Selection {
         if !live()
             || !available()
             || git_dir(&self.root, &main.root)? != admin
-            || branch(&main.root, &admin)?.1 != source
-            || branch(&main.root, &common)?.1 != dest
-            || read(&source)? != head
-            || read(&dest)? != target
+            || tip(&main.root, &admin).map(|p| (p.path, p.hash))? != (source.path, head.clone())
+            || tip(&main.root, &common).map(|p| (p.path, p.hash))? != (dest.path, target.clone())
         {
             return Err("changed".into());
         }

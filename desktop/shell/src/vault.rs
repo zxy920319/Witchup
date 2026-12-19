@@ -125,6 +125,7 @@ pub fn cancel_copy(state: State<Arc<Desktop>>) {
 }
 #[tauri::command]
 pub async fn stage_copy(
+    checkout: Option<bool>,
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
@@ -152,16 +153,57 @@ pub async fn stage_copy(
         Active(state.inner().clone())
     };
     let pick = |title: &str| rfd::AsyncFileDialog::new().set_title(title).pick_folder();
-    let Some(source) = pick("选择允许读取和核对内容的源目录").await else {
+    let linked = checkout == Some(true);
+    let Some(source) = pick(if linked {
+        "选择已完工且允许核对内容的源附加工作树"
+    } else {
+        "选择允许读取和核对内容的源目录"
+    })
+    .await
+    else {
         active.update(|s| s.phase = "cancelled");
         return Ok(());
     };
     if stop.load(Ordering::Acquire) || !visible(&window) {
         return Ok(());
     }
-    let Some(target) = pick("选择另一卷的空目录或原暂存目录").await else {
+    let Some(target) = pick(if linked {
+        "选择另一卷同提交的空附加工作树或原暂存树"
+    } else {
+        "选择另一卷的空目录或原暂存目录"
+    })
+    .await
+    else {
         active.update(|s| s.phase = "cancelled");
         return Ok(());
+    };
+    let main = if linked {
+        let Some(main) = pick("选择这两棵工作树所属的主仓库").await else {
+            active.update(|s| s.phase = "cancelled");
+            return Ok(());
+        };
+        let prompt = format!(
+            "确认两棵工作树均已停止使用，允许核对 Git 登记、分支、索引和文件内容？\n源 {}\n目标 {}\n主仓库 {}\n仅生成预览，不改动 Git 登记。",
+            source.path().display(),
+            target.path().display(),
+            main.path().display()
+        );
+        if !visible(&window)
+            || stop.load(Ordering::Acquire)
+            || rfd::AsyncMessageDialog::new()
+                .set_title("核对完工工作树")
+                .set_description(prompt)
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+                .await
+                != rfd::MessageDialogResult::Ok
+        {
+            active.update(|s| s.phase = "cancelled");
+            return Ok(());
+        }
+        Some(main)
+    } else {
+        None
     };
     tauri::async_runtime::spawn_blocking(move || {
         run_stage(
@@ -169,6 +211,7 @@ pub async fn stage_copy(
             stop,
             source.path(),
             target.path(),
+            main.as_ref().map(|m| m.path()),
             || visible(&window),
             |prompt| {
                 rfd::MessageDialog::new()
@@ -188,6 +231,7 @@ fn run_stage(
     stop: Arc<AtomicBool>,
     a: &std::path::Path,
     b: &std::path::Path,
+    main: Option<&std::path::Path>,
     visible: impl Fn() -> bool,
     confirm: impl FnOnce(String) -> bool,
 ) {
@@ -200,8 +244,11 @@ fn run_stage(
     }
     active.update(|s| s.phase = "inspecting");
 
-    let Ok(plan) = CopyRoots::select(a, b, std::slice::from_ref(&active.0.dir))
-        .and_then(|r| CopyPreview::inspect(r, &stop))
+    let Ok(plan) =
+        CopyRoots::select(a, b, std::slice::from_ref(&active.0.dir)).and_then(|r| match main {
+            Some(repo) => CopyPreview::checkouts(r, repo, &active.0.dir, &stop),
+            None => CopyPreview::inspect(r, &stop),
+        })
     else {
         return;
     };
@@ -220,6 +267,11 @@ fn run_stage(
         plan.files,
         plan.bytes
     );
+    let prompt = if main.is_some() {
+        format!("跨卷工作树副本 · 保留各自的 Git 登记及分支。包括未跟踪和忽略文件。\n{prompt}")
+    } else {
+        prompt
+    };
     if !confirm(prompt) || !live() || !visible() {
         active.update(|s| s.phase = "cancelled");
         return;
@@ -252,6 +304,7 @@ pub fn rehearsal(d: Arc<Desktop>, source: &std::path::Path, target: &std::path::
             stop,
             source,
             target,
+            None,
             || true,
             |s| allow && s.contains("1 个文件"),
         );

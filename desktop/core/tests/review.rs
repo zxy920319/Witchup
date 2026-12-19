@@ -492,6 +492,28 @@ fn local_commit_containment() -> Result<()> {
     let path = repo.join(".git/objects").join(&tip[..2]).join(&tip[2..]);
     fs::rename(&path, path.with_extension("saved"))?;
     assert_eq!(check()?.included, None);
+    fs::rename(path.with_extension("saved"), &path)?;
+    git(&repo, &["pack-refs", "--all", "--prune"]);
+    assert_eq!(check()?.included, Some(true));
+    git(&repo, &["repack", "-ad"]);
+    assert!(!path.exists());
+    assert_eq!(check()?.included, Some(true));
+    let idx = fs::read_dir(repo.join(".git/objects/pack"))?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|s| s == "idx"))
+        .unwrap();
+    fs::rename(&idx, idx.with_extension("saved"))?;
+    assert_eq!(check()?.included, None);
+    fs::write(&idx, b"broken index")?;
+    assert_eq!(check()?.included, None);
+    fs::remove_file(&idx)?;
+    fs::rename(idx.with_extension("saved"), &idx)?;
+    assert_eq!(check()?.included, Some(true));
+    git(&linked, &["commit", "--allow-empty", "-m", "another"]);
+    assert_eq!(check()?.included, Some(false));
+    git(&repo, &["merge", "--no-ff", "feature", "-m", "again"]);
+    assert_eq!(check()?.included, Some(true));
     Ok(())
 }
 #[test]
@@ -550,5 +572,117 @@ fn compact_verified_hold_only() -> Result<()> {
     );
     plan(true)?.apply(&|| true)?;
     assert_eq!(fs::read(deps.join("large.bin"))?, bytes);
+    Ok(())
+}
+
+#[test]
+fn cross_volume_linked_recovery() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use witchup_core::transfer::{CopyPreview, CopyRoots};
+    let temp = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let other = tempfile::tempdir_in(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("target"),
+    )?;
+    let repo = temp.path().join("repo");
+    let source = temp.path().join("source");
+    let dest = other.path().join("dest");
+    let restore = temp.path().join("restore");
+    git(temp.path(), &["init", "-b", "main", "repo"]);
+    fs::write(repo.join("doc"), b"original")?;
+    fs::write(repo.join(".gitignore"), b"*.scratch\n.env\n")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "fixture"]);
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "source",
+            source.to_str().unwrap(),
+            "main",
+        ],
+    );
+    for (branch, path) in [("dest", &dest), ("restore", &restore)] {
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--no-checkout",
+                "-b",
+                branch,
+                path.to_str().unwrap(),
+                "main",
+            ],
+        );
+        git(path, &["read-tree", "HEAD"]);
+    }
+    fs::write(source.join("doc"), b"dirty")?;
+    fs::write(source.join("ignored.scratch"), b"kept")?;
+    fs::write(source.join("untracked"), b"other")?;
+    let marker = fs::read(dest.join(".git"))?;
+    let stop = AtomicBool::new(false);
+    let select = |a: &Path, b: &Path| {
+        CopyPreview::checkouts(CopyRoots::select(a, b, &[])?, &repo, state.path(), &stop)
+    };
+    assert!(CopyPreview::inspect(CopyRoots::select(&source, &dest, &[])?, &stop).is_err());
+    fs::write(source.join(".env"), b"synthetic")?;
+    assert!(select(&source, &dest).is_err());
+    fs::remove_file(source.join(".env"))?;
+    let reader = File::open(source.join("doc"))?;
+    assert!(select(&source, &dest).is_err());
+    drop(reader);
+    git(&source, &["add", "doc"]);
+    assert!(select(&source, &dest).is_err());
+    git(&source, &["restore", "--staged", "doc"]);
+    git(&dest, &["commit", "--allow-empty", "-m", "other"]);
+    assert!(select(&source, &dest).is_err());
+    git(&dest, &["switch", "-c", "dest-equal", "--no-track", "main"]);
+    git(&dest, &["read-tree", "main"]);
+    let locked = select(&source, &dest)?;
+    let lock = repo.join(".git/refs/heads/dest-equal.lock");
+    fs::write(&lock, b"test")?;
+    assert!(locked.stage(state.path(), &stop, |_| {}).is_err());
+    fs::remove_file(lock)?;
+    let early = select(&source, &dest)?;
+    fs::write(source.join("late"), b"changed")?;
+    assert!(early.stage(state.path(), &stop, |_| {}).is_err());
+    assert_eq!(fs::read_dir(&dest)?.count(), 1);
+    fs::remove_file(source.join("late"))?;
+    let plan = select(&source, &dest)?;
+    let count = plan.files;
+    assert!(
+        plan.stage(state.path(), &stop, |_| stop.store(true, Ordering::Release))
+            .is_err()
+    );
+    assert_eq!(fs::read(source.join("doc"))?, b"dirty");
+    stop.store(false, Ordering::Release);
+    let receipt = select(&source, &dest)?.stage(state.path(), &stop, |_| {})?;
+    assert_eq!((receipt.rechecked, receipt.copied), (1, count - 1));
+    assert_eq!(fs::read(dest.join(".git"))?, marker);
+    let back = select(&dest, &restore)?.stage(state.path(), &stop, |_| {})?;
+    assert_eq!(back.copied, count);
+    for tree in [&source, &dest, &restore] {
+        assert_eq!(
+            git(tree, &["rev-parse", "HEAD"]),
+            git(&repo, &["rev-parse", "HEAD"])
+        );
+        for file in ["doc", "ignored.scratch", "untracked", ".gitignore"] {
+            assert_eq!(fs::read(tree.join(file))?, fs::read(source.join(file))?);
+        }
+    }
+    fs::write(dest.join("doc"), b"block")?;
+    assert!(select(&source, &dest).is_err());
+    assert_eq!(fs::read(dest.join("doc"))?, b"block");
+    println!(
+        "cross-volume checkout count={count} resumed={} restored={}",
+        receipt.rechecked, back.copied
+    );
     Ok(())
 }

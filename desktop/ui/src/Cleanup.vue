@@ -51,6 +51,63 @@ const dependencyTool = ref("uv");
 const dependencyMessage = ref("");
 const useStore = ref(false);
 const delivery = ref("");
+const pullUrl = ref(""),
+  remote = ref(""),
+  localHead = ref("");
+watch(pullUrl, () => (remote.value = ""));
+watch(delivery, () => {
+  if (!delivery.value) {
+    localHead.value = "";
+    remote.value = "";
+  }
+});
+async function checkRemote() {
+  if (busy.value || inventory.busy || !pullUrl.value.trim()) return;
+  busy.value = true;
+  remote.value = "";
+  const url = pullUrl.value.trim();
+  try {
+    const result = await invoke<{
+      state: string;
+      head: string;
+      target: string;
+      merge: string | null;
+      included: boolean | null;
+    } | null>("remote_delivery", { url });
+    if (!active || url !== pullUrl.value.trim()) return;
+    if (!result) {
+      remote.value = "已取消查询。";
+      return;
+    }
+    const states: Record<string, string> = {
+      draft: "草稿",
+      open: "等待合并",
+      closed: "已关闭，未合并",
+      merged: "已合并",
+    };
+    const proof =
+      result.included === true
+        ? "目标分支已包含合并提交"
+        : result.included === false
+          ? "目标分支当前未包含合并提交"
+          : "尚无包含证明";
+    const local = localHead.value
+      ? localHead.value === result.head
+        ? "与上次本地工作树提交一致"
+        : "与上次本地工作树提交不同"
+      : "尚未对照本地提交";
+    remote.value = [
+      states[result.state] || "未知",
+      result.target,
+      proof,
+      local,
+    ].join(" · ");
+  } catch {
+    remote.value = "无法确认，请检查 GitHub PR 链接、CLI 登录与网络。";
+  } finally {
+    busy.value = false;
+  }
+}
 async function checkDelivery() {
   if (busy.value || inventory.busy) return;
   busy.value = true;
@@ -71,6 +128,7 @@ async function checkDelivery() {
           : result.included
             ? "已包含"
             : "未包含";
+      localHead.value = result.head;
       delivery.value = `本地目标 ${result.target.slice(0, 10)}  ·  ${state}  ·  工作树 ${result.head.slice(0, 10)}，检查了 ${result.checked} 个提交对象。`;
     }
   } catch {
@@ -454,6 +512,30 @@ async function act(action: string, id = 0) {
         选择附加工作树和主仓库…
       </button>
       <p role="status" v-if="delivery">{{ delivery }}</p>
+      <h3>远端合并核对</h3>
+      <p>
+        仅在确认后通过 GitHub CLI 查询。结果只对应输入的 PR，不授权回收目录。
+      </p>
+      <div class="tools">
+        <input
+          aria-label="GitHub PR 链接"
+          data-pr-link
+          type="url"
+          autocomplete="off"
+          placeholder="https://github.com/owner/repo/pull/123"
+          v-model="pullUrl"
+          :disabled="busy"
+          maxlength="300"
+        />
+        <button
+          data-remote-delivery
+          :disabled="busy || inventory.busy || !pullUrl.trim()"
+          @click="checkRemote"
+        >
+          确认联网核对…
+        </button>
+      </div>
+      <p role="status" v-if="remote">{{ remote }}</p>
       <h3>依赖目录暂存与恢复</h3>
       <p>
         仅在你选定的完工目录内改名，保留原始文件，释放空间为
