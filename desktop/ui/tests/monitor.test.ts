@@ -5,7 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import LocalMonitor from "../src/LocalMonitor.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
 const call = vi.mocked(invoke);
-const sample = {
+const sample = (generation: number) => ({
+  generation,
   device: "local",
   source: "Win32",
   at_ms: Date.now(),
@@ -14,7 +15,7 @@ const sample = {
   available_bytes: 1024 ** 3,
   total_bytes: 3 * 1024 ** 3,
   process_count: 123,
-};
+});
 beforeEach(() => {
   call.mockReset();
   call.mockResolvedValue(undefined);
@@ -27,7 +28,7 @@ it("requests a basic scope without optional service or PDH queries", async () =>
   expect(call).not.toHaveBeenCalled();
   call
     .mockResolvedValueOnce(18)
-    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+    .mockResolvedValueOnce([{ ...sample(18), at_ms: Date.now() }]);
   await v.get("[data-monitor-start]").trigger("click");
   await flushPromises();
   expect(call.mock.calls[0][1]).toMatchObject({
@@ -41,7 +42,7 @@ it("requests a basic scope without optional service or PDH queries", async () =>
 it("keeps a native completion receipt distinct from a delivered code proposal", async () => {
   call
     .mockResolvedValueOnce(7)
-    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+    .mockResolvedValueOnce([{ ...sample(7), at_ms: Date.now() }]);
   const v = mount(LocalMonitor, { props: { phase: "proposed", native: true } });
   await v.get("[data-monitor-start]").trigger("click");
   await flushPromises();
@@ -55,7 +56,7 @@ it("keeps one confirmed request separate from host processes and external activi
   const v = mount(LocalMonitor, { props: { phase: "running" } });
   call
     .mockResolvedValueOnce(42)
-    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+    .mockResolvedValueOnce([{ ...sample(42), at_ms: Date.now() }]);
   await v.get("button").trigger("click");
   await flushPromises();
   expect(v.text()).toContain("123");
@@ -82,7 +83,7 @@ it("evaluates free space locally, ignores future volume data and clears stale wa
     .mockResolvedValueOnce(12)
     .mockResolvedValueOnce([
       {
-        ...sample,
+        ...sample(12),
         at_ms,
         total_bytes: 20 * 1024 ** 3,
         volume: { at_ms: at_ms + 1, total: 100, free: 1 },
@@ -107,7 +108,7 @@ it("evaluates free space locally, ignores future volume data and clears stale wa
 });
 it("clears on tray revoke and ignores stale notifications after restart", async () => {
   const v = mount(LocalMonitor);
-  call.mockResolvedValueOnce(7).mockResolvedValueOnce([sample]);
+  call.mockResolvedValueOnce(7).mockResolvedValueOnce([sample(7)]);
   await v.get("button").trigger("click");
   await flushPromises();
   const { revoked } = call.mock.calls[0][1] as {
@@ -119,7 +120,7 @@ it("clears on tray revoke and ignores stale notifications after restart", async 
   expect(v.text()).not.toContain("123");
   call
     .mockResolvedValueOnce(8)
-    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+    .mockResolvedValueOnce([{ ...sample(8), at_ms: Date.now() }]);
   await v.get("button").trigger("click");
   await flushPromises();
   revoked.onmessage(7);
@@ -139,7 +140,7 @@ it("keeps measured zero distinct from missing counters and expires delayed PDH d
   };
   call
     .mockResolvedValueOnce(13)
-    .mockResolvedValueOnce([{ ...sample, at_ms, performance }]);
+    .mockResolvedValueOnce([{ ...sample(13), at_ms, performance }]);
   await v.get("button").trigger("click");
   await flushPromises();
   expect(v.text()).toContain("读取 0.0 KiB/s");
@@ -152,7 +153,7 @@ it("keeps measured zero distinct from missing counters and expires delayed PDH d
   await v.get("button").trigger("click");
   call.mockResolvedValueOnce(14).mockResolvedValueOnce([
     {
-      ...sample,
+      ...sample(14),
       at_ms,
       performance: { ...performance, at_ms: at_ms - 16000 },
     },
@@ -169,7 +170,7 @@ it("releases the grant when the document is discarded", async () => {
   const v = mount(LocalMonitor);
   call
     .mockResolvedValueOnce(9)
-    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+    .mockResolvedValueOnce([{ ...sample(9), at_ms: Date.now() }]);
   await v.get("button").trigger("click");
   await flushPromises();
   window.dispatchEvent(new Event("pagehide"));
@@ -183,7 +184,7 @@ it("collects only after opt-in and clears the local view", async () => {
   expect(call).not.toHaveBeenCalled();
   call
     .mockResolvedValueOnce(1)
-    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+    .mockResolvedValueOnce([{ ...sample(1), at_ms: Date.now() }]);
   await v.get("button").trigger("click");
   await flushPromises();
   expect(v.text()).toContain("未知");
@@ -231,7 +232,7 @@ it("discards a late reply after revocation", async () => {
   await v.get("button").trigger("click");
   await flushPromises();
   await v.get("button").trigger("click");
-  done([sample]);
+  done([sample(2)]);
   await flushPromises();
   expect(v.find("table").exists()).toBe(false);
   v.unmount();
@@ -240,7 +241,7 @@ it("rejects other devices and retains no rows", async () => {
   const v = mount(LocalMonitor);
   call
     .mockResolvedValueOnce(3)
-    .mockResolvedValueOnce([{ ...sample, device: "pi" }]);
+    .mockResolvedValueOnce([{ ...sample(3), device: "pi" }]);
   await v.get("button").trigger("click");
   await flushPromises();
   expect(v.find("table").exists()).toBe(false);
@@ -259,7 +260,7 @@ it("stops a stalled first read and drops its late reply", async () => {
   await vi.advanceTimersByTimeAsync(12001);
   expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 12 });
   expect(v.text()).toContain("采样中断");
-  done([{ ...sample, at_ms: Date.now() }]);
+  done([{ ...sample(12), at_ms: Date.now() }]);
   await vi.advanceTimersByTimeAsync(2500);
   expect(v.find("table").exists()).toBe(false);
   expect(call).toHaveBeenCalledTimes(3);
@@ -271,7 +272,7 @@ it("expires cached counters, capacity and services independently between reads",
   const at_ms = Date.now();
   call.mockResolvedValueOnce(9).mockResolvedValueOnce([
     {
-      ...sample,
+      ...sample(9),
       at_ms,
       performance: {
         at_ms: at_ms - 14800,
@@ -313,7 +314,7 @@ it("expires a sample when its successor is stalled", async () => {
   const v = mount(LocalMonitor);
   call
     .mockResolvedValueOnce(4)
-    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }])
+    .mockResolvedValueOnce([{ ...sample(4), at_ms: Date.now() }])
     .mockImplementationOnce(() => new Promise(() => {}));
   await v.get("button").trigger("click");
   await vi.advanceTimersByTimeAsync(6100);
@@ -321,12 +322,34 @@ it("expires a sample when its successor is stalled", async () => {
   v.unmount();
   expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 4 });
 });
+it("clears the whole trend on a mixed local generation and stops only the current grant", async () => {
+  vi.useFakeTimers();
+  const v = mount(LocalMonitor);
+  try {
+    call
+      .mockResolvedValueOnce(7)
+      .mockResolvedValueOnce([sample(7)])
+      .mockResolvedValueOnce([
+        sample(7),
+        { ...sample(6), process_count: 98765 },
+      ]);
+    await v.get("[data-monitor-start]").trigger("click");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(v.text()).toContain("123");
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(v.text()).not.toContain("98765");
+    expect(v.text()).not.toContain("系统进程数");
+    expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 7 });
+  } finally {
+    v.unmount();
+  }
+});
 it("resumes the same grant and restores hidden samples without duplicate timers", async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const v = mount(LocalMonitor);
   try {
-    const first = { ...sample, at_ms: Date.now() };
+    const first = { ...sample(5), at_ms: Date.now() };
     call.mockResolvedValueOnce(5).mockResolvedValueOnce([first]);
     await v.get("button").trigger("click");
     await vi.advanceTimersByTimeAsync(0);

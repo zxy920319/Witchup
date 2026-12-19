@@ -71,6 +71,7 @@ it("keeps the metric, range and file filter through a round trip, with one activ
   const readings = Array.from({ length: 12 }, (_, i) => ({
     device: "local",
     source: "Win32",
+    generation: 7,
     at_ms: now - i * 2000,
     ttl_ms: 6000,
     cpu_percent: 35,
