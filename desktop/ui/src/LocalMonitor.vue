@@ -5,6 +5,7 @@ import type { Proposal } from "./Proposal.vue";
 import { taskStatus } from "./taskStatus";
 import Trend from "./Trend.vue";
 import ProcessTree from "./ProcessTree.vue";
+import ModelStatus from "./ModelStatus.vue";
 import ServiceList, { type ServiceSnapshot } from "./ServiceList.vue";
 defineProps<{
   visible?: boolean;
@@ -479,7 +480,7 @@ const time = (n: number) =>
       <section class="tools storage">
         <div>
           <h2>本机模型</h2>
-          <span>驻留未知 · 推理活动未知 · 未连接模型服务</span>
+          <ModelStatus connection="unconfigured" :now="latest.at_ms" />
           <p v-if="!last">尚无可查的目录盘点。</p>
           <p v-else-if="last.status === 'partial'">
             部分文件离线，仅可查本次已读取的模型文件。

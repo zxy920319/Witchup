@@ -255,7 +255,10 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
                 document.querySelector('[data-return]').click();
               }
             }
-          } else if (!document.body.dataset.checkedModel) {
+          } else if (!document.body.dataset.checkedModel &&
+                     document.querySelector('.model-status')?.textContent.includes('未连接模型服务') &&
+                     document.querySelectorAll('.model-status dd').length === 3 &&
+                     [...document.querySelectorAll('.model-status dd')].every(el => el.textContent.trim() === '未知')) {
             document.querySelector('[data-model-files]')?.click();
           } else if (!document.querySelector('main .timeline ol time')) {
             document.querySelector('main .service button[aria-expanded=false]')?.click();
