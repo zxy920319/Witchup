@@ -474,6 +474,16 @@ fn main() {
             smoke::start(app.handle().clone(), tmp);
             Ok(())
         })
+        .on_page_load(|view, payload| {
+            // A navigation can discard the old renderer before pagehide IPC.
+            // Never let a replacement document inherit a monitoring grant.
+            if view.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+                && let Some(state) = view.try_state::<Arc<Desktop>>()
+            {
+                let _ = revoke_local(&state, None);
+            }
+        })
         .on_window_event(|w, event| {
             if w.label() != "main" {
                 return;

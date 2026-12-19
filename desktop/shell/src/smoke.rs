@@ -202,6 +202,21 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(101);
     }
+    // Simulate a renderer lost before its pagehide IPC reaches the host.
+    // No JavaScript owns this grant, so only native cleanup can clear it.
+    let orphan = state.monitor.lock().unwrap().start();
+    if state.monitor.lock().unwrap().read(orphan).is_none() {
+        return Ok(111);
+    }
+    RESULT_ID.store(0, Ordering::Release);
+    restored.eval("location.reload()")?;
+    if !until(|| RESULT_ID.load(Ordering::Acquire) == first.id) {
+        return Ok(112);
+    }
+    let local = state.monitor.lock().unwrap();
+    if local.active().is_some() || local.history(orphan).is_some() {
+        return Ok(113);
+    }
     Ok(0)
 }
 
