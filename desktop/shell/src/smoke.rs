@@ -160,6 +160,12 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     {
         return Ok(94);
     }
+    // Populate an inert, terminal card. No tool or approval is involved.
+    {
+        let mut job = state.job.lock().unwrap();
+        job.card = Some(proposal::Card::activity_fixture());
+        job.sequence += 1;
+    }
     w.destroy()?;
     if !until(|| {
         app.get_webview_window("main").is_none() && state.monitor.lock().unwrap().active().is_none()
@@ -182,7 +188,16 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let restored = app
         .get_webview_window("main")
         .ok_or("lost restored window")?;
-    restored.eval("document.querySelector('[data-monitor]')?.click()")?;
+    restored.eval(
+        r#"
+        const activity = document.querySelector('.proposal[data-phase=unknown] details');
+        if (activity && activity.querySelectorAll('li').length === 6 &&
+            !document.querySelector('.proposal button')) {
+            activity.querySelector('summary')?.click();
+            if (activity.open) document.querySelector('[data-monitor]')?.click();
+        }
+    "#,
+    )?;
     if !until(|| {
         let _ = restored.eval("document.querySelector('[data-monitor-start]')?.click()");
         state.monitor.lock().unwrap().active().is_some()

@@ -3,8 +3,28 @@ use std::io::Read;
 use witchup_core::tools::proposal::{Controls, Phase};
 
 #[derive(Clone, Serialize)]
+struct Activity {
+    number: u64,
+    at_ms: Option<u64>,
+    phase: Phase,
+}
+impl Activity {
+    fn new(number: u64, phase: Phase) -> Self {
+        let at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| d.as_millis().try_into().ok());
+        Self {
+            number,
+            at_ms,
+            phase,
+        }
+    }
+}
+#[derive(Clone, Serialize)]
 pub struct Card {
     pub phase: Phase,
+    activity: std::collections::VecDeque<Activity>,
     project: String,
     ticket: String,
     request: String,
@@ -20,9 +40,27 @@ pub struct Card {
     plan: Option<Arc<[u8]>>,
 }
 impl Card {
+    #[cfg(feature = "smoke")]
+    pub(super) fn activity_fixture() -> Self {
+        let mut card = Self::new();
+        card.ticket = "DEMO-1".into();
+        card.request = "fixture".into();
+        for phase in [
+            Phase::Review,
+            Phase::Starting,
+            Phase::Running,
+            Phase::Running,
+            Phase::Stopping,
+            Phase::Unknown,
+        ] {
+            card.transition(phase);
+        }
+        card
+    }
     fn new() -> Self {
         Self {
             phase: Phase::Checking,
+            activity: std::collections::VecDeque::from([Activity::new(1, Phase::Checking)]),
             project: String::new(),
             ticket: String::new(),
             request: String::new(),
@@ -34,6 +72,19 @@ impl Card {
             plan: None,
         }
     }
+    // Keep an observation history on this card, independent of WebView polling.
+    // The durable execution ledger remains the authority for decisions.
+    fn transition(&mut self, phase: Phase) {
+        if self.phase == phase {
+            return;
+        }
+        self.phase = phase;
+        let number = self.activity.back().map_or(1, |last| last.number + 1);
+        if self.activity.len() >= 32 {
+            self.activity.pop_front();
+        }
+        self.activity.push_back(Activity::new(number, phase));
+    }
     fn approve(&mut self, request: &str) -> bool {
         if self.phase != Phase::Review
             || self.cancelled
@@ -44,7 +95,7 @@ impl Card {
             return false;
         }
         self.approved = true;
-        self.phase = Phase::Starting;
+        self.transition(Phase::Starting);
         true
     }
     fn approve_change(&mut self, request: &str) -> bool {
@@ -59,7 +110,7 @@ impl Card {
             return false;
         }
         self.change_approved = true;
-        self.phase = Phase::Applying;
+        self.transition(Phase::Applying);
         true
     }
     fn stop(&mut self) -> bool {
@@ -70,7 +121,7 @@ impl Card {
             return false;
         }
         self.cancelled = true;
-        self.phase = Phase::Stopping;
+        self.transition(Phase::Stopping);
         true
     }
 }
@@ -89,7 +140,7 @@ impl Controls for Desktop {
         let mut job = self.job.lock().unwrap();
         if let Some(c) = job.card.as_mut() {
             if !c.cancelled || phase.finished() || phase == Phase::Reconciling {
-                c.phase = phase
+                c.transition(phase)
             }
             job.sequence += 1
         }
@@ -100,7 +151,7 @@ impl Controls for Desktop {
             && let Some(c) = j.card.as_mut()
             && !c.cancelled
         {
-            c.phase = Phase::Review;
+            c.transition(Phase::Review);
             c.project = project;
             c.ticket = ticket;
             c.request = request;
@@ -180,7 +231,7 @@ pub fn sync_stop(
         let Some(plan) = card.plan.clone() else {
             return false;
         };
-        card.phase = Phase::Reconciling;
+        card.transition(Phase::Reconciling);
         job.sequence += 1;
         plan
     };
@@ -236,6 +287,30 @@ pub fn stop_proposal(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, r
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_survives_snapshot_clones_and_deduplicates_phase_notifications() {
+        let mut card = Card::new();
+        card.request = "request".into();
+        card.transition(Phase::Review);
+        assert!(card.approve("request"));
+        card.transition(Phase::Starting);
+        card.transition(Phase::Running);
+        let snapshot = card.clone();
+        assert!(card.stop());
+        assert!(!card.stop());
+        card.transition(Phase::StoppedPending);
+        assert_eq!(snapshot.activity.len(), 4);
+        assert_eq!(card.activity.len(), 6);
+        assert_eq!(card.activity.back().unwrap().phase, Phase::StoppedPending);
+        for _ in 0..20 {
+            card.transition(Phase::Reconciling);
+            card.transition(Phase::StoppedPending);
+        }
+        assert_eq!(card.activity.len(), 32);
+        assert_eq!(card.activity.front().unwrap().number, 15);
+        assert_eq!(card.activity.back().unwrap().number, 46);
+        assert_eq!(Card::new().activity.len(), 1);
+    }
     #[test]
     fn exit_distinguishes_pending_receipt_from_unconfirmed_exit() {
         let mut job = Job::default();

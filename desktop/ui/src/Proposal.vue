@@ -5,6 +5,11 @@ import { ShieldCheck, Square } from "@lucide/vue";
 import { taskStatus as messages } from "./taskStatus";
 export type Proposal = {
   codex?: boolean;
+  activity?: {
+    number: number;
+    at_ms: number | null;
+    phase: keyof typeof messages;
+  }[];
   phase: keyof typeof messages;
   project: string;
   ticket: string;
@@ -131,9 +136,46 @@ async function decide(
     <p v-if="failed" role="alert">
       操作未确认，请核对最新状态。也可以从托盘停止任务。
     </p>
+    <details v-if="card.activity?.length">
+      <summary>本次任务活动 · {{ card.activity.length }} 条</summary>
+      <p v-if="card.activity[0].number > 1">仅显示最近 32 条状态变化。</p>
+      <ol :start="card.activity[0].number">
+        <li v-for="step in card.activity" :key="step.number">
+          <time
+            v-if="step.at_ms != null"
+            :datetime="new Date(step.at_ms).toISOString()"
+            >{{
+              new Date(step.at_ms).toLocaleTimeString("zh-CN", {
+                hour12: false,
+              })
+            }}</time
+          >
+          <span v-else>时间未知</span>
+          {{ messages[step.phase] }}
+        </li>
+      </ol>
+    </details>
   </section>
 </template>
 <style scoped>
+details {
+  margin-top: 12px;
+}
+summary {
+  cursor: pointer;
+  color: #6142b8;
+}
+ol {
+  max-height: 210px;
+  overflow: auto;
+  line-height: 1.9;
+}
+li time,
+li span {
+  font-variant-numeric: tabular-nums;
+  margin-right: 12px;
+  color: #625a73;
+}
 .proposal {
   padding: 18px 22px;
   margin: 20px clamp(22px, 4vw, 62px) 0 calc(200px + clamp(22px, 4vw, 62px));

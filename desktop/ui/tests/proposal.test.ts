@@ -48,6 +48,30 @@ it("blocks approval on stale state but retains the request-bound stop", async ()
   expect(invoke).toHaveBeenCalledWith("stop_proposal", { request: "r" });
   view.unmount();
 });
+it("renders host activity without replaying decisions or exposing a control on a historical state", async () => {
+  vi.mocked(invoke).mockClear();
+  const view = mount(Proposal, {
+    props: {
+      card: {
+        ...card,
+        phase: "unknown",
+        activity: [
+          { number: 8, at_ms: null, phase: "review" },
+          { number: 9, at_ms: 1000, phase: "running" },
+          { number: 10, at_ms: 2000, phase: "unknown" },
+        ],
+      },
+      paused: false,
+    },
+  });
+  await view.get("summary").trigger("click");
+  expect(view.get("ol").attributes("start")).toBe("8");
+  expect(view.findAll("li")).toHaveLength(3);
+  expect(view.get("ol").text()).toContain("时间未知");
+  expect(view.find("button").exists()).toBe(false);
+  expect(invoke).not.toHaveBeenCalled();
+  view.unmount();
+});
 it("never labels an unconfirmed exit successful", () => {
   const view = mount(Proposal, {
     props: { card: { ...card, phase: "unknown" }, paused: false },

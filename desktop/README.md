@@ -16,6 +16,8 @@ Model files opens a read-only category filter on the latest completed directory 
 
 Before starting, uncheck either optional group to omit its native queries for this subscription. Basic monitoring keeps CPU, memory, process count, volume capacity and network rates. The service option controls SCM and local listeners. The performance option controls disk throughput, GPU usage and dedicated memory. Stop and start again to change scope. Device authorization and external tool access remain separate.
 
+Open 本次任务活动 on a delegated request to see up to 32 phase changes for that card. Each entry contains an ordinal, local timestamp and phase. A rebuilt view receives the same list. Repeated notifications of the same phase do not add an entry. Activity is memory-only and cannot approve or replay an action. A stalled status snapshot prevents new approvals until the host responds again.
+
 ## Build and test
 
 Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.
