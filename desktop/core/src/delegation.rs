@@ -462,11 +462,18 @@ impl Desktop {
         Ok(out)
     }
     pub fn acknowledge(&self, ledger: &Ledger, req: &Request, ack: &Receipt) -> Result<()> {
-        let pending = self.pending(ledger, req)?;
-        if pending.first() != Some(ack) {
-            return Err("unexpected acknowledgement".into());
-        }
-        ledger.acknowledge(&req.intent()?, ack.seq)
+        let permit = self.current.as_ref().ok_or("offline")?;
+        ledger.acknowledge_bound(
+            &req.intent()?,
+            ack.seq,
+            || {
+                if self.pending(ledger, req)?.first() != Some(ack) {
+                    return Err("unexpected acknowledgement".into());
+                }
+                Ok(())
+            },
+            || permit.valid(),
+        )
     }
 }
 impl Drop for Desktop {
