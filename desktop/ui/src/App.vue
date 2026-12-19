@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Applications from "./Applications.vue";
+import ScanChoices from "./ScanChoices.vue";
 import DeskPanel from "./DeskPanel.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
@@ -360,6 +361,7 @@ onUnmounted(() => {
         >生成两次记录，无法确认未变化的文件会重新计算哈希</span
       >
     </label>
+    <ScanChoices v-if="!historyView" :hash="hash" :reconcile="reconcile" />
     <p role="status" v-if="store.history[0]?.status === 'offline'">
       卷离线，本次未更新盘点。恢复后请重新选择目录。
     </p>

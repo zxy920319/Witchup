@@ -180,7 +180,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             return Ok(107);
         }
     }
-    let g = Grant::local(&root, &[], true)?;
+    let saved = witchup_core::saved::remember(&state.dir, &root)?;
+    let g = witchup_core::saved::authorize(&state.dir, saved, true, |_| true)?;
     let first = scan(&state.dir, &image, &g, |_| {})?;
     if first.files != 2 || first.bytes != 14 {
         return Ok(76);
@@ -222,7 +223,14 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }
     let rows = witchup_core::page(&state.dir, first.id, "file with spaces", 0)?;
     let entry = rows.first().ok_or("missing fixture")?.entry;
-    let renewed = Grant::local(&root, &[], false)?;
+    let mismatched = Grant::local(&root, &[], false)?;
+    if mismatched
+        .locate(&state.dir, first.id, entry, |_| panic!("scope mismatch"))
+        .is_ok()
+    {
+        return Ok(110);
+    }
+    let renewed = Grant::local(&root, std::slice::from_ref(&state.dir), false)?;
     let name = root.join("parent/child/file with spaces");
     let expected = std::fs::canonicalize(&name)?;
     renewed.locate(&state.dir, first.id, entry, |path| {
@@ -376,6 +384,17 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         w.url().is_ok_and(|s| s.fragment() == Some("apps-idle"))
     }) {
         return Ok(106);
+    }
+    w.eval("document.querySelector('aside button')?.click()")?;
+    if !until(|| {
+        let _=w.eval("var panelChoice=document.querySelector('[data-scan-choices]');if(panelChoice){panelChoice.open=true;if(panelChoice.querySelector('.choice')?.innerText.includes('sample'))location.hash='saved-root'}");
+        w.url().is_ok_and(|s| s.fragment() == Some("saved-root"))
+    }) {
+        return Ok(108);
+    }
+    witchup_core::saved::forget(&state.dir, saved)?;
+    if witchup_core::saved::authorize(&state.dir, saved, false, |_| true).is_ok() {
+        return Ok(109);
     }
     Ok(0)
 }

@@ -275,7 +275,7 @@ it("sends only snapshot and entry identifiers for file location", async () => {
   const v = mount(App);
   await flushPromises();
   expect(v.text()).toContain("来源未知");
-  await v.get("details button").trigger("click");
+  await v.get("td details button").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenLastCalledWith("locate", { id: 1, entry: 42 });
   expect(v.text()).toContain("无法定位");

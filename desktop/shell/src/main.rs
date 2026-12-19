@@ -23,6 +23,7 @@ fn worker_image() -> witchup_core::Result<Image> {
     }
 }
 mod applications;
+mod choices;
 mod cleanup;
 mod diagnostics;
 mod proposal;
@@ -42,6 +43,7 @@ struct Job {
     card: Option<proposal::Card>,
     startup_check: Option<Observation>,
     grant: Option<Grant>,
+    saved_root: Option<[u8; 16]>,
     last: Option<Summary>,
     sequence: u64,
     paused: bool,
@@ -183,17 +185,27 @@ async fn pick_scan(
     };
     let grant = Grant::local(folder.path(), std::slice::from_ref(&state.dir), hash)
         .map_err(|_| "无法读取该位置，或该目录受保护")?;
+    begin_scan(state.inner().clone(), image, grant, reconcile, None)
+}
+fn begin_scan(
+    state: Arc<Desktop>,
+    image: Image,
+    grant: Grant,
+    reconcile: bool,
+    choice: Option<[u8; 16]>,
+) -> Result<bool, String> {
     {
         let mut j = state.job.lock().unwrap();
         if j.quitting || j.paused || j.grant.is_some() || j.copy_stop.is_some() {
             return Err("当前无法开始新扫描".into());
         }
         j.grant = Some(grant.clone());
+        j.saved_root = choice;
         j.sequence += 1;
         j.last = None;
         j.failure = false;
     }
-    let desktop = state.inner().clone();
+    let desktop = state;
     tauri::async_runtime::spawn_blocking(move || {
         let progress = |s: &Summary| {
             let mut j = desktop.job.lock().unwrap();
@@ -210,6 +222,7 @@ async fn pick_scan(
         let mut j = desktop.job.lock().unwrap();
         j.failure = res.is_err() && grant.active();
         j.grant = None;
+        j.saved_root = None;
         j.last = None;
         j.sequence += 1;
     });
@@ -454,6 +467,8 @@ fn main() {
             proposal::recent_tasks,
             proposal::selected_answer,
             pick_scan,
+            choices::scan_choices,
+            choices::scan_choice,
             cancel,
             diagnostics::inspect_install,
             diagnostics::selected_capacity,

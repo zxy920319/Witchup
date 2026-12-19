@@ -1,6 +1,7 @@
 //! Durable, single-turn state machine. Local trusted callers only.
 //! No command strings, raw model output, external session IDs or prompts.
 mod answers;
+pub(crate) use answers::local_data;
 mod checkout;
 use crate::{Result, store::control};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};

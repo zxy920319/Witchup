@@ -1,0 +1,146 @@
+use super::*;
+use witchup_core::saved::{self, Choice};
+
+fn visible(window: &tauri::WebviewWindow) -> bool {
+    cfg!(debug_assertions) && window.label() == "main" && window.is_visible().unwrap_or(false)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase", tag = "kind", deny_unknown_fields)]
+pub enum Action {
+    List,
+    Add,
+    Remove { id: [u8; 16] },
+}
+
+#[tauri::command]
+pub async fn scan_choices(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    action: Action,
+) -> Result<Vec<Choice>, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || edit(&d, &window, action))
+        .await
+        .map_err(|_| "读取中断")?
+}
+fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Choice>, String> {
+    let _guard = d
+        .candidates
+        .try_lock()
+        .map_err(|_| "请先完成当前本机确认")?;
+    let list = || saved::list(&d.dir).map_err(|_| "无法读取目录设置".to_owned());
+    if !visible(w) {
+        return Err("窗口不可用".into());
+    }
+    match action {
+        Action::List => {}
+        Action::Add => {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("选择常用扫描目录")
+                .pick_folder()
+            else {
+                return list();
+            };
+            let name = path.to_str().ok_or("目录名称无效")?;
+            if !visible(w) || name.chars().any(char::is_control) {
+                return Err("目录不可用".into());
+            }
+            if cleanup::confirm_action(
+                w,
+                &format!(
+                    "为当前 Windows 用户保存以下目录？仅保存选择，不自动扫描。每次扫描需重新确认。\n{name}"
+                ),
+                windows_sys::w!("保存扫描目录"),
+            ) && visible(w)
+            {
+                saved::remember(&d.dir, &path)
+                    .map_err(|_| "保存失败。请检查目录身份、保护范围和 32 项上限。")?;
+            }
+        }
+        Action::Remove { id } => {
+            let item = list()?
+                .into_iter()
+                .find(|r| r.id == id)
+                .ok_or("记录已失效")?;
+            if cleanup::confirm_action(
+                w,
+                &format!(
+                    "移除此目录选择，并停止由它发起的扫描？不会删除文件或历史记录。\n{}",
+                    item.label.as_deref().unwrap_or("不可解密的目录记录")
+                ),
+                windows_sys::w!("移除扫描目录"),
+            ) && visible(w)
+            {
+                {
+                    let mut j = d.job.lock().unwrap();
+                    if j.saved_root == Some(id)
+                        && let Some(grant) = &j.grant
+                    {
+                        grant.revoke();
+                        j.sequence += 1;
+                    }
+                }
+                saved::forget(&d.dir, id).map_err(|_| "未能保存移除操作，请重试")?;
+            }
+        }
+    }
+    if !visible(w) {
+        return Err("窗口已隐藏".into());
+    }
+    list()
+}
+
+#[tauri::command]
+pub async fn scan_choice(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: [u8; 16],
+    hash: bool,
+    reconcile: bool,
+) -> Result<bool, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || start(d, &window, id, hash, reconcile))
+        .await
+        .map_err(|_| "扫描准备中断")?
+}
+fn start(
+    d: Arc<Desktop>,
+    w: &tauri::WebviewWindow,
+    id: [u8; 16],
+    hash: bool,
+    reconcile: bool,
+) -> Result<bool, String> {
+    let _guard = d
+        .candidates
+        .try_lock()
+        .map_err(|_| "请先完成当前本机确认")?;
+    if !visible(w) || reconcile && !hash {
+        return Err("扫描设置不可用".into());
+    }
+    let image = worker_image().map_err(|_| "文件组件未验证")?;
+    let detail = match (hash, reconcile) {
+        (false, _) => "仅盘点元数据",
+        (true, false) => "读取文件内容查重",
+        (true, true) => "读取文件内容查重并增量复核一次",
+    };
+    let mut declined = false;
+    let grant = saved::authorize(&d.dir, id, hash, |name| {
+        declined = !visible(w)
+            || !cleanup::confirm_action(
+                w,
+                &format!("仅本次允许扫描以下目录？\n{name}\n{detail}"),
+                windows_sys::w!("确认扫描范围"),
+            )
+            || !visible(w);
+        !declined
+    });
+    if declined {
+        return Ok(false);
+    }
+    let grant = grant.map_err(|_| "目录已离线、被替换或选择已失效，请重新核对")?;
+    if !visible(w) {
+        return Ok(false);
+    }
+    begin_scan(d.clone(), image, grant, reconcile, Some(id))
+}

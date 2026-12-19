@@ -173,6 +173,7 @@ pub struct Image {
 pub mod cache;
 #[path = "cleanup.rs"]
 pub mod cleanup;
+pub mod saved;
 #[derive(Clone)]
 pub struct Grant {
     root: PathBuf,
