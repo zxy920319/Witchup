@@ -2,7 +2,7 @@
 //! request, tool input or transport endpoint.
 use super::{
     Registry, Tool,
-    harness::dsh,
+    harness::{codex, dsh},
     package::{Pins, profile},
     process::{Run, environment},
 };
@@ -43,11 +43,16 @@ impl Plan {
     }
     fn parse(bytes: &[u8]) -> Result<Self> {
         let p: Self = canonical(bytes)?;
-        if p.capability != Capability::DshProposal
-            || p.request == [0; 16]
+        let expected = match p.capability {
+            Capability::DshProposal => dsh::fixture_digest(),
+            Capability::CodexFilterChange => codex::input(),
+            _ => return Err("unsupported capability".into()),
+        };
+        if p.request == [0; 16]
             || p.approval == [0; 16]
             || p.worktree == [0; 32]
-            || p.input != dsh::fixture_digest()
+            || p.baseline == [0; 32]
+            || p.input != expected
         {
             return Err("unsupported proposal".into());
         }
@@ -164,6 +169,18 @@ impl Client {
         }
         Ok(())
     }
+    fn reserve_change(&self, r: &Request, live: impl Fn() -> bool) -> Result<()> {
+        #[derive(Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Change {
+            change: Request,
+        }
+        let reply: Change = canonical(&self.exchange("apply-once", r, &live)?)?;
+        if reply.change != *r || !live() {
+            return Err("unconfirmed change approval".into());
+        }
+        Ok(())
+    }
 }
 #[derive(Deserialize, Serialize)]
 struct Status {
@@ -188,6 +205,9 @@ pub enum Phase {
     StoppedPending,
     Stopped,
     Proposed,
+    ChangeReview,
+    Applying,
+    Applied,
     Unknown,
 }
 impl Phase {
@@ -199,13 +219,15 @@ impl Phase {
                 | Self::StoppedPending
                 | Self::Stopped
                 | Self::Proposed
+                | Self::Applied
                 | Self::Unknown
         )
     }
 }
 pub trait Controls {
     fn display(&self, state: Phase);
-    fn review(&self, project: String, ticket: String, request: String, revision: i64);
+    fn review(&self, project: String, ticket: String, request: String, revision: i64, codex: bool);
+    fn change_approved(&self) -> bool;
     fn approved(&self) -> bool;
     fn cancelled(&self) -> bool;
 }
@@ -242,6 +264,7 @@ impl Ledger {
         Ok(match self.existing(&r.intent()?)?.as_deref() {
             Some("cancelled") => Phase::Stopped,
             Some("proposed") => Phase::Proposed,
+            Some("applied") => Phase::Applied,
             _ => Phase::Unknown,
         })
     }
@@ -261,8 +284,18 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
         ui.display(Phase::Reconciling);
         return reconcile(&client, &mut desk, &ledger, &r);
     }
-    let package = Registry::default().reviewed(Tool::Dsh, true)?;
-    if package.hash() != plan.baseline || ui.cancelled() {
+    let change = plan.capability == Capability::CodexFilterChange;
+    let package =
+        Registry::default().reviewed(if change { Tool::Codex } else { Tool::Dsh }, true)?;
+    // Keep the approved identity independently of the handle reacquired
+    // after exit. The ledger also checks its durable approval proof.
+    let (baseline, selected) = if change {
+        let tree = codex::Tree::open(false)?;
+        (tree.baseline.fingerprint(), Some(tree.bound(plan.worktree)))
+    } else {
+        (package.hash(), None)
+    };
+    if baseline != plan.baseline || ui.cancelled() {
         return Err("unconfirmed baseline".into());
     }
     let offer = desk.offer(plan.capability)?;
@@ -300,6 +333,7 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
             uuid(plan.target.ticket),
             uuid(plan.request),
             plan.target.revision,
+            change,
         );
         let poll =
             || permit.confirm_delivery(&req, client.exchange("poll", &g, || !ui.cancelled()));
@@ -336,20 +370,61 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
             }
             !ui.cancelled()
         };
-        let report = dsh::supervised(&package, &desk, &mut ledger, &req, approved, |l| {
+        let running = |l: &Ledger| {
             client.flush(&desk, l, &req)?;
             client.reserve_model(&req, || permit.valid() && !ui.cancelled())?;
             ui.display(Phase::Running);
             Ok(())
-        })?;
+        };
+        let returned = if change {
+            codex::supervised(&package, &desk, &mut ledger, &req, approved, running)?
+        } else {
+            dsh::supervised(&package, &desk, &mut ledger, &req, approved, running)?.is_some()
+        };
         ui.display(Phase::Reconciling);
-        if report.is_none() && ledger.outcome(&req)? != Phase::Stopped {
+        if !returned && ledger.outcome(&req)? != Phase::Stopped {
             return Err("not a new turn".into());
         }
         if permit.valid() {
             client.flush(&desk, &ledger, &req)?;
-        } else if report.is_some() {
+        } else if returned {
             return Err("result requires reconciliation".into());
+        }
+        if change && returned && ledger.outcome(&req)? == Phase::Proposed {
+            ui.display(Phase::ChangeReview);
+            while !ui.change_approved() {
+                if !approved(&req) {
+                    return Ok(Phase::Proposed);
+                }
+                sleep(Duration::from_millis(40));
+            }
+            if !poll() || !approved(&req) {
+                return Ok(Phase::Proposed);
+            }
+            ui.display(Phase::Applying);
+            let mut tree = codex::Tree::open(true)?;
+            if tree.baseline.fingerprint() != req.baseline {
+                return Err("stale tree".into());
+            }
+            let live = || permit.matches(&req) && !ui.cancelled() && ui.change_approved();
+            client.reserve_change(&req, live)?;
+            let intent = req.intent()?;
+            let baseline = tree.bound(req.worktree);
+            use sha2::{Digest, Sha256};
+            ledger.prepare_change(
+                &intent,
+                selected.ok_or("no reviewed baseline")?,
+                baseline,
+                Sha256::digest(&tree.change).into(),
+                live,
+            )?;
+            client.flush(&desk, &ledger, &req)?;
+            if !poll() || !live() {
+                return Err("withdrawn before write".into());
+            }
+            let digest = tree.write(live)?;
+            ledger.record(&intent, crate::coordinator::Event::Applied, digest, live)?;
+            client.flush(&desk, &ledger, &req)?;
         }
         ledger.outcome(&req)
     })();
@@ -406,6 +481,23 @@ mod tests {
             baseline: [12; 32],
             input: dsh::fixture_digest(),
         }
+    }
+    #[test]
+    fn filter_change_never_inherits_a_proposal_grant() -> Result<()> {
+        let mut p = sample();
+        p.capability = Capability::CodexFilterChange;
+        assert!(Plan::parse(&serde_json::to_vec(&p)?).is_err());
+        p.input = codex::input();
+        Plan::parse(&serde_json::to_vec(&p)?)?;
+        for capability in [
+            Capability::DshProposal,
+            Capability::CodexProposal,
+            Capability::Snapshot,
+        ] {
+            p.capability = capability;
+            assert!(Plan::parse(&serde_json::to_vec(&p)?).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn plan_does_not_accept_substituted_input_or_commands() -> Result<()> {

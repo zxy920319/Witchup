@@ -45,3 +45,20 @@ it("never labels an unconfirmed exit successful", () => {
   expect(view.text()).toContain("勿重复派发");
   expect(view.find("button").exists()).toBe(false);
 });
+it("keeps Codex execution separate from a one-file write", async () => {
+  const c = { ...card, codex: true };
+  const view = mount(Proposal, { props: { card: c, paused: false } });
+  expect(view.text()).toContain("已有登录");
+  expect(view.find("[data-apply]").exists()).toBe(false);
+  await view.setProps({ card: { ...c, phase: "change_review" }, paused: true });
+  expect(view.find("[data-approve]").exists()).toBe(false);
+  expect(view.text()).toContain("desktop/core/src/store.rs");
+  expect(view.get("[data-apply]").attributes("disabled")).toBeDefined();
+  await view.setProps({ paused: false });
+  await view.get("[data-apply]").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("apply_filter_change", { request: "r" });
+  await view.setProps({ card: { ...c, phase: "applied" } });
+  expect(view.text()).toContain("尚待测试");
+  expect(view.find("button").exists()).toBe(false);
+});

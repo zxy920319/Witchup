@@ -23,6 +23,12 @@ pub struct Change {
     pub removed: u64,
     pub resized: u64,
     pub delta: i64,
+    pub same_size: Option<SameSize>,
+}
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct SameSize {
+    pub changed: u64,
+    pub unverified: u64,
 }
 fn change_at(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Change>> {
     let Some(added) = r.get::<_, Option<u64>>(10)? else {
@@ -33,6 +39,13 @@ fn change_at(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Change>> {
         removed: r.get(11)?,
         resized: r.get(12)?,
         delta: r.get(13)?,
+        same_size: match (r.get::<_, Option<u64>>(14)?, r.get::<_, Option<u64>>(15)?) {
+            (Some(changed), Some(unverified)) => Some(SameSize {
+                changed,
+                unverified,
+            }),
+            _ => None,
+        },
     }))
 }
 pub(crate) fn difference(
@@ -55,11 +68,30 @@ pub(crate) fn difference(
     else {
         return Ok(None);
     };
-    let changed = tx.query_row(
-        "SELECT count(*) FROM entries a JOIN entries b USING(path)
- WHERE a.run=?1 AND b.run=?2 AND a.bytes<>b.bytes",
+    // Missing hashes (including protected and hard-linked files) cannot
+    // establish content equality. Never reread a file to fill the gap.
+    let (resized, same_size) = tx.query_row(
+        "WITH pairs AS (
+           SELECT a.bytes=b.bytes AS equal_size,
+             typeof(a.digest)='blob' AND length(a.digest)=32 AND
+             typeof(b.digest)='blob' AND length(b.digest)=32 AS comparable,
+             a.digest<>b.digest AS different
+           FROM entries a JOIN entries b USING(path)
+           WHERE a.run=?1 AND b.run=?2)
+         SELECT count(*) FILTER(WHERE NOT equal_size),
+                count(*) FILTER(WHERE equal_size AND comparable AND different),
+                count(*) FILTER(WHERE equal_size AND NOT comparable)
+         FROM pairs",
         params![previous, now],
-        |r| r.get(0),
+        |r| {
+            Ok((
+                r.get(0)?,
+                SameSize {
+                    changed: r.get(1)?,
+                    unverified: r.get(2)?,
+                },
+            ))
+        },
     )?;
     let unique = |a, b| {
         tx.query_row(
@@ -72,7 +104,8 @@ pub(crate) fn difference(
     Ok(Some(Change {
         added: unique(now, previous)?,
         removed: unique(previous, now)?,
-        resized: changed,
+        resized,
+        same_size: Some(same_size),
         delta: bytes,
     }))
 }
@@ -92,7 +125,8 @@ pub(crate) fn control(dir: &Path) -> Result<Connection> {
  status TEXT NOT NULL,pid INTEGER,birth INTEGER,files INTEGER DEFAULT 0,bytes INTEGER DEFAULT 0,allocated INTEGER,
  excluded INTEGER DEFAULT 0,links INTEGER DEFAULT 0,offline INTEGER DEFAULT 0,errors INTEGER DEFAULT 0);
  CREATE TABLE IF NOT EXISTS baselines(id INTEGER PRIMARY KEY,scope BLOB NOT NULL,
- added INTEGER,removed INTEGER,resized INTEGER,delta INTEGER);")?;
+ added INTEGER,removed INTEGER,resized INTEGER,delta INTEGER);
+ CREATE TABLE IF NOT EXISTS same_size_deltas(id INTEGER PRIMARY KEY,changed INTEGER NOT NULL,unverified INTEGER NOT NULL);")?;
     Ok(c)
 }
 pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
@@ -117,7 +151,8 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
 }
 pub fn history(dir: &Path) -> Result<Vec<Summary>> {
     let c = control(dir)?;
-    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta FROM scans LEFT JOIN baselines USING(id) ORDER BY id DESC LIMIT 50")?;
+    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified
+        FROM scans LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
     Ok(stmt
         .query_map([], |r| {
             Ok(Summary {

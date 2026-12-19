@@ -6,6 +6,7 @@ use super::{
 };
 use crate::Result;
 use std::time::Duration;
+pub mod codex;
 pub mod diagnostic;
 pub mod dsh;
 
@@ -156,7 +157,10 @@ pub fn readonly_probe(p: &Package) -> Result<(u32, Diagnostic, bool)> {
         return Err("no sandbox probe".into());
     }
     let exe = std::env::current_exe()?;
-    if exe.file_name() != Some(std::ffi::OsStr::new("profiles.exe")) {
+    if !matches!(
+        exe.file_name().and_then(|n| n.to_str()),
+        Some("profiles.exe" | "witchup-desktop.exe")
+    ) {
         return Err("probe requires test host".into());
     }
     let w = Workspace::new()?;

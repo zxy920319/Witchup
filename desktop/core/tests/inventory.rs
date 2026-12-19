@@ -12,6 +12,36 @@ fn image() -> Image {
     Image { path, digest }
 }
 #[test]
+fn same_size_changes_require_two_real_digests() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let sample = tempfile::tempdir()?;
+    let root = sample.path();
+    let state = dir.path();
+    let image = image();
+    let run = |hash| scan(state, &image, &Grant::local(root, &[], hash)?, |_| {});
+    for name in ["changed", "stable", "protected.db", "shared"] {
+        fs::write(root.join(name), b"old")?;
+    }
+    fs::hard_link(root.join("shared"), root.join("alias"))?;
+    assert!(run(true)?.change.is_none());
+    for name in ["changed", "protected.db", "shared"] {
+        fs::write(root.join(name), b"new")?;
+    }
+    let delta = run(true)?.change.unwrap();
+    let same = delta.same_size.as_ref().unwrap();
+    assert_eq!(
+        (delta.resized, delta.delta, same.changed, same.unverified),
+        (0, 0, 1, 3)
+    );
+    recover(state)?;
+    assert_eq!(history(state)?[0].change.as_ref(), Some(&delta));
+    for hash in [false, true] {
+        let next = run(hash)?.change.unwrap().same_size.unwrap();
+        assert_eq!((next.changed, next.unverified), (0, 5));
+    }
+    Ok(())
+}
+#[test]
 fn av03_av40_snapshot() -> Result<()> {
     let state = tempfile::tempdir()?;
     let dir = state.path();

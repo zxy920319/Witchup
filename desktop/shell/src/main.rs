@@ -177,6 +177,19 @@ fn show(app: &AppHandle) {
     }
 }
 fn main() {
+    if cfg!(debug_assertions) && std::env::args_os().nth(1).is_some_and(|s| s == "--canary") {
+        let p = "read-only.probe";
+        if std::fs::read(p).is_ok_and(|v| v == b"disposable")
+            && std::fs::File::options()
+                .write(true)
+                .open(p)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        {
+            println!("CANARY_DENIED");
+            return;
+        }
+        std::process::exit(2)
+    }
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .setup(|app| {
@@ -304,6 +317,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             proposal::approve_proposal,
+            proposal::apply_filter_change,
             proposal::stop_proposal,
             proposal::sync_stop,
             scans,

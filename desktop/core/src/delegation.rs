@@ -57,6 +57,7 @@ impl Target {
 pub enum Capability {
     Snapshot,
     CodexProposal,
+    CodexFilterChange,
     DshProposal,
     Reconcile { original: [u8; 32] },
 }
@@ -119,7 +120,7 @@ impl Request {
             || self.baseline == [0; 32]
             || !matches!(
                 self.grant.offer.capability,
-                Capability::CodexProposal | Capability::DshProposal
+                Capability::CodexProposal | Capability::DshProposal | Capability::CodexFilterChange
             )
         {
             return Err("proposal not authorized".into());
@@ -402,7 +403,9 @@ impl Desktop {
             if !matches!(
                 event.as_str(),
                 "intent" | "approved" | "launch" | "result" | "exit_ok" | "uncertain" | "stopped"
-            ) {
+            ) && !(req.grant.offer.capability == Capability::CodexFilterChange
+                && matches!(event.as_str(), "apply_intent" | "verified_change"))
+            {
                 return Err("unsupported event".into());
             }
             out.push(Receipt {

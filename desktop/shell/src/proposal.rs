@@ -9,6 +9,9 @@ pub struct Card {
     ticket: String,
     request: String,
     revision: i64,
+    codex: bool,
+    #[serde(skip)]
+    change_approved: bool,
     #[serde(skip)]
     approved: bool,
     #[serde(skip)]
@@ -24,6 +27,8 @@ impl Card {
             ticket: String::new(),
             request: String::new(),
             revision: 0,
+            codex: false,
+            change_approved: false,
             approved: false,
             cancelled: false,
             plan: None,
@@ -42,8 +47,26 @@ impl Card {
         self.phase = Phase::Starting;
         true
     }
+    fn approve_change(&mut self, request: &str) -> bool {
+        if self.phase != Phase::ChangeReview
+            || !self.codex
+            || !self.approved
+            || self.change_approved
+            || self.cancelled
+            || request.is_empty()
+            || request != self.request
+        {
+            return false;
+        }
+        self.change_approved = true;
+        self.phase = Phase::Applying;
+        true
+    }
     fn stop(&mut self) -> bool {
-        if self.phase.finished() || self.phase == Phase::Reconciling || self.cancelled {
+        if self.phase.finished()
+            || matches!(self.phase, Phase::Reconciling | Phase::Applying)
+            || self.cancelled
+        {
             return false;
         }
         self.cancelled = true;
@@ -71,7 +94,7 @@ impl Controls for Desktop {
             job.sequence += 1
         }
     }
-    fn review(&self, project: String, ticket: String, request: String, revision: i64) {
+    fn review(&self, project: String, ticket: String, request: String, revision: i64, codex: bool) {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
             && let Some(c) = j.card.as_mut()
@@ -82,6 +105,7 @@ impl Controls for Desktop {
             c.ticket = ticket;
             c.request = request;
             c.revision = revision;
+            c.codex = codex;
             j.sequence += 1
         }
     }
@@ -92,6 +116,14 @@ impl Controls for Desktop {
             .card
             .as_ref()
             .is_some_and(|c| c.approved)
+    }
+    fn change_approved(&self) -> bool {
+        let j = self.job.lock().unwrap();
+        !j.quitting
+            && !j.paused
+            && j.card
+                .as_ref()
+                .is_some_and(|c| c.change_approved && !c.cancelled)
     }
     fn cancelled(&self) -> bool {
         let j = self.job.lock().unwrap();
@@ -176,6 +208,22 @@ pub fn approve_proposal(
     true
 }
 #[tauri::command]
+pub fn apply_filter_change(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    request: String,
+) -> bool {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return false;
+    }
+    let mut j = state.job.lock().unwrap();
+    if j.paused || j.quitting || !j.card.as_mut().is_some_and(|c| c.approve_change(&request)) {
+        return false;
+    }
+    j.sequence += 1;
+    true
+}
+#[tauri::command]
 pub fn stop_proposal(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, request: String) {
     if window.label() != "main" {
         return;
@@ -188,6 +236,21 @@ pub fn stop_proposal(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, r
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn write_requires_separate_matching_decision() {
+        let mut c = Card::new();
+        c.request = "id".into();
+        c.phase = Phase::Review;
+        assert!(!c.approve_change("id"));
+        assert!(c.approve("id"));
+        c.phase = Phase::ChangeReview;
+        assert!(!c.approve_change("id"));
+        c.codex = true;
+        assert!(!c.approve("id"));
+        assert!(!c.approve_change("stale"));
+        assert!(c.approve_change("id"));
+        assert!(!c.approve_change("id"));
+    }
     #[test]
     fn one_decision_and_no_stale_approval() {
         let mut c = Card::new();

@@ -267,11 +267,15 @@ onUnmounted(() => {
         </div>
       </div>
       <p class="meta" v-if="store.last.change">
-        相比同一目录上次扫描，新增 {{ store.last.change.added }} 项，减少
+        相比同范围上次完整扫描，新增 {{ store.last.change.added }} 项，减少
         {{ store.last.change.removed }} 项，大小变化
         {{ store.last.change.resized }} 项，净变化
         {{ store.last.change.delta >= 0 ? "+" : "−"
         }}{{ size(Math.abs(store.last.change.delta)) }}。
+        <template v-if="store.last.change.same_size">
+          大小相同的文件中，{{ store.last.change.same_size.changed }} 项内容变化，
+          {{ store.last.change.same_size.unverified }} 项未核对内容。
+        </template>
       </p>
       <p class="meta">
         排除 {{ store.last.excluded }} · 链接 {{ store.last.links }} · 离线

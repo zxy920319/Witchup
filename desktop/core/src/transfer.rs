@@ -1,7 +1,7 @@
 //! AC-3 rehearsal. Only disposable cache roots are accepted. No live switch entry point.
 use crate::{
     Result,
-    scan::{links, open, private},
+    scan::{links, local_directory, open, private},
     store::control,
 };
 use rusqlite::params;
@@ -205,6 +205,55 @@ fn same_data(left: &Manifest, right: &Manifest) -> bool {
             .iter()
             .all(|(p, a)| right.get(p).is_some_and(|b| a.digest == b.digest))
 }
+// Revalidate the actual open file before transfer and again before a
+// destination receipt. Never substitute a digest from the preview.
+fn verified_copy_file(
+    path: &Path,
+    proof: &Proof,
+    source: bool,
+    cancel: &AtomicBool,
+) -> Result<(File, [u8; 32])> {
+    let mut f = open(path, false)?;
+    let meta = f.metadata()?;
+    if links(&f)? != 1
+        || meta.file_attributes() & (FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_SYSTEM) != 0
+    {
+        return Err("unsupported copy source".into());
+    }
+    if source {
+        let mut id = FILE_ID_INFO::default();
+        if unsafe {
+            GetFileInformationByHandleEx(
+                f.as_raw_handle(),
+                FileIdInfo,
+                std::ptr::from_mut(&mut id).cast(),
+                size_of_val(&id) as u32,
+            )
+        } == 0
+            || id.FileId.Identifier != proof.identity
+            || meta.last_write_time() != proof.modified
+        {
+            return Err("copy source changed".into());
+        }
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 65536];
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        let n = io::Read::read(&mut f, &mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buffer[..n]);
+    }
+    let digest: [u8; 32] = digest.finalize().into();
+    if Some(digest) != proof.digest {
+        return Err("copy digest mismatch".into());
+    }
+    Ok((f, digest))
+}
 struct Plan {
     a: TempDir,
     b: TempDir,
@@ -308,12 +357,16 @@ impl Plan {
                 fs::create_dir(to)?;
                 continue;
             }
-            let _pin = open(&from, false)?;
+            let _source_parents = local_directory(from.parent().ok_or("source parent")?)?;
+            let _dest_parents = local_directory(to.parent().ok_or("destination parent")?)?;
+            let (_pin, _) = verified_copy_file(&from, proof, true, cancel)?;
             copy(&from, &to, cancel)?;
+            let (_target, observed) = verified_copy_file(&to, proof, false, cancel)?;
             db.execute(
                 "INSERT INTO copied VALUES(?,?)",
-                params![name.to_str(), proof.digest.unwrap().as_slice()],
+                params![name.to_str(), observed.as_slice()],
             )?;
+            drop((_target, _pin));
             count += 1;
             after(count);
         }
@@ -384,6 +437,44 @@ impl Plan {
     }
 }
 
+#[test]
+fn refuse_changed_second_source_before_copy() -> Result<()> {
+    let plan = Plan::new()?;
+    let source = plan.source().join("second");
+    let result = plan.run(
+        &AtomicBool::new(false),
+        |n| {
+            if n == 1 {
+                fs::write(&source, b"edited").unwrap()
+            }
+        },
+        false,
+    );
+    assert!(matches!(
+        result.unwrap_err().to_string().as_str(),
+        "copy source changed" | "copy digest mismatch"
+    ));
+    assert!(!plan.dest().join("second").exists() && !plan.backup().exists());
+    assert_eq!(fs::read(source)?, b"edited");
+    let db = control(plan.a.path())?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM copied", [], |row| row
+            .get::<_, usize>(0))?,
+        1
+    );
+    Ok(())
+}
+#[test]
+fn no_receipt_for_corrupt_destination_or_cancelled_check() -> Result<()> {
+    let plan = Plan::new()?;
+    let proof = &plan.original[Path::new("second")];
+    let path = plan.b.path().join("test");
+    fs::write(&path, b"edited")?;
+    assert!(verified_copy_file(&path, proof, false, &AtomicBool::new(false)).is_err());
+    fs::write(&path, b"second")?;
+    assert!(verified_copy_file(&path, proof, false, &AtomicBool::new(true)).is_err());
+    Ok(())
+}
 #[test]
 fn copy_switch_and_restore() -> Result<()> {
     for interrupt in [false, true] {

@@ -48,6 +48,11 @@ pub(crate) fn private(name: &str) -> bool {
             | "session_index.jsonl"
             | "history.jsonl"
             | "credentials.json"
+            | "credentials.yml"
+            | "credentials.yaml"
+            | ".credentials.yaml"
+            | ".credentials.yml"
+            | ".credentials.json"
             | "credentials"
             | "token"
             | "stored_tokens"
@@ -61,6 +66,19 @@ pub(crate) fn private(name: &str) -> bool {
             | "inventory.db"
     ) || s == ".env"
         || s.starts_with(".env.")
+        || [
+            ".db-wal",
+            ".db-shm",
+            ".db-journal",
+            ".sqlite-wal",
+            ".sqlite-shm",
+            ".sqlite-journal",
+            ".sqlite3-wal",
+            ".sqlite3-shm",
+            ".sqlite3-journal",
+        ]
+        .iter()
+        .any(|suffix| s.ends_with(suffix))
         || [".pem", ".key", ".dpapi"].iter().any(|x| s.ends_with(x))
 }
 fn category(path: &Path) -> &'static str {
@@ -170,7 +188,8 @@ impl Grant {
             return Err(io::Error::last_os_error().into());
         }
         let mut hash = Sha256::new();
-        hash.update(b"inventory-v1");
+        // A stricter exclusion policy must not appear as deleted user data.
+        hash.update(b"inventory-v2");
         hash.update(info.VolumeSerialNumber.to_le_bytes());
         hash.update(info.FileId.Identifier);
         for path in &self.excludes {
@@ -479,6 +498,12 @@ fn run_scan(
                 ch.map(|v| v.delta)
             ],
         )?;
+        if let Some(content) = ch.and_then(|c| c.same_size.as_ref()) {
+            publication.execute(
+                "INSERT INTO same_size_deltas(id,changed,unverified) VALUES(?,?,?)",
+                params![id, content.changed, content.unverified],
+            )?;
+        }
         publication.execute("UPDATE scans SET status='complete',files=?,bytes=?,allocated=?,excluded=?,links=?,offline=?,errors=? WHERE id=?",params![summary.files,summary.bytes,summary.allocated,summary.excluded,summary.links,summary.offline,summary.errors,id])?;
         grant.check()?;
         publication.commit()?;

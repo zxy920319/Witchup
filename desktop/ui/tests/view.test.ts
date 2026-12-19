@@ -52,6 +52,20 @@ it("refreshes after a scan and navigates to local history", async () => {
   expect(view.text()).toContain("已完成");
   view.unmount();
 });
+it("keeps same-size changes separate from unknown content", async () => {
+  const change = {
+    added: 0, removed: 0, resized: 0, delta: 0,
+    same_size: { changed: 1, unverified: 3 },
+  };
+  mock.mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([{ ...summary, change }])
+    .mockResolvedValueOnce([row]);
+  const view = mount(App);
+  await flushPromises();
+  expect(view.text()).toContain("1 项内容变化");
+  expect(view.text()).toContain("3 项未核对内容");
+  view.unmount();
+});
 it("keeps stale pages out when a filter changes", async () => {
   const store = useInventory();
   store.history = [summary];

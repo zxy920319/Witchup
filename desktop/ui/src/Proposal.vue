@@ -7,7 +7,10 @@ const messages = {
   waiting: "等待 Hub 发送受托任务",
   review: "请核对本次请求",
   starting: "正在复核授权并启动",
-  running: "DSH 正在运行",
+  running: "正在运行",
+  change_review: "提案已核验，请确认是否写入",
+  applying: "正在复核工作树并应用修改",
+  applied: "已核对文件改动，尚待测试和验收",
   stopping: "正在停止，等待确认进程退出",
   reconciling: "正在核对 Hub 回执",
   declined: "已拒绝本次任务",
@@ -18,6 +21,7 @@ const messages = {
   unknown: "结果待核对。请保留本机记录，勿重复派发。",
 };
 export type Proposal = {
+  codex?: boolean;
   phase: keyof typeof messages;
   project: string;
   ticket: string;
@@ -29,7 +33,7 @@ const emit = defineEmits<{ refresh: [] }>();
 const pending = ref(false),
   failed = ref(false);
 async function decide(
-  action: "approve_proposal" | "stop_proposal" | "sync_stop",
+  action: "approve_proposal" | "apply_filter_change" | "stop_proposal" | "sync_stop",
 ) {
   if (pending.value) return;
   pending.value = true;
@@ -50,7 +54,7 @@ async function decide(
 <template>
   <section class="proposal" aria-label="本次受托任务" :data-phase="card.phase">
     <div class="summary">
-      <ShieldCheck /><strong>受托任务 · DSH</strong
+      <ShieldCheck /><strong>受托任务 · {{ card.ticket ? (card.codex ? "Codex" : "DSH") : "核对中" }}</strong
       ><span role="status">{{ messages[card.phase] }}</span>
     </div>
     <div v-if="card.ticket" class="binding">
@@ -58,14 +62,24 @@ async function decide(
       ><span>工单 {{ card.ticket }} · 版本 {{ card.revision }}</span
       ><span>请求 {{ card.request }}</span>
     </div>
-    <p v-if="card.phase === 'review'">
+    <p v-if="card.phase === 'review' && card.codex">
+      使用本机 Codex 已有登录，向模型发送一次固定的 Rust 过滤条件编程题。只读运行，不发送项目文件。写入独立工作树前需再次确认。
+    </p>
+    <p v-else-if="card.phase === 'review'">
       仅运行一次本机验证，使用临时目录、合成身份和本机模型。不会修改项目文件。Hub
       只接收执行状态与回执。
     </p>
+    <div v-if="card.codex && card.phase === 'change_review'">
+      <p>仅在分支 codex/assistant-056-codex-turn 修改 desktop/core/src/store.rs。分页查询将拒绝嵌入空字符的过滤词，并提示过滤条件无效。</p>
+      <code>filter.len() &gt; 512 || filter.contains('\0')</code>
+    </div>
     <div
-      v-if="['review', 'starting', 'running', 'waiting'].includes(card.phase)"
+      v-if="['review', 'change_review', 'starting', 'running', 'waiting'].includes(card.phase)"
       class="actions"
     >
+      <button v-if="card.codex && card.phase === 'change_review'" data-apply :disabled="paused || pending" @click="decide('apply_filter_change')">
+        应用这一处修改
+      </button>
       <button
         v-if="card.phase === 'review'"
         data-approve
@@ -73,7 +87,7 @@ async function decide(
         :disabled="paused || pending"
         @click="decide('approve_proposal')"
       >
-        允许本次验证
+        {{ card.codex ? "允许本次只读运行" : "允许本次验证" }}
       </button>
       <button
         data-stop
@@ -82,7 +96,7 @@ async function decide(
         @click="decide('stop_proposal')"
       >
         <Square />{{
-          card.phase === "review" ? "拒绝本次请求" : "停止受托任务"
+          card.phase === "review" ? "拒绝本次请求" : card.phase === "change_review" ? "不写入" : "停止受托任务"
         }}
       </button>
     </div>
