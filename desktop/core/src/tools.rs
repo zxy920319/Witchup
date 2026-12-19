@@ -4,6 +4,7 @@ mod events;
 pub mod harness;
 pub mod package;
 mod process;
+pub mod proposal;
 use crate::{
     Result,
     scan::{local_directory, open, private},

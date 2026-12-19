@@ -1,0 +1,206 @@
+use super::*;
+use std::io::Read;
+use witchup_core::tools::proposal::{Controls, Phase};
+
+#[derive(Clone, Serialize)]
+pub struct Card {
+    pub phase: Phase,
+    project: String,
+    ticket: String,
+    request: String,
+    revision: i64,
+    #[serde(skip)]
+    approved: bool,
+    #[serde(skip)]
+    cancelled: bool,
+    #[serde(skip)]
+    plan: Option<Arc<[u8]>>,
+}
+impl Card {
+    fn new() -> Self {
+        Self {
+            phase: Phase::Checking,
+            project: String::new(),
+            ticket: String::new(),
+            request: String::new(),
+            revision: 0,
+            approved: false,
+            cancelled: false,
+            plan: None,
+        }
+    }
+    fn approve(&mut self, request: &str) -> bool {
+        if self.phase != Phase::Review
+            || self.cancelled
+            || self.approved
+            || self.request != request
+            || request.is_empty()
+        {
+            return false;
+        }
+        self.approved = true;
+        self.phase = Phase::Starting;
+        true
+    }
+    fn stop(&mut self) -> bool {
+        if self.phase.finished() || self.phase == Phase::Reconciling || self.cancelled {
+            return false;
+        }
+        self.cancelled = true;
+        self.phase = Phase::Stopping;
+        true
+    }
+}
+impl Job {
+    pub fn delegated(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| !c.phase.finished())
+    }
+    pub fn stop_proposal(&mut self) {
+        if self.card.as_mut().is_some_and(Card::stop) {
+            self.sequence += 1;
+        }
+    }
+}
+impl Controls for Desktop {
+    fn display(&self, phase: Phase) {
+        let mut job = self.job.lock().unwrap();
+        if let Some(c) = job.card.as_mut() {
+            if !c.cancelled || phase.finished() || phase == Phase::Reconciling {
+                c.phase = phase
+            }
+            job.sequence += 1
+        }
+    }
+    fn review(&self, project: String, ticket: String, request: String, revision: i64) {
+        let mut j = self.job.lock().unwrap();
+        if !j.quitting
+            && let Some(c) = j.card.as_mut()
+            && !c.cancelled
+        {
+            c.phase = Phase::Review;
+            c.project = project;
+            c.ticket = ticket;
+            c.request = request;
+            c.revision = revision;
+            j.sequence += 1
+        }
+    }
+    fn approved(&self) -> bool {
+        self.job
+            .lock()
+            .unwrap()
+            .card
+            .as_ref()
+            .is_some_and(|c| c.approved)
+    }
+    fn cancelled(&self) -> bool {
+        let j = self.job.lock().unwrap();
+        j.quitting || j.card.as_ref().is_none_or(|c| c.cancelled)
+    }
+}
+pub fn start(d: Arc<Desktop>) {
+    d.job.lock().unwrap().card = Some(Card::new());
+    std::thread::spawn(move || {
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if std::io::stdin().take(4097).read_to_end(&mut bytes).is_ok() {
+                let _ = send.send(bytes);
+            }
+        });
+        let phase = recv
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .ok()
+            .and_then(|bytes| {
+                let phase = witchup_core::tools::proposal::run(&d.dir, &bytes, &*d).ok()?;
+                if phase == Phase::StoppedPending
+                    && let Some(card) = d.job.lock().unwrap().card.as_mut()
+                {
+                    card.plan = Some(bytes.into())
+                }
+                Some(phase)
+            })
+            .unwrap_or(Phase::Unknown);
+        d.display(phase);
+    });
+}
+#[tauri::command]
+pub fn sync_stop(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    request: String,
+) -> bool {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return false;
+    }
+    let d = state.inner().clone();
+    let plan = {
+        let mut job = d.job.lock().unwrap();
+        if job.quitting {
+            return false;
+        }
+        let Some(card) = job.card.as_mut() else {
+            return false;
+        };
+        if card.phase != Phase::StoppedPending || card.request != request || request.is_empty() {
+            return false;
+        }
+        let Some(plan) = card.plan.clone() else {
+            return false;
+        };
+        card.phase = Phase::Reconciling;
+        job.sequence += 1;
+        plan
+    };
+    std::thread::spawn(move || {
+        let phase = witchup_core::tools::proposal::sync_stop(&d.dir, &plan)
+            .unwrap_or(Phase::StoppedPending);
+        d.display(phase);
+    });
+    true
+}
+#[tauri::command]
+pub fn approve_proposal(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    request: String,
+) -> bool {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return false;
+    }
+    let mut j = state.job.lock().unwrap();
+    if j.paused || j.quitting || !j.card.as_mut().is_some_and(|c| c.approve(&request)) {
+        return false;
+    }
+    j.sequence += 1;
+    true
+}
+#[tauri::command]
+pub fn stop_proposal(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, request: String) {
+    if window.label() != "main" {
+        return;
+    }
+    let mut j = state.job.lock().unwrap();
+    if j.card.as_ref().is_some_and(|c| c.request == request) {
+        j.stop_proposal()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_decision_and_no_stale_approval() {
+        let mut c = Card::new();
+        assert!(!c.approve(""));
+        c.phase = Phase::Review;
+        c.request = "one".into();
+        assert!(!c.approve("other"));
+        assert!(c.approve("one"));
+        assert!(!c.approve("one"));
+        c.phase = Phase::Running;
+        assert!(c.stop());
+        assert_eq!(c.phase, Phase::Stopping);
+        assert!(!c.stop());
+        assert!(!c.approve("one"));
+    }
+}

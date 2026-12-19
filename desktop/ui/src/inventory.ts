@@ -23,6 +23,7 @@ interface FileItem {
   duplicate: boolean;
 }
 interface Snapshot {
+  proposal?: import("./Proposal.vue").Proposal | null;
   startup_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
   sequence: number;
   paused: boolean;

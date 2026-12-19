@@ -17,6 +17,7 @@ import {
 } from "@lucide/vue";
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
+import Proposal from "./Proposal.vue";
 const monitoring = ref(false);
 const startupChecks = {
   checking: "正在通过 Client 核对 Hub 执行记录…",
@@ -59,7 +60,19 @@ async function tick() {
   if (active)
     timer = window.setTimeout(
       tick,
-      document.hidden ? 4000 : store.busy ? 300 : 1500,
+      document.hidden
+        ? 4000
+        : store.busy ||
+            (store.state.proposal &&
+              ![
+                "proposed",
+                "unknown",
+                "declined",
+                "withdrawn",
+                "stopped",
+              ].includes(store.state.proposal.phase))
+          ? 250
+          : 1500,
     );
 }
 watch(
@@ -135,6 +148,12 @@ onUnmounted(() => {
     </button>
     <small><ShieldCheck />本机只读模式</small>
   </aside>
+  <Proposal
+    v-if="store.state.proposal"
+    :card="store.state.proposal"
+    :paused="store.state.paused"
+    @refresh="store.refresh"
+  />
   <LocalMonitor v-if="monitoring" />
   <main v-else>
     <header>
@@ -180,7 +199,7 @@ onUnmounted(() => {
       <TriangleAlert />{{
         store.error ||
         (store.state.paused
-          ? "已暂停新扫描，可从托盘恢复。"
+          ? "已暂停新任务，可从托盘恢复。"
           : store.state.failure
             ? "扫描中断，请检查目录权限和文件组件。上次完成的结果已保留。"
             : "文件组件未验证，扫描暂不可用。")

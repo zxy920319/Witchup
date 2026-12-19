@@ -110,7 +110,7 @@ impl Request {
         crate::unique::check(bytes).map_err(|_| "ambiguous request")?;
         serde_json::from_slice(bytes).map_err(|_| "invalid request".into())
     }
-    fn intent(&self) -> Result<Intent> {
+    pub(crate) fn intent(&self) -> Result<Intent> {
         let target = self.grant.offer.target;
         if self.request == [0; 16]
             || self.approval == [0; 16]

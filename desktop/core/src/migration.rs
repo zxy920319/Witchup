@@ -425,7 +425,78 @@ pub fn inspect_hold(root: &Path, locator: &str, size: u64, hash: &str) -> Result
         },
     )
 }
+/// Keep this outside the archive while comparing an independent restore.
+/// The digest commits to identity, disposition and contents, without retaining payloads.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Manifest {
+    digest: [u8; 32],
+    pub counts: BTreeMap<String, (usize, usize)>,
+}
 impl Stage {
+    pub fn manifest(&self) -> Result<Manifest> {
+        let integrity: String = self
+            .0
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if integrity != "ok" {
+            return Err("damaged archive".into());
+        }
+        let mut stmt=self.0.prepare("SELECT origin,domain,old_key,revision,digest,payload,state FROM staged ORDER BY origin,domain,old_key,revision")?;
+        let mut rows = stmt.query([])?;
+        let mut counts = BTreeMap::new();
+        let mut hash = Sha256::new();
+        while let Some(row) = rows.next()? {
+            let origin: [u8; 16] = row.get(0)?;
+            let domain: String = row.get(1)?;
+            let key: String = row.get(2)?;
+            let revision: i64 = row.get(3)?;
+            let digest: [u8; 32] = row.get(4)?;
+            let state: String = row.get(6)?;
+            if origin == [0; 16]
+                || key.is_empty()
+                || revision != 1
+                || !matches!(state.as_str(), "archived" | "pending")
+                || Sha256::digest(row.get_ref(5)?.as_blob()?)[..] != digest
+            {
+                return Err("unconfirmed archive record".into());
+            }
+            let frame = serde_json::to_vec(&(origin, &domain, key, revision, digest, &state))?;
+            hash.update((frame.len() as u64).to_be_bytes());
+            hash.update(frame);
+            let tally = counts.entry(domain).or_insert((0, 0));
+            if state == "pending" {
+                tally.1 += 1
+            } else {
+                tally.0 += 1
+            }
+        }
+        Ok(Manifest {
+            digest: hash.finalize().into(),
+            counts,
+        })
+    }
+    /// Restore into a separate inactive database and verify every record
+    /// against a witness taken before the copy. Never switch live settings.
+    pub fn restore_copy(&self, expected: &Manifest, live: impl Fn() -> bool) -> Result<Self> {
+        let mut copy = Connection::open_in_memory()?;
+        {
+            let backup = Backup::new(&self.0, &mut copy)?;
+            loop {
+                if !live() {
+                    return Err("restore interrupted".into());
+                }
+                match backup.step(64)? {
+                    StepResult::Done => break,
+                    StepResult::More => continue,
+                    _ => return Err("restore busy".into()),
+                }
+            }
+        }
+        let restored = Self(copy);
+        if &restored.manifest()? != expected || !live() {
+            return Err("restore mismatch".into());
+        }
+        Ok(restored)
+    }
     /// This is a private archive only. Never interpreted as settings or jobs.
     pub fn create() -> Result<Self> {
         Self::initialize(Connection::open_in_memory()?)
@@ -453,8 +524,13 @@ impl Stage {
     }
     /// Opaque archive lookup. Never used to recreate grants or run a command.
     pub fn archived(&self, origin: [u8; 16], domain: &str, key: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self.0.query_row("SELECT payload FROM staged WHERE origin=? AND domain=? AND old_key=? AND revision=1",
-            params![origin,domain,key],|r|r.get(0)).optional()?)
+        let data=self.0.query_row("SELECT payload,digest FROM staged WHERE origin=? AND domain=? AND old_key=? AND revision=1",
+            params![origin,domain,key],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,[u8;32]>(1)?))).optional()?;
+        match data {
+            Some((bytes, hash)) if Sha256::digest(&bytes)[..] == hash => Ok(Some(bytes)),
+            None => Ok(None),
+            _ => Err("damaged archived payload".into()),
+        }
     }
     pub fn import(
         &mut self,
@@ -483,9 +559,9 @@ impl Stage {
             }
             let digest: [u8; 32] = Sha256::digest(&payload).into();
             let status = if pending { "pending" } else { "archived" };
-            let old=tx.query_row("SELECT digest,state FROM staged WHERE origin=? AND domain=? AND old_key=? AND revision=1",params![origin,domain,key],|r|Ok((r.get::<_,[u8;32]>(0)?,r.get::<_,String>(1)?))).optional()?;
-            if let Some((hash, state)) = old {
-                if hash != digest || state != status {
+            let old=tx.query_row("SELECT digest,state,payload=?4 FROM staged WHERE origin=?1 AND domain=?2 AND old_key=?3 AND revision=1",params![origin,domain,key,payload],|r|Ok((r.get::<_,[u8;32]>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?))).optional()?;
+            if let Some((hash, state, same)) = old {
+                if hash != digest || state != status || !same {
                     n.failed += 1
                 } else {
                     n.duplicate += 1
@@ -769,6 +845,37 @@ mod tests {
     use super::*;
     use std::{cell::Cell, fs, process::Command};
 
+    #[test]
+    fn restored_data_requires_original_contents_and_disposition() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("known_runtime.json");
+        fs::write(&src, br#"["one","two"]"#)?;
+        let mut stage = Stage::create()?;
+        let mut freeze = Freeze::default();
+        let load =
+            |s: &mut Stage, f: &mut Freeze| s.import(f, &src, [5; 16], Kind::KnownRuntime, || true);
+        load(&mut stage, &mut freeze)?;
+        let witness = stage.manifest()?;
+        assert!(stage.restore_copy(&witness, || false).is_err());
+        for sql in [
+            "UPDATE staged SET state='pending'",
+            "UPDATE staged SET old_key='other' WHERE old_key='one'",
+            "DELETE FROM staged WHERE old_key='two'",
+        ] {
+            let other = stage.restore_copy(&witness, || true)?;
+            other.0.execute(sql, [])?;
+            assert!(other.restore_copy(&witness, || true).is_err());
+        }
+        stage
+            .0
+            .execute("UPDATE staged SET payload=x'01' WHERE old_key='one'", [])?;
+        assert!(stage.archived([5; 16], "D05", "one").is_err());
+        assert!(stage.restore_copy(&witness, || true).is_err());
+        let result = load(&mut stage, &mut freeze)?;
+        assert_eq!((result.duplicate, result.failed), (1, 1));
+        assert!(result.balanced());
+        Ok(())
+    }
     #[test]
     fn crash_mid_source() -> Result<()> {
         if std::env::var("WITCHUP_STAGING_FIXTURE").as_deref() != Ok("crash") {

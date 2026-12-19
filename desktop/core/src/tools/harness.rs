@@ -43,6 +43,20 @@ impl Workspace {
         record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
         live: impl Fn() -> bool,
     ) -> Result<Output> {
+        self.observed(p, args, login, input, (record, live, || Ok(())))
+    }
+    fn observed(
+        &self,
+        p: &Package,
+        args: &[&str],
+        login: bool,
+        input: &[u8],
+        (record, live, running): (
+            impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+            impl Fn() -> bool,
+            impl FnOnce() -> Result<()>,
+        ),
+    ) -> Result<Output> {
         let root = self.dir.path();
         if login && p.tool() != Tool::Codex {
             return Err("unsupported login".into());
@@ -98,12 +112,13 @@ impl Workspace {
             cwd: &root.join("work"),
             timeout: Duration::from_secs(if input.is_empty() { 25 } else { 90 }),
         }
-        .execute(
+        .observed(
             |id| {
                 record(id)?;
                 p.recheck()
             },
             live,
+            running,
         )
     }
 }

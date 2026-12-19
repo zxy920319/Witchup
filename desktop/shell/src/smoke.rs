@@ -35,6 +35,9 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(73);
     };
     let state = app.state::<Arc<Desktop>>();
+    if std::env::args_os().any(|a| a == "--desktop-proposal") {
+        return proposal_test(&w, &state);
+    }
     let expected = if std::env::args_os().any(|a| a == "--expect-mismatch") {
         Some(Observation::Mismatch)
     } else if std::env::args_os().any(|a| a == "--expect-unavailable") {
@@ -83,4 +86,59 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(78);
     }
     Ok(0)
+}
+
+// Only the explicitly selected disposable smoke build drives the real buttons.
+fn proposal_test(w: &tauri::WebviewWindow, d: &Desktop) -> witchup_core::Result<i32> {
+    use witchup_core::tools::proposal::Phase;
+    let mode = std::env::var("WITCHUP_TEST_WINDOW")?;
+    let expected = match mode.as_str() {
+        "success" => Phase::Proposed,
+        "decline" => Phase::Declined,
+        "local" | "remote" | "offline" => Phase::Stopped,
+        _ => return Ok(83),
+    };
+    let start = Instant::now();
+    let mut running = false;
+    let mut pending = false;
+    while start.elapsed() < Duration::from_secs(60) {
+        let Some(phase) = d.job.lock().unwrap().card.as_ref().map(|c| c.phase) else {
+            return Ok(84);
+        };
+        match phase {
+            Phase::Review if mode == "decline" => {
+                w.eval("document.querySelector('[data-phase=review] [data-stop]')?.click()")?
+            }
+            Phase::Review => {
+                w.eval("document.querySelector('[data-phase=review] [data-approve]')?.click()")?
+            }
+            Phase::Running => {
+                running = true;
+                if mode == "local" {
+                    w.eval("document.querySelector('[data-phase=running] [data-stop]')?.click()")?;
+                }
+            }
+            Phase::StoppedPending if mode == "offline" => {
+                pending = true;
+                w.eval(
+                    "document.querySelector('[data-phase=stopped_pending] [data-sync]')?.click()",
+                )?;
+            }
+            p if p.finished() => {
+                return Ok(
+                    if p == expected
+                        && (mode != "local" || running)
+                        && (mode != "offline" || pending)
+                    {
+                        0
+                    } else {
+                        85
+                    },
+                );
+            }
+            _ => (),
+        }
+        thread::sleep(Duration::from_millis(45));
+    }
+    Ok(86)
 }

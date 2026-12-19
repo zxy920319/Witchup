@@ -263,11 +263,27 @@ fn drain(
     }
     Ok(len > 0)
 }
+#[derive(Debug)]
+pub(super) struct Interrupted(pub Launch);
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("interrupted")
+    }
+}
+impl std::error::Error for Interrupted {}
 impl Run<'_> {
     pub fn execute(
         self,
         record: impl FnOnce(Launch) -> Result<()>,
         live: impl Fn() -> bool,
+    ) -> Result<Output> {
+        self.observed(record, live, || Ok(()))
+    }
+    pub(super) fn observed(
+        self,
+        record: impl FnOnce(Launch) -> Result<()>,
+        live: impl Fn() -> bool,
+        running: impl FnOnce() -> Result<()>,
     ) -> Result<Output> {
         if !live()
             || self.input.len() > 2048
@@ -389,6 +405,7 @@ impl Run<'_> {
             }
             send.write_all(self.input)?;
             drop(send);
+            running()?;
             let mut stdout = Vec::new();
             let mut bytes = 0;
             let mut diagnostics = 0;
@@ -402,7 +419,9 @@ impl Run<'_> {
                     unsafe {
                         WaitForSingleObject(h, 200);
                     }
-                    return Err("interrupted".into());
+                    // This typed interruption is only delivered if finish()
+                    // below has verified that the owned job is empty.
+                    return Err(Interrupted(id).into());
                 }
                 let more = drain(&mut output, Some(&mut stdout), &mut bytes)?
                     | drain(&mut diagnostic, Some(&mut messages), &mut diagnostics)?;

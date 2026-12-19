@@ -30,6 +30,7 @@ fn main() -> Result<()> {
     assert_eq!(stage.count()?, 0);
     let key = "a".repeat(64);
     let journal = format!("review-{key}.dpapi");
+    let mut witness = None;
     for pass in 0..3 {
         for (n, (name, kind, total, pending)) in [
             ("timeline.sqlite", Kind::Timeline, 2, 0),
@@ -89,6 +90,17 @@ fn main() -> Result<()> {
             }
         }
         assert_eq!((stage.count()?, stage.pending()?), (47, 21));
+        let manifest = stage.manifest()?;
+        if pass == 0 {
+            println!(
+                "verified archive by domain (archived, pending) {:?}",
+                manifest.counts
+            );
+            witness = Some(manifest)
+        } else {
+            assert_eq!(Some(&manifest), witness.as_ref())
+        }
+        stage = stage.restore_copy(witness.as_ref().unwrap(), || true)?;
         println!("stage pass {pass}: 47 rows, 21 unresolved, switch disabled");
     }
     let sealed = stage.archived([22; 16], "D12", &key)?.unwrap();

@@ -1,0 +1,449 @@
+//! Native Desktop connector. The WebView never selects an executable, profile,
+//! request, tool input or transport endpoint.
+use super::{
+    Registry, Tool,
+    harness::dsh,
+    package::{Pins, profile},
+    process::{Run, environment},
+};
+use crate::{
+    Result,
+    coordinator::Ledger,
+    delegation::{Capability, Desktop, Grant, Receipt, Request, Target},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    cell::Cell,
+    path::Path,
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+#[derive(Deserialize, Serialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    target: Target,
+    capability: Capability,
+    request: [u8; 16],
+    approval: [u8; 16],
+    worktree: [u8; 32],
+    baseline: [u8; 32],
+    input: [u8; 32],
+}
+impl Plan {
+    fn request(self, grant: Grant) -> Request {
+        Request {
+            grant,
+            request: self.request,
+            approval: self.approval,
+            worktree: self.worktree,
+            baseline: self.baseline,
+            input: self.input,
+        }
+    }
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let p: Self = canonical(bytes)?;
+        if p.capability != Capability::DshProposal
+            || p.request == [0; 16]
+            || p.approval == [0; 16]
+            || p.worktree == [0; 32]
+            || p.input != dsh::fixture_digest()
+        {
+            return Err("unsupported proposal".into());
+        }
+        Ok(p)
+    }
+}
+fn canonical<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T> {
+    if bytes.len() > 4096 {
+        return Err("oversized frame".into());
+    }
+    let parsed: T = serde_json::from_slice(bytes).map_err(|_| "invalid frame")?;
+    if serde_json::to_vec(&parsed)? != bytes {
+        return Err("ambiguous frame".into());
+    }
+    Ok(parsed)
+}
+fn uuid(id: [u8; 16]) -> String {
+    let h = format!("{:032x}", u128::from_be_bytes(id));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
+}
+struct Client {
+    target: Target,
+    _pins: Pins,
+    cwd: tempfile::TempDir,
+    image: std::path::PathBuf,
+}
+impl Client {
+    fn open(target: Target) -> Result<Self> {
+        if !cfg!(debug_assertions) {
+            return Err("release signature pending".into());
+        }
+        let image = std::env::current_exe()?.with_file_name("witchup-client.exe");
+        let mut pins = Pins::default();
+        pins.file(
+            &image,
+            option_env!("WITCHUP_CLIENT_SHA256").ok_or("missing client pin")?,
+        )?;
+        let cwd = tempfile::tempdir()?;
+        pins.dir(cwd.path())?;
+        Ok(Self {
+            target,
+            _pins: pins,
+            cwd,
+            image,
+        })
+    }
+    fn exchange(
+        &self,
+        op: &str,
+        data: &impl Serialize,
+        live: impl Fn() -> bool,
+    ) -> Result<Vec<u8>> {
+        let mut env = environment(&profile()?)?;
+        env.insert("APPDATA".into(), std::env::var("APPDATA")?);
+        let result = Run {
+            single_process: true,
+            image: &self.image,
+            env,
+            args: &[
+                "desktop",
+                op,
+                &uuid(self.target.project),
+                &uuid(self.target.execution),
+            ],
+            input: &serde_json::to_vec(data)?,
+            cwd: self.cwd.path(),
+            timeout: Duration::from_secs(5),
+        }
+        .execute(|_| Ok(()), live)?;
+        if result.code != 0 || result.diagnostics != 0 || result.stdout.len() > 4096 {
+            return Err("unavailable client".into());
+        }
+        // The Go HTTP encoder terminates its single JSON frame with LF.
+        // Strip at most one delimiter. Keep canonical payload validation.
+        let mut frame = result.stdout;
+        if frame.last() == Some(&b'\n') {
+            frame.pop();
+        }
+        Ok(frame)
+    }
+    fn flush(&self, desk: &Desktop, ledger: &Ledger, req: &Request) -> Result<()> {
+        for event in desk.pending(ledger, req)? {
+            let ack: Receipt = canonical(&self.exchange("receipt", &event, || true)?)?;
+            desk.acknowledge(ledger, req, &ack)?;
+        }
+        Ok(())
+    }
+    fn withdraw(&self, desk: &mut Desktop, g: Grant) -> Result<()> {
+        desk.disconnect()?;
+        let s: Status = canonical(&self.exchange("withdraw", &g, || true)?)?;
+        if s.available || s.epoch != g.epoch {
+            return Err("unconfirmed withdrawal".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Deserialize, Serialize)]
+struct Status {
+    phase: String,
+    epoch: i64,
+    sequence: i64,
+    available: bool,
+    cancel_requested: bool,
+}
+#[derive(Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Checking,
+    Waiting,
+    Review,
+    Starting,
+    Running,
+    Stopping,
+    Reconciling,
+    Declined,
+    Withdrawn,
+    StoppedPending,
+    Stopped,
+    Proposed,
+    Unknown,
+}
+impl Phase {
+    pub fn finished(self) -> bool {
+        matches!(
+            self,
+            Self::Declined
+                | Self::Withdrawn
+                | Self::StoppedPending
+                | Self::Stopped
+                | Self::Proposed
+                | Self::Unknown
+        )
+    }
+}
+pub trait Controls {
+    fn display(&self, state: Phase);
+    fn review(&self, project: String, ticket: String, request: String, revision: i64);
+    fn approved(&self) -> bool;
+    fn cancelled(&self) -> bool;
+}
+fn reconcile(client: &Client, desk: &mut Desktop, ledger: &Ledger, r: &Request) -> Result<Phase> {
+    let offer = desk.reconcile_offer(r)?;
+    let g: Grant = canonical(&client.exchange("offer", &offer, || true)?)?;
+    desk.accept(g)?;
+    let result = client.flush(desk, ledger, r);
+    client.withdraw(desk, g)?;
+    result?;
+    ledger.outcome(r)
+}
+/// Explicit stop reconciliation cannot admit a request, even if the ledger
+/// disappeared or the user supplied a different plan after restart.
+pub fn sync_stop(dir: &Path, bytes: &[u8]) -> Result<Phase> {
+    let plan = Plan::parse(bytes)?;
+    let mut desk = Desktop::open(dir, plan.target)?;
+    let ledger = Ledger::open(dir)?;
+    let r = desk.recovery_request(&ledger)?;
+    if r != plan.request(r.grant)
+        || r.grant.offer.capability != plan.capability
+        || ledger.outcome(&r)? != Phase::Stopped
+    {
+        return Err("unconfirmed stop".into());
+    }
+    let client = Client::open(plan.target)?;
+    // The original withdrawal may already have committed. Only a higher
+    // generation bound to the exact original digest can authorize the ACK.
+    let _ = client.withdraw(&mut desk, r.grant);
+    reconcile(&client, &mut desk, &ledger, &r)
+}
+impl Ledger {
+    fn outcome(&self, r: &Request) -> Result<Phase> {
+        Ok(match self.existing(&r.intent()?)?.as_deref() {
+            Some("cancelled") => Phase::Stopped,
+            Some("proposed") => Phase::Proposed,
+            _ => Phase::Unknown,
+        })
+    }
+}
+/// The native launcher supplies exactly one operator-selected plan over stdin.
+/// Only the Hub may deliver it and the visible window must consent separately.
+pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
+    let plan = Plan::parse(bytes)?;
+    let mut desk = Desktop::open(dir, plan.target)?;
+    let mut ledger = Ledger::open(dir)?;
+    let client = Client::open(plan.target)?;
+    if ledger.has_execution(plan.target.execution)? {
+        let r = desk.recovery_request(&ledger)?;
+        if r != plan.request(r.grant) || r.grant.offer.capability != plan.capability {
+            return Err("recovery mismatch".into());
+        }
+        ui.display(Phase::Reconciling);
+        return reconcile(&client, &mut desk, &ledger, &r);
+    }
+    let package = Registry::default().reviewed(Tool::Dsh, true)?;
+    if package.hash() != plan.baseline || ui.cancelled() {
+        return Err("unconfirmed baseline".into());
+    }
+    let offer = desk.offer(plan.capability)?;
+    let g: Grant = canonical(&client.exchange("offer", &offer, || !ui.cancelled())?)?;
+    let permit = desk.accept(g)?;
+    let req = plan.request(g);
+    let work = (|| -> Result<Phase> {
+        ui.display(Phase::Waiting);
+        loop {
+            if ui.cancelled() {
+                return Ok(Phase::Withdrawn);
+            }
+            if !permit.valid() {
+                return Err("expired".into());
+            }
+            let b = client.exchange("poll", &g, || !ui.cancelled())?;
+            if let Ok(status) = canonical::<Status>(&b) {
+                if status.epoch != g.epoch
+                    || !status.available
+                    || status.cancel_requested
+                    || status.phase != "offered"
+                {
+                    return Err("unavailable".into());
+                }
+                sleep(Duration::from_millis(250));
+                continue;
+            }
+            if !permit.confirm_delivery(&req, Ok(b)) {
+                return Err("wrong delivery".into());
+            }
+            break;
+        }
+        ui.review(
+            uuid(plan.target.project),
+            uuid(plan.target.ticket),
+            uuid(plan.request),
+            plan.target.revision,
+        );
+        let poll =
+            || permit.confirm_delivery(&req, client.exchange("poll", &g, || !ui.cancelled()));
+        let mut when = Instant::now();
+        while !ui.approved() {
+            if ui.cancelled() {
+                return Ok(Phase::Declined);
+            }
+            if !permit.valid() {
+                return Err("expired".into());
+            }
+            if when.elapsed() >= Duration::from_secs(1) {
+                if !poll() {
+                    return Err("withdrawn".into());
+                }
+                when = Instant::now()
+            }
+            sleep(Duration::from_millis(40));
+        }
+        if ui.cancelled() || !poll() {
+            return Err("no confirmation".into());
+        }
+        ui.display(Phase::Starting);
+        let last = Cell::new(Instant::now());
+        let approved = |r: &Request| {
+            if r != &req || ui.cancelled() || !permit.valid() {
+                return false;
+            }
+            if last.get().elapsed() >= Duration::from_millis(150) {
+                if !poll() {
+                    return false;
+                }
+                last.set(Instant::now());
+            }
+            !ui.cancelled()
+        };
+        let report = dsh::supervised(&package, &desk, &mut ledger, &req, approved, |l| {
+            client.flush(&desk, l, &req)?;
+            ui.display(Phase::Running);
+            Ok(())
+        })?;
+        ui.display(Phase::Reconciling);
+        if report.is_none() && ledger.outcome(&req)? != Phase::Stopped {
+            return Err("not a new turn".into());
+        }
+        if permit.valid() {
+            client.flush(&desk, &ledger, &req)?;
+        } else if report.is_some() {
+            return Err("result requires reconciliation".into());
+        }
+        ledger.outcome(&req)
+    })();
+    if matches!(work, Ok(Phase::Declined))
+        && !ui.approved()
+        && !ledger.has_execution(plan.target.execution)?
+    {
+        desk.disconnect()?;
+        let status: Status = canonical(&client.exchange("decline", &g, || true)?)?;
+        if status.phase != "declined"
+            || status.available
+            || status.sequence != 0
+            || status.epoch != g.epoch
+            || status.cancel_requested
+        {
+            return Err("unconfirmed decline".into());
+        }
+        return Ok(Phase::Declined);
+    }
+    let withdrawal = client.withdraw(&mut desk, g);
+    if matches!(ledger.outcome(&req), Ok(Phase::Stopped)) {
+        if withdrawal.is_err() || work.is_err() {
+            return Ok(Phase::StoppedPending);
+        }
+        if !ledger.pending(&req.intent()?)?.is_empty() {
+            return Ok(
+                reconcile(&client, &mut desk, &ledger, &req).unwrap_or(Phase::StoppedPending)
+            );
+        }
+    }
+    withdrawal?;
+    work
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> Plan {
+        Plan {
+            target: Target {
+                workspace: [1; 16],
+                project: [2; 16],
+                device: [3; 16],
+                operator: [4; 16],
+                ticket: [5; 16],
+                execution: [6; 16],
+                snapshot: [7; 16],
+                revision: 8,
+            },
+            capability: Capability::DshProposal,
+            request: [9; 16],
+            approval: [10; 16],
+            worktree: [11; 32],
+            baseline: [12; 32],
+            input: dsh::fixture_digest(),
+        }
+    }
+    #[test]
+    fn plan_does_not_accept_substituted_input_or_commands() -> Result<()> {
+        let p = sample();
+        let data = serde_json::to_vec(&p)?;
+        assert!(Plan::parse(&data).is_ok());
+        for bad in [
+            Plan {
+                input: [0; 32],
+                ..p
+            },
+            Plan {
+                approval: [0; 16],
+                ..p
+            },
+            Plan {
+                capability: Capability::CodexProposal,
+                ..p
+            },
+        ] {
+            assert!(Plan::parse(&serde_json::to_vec(&bad)?).is_err());
+        }
+        let mut v = serde_json::to_value(p)?;
+        v["command"] = true.into();
+        assert!(Plan::parse(&serde_json::to_vec(&v)?).is_err());
+        assert!(Plan::parse(&[0; 4097]).is_err());
+        Ok(())
+    }
+    #[test]
+    fn sync_never_creates_work_for_missing_or_unstopped_turns() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let p = sample();
+        let data = serde_json::to_vec(&p)?;
+        assert!(sync_stop(dir.path(), &data).is_err());
+        let mut ledger = Ledger::open(dir.path())?;
+        assert!(!ledger.has_execution(p.target.execution)?);
+        let mut d = Desktop::open(dir.path(), p.target)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64;
+        let grant = Grant {
+            offer: d.offer(p.capability)?,
+            lease: [10; 16],
+            epoch: 1,
+            issued: now,
+            expires: now + 60,
+        };
+        d.accept(grant)?;
+        let req = p.request(grant);
+        d.admit(&mut ledger, &req, true, |_| true)?;
+        drop(d);
+        assert!(sync_stop(dir.path(), &data).is_err());
+        assert_eq!(ledger.pending(&req.intent()?)?, vec![(1, "intent".into())]);
+        Ok(())
+    }
+}

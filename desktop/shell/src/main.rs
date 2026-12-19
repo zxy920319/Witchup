@@ -13,11 +13,13 @@ use witchup_core::monitor::{Local, Reading};
 use witchup_core::tools::bridge::Observation;
 use witchup_core::{Grant, Image, Item, Summary, history, page, recover, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
+mod proposal;
 #[cfg(feature = "smoke")]
 mod smoke;
 
 #[derive(Default)]
 struct Job {
+    card: Option<proposal::Card>,
     startup_check: Option<Observation>,
     grant: Option<Grant>,
     last: Option<Summary>,
@@ -57,6 +59,7 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
 }
 #[derive(Serialize)]
 struct View {
+    proposal: Option<proposal::Card>,
     startup_check: Option<Observation>,
     busy: bool,
     paused: bool,
@@ -74,6 +77,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         smoke::READY.store(true, std::sync::atomic::Ordering::Release);
     }
     View {
+        proposal: job.card.clone(),
         startup_check: job.startup_check,
         busy: job.grant.is_some(),
         paused: job.paused,
@@ -189,8 +193,10 @@ fn main() {
                 dir,
                 job: Mutex::default(),
             }));
-            // Native opt-in only, never accept a binding or launch from WebView.
-            if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--check-active") {
+            // Only a native launcher may select a scoped plan, never the WebView.
+            if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--desktop-proposal") {
+                proposal::start(app.state::<Arc<Desktop>>().inner().clone());
+            } else if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--check-active") {
                 let d = app.state::<Arc<Desktop>>().inner().clone();
                 d.job.lock().unwrap().startup_check = Some(Observation::Checking);
                 std::thread::spawn(move || {
@@ -208,10 +214,11 @@ fn main() {
             }
             let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
             let open = item("open", "打开 Witchup")?;
-            let pause = item("pause", "暂停或恢复新扫描")?;
+            let pause = item("pause", "暂停或恢复新任务")?;
+            let stop_turn = item("stop_turn", "停止本次受托任务")?;
             let cancel = item("cancel", "取消当前扫描")?;
             let quit = item("exit", "退出 Witchup")?;
-            let menu = Menu::with_items(app, &[&open, &pause, &cancel, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &pause, &cancel, &stop_turn, &quit])?;
             TrayIconBuilder::with_id("witchup")
                 .tooltip("Witchup")
                 .icon(app.default_window_icon().unwrap().clone())
@@ -234,35 +241,42 @@ fn main() {
                     match event.id().as_ref() {
                         "open" => show(app),
                         "cancel" => stop(&d),
+                        "stop_turn" => d.job.lock().unwrap().stop_proposal(),
                         "pause" => {
                             let mut j = d.job.lock().unwrap();
                             j.paused = !j.paused;
                             j.sequence += 1;
                         }
                         "exit" => {
-                            let busy = d.job.lock().unwrap().grant.is_some();
+                            let busy = {
+                                let j = d.job.lock().unwrap();
+                                j.grant.is_some() || j.delegated()
+                            };
                             if busy
                                 && rfd::MessageDialog::new()
                                     .set_title("退出 Witchup")
-                                    .set_description("退出会取消当前扫描，并保留上次完成的结果。")
+                                    .set_description(
+                                        "退出将停止本次受托任务和扫描，并保留本机记录。",
+                                    )
                                     .set_buttons(rfd::MessageButtons::OkCancel)
                                     .show()
                                     != rfd::MessageDialogResult::Ok
                             {
                                 return;
                             }
-                            d.job.lock().unwrap().quitting = true;
+                            {
+                                let mut j = d.job.lock().unwrap();
+                                j.quitting = true;
+                                j.stop_proposal();
+                            }
                             stop(&d);
                             let app = app.clone();
                             std::thread::spawn(move || {
-                                while app
-                                    .state::<Arc<Desktop>>()
-                                    .job
-                                    .lock()
-                                    .unwrap()
-                                    .grant
-                                    .is_some()
-                                {
+                                let d = app.state::<Arc<Desktop>>();
+                                while {
+                                    let j = d.job.lock().unwrap();
+                                    j.grant.is_some() || j.delegated()
+                                } {
                                     std::thread::sleep(std::time::Duration::from_millis(50))
                                 }
                                 app.exit(0);
@@ -289,6 +303,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            proposal::approve_proposal,
+            proposal::stop_proposal,
+            proposal::sync_stop,
             scans,
             results,
             pick_scan,

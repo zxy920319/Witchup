@@ -126,6 +126,13 @@ impl Ledger {
         )?;
         Ok(Self(c))
     }
+    pub(crate) fn has_execution(&self, id: [u8; 16]) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE execution=?)",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
     pub(crate) fn existing(&self, k: &Intent) -> Result<Option<String>> {
         let row=self.0.query_row("SELECT phase,execution=?3 AND snapshot=?4 AND workspace=?5 AND digest=?6 AND lease=?7 AND expires=?8 FROM turns WHERE device=?1 AND request=?2",params![k.device,k.request,k.execution,k.snapshot,k.workspace,k.digest,k.lease,k.expires],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?))).optional()?;
         match row {

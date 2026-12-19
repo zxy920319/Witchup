@@ -155,12 +155,13 @@ fn accept(mut s: TcpStream, wire: &mut Wire) -> Result<()> {
     }
 }
 pub fn rehearse(p: &Package) -> Result<Report> {
-    isolated(p, |_| Ok(()), || true)
+    isolated(p, |_| Ok(()), || true, || Ok(()))
 }
 fn isolated(
     p: &Package,
     record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
+    running: impl FnOnce() -> Result<()>,
 ) -> Result<Report> {
     if p.tool() != Tool::Dsh {
         return Err("wrong profile".into());
@@ -205,12 +206,21 @@ fn isolated(
             Ok(wire)
         });
         let start = Instant::now();
-        let out = w.run(p, DSH, false, super::INPUT, record, || {
-            live() && start.elapsed() < Duration::from_secs(22)
-        });
+        let out = w.observed(
+            p,
+            DSH,
+            false,
+            super::INPUT,
+            (
+                record,
+                || live() && start.elapsed() < Duration::from_secs(22),
+                running,
+            ),
+        );
         end.store(true, Ordering::Release);
-        let wire = server.join().map_err(|_| "fixture thread")??;
-        Ok((wire, out?))
+        let wire = server.join().map_err(|_| "fixture thread")?;
+        let out = out?;
+        Ok((wire?, out))
     })?;
     let unchanged = fs::read_dir(w.dir.path().join("work"))?.next().is_none();
     Ok(Report {
@@ -238,6 +248,16 @@ pub fn delegated_fixture(
     r: &Request,
     approval: impl Fn(&Request) -> bool,
 ) -> Result<Option<Report>> {
+    supervised(p, desktop, ledger, r, approval, |_| Ok(()))
+}
+pub(crate) fn supervised(
+    p: &Package,
+    desktop: &Desktop,
+    ledger: &mut Ledger,
+    r: &Request,
+    approval: impl Fn(&Request) -> bool,
+    running: impl FnOnce(&Ledger) -> Result<()>,
+) -> Result<Option<Report>> {
     if p.tool() != Tool::Dsh
         || r.grant.offer.capability != Capability::DshProposal
         || r.input != fixture_digest()
@@ -252,9 +272,11 @@ pub fn delegated_fixture(
     };
     let live = || permit.matches(r) && approval(r) && permit.valid();
     ledger.record(&intent, Event::Approved, intent.digest, live)?;
-    let report = isolated(
+    let shared = std::cell::RefCell::new(&mut *ledger);
+    let outcome = isolated(
         p,
         |child| {
+            let mut ledger = shared.borrow_mut();
             ledger.receipt(&intent, child, p.hash(), live)?;
             if !ledger.owns(&intent, child)? {
                 return Err("receipt lost".into());
@@ -262,7 +284,24 @@ pub fn delegated_fixture(
             Ok(())
         },
         live,
-    )?;
+        || running(&shared.borrow()),
+    );
+    let report = match outcome {
+        Err(e) if e.is::<super::super::process::Interrupted>() => {
+            let child = e
+                .downcast_ref::<super::super::process::Interrupted>()
+                .unwrap()
+                .0;
+            if !ledger.owns(&intent, child)? {
+                return Err("unconfirmed stop".into());
+            }
+            // Only persist the observed end of this exact owned job. No
+            // further execution, model result or write permission follows.
+            ledger.record(&intent, Event::Cancelled, intent.digest, || true)?;
+            return Ok(None);
+        }
+        other => other?,
+    };
     if !live() {
         return Err("late result".into());
     }
