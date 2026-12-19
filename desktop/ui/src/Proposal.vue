@@ -85,7 +85,7 @@ async function decide(
     return;
   if (
     pending.value ||
-    (props.stale && action !== "stop_proposal") ||
+    ((document.hidden || props.stale) && action !== "stop_proposal") ||
     (props.paused &&
       (action === "approve_proposal" || action === "apply_filter_change"))
   )
@@ -162,7 +162,7 @@ async function decide(
     >
       本次文本任务暂时无法核对，请勿发送。
     </p>
-    <p v-else-if="card.phase === 'review' && card.native">
+    <p v-else-if="!stale && card.phase === 'review' && card.native">
       <template v-if="card.dsh_api"
         >仅本次向 {{ name }} 传入本机 DEEPSEEK_API_KEY，使用官方
         api.deepseek.com。启动器只在内存中传递，Hub 不接收密钥。</template
@@ -177,11 +177,11 @@ async function decide(
       }}可能消耗额度。工具可能具有当前用户的文件和网络权限。此次不授权修改文件，Hub
       只接收状态。
     </p>
-    <p v-else-if="card.phase === 'review' && card.codex">
+    <p v-else-if="!stale && card.phase === 'review' && card.codex">
       使用本机 Codex 已有登录，向模型发送一次固定的 Rust
       过滤条件编程题。工具自行鉴权，可能拥有当前用户的文件与网络权限。写入独立工作树前需再次确认。
     </p>
-    <p v-else-if="card.phase === 'review'">
+    <p v-else-if="!stale && card.phase === 'review'">
       仅运行一次本机验证，使用临时目录、合成身份和本机模型。不会修改项目文件。Hub
       只接收执行状态与回执。
     </p>
@@ -251,13 +251,15 @@ async function decide(
         @click="decide('approve_proposal')"
       >
         {{
-          card.dsh_api
-            ? "授权本次 DSH API 调用"
-            : card.codex && !card.native
-              ? "允许本次运行"
-              : card.prompt
-                ? "发送本次任务"
-                : "允许本次验证"
+          stale
+            ? "等待核对"
+            : card.dsh_api
+              ? "授权本次 DSH API 调用"
+              : card.codex && !card.native
+                ? "允许本次运行"
+                : card.prompt
+                  ? "发送本次任务"
+                  : "允许本次验证"
         }}
       </button>
       <button

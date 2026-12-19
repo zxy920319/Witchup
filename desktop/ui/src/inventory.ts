@@ -79,6 +79,18 @@ export const useInventory = defineStore("inventory", () => {
     issued = 0,
     settled = 0;
   onScopeDispose(() => clearTimeout(freshness));
+  function invalidateSnapshot() {
+    // Drop reads issued before the visibility change, including equal sequences.
+    settled = ++issued;
+    clearTimeout(freshness);
+    stale.value = true;
+    const card = state.value.proposal;
+    if (card)
+      state.value = {
+        ...state.value,
+        proposal: { ...card, prompt: null, answer: null, preview: undefined },
+      };
+  }
   async function read<T>(request: Promise<T>, label: string) {
     let timer = 0;
     try {
@@ -106,7 +118,7 @@ export const useInventory = defineStore("inventory", () => {
       freshness = window.setTimeout(() => {
         stale.value = true;
       }, 6000);
-      return next;
+      return { next, serial };
     } catch (error) {
       if (serial < settled) return;
       settled = serial;
@@ -158,13 +170,17 @@ export const useInventory = defineStore("inventory", () => {
   }
   let readingHistory = false;
   async function refresh(background = false) {
+    if (document.hidden) return;
     try {
-      const next = await snapshot();
-      if (!next) return;
+      const readback = await snapshot();
+      if (!readback || readback.serial !== settled || document.hidden) return;
+      const { next } = readback;
       const previous = state.value;
       if (next.sequence < previous.sequence) return;
       const changed = next.sequence > previous.sequence;
       if (changed) state.value = next;
+      else if (previous.proposal || next.proposal)
+        state.value.proposal = next.proposal;
       const needsHistory = changed && (previous.sequence < 0 || !next.busy);
       if (readingHistory) {
         retryHistory ||= needsHistory;
@@ -239,6 +255,7 @@ export const useInventory = defineStore("inventory", () => {
     }
   }
   return {
+    invalidateSnapshot,
     state,
     stale,
     history,

@@ -211,6 +211,72 @@ it("opens only the indexed history row, preserves search and restores focus afte
     scroll.mockRestore();
   }
 });
+it.each(["review", "proposed"])(
+  "requires a fresh visible snapshot for private %s text",
+  async (phase) => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const snapshot = {
+      ...init,
+      proposal: {
+        phase,
+        project: "p",
+        ticket: "test",
+        revision: 1,
+        request: "r",
+        native: true,
+        text_task: true,
+        execution: "run",
+        prompt: "private prompt",
+        preview: {
+          device: "local",
+          version: "test",
+          epoch: "1",
+          proof: "test-only",
+          expires: Math.floor(Date.now() / 1000) + 60,
+        },
+        answer: "private answer",
+      },
+    };
+    let late!: (s: unknown) => void, fresh!: (s: unknown) => void;
+    mock
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(() => new Promise((resolve) => (late = resolve)))
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (fresh = resolve)),
+      );
+    const view = mount(App);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(view.text()).toContain("private");
+      const pending = useInventory().refresh();
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(4100);
+      expect(view.text()).not.toContain("private");
+      expect(useInventory().state.proposal?.answer).toBeNull();
+      expect(useInventory().state.proposal?.preview).toBeUndefined();
+      if (phase === "review") {
+        expect(view.text()).not.toContain("算术题");
+        expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
+        expect(view.get("[data-stop]").attributes("disabled")).toBeUndefined();
+      }
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      late({ ...snapshot, sequence: 2 });
+      await pending;
+      expect(view.text()).not.toContain("private");
+      fresh(snapshot);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(view.text()).toContain("private");
+    } finally {
+      view.unmount();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
 it("expires a stalled task snapshot, retains local stop and accepts a fresh same-sequence reply", async () => {
   vi.useFakeTimers();
   const snapshot = {
