@@ -148,34 +148,6 @@ pub fn recent(dir: &Path) -> Result<Vec<TaskRow>> {
                 _ => return Err("unexpected capability".into()),
             };
             let events = db.timeline(cursor)?;
-            if events.is_empty()
-                || events.len() == 32
-                || events.iter().any(|e| {
-                    !matches!(
-                        e.0.as_str(),
-                        "intent"
-                            | "approved"
-                            | "launch"
-                            | "result"
-                            | "exit_ok"
-                            | "apply_intent"
-                            | "verified_change"
-                            | "diff"
-                            | "build"
-                            | "unit"
-                            | "integration"
-                            | "acceptance"
-                            | "commit"
-                            | "pr"
-                            | "merged"
-                            | "hub_confirmed"
-                            | "stopped"
-                            | "uncertain"
-                    )
-                })
-            {
-                return Err("unrecognized receipts".into());
-            }
             Ok(TaskRow {
                 cursor,
                 project: uuid(target.project),

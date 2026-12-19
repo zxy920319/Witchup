@@ -5,6 +5,129 @@ use witchup_core::{
     coordinator::{Event, Ledger},
     delegation::*,
 };
+#[test]
+fn client_reconnect_reads_only_the_authorized_snapshot() -> Result<()> {
+    use serde_json::json;
+    use witchup_core::client::{Failure::*, ReadAccess, progress};
+    let dir = tempfile::tempdir()?;
+    let mut db = Ledger::open(dir.path())?;
+    let mut host = Desktop::open(dir.path(), target())?;
+    let grant = issue(host.offer(Capability::CodexProposal)?, 1);
+    host.accept(grant)?;
+    let r = request(grant);
+    let Accepted::New { permit, intent } = host.admit(&mut db, &r, true, |v| v == &r)? else {
+        panic!()
+    };
+    let access = ReadAccess {
+        session: [44; 16],
+        target: target(),
+        request: r.request,
+    };
+    let q = json!({"version":1,"requestId":r.request,"operationId":intent.execution,"expectedRevision":15,"limit":1});
+    {
+        let reader = Ledger::open(dir.path())?;
+        let first = progress(&host, &reader, &serde_json::to_vec(&q)?, || Ok(access)).unwrap();
+        assert_eq!(first.phase, "intent");
+        assert!(first.next.is_none());
+    }
+    db.record(&intent, Event::Approved, [71; 32], || permit.matches(&r))?;
+    let reader = Ledger::open(dir.path())?;
+    let read = |body: &serde_json::Value, a| {
+        progress(&host, &reader, &serde_json::to_vec(body).unwrap(), || Ok(a))
+    };
+    assert_eq!(read(&q, access).unwrap().phase, "approved");
+    let pending = db.pending(&intent)?;
+    let mut more = q.clone();
+    more["cursor"] = json!(read(&q, access).unwrap().next.unwrap());
+    assert_eq!(read(&more, access).unwrap().events[0].0, "approved");
+    assert_eq!(
+        read(
+            &more,
+            ReadAccess {
+                session: [45; 16],
+                ..access
+            }
+        )
+        .unwrap_err(),
+        Stale
+    );
+    for changed in [
+        Target {
+            project: [44; 16],
+            ..target()
+        },
+        Target {
+            device: [44; 16],
+            ..target()
+        },
+        Target {
+            operator: [44; 16],
+            ..target()
+        },
+    ] {
+        assert_eq!(
+            read(
+                &q,
+                ReadAccess {
+                    target: changed,
+                    ..access
+                }
+            )
+            .unwrap_err(),
+            Denied
+        );
+    }
+    assert_eq!(
+        read(
+            &q,
+            ReadAccess {
+                session: [0; 16],
+                ..access
+            }
+        )
+        .unwrap_err(),
+        Denied
+    );
+    let checks = std::cell::Cell::new(0);
+    let bytes = serde_json::to_vec(&q)?;
+    assert_eq!(
+        progress(&host, &db, &bytes, || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 1 {
+                Ok(access)
+            } else {
+                Err(Expired)
+            }
+        })
+        .unwrap_err(),
+        Expired
+    );
+    assert_eq!(
+        progress(&host, &db, &bytes, || Err(Offline)).unwrap_err(),
+        Offline
+    );
+    for (field, value, error) in [
+        ("version", json!(2), Unsupported),
+        ("operationId", json!(vec![8; 16]), Denied),
+        ("requestId", json!(vec![7; 16]), Denied),
+        ("expectedRevision", json!(14), Stale),
+        ("approved", json!(true), Invalid),
+        ("limit", json!(0), Invalid),
+    ] {
+        let mut bad = q.clone();
+        bad[field] = value;
+        assert_eq!(read(&bad, access).unwrap_err(), error);
+    }
+    assert_eq!(pending, db.pending(&intent)?);
+    db.acknowledge(&intent, pending[0].0)?;
+    assert_eq!(read(&more, access).unwrap_err(), Stale);
+    assert!(read(&q, access).unwrap().events[0].2);
+    assert!(permit.matches(&r));
+    assert!(
+        matches!(host.admit(&mut db,&r,true,|v|v==&r)?,Accepted::Existing(phase) if phase=="approved")
+    );
+    Ok(())
+}
 fn target() -> Target {
     Target {
         workspace: [1; 16],
