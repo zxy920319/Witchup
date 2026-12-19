@@ -4,9 +4,63 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
+
+
+def recovery(checker):
+    def request(expected, **payload):
+        result = subprocess.run(checker, input=json.dumps(payload).encode(),
+                                capture_output=True, timeout=30)
+        assert result.returncode == (50 if expected == "verification_failed" else 0)
+        report = json.loads(result.stdout)
+        assert report["decision"] == expected, report
+        assert not any(report[k] for k in ("activation", "download", "replay", "restore", "restore_grants"))
+        return report
+
+    with tempfile.TemporaryDirectory(prefix="升级 中断 ") as scratch:
+        db = Path(scratch) / "witchup.db"
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE edits(body TEXT)")
+            conn.execute("INSERT INTO edits VALUES('before')")
+            conn.commit()
+            request("verification_failed", operation="checkpoint", directory=scratch)
+        first = request("checkpoint_recorded", operation="checkpoint", directory=scratch)
+        check = dict(operation="reconcile", directory=scratch, checkpoint=first["checkpoint"],
+                     installed="0.1.0", registered="0.1.0", running="0.1.0", launch="verified",
+                     outcome_unknown=False, receipts_pending=False)
+        request("versions_match", **check)
+        failed = dict(check, launch="failed", running=None)
+        assert request("manual_reconciliation", **failed)["actions"] == ["review_compatible_repair"]
+        # Stop only this disposable Python fixture after commit, before SQLite close.
+        code = """import os, sqlite3
+c = sqlite3.connect("witchup.db")
+c.execute("PRAGMA wal_autocheckpoint=0")
+c.execute("UPDATE edits SET body='after!'")
+c.execute("PRAGMA user_version=2")
+c.commit()
+os._exit(73)
+"""
+        assert subprocess.run([sys.executable, "-I", "-c", code], cwd=scratch, timeout=15).returncode == 73
+        wal = Path(scratch) / "witchup.db-wal"
+        assert wal.stat().st_size > 32
+        before = digest(db), digest(wal)
+        lost = dict(check, launch="unknown", registered="0.1.1", running=None,
+                    outcome_unknown=True, receipts_pending=True)
+        report = request("manual_reconciliation", **lost)
+        assert report == request("manual_reconciliation", **lost)
+        assert report["actions"] == ["preserve_changed_databases", "reconcile_installer_registration",
+                                     "reconcile_file_and_task_effects", "retain_pending_receipts",
+                                     "locate_existing_process"]
+        assert before == (digest(db), digest(wal))
+        with closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+            assert conn.execute("SELECT body FROM edits").fetchone() == ("after!",)
+        print("PASS committed WAL after interrupted writer, startup failure and lost receipt preserved")
 
 
 def digest(path):
@@ -27,6 +81,7 @@ def main(exe, old, target, old_pin, target_pin):
         return dict(directory=str(folder), manifest_sha256=digest(folder / "components.json"))
 
     checker = [exe, "--update-check"] if exe.name == host else [exe]
+    recovery(checker)
 
     def compare(expected, current=old, new=target, pending=idle, pin=None):
         proposed = selection(new)

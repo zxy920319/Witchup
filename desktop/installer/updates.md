@@ -27,6 +27,28 @@ Exit 50 rejects unreadable, incomplete or unverifiable inputs. Exit 0 means the 
 | New host, with or without a new Worker, idle sample | staged_self_check_required |
 | Wrong x64 PE, protocol other than WF01, digest failure, missing file or actual WinTrust publisher mismatch | verification_failed |
 
+## After an interrupted update
+
+Stop new writes and keep the original and updated stores separate. With writers closed, submit `{"operation":"checkpoint","directory":"D:\\test-data"}` before updating. Keep the returned checkpoint outside the directory. Use the same path on recovery. This reads witchup.db, optional inventory.db and their WAL and rollback journals. A busy writer or an unreadable input fails closed. Even ordinary checkpointing can change these bytes. A difference requires inspection and never establishes which version is newer.
+
+For example, after a lost startup receipt and mismatched Windows registration:
+
+```powershell
+@{
+    operation = 'reconcile'
+    directory = $dataRoot
+    checkpoint = $before.checkpoint
+    installed = '0.1.0'
+    registered = '0.1.1'
+    running = $null
+    launch = 'unknown'
+    outcome_unknown = $true
+    receipts_pending = $true
+} | ConvertTo-Json -Compress | & $desktop --update-check
+```
+
+Supply observations from check-machine.ps1, the installed inventory and actual process checks. Launch can be verified, failed or unknown. Preserve changed databases and journals together. Check the original operation and process identity before any retry. Reconcile installer registrations and pending receipts independently. The report never copies databases, runs repairs, resubmits operations or restores grants. A match only describes the supplied observations and database bytes. It does not cover external file changes.
+
 ## Reproduce the signed fixture matrix
 
 Use the two previously verified 051 lab payloads in ascending version order. The test driver runs only copies of the supplied lab binaries. Verify their source and supply the recorded inventory digests before running it. Do not pass an arbitrary download.

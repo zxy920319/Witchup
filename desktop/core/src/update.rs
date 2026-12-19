@@ -1,4 +1,5 @@
 //! Read-only comparison. A caller-supplied digest is not a release grant.
+mod recovery;
 use crate::{Result, scan, tools::package::verify_signature, unique};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -322,6 +323,12 @@ fn check(reader: impl Read) -> Result<Value> {
         return Err("oversize".into());
     }
     unique::check(&data)?;
+    if serde_json::from_slice::<Value>(&data)?
+        .get("operation")
+        .is_some()
+    {
+        return serde_json::from_slice::<recovery::Request>(&data)?.evaluate();
+    }
     let input: Input = serde_json::from_slice(&data)?;
     Ok(compare(
         &inspect(input.current)?,
@@ -333,7 +340,7 @@ pub fn run() -> i32 {
     let (result, code) = match check(std::io::stdin().lock()) {
         Ok(report) => (report, 0),
         Err(_) => (
-            json!({"decision":"verification_failed","activation":false,"download":false,"replay":false}),
+            json!({"decision":"verification_failed","activation":false,"download":false,"replay":false,"restore":false,"restore_grants":false}),
             50,
         ),
     };
