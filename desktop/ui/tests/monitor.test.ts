@@ -234,6 +234,24 @@ it("rejects other devices and retains no rows", async () => {
   expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 3 });
   v.unmount();
 });
+it("stops a stalled first read and drops its late reply", async () => {
+  vi.useFakeTimers();
+  const v = mount(LocalMonitor);
+  let done!: (rows: unknown[]) => void;
+  call
+    .mockResolvedValueOnce(12)
+    .mockImplementationOnce(() => new Promise((r) => (done = r)))
+    .mockResolvedValueOnce(undefined);
+  await v.get("button").trigger("click");
+  await vi.advanceTimersByTimeAsync(12001);
+  expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 12 });
+  expect(v.text()).toContain("采样中断");
+  done([{ ...sample, at_ms: Date.now() }]);
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(v.find("table").exists()).toBe(false);
+  expect(call).toHaveBeenCalledTimes(3);
+  v.unmount();
+});
 it("expires a sample when its successor is stalled", async () => {
   vi.useFakeTimers();
   const v = mount(LocalMonitor);

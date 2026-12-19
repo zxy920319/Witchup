@@ -63,7 +63,7 @@ impl Cpu {
         Some((total - idle) as f64 * 100.0 / total as f64)
     }
 }
-#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[derive(Clone, Copy, Default, serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
     pub services: bool,
@@ -110,6 +110,9 @@ impl Local {
     }
     pub fn active(&self) -> Option<u64> {
         self.enabled.then_some(self.generation)
+    }
+    pub fn subscription(&self) -> Option<(u64, Scope)> {
+        self.active().map(|id| (id, self.scope))
     }
     pub fn snapshot(&mut self, generation: u64) -> Option<Vec<Reading>> {
         self.read(generation)?;
@@ -209,6 +212,19 @@ impl Local {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn subscription_shows_only_the_current_scope() {
+        let mut local = Local::default();
+        assert!(local.subscription().is_none());
+        let old = local.start();
+        let new = local.start_with(Scope::default());
+        local.end(old);
+        let (id, scope) = local.subscription().unwrap();
+        assert_eq!(id, new);
+        assert!(!scope.services && !scope.performance);
+        local.end(new);
+        assert!(local.subscription().is_none());
+    }
     #[test]
     fn basic_scope_never_starts_optional_queries_or_reuses_prior_results() {
         let mut local = Local::default();

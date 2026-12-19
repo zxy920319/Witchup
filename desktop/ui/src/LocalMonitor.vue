@@ -202,10 +202,14 @@ function stop() {
   generation = undefined;
 }
 async function read(token: number, g: number) {
+  let deadline = 0;
   try {
-    const history = await invoke<Reading[] | null>("read_local", {
-      generation: g,
-    });
+    const history = await Promise.race([
+      invoke<Reading[] | null>("read_local", { generation: g }),
+      new Promise<never>((_, reject) => {
+        deadline = window.setTimeout(reject, 12000);
+      }),
+    ]);
     if (token !== version) return;
     if (
       !history ||
@@ -239,6 +243,8 @@ async function read(token: number, g: number) {
       stop();
       message.value = "采样中断，请重新开启。";
     }
+  } finally {
+    clearTimeout(deadline);
   }
 }
 async function start() {
