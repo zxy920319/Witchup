@@ -113,7 +113,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
                 r#"
             if (!document.querySelector('dialog[aria-labelledby=access-title]')) document.querySelector('[data-access]')?.click();
             else if (!document.body.dataset.rechecked && document.querySelector('[data-recheck]') &&
-                     (document.querySelectorAll('dialog[aria-labelledby=access-title] code').length === 2 ||
+                     ((document.querySelectorAll('dialog[aria-labelledby=access-title] code').length === 3 &&
+                       document.querySelector('dialog[aria-labelledby=access-title] code')?.textContent.startsWith('https://')) ||
                       document.querySelector('dialog[aria-labelledby=access-title]').textContent.includes('绑定冲突'))) {
                document.body.dataset.rechecked='yes';
                document.querySelector('[data-recheck]').click();

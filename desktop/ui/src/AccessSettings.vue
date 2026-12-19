@@ -9,6 +9,7 @@ type Status = {
   check: "checking" | "matched" | "mismatch" | "unavailable" | null;
   can_recheck: boolean;
   pairing: {
+    origin: string;
     device: string;
     project: string;
     memory_read: boolean | null;
@@ -165,6 +166,9 @@ onUnmounted(() => {
         }}
       </p>
       <div v-if="!masked && status.check === 'matched' && status.pairing">
+        <p>
+          Hub 来源 <code>{{ status.pairing.origin }}</code>
+        </p>
         <p>
           设备 <code>{{ status.pairing.device }}</code>
         </p>

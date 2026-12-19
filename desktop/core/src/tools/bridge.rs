@@ -34,6 +34,7 @@ pub fn observe(input: &[u8]) -> Observation {
 /// No launch material, session identifier or credentials cross the UI boundary.
 #[derive(Clone, serde::Serialize)]
 pub struct Pairing {
+    origin: String,
     device: String,
     project: String,
     pub memory_read: Option<bool>,
@@ -60,6 +61,8 @@ impl Binding {
 #[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
+    #[serde(skip)]
+    identity: std::sync::Arc<std::sync::OnceLock<(String, String)>>,
     device_id: String,
     project_id: String,
     session_id: String,
@@ -107,9 +110,41 @@ impl Binding {
             && v["device_id"] == self.device_id
             && v["session_id"] == self.session_id
     }
-    fn status(&self, v: &Value) -> Result<()> {
+    fn origin(&self, list: &Value) -> Result<String> {
+        let mut rows = list
+            .as_array()
+            .ok_or("missing connections")?
+            .iter()
+            .filter(|r| r["project_id"] == self.project_id && r["device_id"] == self.device_id);
+        let row = rows.next().ok_or("connection unavailable")?;
+        if rows.next().is_some()
+            || row["managed_by"] != self.device_id
+            || row["unified_device"] != true
+            || row["use_device_flag"] != true
+        {
+            return Err(Mismatch.into());
+        }
+        let raw = row["origin"].as_str().ok_or("missing origin")?;
+        let url = url::Url::parse(raw).map_err(|_| "invalid origin")?;
+        if url.scheme() != "https" || url.origin().ascii_serialization() != raw {
+            return Err("unsupported origin".into());
+        }
+        if self.identity.get().is_some_and(|(origin, _)| origin != raw) {
+            return Err(Mismatch.into());
+        }
+        Ok(raw.to_owned())
+    }
+    fn status(&self, v: &Value) -> Result<String> {
         let c = &v["context"];
-        if !self.same(v) || c["project_id"] != self.project_id {
+        if !self.same(v) || c["project_id"] != self.project_id || c["managed_by"] != self.device_id
+        {
+            return Err(Mismatch.into());
+        }
+        let grant = c["grant_id"]
+            .as_str()
+            .filter(|id| valid(id))
+            .ok_or("missing grant")?;
+        if self.identity.get().is_some_and(|(_, id)| id != grant) {
             return Err(Mismatch.into());
         }
         // Only this observed non-expiring grant profile is supported here.
@@ -119,7 +154,7 @@ impl Binding {
             && c["project_scopes"]["execution:report"] == true
             && c["expires_at"] == "9999-12-31T00:00:00Z"
         {
-            Ok(())
+            Ok(grant.to_owned())
         } else {
             Err("grant unavailable".into())
         }
@@ -175,19 +210,13 @@ impl Binding {
             "CODEX_THREAD_ID".into(),
             std::env::var("CODEX_THREAD_ID").map_err(|_| "native session missing")?,
         );
-        let query = |op: &str, input: &[u8]| -> Result<Value> {
+        let run = |args: &[&str], input: &[u8]| -> Result<Value> {
             let result = Run {
                 single_process: false,
                 image: &image,
                 cwd: cwd.path(),
                 env: env.clone(),
-                args: &[
-                    "--device",
-                    &self.device_id,
-                    "--project",
-                    &self.project_id,
-                    op,
-                ],
+                args,
                 input,
                 timeout: Duration::from_secs(30),
             }
@@ -198,8 +227,21 @@ impl Binding {
             crate::unique::check(&result.stdout).map_err(|_| "ambiguous client reply")?;
             serde_json::from_slice(&result.stdout).map_err(|_| "invalid client reply".into())
         };
+        let origin = self.origin(&run(&["projects", "--access"], b"")?)?;
+        let query = |op: &str, input: &[u8]| {
+            run(
+                &[
+                    "--device",
+                    &self.device_id,
+                    "--project",
+                    &self.project_id,
+                    op,
+                ],
+                input,
+            )
+        };
         let status = query("status", b"")?;
-        self.status(&status)?;
+        let grant = self.status(&status)?;
         let checked_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
@@ -207,6 +249,11 @@ impl Binding {
             "context",
             &serde_json::to_vec(&json!({"ticket_id":self.ticket_id}))?,
         )?) {
+            return Err(Mismatch.into());
+        }
+        // Concurrent clones must also agree before any progress write.
+        let identity = (origin.clone(), grant);
+        if self.identity.get_or_init(|| identity.clone()) != &identity {
             return Err(Mismatch.into());
         }
         if let Some(key) = report {
@@ -226,6 +273,7 @@ impl Binding {
         }
         let c = &status["context"];
         Ok(Pairing {
+            origin,
             device: self.device_id.clone(),
             project: self.project_id.clone(),
             checked_at,
@@ -290,6 +338,7 @@ mod tests {
     #[test]
     fn binding_conflict_differs_from_missing_scope_and_never_switches_target() -> Result<()> {
         let b = Binding {
+            identity: Default::default(),
             device_id: "d".into(),
             project_id: "p".into(),
             session_id: "s".into(),
@@ -298,8 +347,34 @@ mod tests {
             snapshot_id: "snap".into(),
             row_version: 1,
         };
-        let status = json!({"codex_device":true,"device_id":"d","session_id":"s","context":{"project_id":"p","access_pending":false,"unified_device":true,"project_scopes":{"read":true,"execution:report":true},"expires_at":"9999-12-31T00:00:00Z"}});
-        b.status(&status)?;
+        let status = json!({"codex_device":true,"device_id":"d","session_id":"s","context":{"managed_by":"d","grant_id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","project_id":"p","access_pending":false,"unified_device":true,"project_scopes":{"read":true,"execution:report":true},"expires_at":"9999-12-31T00:00:00Z"}});
+        let row = json!({"device_id":"d","project_id":"p","managed_by":"d","unified_device":true,"use_device_flag":true,"origin":"https://hub.invalid:8443"});
+        let clone = b.clone();
+        let origin = b.origin(&json!([{"project_id":"other"},row]))?;
+        assert_eq!(origin, "https://hub.invalid:8443");
+        assert!(b.origin(&json!([row, row])).unwrap_err().is::<Mismatch>());
+        for raw in [
+            "https://user@hub.invalid",
+            "https://hub.invalid/?token=test",
+            "http://hub.invalid",
+            "https://hub.invalid/path",
+        ] {
+            let mut other = row.clone();
+            other["origin"] = json!(raw);
+            assert!(b.origin(&json!([other])).is_err());
+        }
+        b.identity.set((origin, b.status(&status)?)).unwrap();
+        let mut changed = row.clone();
+        changed["origin"] = json!("https://other.invalid");
+        assert!(
+            clone
+                .origin(&json!([changed]))
+                .unwrap_err()
+                .is::<Mismatch>()
+        );
+        let mut replaced = status.clone();
+        replaced["context"]["grant_id"] = json!("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        assert!(clone.status(&replaced).unwrap_err().is::<Mismatch>());
         let mut current = json!({
             "codex_device":true,"device_id":"d","session_id":"s",
             "ticket_id":"t","execution_id":"e","snapshot_id":"snap",
@@ -316,7 +391,12 @@ mod tests {
         assert!(b.current(&current));
         current["context"]["charter_changed_since_start"] = json!(true);
         assert!(!b.current(&current));
-        for field in ["/device_id", "/session_id", "/context/project_id"] {
+        for field in [
+            "/device_id",
+            "/session_id",
+            "/context/project_id",
+            "/context/managed_by",
+        ] {
             let mut other = status.clone();
             *other.pointer_mut(field).unwrap() = json!("other");
             assert!(b.status(&other).unwrap_err().is::<Mismatch>());

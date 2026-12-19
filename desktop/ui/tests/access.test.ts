@@ -10,6 +10,7 @@ const active = {
   check: "matched",
   can_recheck: true,
   pairing: {
+    origin: "https://hub.invalid:8443",
     device: "device-a",
     project: "project-b",
     memory_read: false,
@@ -50,7 +51,9 @@ it("masks cached grants across reconnect while allowing local revocation", async
   const v = mount(Access);
   await vi.advanceTimersByTimeAsync(1);
   expect(v.text()).toContain("device-a");
+  expect(v.text()).toContain("https://hub.invalid:8443");
   await v.setProps({ offline: true, bindingFloor: Infinity });
+  expect(v.text()).not.toContain("hub.invalid");
   expect(v.text()).not.toContain("device-a");
   expect(v.find("[data-recheck]").exists()).toBe(false);
   await v.get("[data-revoke-monitor]").trigger("click");
@@ -61,6 +64,7 @@ it("masks cached grants across reconnect while allowing local revocation", async
   expect(v.text()).toContain("尚未重新核对");
   await vi.advanceTimersByTimeAsync(2100);
   expect(v.text()).toContain("绑定冲突");
+  expect(v.text()).not.toContain("hub.invalid");
   expect(v.text()).not.toContain("device-a");
   v.unmount();
 });
