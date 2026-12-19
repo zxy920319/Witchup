@@ -9,7 +9,13 @@ use std::time::Duration;
 pub mod codex;
 pub mod diagnostic;
 pub mod dsh;
+pub mod native;
 
+enum Access {
+    Empty,
+    Profile,
+    DshApi(super::process::dsh_env::LocalInput),
+}
 struct Workspace {
     _pins: Pins,
     dir: tempfile::TempDir,
@@ -39,13 +45,23 @@ impl Workspace {
         record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
         live: impl Fn() -> bool,
     ) -> Result<Output> {
-        self.observed(p, args, login, input, (record, live, || Ok(())))
+        self.observed(
+            p,
+            args,
+            if login {
+                Access::Profile
+            } else {
+                Access::Empty
+            },
+            input,
+            (record, live, || Ok(())),
+        )
     }
     fn observed(
         &self,
         p: &Package,
         args: &[&str],
-        login: bool,
+        access: Access,
         input: &[u8],
         (record, live, running): (
             impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
@@ -54,7 +70,23 @@ impl Workspace {
         ),
     ) -> Result<Output> {
         let root = self.dir.path();
-        if login && p.tool() != Tool::Codex {
+        let login = matches!(access, Access::Profile);
+        let approval = match access {
+            Access::DshApi(a)
+                if p.tool() == Tool::Dsh
+                    && args == native::DSH_ARGS
+                    && input == native::QUESTION =>
+            {
+                Some(a)
+            }
+            Access::DshApi(_) => return Err("invalid DSH launch".into()),
+            _ => None,
+        };
+        if login
+            && p.tool() != Tool::Codex
+            && !(p.tool() == Tool::Agy && args == native::AGY_ARGS && input == native::AGY_INPUT)
+            && !(p.tool() == Tool::Dsh && args == native::DSH_ARGS && input == native::QUESTION)
+        {
             return Err("unsupported login".into());
         }
         let home = if login {
@@ -75,6 +107,12 @@ impl Workspace {
         let mut argv = Vec::new();
         let cli = match p.tool() {
             Tool::Codex => "CODEX_HOME",
+            Tool::Agy if login => "AGY_HOME",
+            Tool::Agy
+                if !login && input.is_empty() && matches!(args, ["--version"] | ["--help"]) =>
+            {
+                "AGY_HOME"
+            }
             Tool::Dsh => {
                 argv.extend([
                     "--expose-internals",
@@ -85,6 +123,15 @@ impl Workspace {
             }
             _ => return Err("unsupported".into()),
         };
+        if (login || approval.is_some() || args == native::DSH_ARGS) && p.tool() == Tool::Dsh {
+            for key in [
+                "NARB_DISABLE_NATIVE_CACHE",
+                "NARB_DISABLE_LOCAL_BUILD",
+                "DSH_TELEMETRY_DISABLED",
+            ] {
+                env.insert(key.into(), "1".into());
+            }
+        }
         if !login {
             env.insert(
                 cli.into(),
@@ -93,7 +140,7 @@ impl Workspace {
         }
         argv.extend_from_slice(args);
         Run {
-            single_process: p.tool() == Tool::Dsh,
+            single_process: matches!(p.tool(), Tool::Dsh | Tool::Agy),
             image: p.executable(),
             env,
             args: &argv,
@@ -108,6 +155,7 @@ impl Workspace {
             },
             live,
             running,
+            approval,
         )
     }
 }
@@ -123,6 +171,22 @@ pub struct Capability {
 /// These are advertised switches only and do not authorize a turn.
 pub fn inspect(p: &Package) -> Result<Capability> {
     let w = Workspace::new()?;
+    if p.tool() == Tool::Agy {
+        let v = w.probe(p, &["--version"])?;
+        let h = w.probe(p, &["--help"])?;
+        let flags = h.code == 0 && h.agy_flags;
+        return Ok(Capability {
+            version: v.code == 0
+                && std::str::from_utf8(&v.stdout)?
+                    .split_whitespace()
+                    .any(|s| s == "1.5.26"),
+            json: flags,
+            permission_flag: flags,
+            policy_flag: flags,
+            flags_exit: h.code,
+            diagnostic_bytes: v.diagnostics,
+        });
+    }
     let (version, sub, permission, policy) = match p.tool() {
         Tool::Codex => ("0.175.0", "exec", "--sandbox", "--ignore-user-config"),
         Tool::Dsh => (
@@ -306,6 +370,9 @@ pub enum Evidence {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Sample {
+    Native,
+    NativeStop,
+    DshApi,
     Literal,
     Counter,
     Notices,
@@ -332,7 +399,9 @@ pub fn sample(
     }
     b.reconcile()?;
     let codex = p.tool() == Tool::Codex;
-    if sample != Sample::Literal && !codex {
+    if matches!(sample, Sample::Native | Sample::NativeStop | Sample::DshApi)
+        || sample != Sample::Literal && !codex
+    {
         return Err("unsupported proposal".into());
     }
     let (args, input, k) = plan(p, b, expires, sample)?;
@@ -495,4 +564,11 @@ fn run_sample(
         frames: super::events::counts(&out.stdout),
         notices,
     })
+}
+#[test]
+#[ignore = "verified installed Antigravity only, no account"]
+fn agy_offline_flags() -> Result<()> {
+    let caps = inspect(&Package::verify(Tool::Agy)?)?;
+    assert!(caps.version && caps.json && caps.permission_flag && caps.policy_flag);
+    Ok(())
 }

@@ -523,6 +523,9 @@ fn tray_action(app: &AppHandle, action: &str) {
     }
 }
 fn main() {
+    let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
+        std::process::exit(2)
+    };
     if cfg!(debug_assertions) && std::env::args_os().nth(1).is_some_and(|s| s == "--canary") {
         let p = "read-only.probe";
         if std::fs::read(p).is_ok_and(|v| v == b"disposable")
@@ -553,7 +556,7 @@ fn main() {
     };
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(feature = "smoke")]
             let tmp = tempfile::tempdir()?;
             #[cfg(feature = "smoke")]
@@ -573,7 +576,7 @@ fn main() {
             }));
             // Only a native launcher may select a scoped plan, never the WebView.
             if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--desktop-proposal") {
-                proposal::start(app.state::<Arc<Desktop>>().inner().clone());
+                proposal::start(app.state::<Arc<Desktop>>().inner().clone(), input);
             } else if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--check-active") {
                 let d = app.state::<Arc<Desktop>>().inner().clone();
                 d.job.lock().unwrap().startup_check = Some(Observation::Checking);

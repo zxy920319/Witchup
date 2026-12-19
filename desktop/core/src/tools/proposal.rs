@@ -1,8 +1,9 @@
 //! Native Desktop connector. The WebView never selects an executable, profile,
 //! request, tool input or transport endpoint.
+pub use super::process::dsh_env::{LocalInput, desktop_startup};
 use super::{
     Registry, Tool,
-    harness::{codex, dsh},
+    harness::{codex, dsh, native},
     package::{Pins, profile},
     process::{Run, environment},
 };
@@ -45,6 +46,10 @@ impl Plan {
         let p: Self = canonical(bytes)?;
         let expected = match p.capability {
             Capability::DshProposal => dsh::fixture_digest(),
+            Capability::AgyNativeCheck => native::input(Tool::Agy)?,
+            Capability::CodexNativeCheck => native::input(Tool::Codex)?,
+            Capability::DshApiCheck => native::commitment(Tool::Dsh, true)?,
+            Capability::DshNativeCheck => native::input(Tool::Dsh)?,
             Capability::CodexFilterChange => codex::input(),
             _ => return Err("unsupported capability".into()),
         };
@@ -248,8 +253,9 @@ pub trait Controls {
         execution: String,
         request: String,
         revision: i64,
-        codex: bool,
+        capability: Capability,
     );
+    fn answer(&self, execution: &str, request: &str, linked: bool, value: u8);
     fn change_approved(&self) -> bool;
     fn approved(&self) -> bool;
     fn cancelled(&self) -> bool;
@@ -294,8 +300,12 @@ impl Ledger {
 }
 /// The native launcher supplies exactly one operator-selected plan over stdin.
 /// Only the Hub may deliver it and the visible window must consent separately.
-pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
+pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>) -> Result<Phase> {
     let plan = Plan::parse(bytes)?;
+    let api = plan.capability == Capability::DshApiCheck;
+    if api != key.is_some() {
+        return Err("local API opt-in required".into());
+    }
     let mut desk = Desktop::open(dir, plan.target)?;
     let mut ledger = Ledger::open(dir)?;
     let client = Client::open(plan.target)?;
@@ -308,8 +318,23 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
         return reconcile(&client, &mut desk, &ledger, &r);
     }
     let change = plan.capability == Capability::CodexFilterChange;
-    let package =
-        Registry::default().reviewed(if change { Tool::Codex } else { Tool::Dsh }, true)?;
+    let trusted = matches!(
+        plan.capability,
+        Capability::CodexNativeCheck
+            | Capability::DshNativeCheck
+            | Capability::DshApiCheck
+            | Capability::AgyNativeCheck
+    );
+    let package = Registry::default().reviewed(
+        if change || plan.capability == Capability::CodexNativeCheck {
+            Tool::Codex
+        } else if plan.capability == Capability::AgyNativeCheck {
+            Tool::Agy
+        } else {
+            Tool::Dsh
+        },
+        true,
+    )?;
     // Keep the approved identity independently of the handle reacquired
     // after exit. The ledger also checks its durable approval proof.
     use sha2::{Digest, Sha256};
@@ -364,7 +389,7 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
             uuid(plan.target.execution),
             uuid(plan.request),
             plan.target.revision,
-            change,
+            plan.capability,
         );
         let poll =
             || permit.confirm_delivery(&req, client.exchange("poll", &g, || !ui.cancelled()));
@@ -407,19 +432,44 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
             ui.display(Phase::Running);
             Ok(())
         };
-        let returned = if change {
+        let returned = if trusted {
+            use crate::delegation::Accepted;
+            let Accepted::New {
+                permit: local,
+                intent,
+            } = desk.admit(&mut ledger, &req, true, approved)?
+            else {
+                return Err("not a new native request".into());
+            };
+            let live = || local.matches(&req) && local.valid() && approved(&req);
+            native::execute(&package, &intent, key, &mut ledger, live, running)?
+        } else if change {
             codex::supervised(&package, &desk, &mut ledger, &req, approved, running)?
         } else {
             dsh::supervised(&package, &desk, &mut ledger, &req, approved, running)?.is_some()
         };
         ui.display(Phase::Reconciling);
-        if !returned && ledger.outcome(&req)? != Phase::Stopped {
+        if !returned
+            && ledger.outcome(&req)? != Phase::Stopped
+            && !(trusted && ledger.existing(&req.intent()?)?.as_deref() == Some("unknown"))
+        {
             return Err("not a new turn".into());
         }
         if permit.valid() {
             client.flush(&desk, &ledger, &req)?;
         } else if returned {
             return Err("result requires reconciliation".into());
+        }
+        if trusted && returned && !ui.cancelled() && permit.valid() {
+            let (linked, value) = ledger
+                .answer(&req.intent()?)?
+                .ok_or("missing typed answer")?;
+            ui.answer(
+                &uuid(plan.target.execution),
+                &uuid(plan.request),
+                linked,
+                value,
+            );
         }
         if change && returned && ledger.outcome(&req)? == Phase::Proposed {
             ui.display(Phase::ChangeReview);
@@ -510,6 +560,25 @@ mod tests {
             baseline: [12; 32],
             input: dsh::fixture_digest(),
         }
+    }
+    #[test]
+    fn api_check_is_not_the_account_route() -> Result<()> {
+        let mut p = sample();
+        p.capability = Capability::DshApiCheck;
+        p.input = native::input(Tool::Dsh)?;
+        assert!(Plan::parse(&serde_json::to_vec(&p)?).is_err());
+        p.input = native::commitment(Tool::Dsh, true)?;
+        Plan::parse(&serde_json::to_vec(&p)?)?;
+        for capability in [
+            Capability::DshNativeCheck,
+            Capability::DshProposal,
+            Capability::AgyNativeCheck,
+            Capability::CodexNativeCheck,
+        ] {
+            p.capability = capability;
+            assert!(Plan::parse(&serde_json::to_vec(&p)?).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn filter_change_never_inherits_a_proposal_grant() -> Result<()> {

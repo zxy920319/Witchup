@@ -103,7 +103,7 @@ pub(in crate::tools) fn supervised(
     let result = w.observed(
         package,
         &args,
-        true,
+        super::Access::Profile,
         QUESTION,
         (
             |child| {

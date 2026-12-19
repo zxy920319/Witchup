@@ -2,7 +2,7 @@
 import { ref, onMounted, onUnmounted, computed, watch } from "vue";
 import type { Scan } from "./inventory";
 import type { Proposal } from "./Proposal.vue";
-import { taskStatus } from "./taskStatus";
+import { taskMessage } from "./taskStatus";
 import Trend from "./Trend.vue";
 import ProcessTree from "./ProcessTree.vue";
 import ModelStatus from "./ModelStatus.vue";
@@ -12,6 +12,7 @@ defineProps<{
   busy?: boolean;
   files?: number;
   phase?: Proposal["phase"];
+  native?: boolean;
   last?: Scan;
 }>();
 const emit = defineEmits<{
@@ -407,7 +408,7 @@ const time = (n: number) =>
           {{
             phase === "running"
               ? "1 项受托任务 · 进程运行中，进度未知"
-              : taskStatus[phase]
+              : taskMessage(phase, native)
           }}
           ·
         </template>

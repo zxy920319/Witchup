@@ -14,6 +14,58 @@ fn main() -> witchup_core::Result<()> {
         return Err("unproven protection".into());
     }
     let r = Registry::default();
+    if std::env::args().nth(1).as_deref() == Some("--native-digests") {
+        for tool in [Tool::Codex, Tool::Dsh, Tool::Agy] {
+            let p = r.reviewed(tool, true)?;
+            let hex = |v: [u8; 32]| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            println!(
+                "{tool:?} {} {}",
+                hex(p.hash()),
+                hex(witchup_core::tools::harness::native::input(tool)?)
+            );
+            if tool == Tool::Dsh {
+                println!(
+                    "DshApi {} {}",
+                    hex(p.hash()),
+                    hex(witchup_core::tools::harness::native::dsh_api_input()?)
+                );
+            }
+        }
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--trusted-calculation") {
+        use std::io::Read;
+        let tool = match std::env::args().nth(2).as_deref() {
+            Some("codex") => Tool::Codex,
+            Some("dsh") => Tool::Dsh,
+            Some("agy") => Tool::Agy,
+            _ => return Err("unknown".into()),
+        };
+        let expires = std::env::args().nth(3).ok_or("missing expiry")?.parse()?;
+        use witchup_core::tools::harness::Sample;
+        let action = match std::env::args().nth(4).as_deref() {
+            Some("stop") => Sample::NativeStop,
+            Some("run") => Sample::Native,
+            Some("approve-dsh-api") if tool == Tool::Dsh => Sample::DshApi,
+            _ => return Err("missing action".into()),
+        };
+        let mut bytes = Vec::new();
+        std::io::stdin().take(1025).read_to_end(&mut bytes)?;
+        let b = witchup_core::tools::bridge::Binding::parse(&bytes)?;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("target/local-native-samples");
+        std::fs::create_dir_all(&dir)?;
+        return witchup_core::tools::harness::native::verify(
+            &r.reviewed(tool, true)?,
+            &b,
+            &dir,
+            expires,
+            action,
+        );
+    }
     if std::env::args().nth(1).as_deref() == Some("--dsh-local") {
         let package = r.reviewed(Tool::Dsh, true)?;
         let report = witchup_core::tools::harness::dsh::rehearse(&package)?;

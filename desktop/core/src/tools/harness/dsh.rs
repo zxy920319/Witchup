@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub(in crate::tools) const MARKER: &str = "witchup-local-synthetic-credential";
-const DISABLE: &[&str] = &[
+pub(super) const DISABLE: &[&str] = &[
     "tool-plugin-manager",
     "tool-bash",
     "tool-pwsh",
@@ -377,4 +377,58 @@ mod split_request {
         assert_eq!(wire.requests, 1);
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "uses pinned DSH with a synthetic local-only provider"]
+fn synthetic_native_profile() -> Result<()> {
+    use super::{Workspace, native};
+    let p = Package::verify(Tool::Dsh)?;
+    let w = Workspace::new()?;
+    let socket = TcpListener::bind("127.0.0.1:0")?;
+    let port = socket.local_addr()?.port();
+    socket.set_nonblocking(true)?;
+    let root = w.dir.path();
+    let patch = native::overlay(true).replace(
+        "https://api.deepseek.com/anthropic",
+        &format!("http://127.0.0.1:{port}/anthropic"),
+    );
+    std::fs::write(root.join("native.yml"), patch)?;
+    std::fs::write(
+        root.join("cli/.env"),
+        format!("DEEPSEEK_API_KEY={MARKER}\n"),
+    )?;
+    let server = std::thread::spawn(move || -> Result<Wire> {
+        let mut wire = Wire::default();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(22) {
+            if let Ok((s, _)) = socket.accept() {
+                accept(s, &mut wire)?;
+                return Ok(wire);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err("local test timeout".into())
+    });
+    let out = w.run(
+        &p,
+        native::DSH_ARGS,
+        false,
+        native::QUESTION,
+        |_| Ok(()),
+        || true,
+    )?;
+    eprintln!(
+        "synthetic DSH exit={} diagnostic={:?} n={}",
+        out.code, out.diagnostic, out.diagnostics
+    );
+    let wire = server.join().unwrap()?;
+    assert!(wire.managed && wire.tools == 0 && !wire.exposed);
+    assert_eq!(
+        assess(Tool::Dsh, &out.stdout, out.code, false),
+        Outcome::Proposal
+    );
+    assert_eq!(out.diagnostic, Diagnostic::None);
+    Ok(())
 }

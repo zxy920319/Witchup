@@ -22,6 +22,7 @@ use windows_sys::Win32::{
 };
 use witchup_file_worker::Launch;
 pub(super) mod channel;
+pub(super) mod dsh_env;
 #[cfg(test)]
 mod lpac;
 
@@ -187,6 +188,7 @@ pub(super) struct Run<'a> {
     pub timeout: Duration,
 }
 pub(super) struct Output {
+    pub agy_flags: bool,
     pub code: u32,
     pub stdout: Vec<u8>,
     pub diagnostics: usize,
@@ -200,9 +202,48 @@ pub enum Diagnostic {
     Permissions,
     Sandbox,
     Arguments,
+    CatalogLoaded,
+    RuntimeWarning,
+    ProviderWarning,
+    StorageWarning,
     Other,
 }
+// From createModelListingCache in the pinned Headless build. This is
+// informational only for the API-key adapter and the official origin.
+// No other line, missing LF, error, alternate endpoint or skipped row.
+fn catalog_loaded(bytes: &[u8]) -> bool {
+    let Some(n) = bytes
+        .strip_prefix(
+            b"[llm-deepseek-api-key] model listing from https://api.deepseek.com/models loaded ",
+        )
+        .and_then(|r| r.strip_suffix(b" model(s), skipped 0 row(s)\n"))
+    else {
+        return false;
+    };
+    (1..=4).contains(&n.len()) && n[0] != b'0' && n.iter().all(u8::is_ascii_digit)
+}
+#[cfg(test)]
+#[test]
+fn exact_model_catalog_notice() {
+    let info = "[llm-deepseek-api-key] model listing from https://api.deepseek.com/models loaded 3 model(s), skipped 0 row(s)\n";
+    assert_eq!(info.len(), 110);
+    assert_eq!(classify(info.as_bytes()), Diagnostic::CatalogLoaded);
+    for text in [
+        info.repeat(2),
+        info.trim_end().to_owned(),
+        info.replace("loaded 3", "loaded 0"),
+        info.replace("skipped 0", "skipped 1"),
+        info.replace("api.deepseek.com", "localhost"),
+        info.replace("api-key", "account"),
+        format!("{info}error\n"),
+    ] {
+        assert_ne!(classify(text.as_bytes()), Diagnostic::CatalogLoaded)
+    }
+}
 fn classify(bytes: &[u8]) -> Diagnostic {
+    if catalog_loaded(bytes) {
+        return Diagnostic::CatalogLoaded;
+    }
     let s = String::from_utf8_lossy(bytes).to_ascii_lowercase();
     if s.is_empty() {
         Diagnostic::None
@@ -225,6 +266,19 @@ fn classify(bytes: &[u8]) -> Diagnostic {
         Diagnostic::Arguments
     } else if s.contains("sandbox") {
         Diagnostic::Sandbox
+    } else if s.contains("experimentalwarning")
+        || s.contains("deprecationwarning")
+        || s.contains("(node:")
+    {
+        Diagnostic::RuntimeWarning
+    } else if s.contains("provider")
+        || s.contains("llm-")
+        || s.contains("anthropic")
+        || s.contains("retry")
+    {
+        Diagnostic::ProviderWarning
+    } else if s.contains("spill") || s.contains("sqlite") || s.contains("enoent") {
+        Diagnostic::StorageWarning
     } else {
         Diagnostic::Other
     }
@@ -267,6 +321,14 @@ fn drain(
     Ok(len > 0)
 }
 #[derive(Debug)]
+pub(super) struct ClosedInput(u32, Diagnostic);
+impl std::fmt::Display for ClosedInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "input closed exit={} diagnostic={:?}", self.0, self.1)
+    }
+}
+impl std::error::Error for ClosedInput {}
+#[derive(Debug)]
 pub(super) struct Interrupted(pub Launch);
 impl std::fmt::Display for Interrupted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -280,15 +342,16 @@ impl Run<'_> {
         record: impl FnOnce(Launch) -> Result<()>,
         live: impl Fn() -> bool,
     ) -> Result<Output> {
-        self.observed(record, live, || Ok(()))
+        self.observed(record, live, || Ok(()), None)
     }
     pub(super) fn observed(
         self,
         record: impl FnOnce(Launch) -> Result<()>,
         live: impl Fn() -> bool,
         running: impl FnOnce() -> Result<()>,
+        approval: Option<dsh_env::LocalInput>,
     ) -> Result<Output> {
-        self.launch(record, live, running, None)
+        self.create_child(record, live, running, None, approval)
     }
     fn launch(
         self,
@@ -297,6 +360,25 @@ impl Run<'_> {
         running: impl FnOnce() -> Result<()>,
         isolation: Option<&witchup_file_worker::RuntimeProbe>,
     ) -> Result<Output> {
+        self.create_child(record, live, running, isolation, None)
+    }
+    fn create_child(
+        self,
+        record: impl FnOnce(Launch) -> Result<()>,
+        live: impl Fn() -> bool,
+        running: impl FnOnce() -> Result<()>,
+        isolation: Option<&witchup_file_worker::RuntimeProbe>,
+        approval: Option<dsh_env::LocalInput>,
+    ) -> Result<Output> {
+        if approval.is_some()
+            && (!self.single_process
+                || isolation.is_some()
+                || !self.image.ends_with("DeepSeek Harness.exe")
+                || !self.args.ends_with(super::harness::native::DSH_ARGS)
+                || self.input != super::harness::native::QUESTION)
+        {
+            return Err("wrong transfer target".into());
+        }
         if !live()
             || self.input.len() > 2048
             || !self.cwd.is_absolute()
@@ -319,14 +401,6 @@ impl Run<'_> {
             cmd.push('"')
         }
         let mut cmd = wide(cmd);
-        let mut env = Vec::new();
-        for (k, v) in self.env {
-            if k.contains(['=', '\0']) || v.contains('\0') {
-                return Err("invalid environment".into());
-            }
-            env.extend(wide(format!("{k}={v}")))
-        }
-        env.push(0);
         let job = OwnedJob::new(self.single_process)?;
         let (stdin, mut send) = io::pipe()?;
         let (mut output, stdout) = io::pipe()?;
@@ -381,6 +455,10 @@ impl Run<'_> {
             } else {
                 CREATE_NO_WINDOW
             };
+            if !live() {
+                return Err("withdrawn".into());
+            }
+            let env = dsh_env::Block::create(self.env, approval)?;
             ok(CreateProcessW(
                 wide(self.image).as_ptr(),
                 cmd.as_mut_ptr(),
@@ -391,7 +469,7 @@ impl Run<'_> {
                     | console
                     | CREATE_UNICODE_ENVIRONMENT
                     | EXTENDED_STARTUPINFO_PRESENT,
-                env.as_ptr().cast(),
+                env.ptr().cast(),
                 wide(self.cwd).as_ptr(),
                 &startup.StartupInfo,
                 &mut pi,
@@ -443,7 +521,13 @@ impl Run<'_> {
             if !live() {
                 return Err(Interrupted(id).into());
             }
-            send.write_all(self.input)?;
+            // Drain classification only after an early exit. A partial write
+            // must never turn into a successful result, even with exit zero.
+            let closed = match send.write_all(self.input) {
+                Ok(()) => false,
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => true,
+                Err(e) => return Err(e.into()),
+            };
             drop(send);
             let mut stdout = Vec::new();
             let mut bytes = 0;
@@ -484,7 +568,24 @@ impl Run<'_> {
                         if !live() {
                             return Err("late result".into());
                         }
+                        if closed {
+                            return Err(ClosedInput(code, classify(&messages)).into());
+                        }
+                        // This pinned release prints its help to stderr. Keep
+                        // only a capability verdict and discard the text.
+                        let agy_flags = self.args == ["--help"]
+                            && self.image.ends_with("agy.exe")
+                            && [
+                                "--input-format",
+                                "--output-format",
+                                "--sandbox",
+                                "--disable-slash-commands",
+                                "--print-timeout",
+                            ]
+                            .iter()
+                            .all(|flag| String::from_utf8_lossy(&messages).contains(flag));
                         return Ok(Output {
+                            agy_flags,
                             code,
                             stdout,
                             diagnostics,

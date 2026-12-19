@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ShieldCheck, Square } from "@lucide/vue";
-import { taskStatus as messages } from "./taskStatus";
+import { taskMessage, taskStatus as messages } from "./taskStatus";
 export type Proposal = {
   codex?: boolean;
   activity?: {
@@ -10,6 +10,11 @@ export type Proposal = {
     at_ms: number | null;
     phase: keyof typeof messages;
   }[];
+  native?: boolean;
+  agy?: boolean;
+  dsh_api?: boolean;
+  linked?: boolean;
+  answer?: number | null;
   phase: keyof typeof messages;
   project: string;
   ticket: string;
@@ -22,6 +27,15 @@ const props = defineProps<{
   paused: boolean;
   stale?: boolean;
 }>();
+const name = computed(() => {
+  const c = props.card;
+  if (!c.native) return c.codex ? "Codex" : "DSH";
+  return c.codex
+    ? "Codex 0.175.0"
+    : c.agy
+      ? "Antigravity CLI 1.5.26"
+      : "DSH 0.3.0-rc.2";
+});
 const emit = defineEmits<{ refresh: [] }>();
 const pending = ref(false),
   failed = ref(false);
@@ -55,14 +69,13 @@ async function decide(
   <section class="proposal" aria-label="本次受托任务" :data-phase="card.phase">
     <div class="summary">
       <ShieldCheck /><strong
-        >受托任务 ·
-        {{ card.ticket ? (card.codex ? "Codex" : "DSH") : "核对中" }}</strong
+        >受托任务 · {{ card.ticket ? name : "核对中" }}</strong
       ><span role="status">{{
         stale
           ? "任务状态未知，等待重新核对。"
           : card.phase === "running"
-            ? (card.codex ? "Codex" : "DSH") + " 正在运行"
-            : messages[card.phase]
+            ? name + " 正在运行"
+            : taskMessage(card.phase, card.native)
       }}</span>
     </div>
     <div v-if="card.ticket && !stale" class="binding">
@@ -71,9 +84,23 @@ async function decide(
       ><span v-if="card.execution" data-execution
         >执行号 {{ card.execution }}</span
       >
-      <span>无可用原生会话引用 · 仅跟踪本轮，不支持续聊</span>
+      <span v-if="!card.native || !card.linked"
+        >无可用原生会话引用 · 仅跟踪本轮，不支持续聊</span
+      >
     </div>
-    <p v-if="card.phase === 'review' && card.codex">
+    <p v-if="card.phase === 'review' && card.native">
+      <template v-if="card.dsh_api"
+        >仅本次向 {{ name }} 传入本机 DEEPSEEK_API_KEY，使用官方
+        api.deepseek.com。启动器只在内存中传递，Hub 不接收密钥。</template
+      >
+      <template v-else
+        >原生受信模式将使用本机 {{ name }} 的账号或 API 配置。</template
+      >
+      向模型发送一次 6 × 7
+      的算术题，可能消耗额度。工具可能具有当前用户的文件和网络权限。此次不授权修改文件，Hub
+      只接收状态。
+    </p>
+    <p v-else-if="card.phase === 'review' && card.codex">
       使用本机 Codex 已有登录，向模型发送一次固定的 Rust
       过滤条件编程题。工具自行鉴权，可能拥有当前用户的文件与网络权限。写入独立工作树前需再次确认。
     </p>
@@ -81,7 +108,19 @@ async function decide(
       仅运行一次本机验证，使用临时目录、合成身份和本机模型。不会修改项目文件。Hub
       只接收执行状态与回执。
     </p>
-    <div v-if="card.codex && card.phase === 'change_review'">
+    <p
+      v-if="
+        !stale &&
+        card.execution &&
+        card.native &&
+        card.phase === 'proposed' &&
+        card.answer != null
+      "
+    >
+      本次结果为 {{ card.answer }} ·
+      {{ card.linked ? "已关联本次原生会话" : "仅记录执行号，不能续聊" }}
+    </p>
+    <div v-if="card.codex && !card.native && card.phase === 'change_review'">
       <p>
         仅在分支 codex/assistant-056-codex-turn 修改
         desktop/core/src/store.rs。分页查询将拒绝嵌入空字符的过滤词，并提示过滤条件无效。
@@ -97,7 +136,7 @@ async function decide(
       class="actions"
     >
       <button
-        v-if="card.codex && card.phase === 'change_review'"
+        v-if="card.codex && !card.native && card.phase === 'change_review'"
         data-apply
         :disabled="paused || pending || stale"
         @click="decide('apply_filter_change')"
@@ -111,7 +150,13 @@ async function decide(
         :disabled="paused || pending || stale"
         @click="decide('approve_proposal')"
       >
-        {{ card.codex ? "允许本次只读运行" : "允许本次验证" }}
+        {{
+          card.dsh_api
+            ? "授权本次 DSH API 调用"
+            : card.codex && !card.native
+              ? "允许本次只读运行"
+              : "允许本次验证"
+        }}
       </button>
       <button
         data-stop
@@ -155,7 +200,7 @@ async function decide(
             }}</time
           >
           <span v-else>时间未知</span>
-          {{ messages[step.phase] }}
+          {{ taskMessage(step.phase, card.native) }}
         </li>
       </ol>
     </details>
