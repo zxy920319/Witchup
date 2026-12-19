@@ -11,7 +11,7 @@ import tempfile
 from contextlib import closing
 
 
-def recovery(checker):
+def recovery_requests(checker):
     def request(expected, **payload):
         result = subprocess.run(checker, input=json.dumps(payload).encode(),
                                 capture_output=True, timeout=30)
@@ -20,6 +20,11 @@ def recovery(checker):
         assert report["decision"] == expected, report
         assert not any(report[k] for k in ("activation", "download", "replay", "restore", "restore_grants"))
         return report
+    return request
+
+
+def recovery(checker):
+    request = recovery_requests(checker)
 
     with tempfile.TemporaryDirectory(prefix="升级 中断 ") as scratch:
         db = Path(scratch) / "witchup.db"
@@ -123,6 +128,82 @@ def main(exe, old, target, old_pin, target_pin):
     for key in idle:
         compare("defer", pending={**idle, key: True if key == "unknown" else 1})
     print("PASS same, upgrade, downgrade, unknown and all busy states", flush=True)
+    # Disposable two-slot rehearsal only. No registered product or real data.
+    with tempfile.TemporaryDirectory(prefix="切换 回退 ") as scratch:
+        lab = Path(scratch)
+        slots = {"previous": old, "candidate": target}
+        active = lab / "active"
+        database = lab / "witchup.db"
+
+        def choose(label):
+            marker = lab / "next"
+            marker.write_text(label, encoding="ascii")
+            os.replace(marker, active)
+
+        def selected():
+            return slots[active.read_text(encoding="ascii")]
+
+        choose("previous")
+        runtime(selected(), pair["current"], 0)
+        with closing(sqlite3.connect(database)) as conn:
+            conn.executescript("""
+                CREATE TABLE history(seq INTEGER PRIMARY KEY, phase TEXT, ack INTEGER);
+                INSERT INTO history VALUES(1,'intent',1);
+                CREATE TABLE grants_live(id INTEGER PRIMARY KEY);
+                INSERT INTO grants_live VALUES(1);
+            """)
+        request = recovery_requests(checker)
+        checkpoint = request("checkpoint_recorded", operation="checkpoint", directory=scratch)
+        runtime(target, pair["target"], 0)
+        choose("candidate")
+        runtime(selected(), pair["target"], 0)
+        with closing(sqlite3.connect(database)) as conn:
+            conn.executescript("""
+                BEGIN;
+                PRAGMA user_version=2;
+                INSERT INTO history VALUES(2,'uncertain',0);
+                DELETE FROM grants_live;
+                COMMIT;
+            """)
+        committed = digest(database)
+        # Lose the staged executable before the next launch. Only the private
+        # copy moves. Re-check the old slot before switching the marker back.
+        missing = target / host
+        saved = target / "held.bin"
+        missing.rename(saved)
+        try:
+            try:
+                runtime(selected(), pair["target"], 0)
+            except FileNotFoundError as error:
+                assert error.winerror == 2, error
+            else:
+                raise AssertionError("missing candidate unexpectedly launched")
+            compare("verification_failed", new=selected(), pin=target_pin)
+            evidence = dict(operation="reconcile", directory=scratch,
+                            checkpoint=checkpoint["checkpoint"], installed=pair["target"],
+                            registered=pair["target"], running=None, launch="failed",
+                            outcome_unknown=True, receipts_pending=True)
+            actions = request("manual_reconciliation", **evidence)["actions"]
+            assert actions == ["preserve_changed_databases", "reconcile_file_and_task_effects",
+                               "retain_pending_receipts", "review_compatible_repair"]
+            assert [digest(old / name) for name in names] == before[:3]
+            compare("no_update", new=old, pin=old_pin)
+            runtime(old, pair["current"], 0)
+            choose("previous")
+            runtime(selected(), pair["current"], 0)
+            evidence.update(installed=pair["current"], registered=pair["current"],
+                            running=pair["current"], launch="verified")
+            assert request("manual_reconciliation", **evidence)["actions"] == actions[:-1]
+        finally:
+            saved.rename(missing)
+        assert before == snapshot()
+        assert committed == digest(database)
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+            assert conn.execute("SELECT * FROM history ORDER BY seq").fetchall() == [
+                (1, "intent", 1), (2, "uncertain", 0)]
+            assert conn.execute("SELECT count(*) FROM grants_live").fetchone() == (0,)
+        print("PASS isolated slot fallback after launch failure, data and pending event preserved")
     with tempfile.TemporaryDirectory(prefix="更新 验证 ") as scratch:
         root = Path(scratch)
         # A partial transfer must not affect the current pair or be mistaken

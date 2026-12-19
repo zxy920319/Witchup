@@ -70,6 +70,7 @@ The Windows x64 rehearsal used WF01 with the signed 0.1.0 host from 8192514 and 
 | Case | Expected and observed |
 |---|---|
 | Current and target versions | Each verified host and Worker reports its corresponding version |
+| Isolated two-slot fallback | Select 0.1.0, then 0.1.1. Remove the candidate executable from its temporary slot and observe Windows error 2. Verify and reselect 0.1.0. The checker still requires reconciliation for the newer database, uncertain operation and pending receipt |
 | Partial host or Worker transfer | Local 4096-byte copies rejected with 50. Retry with original complete bytes accepted for staging only |
 | Signed Worker from another version | Staged host exits 21 in either direction. A Worker-only change cannot reuse the old host |
 | Forged hash after editing signed bytes | Windows signature verification fails even with a recomputed manifest digest |
@@ -78,4 +79,6 @@ The Windows x64 rehearsal used WF01 with the signed 0.1.0 host from 8192514 and 
 | Registration mismatch, missing launch receipt and unknown file outcome | Retain pending events and inspect effects before retry. Do not infer success from a process ID |
 | Missing Client or differing Skill | Local checks stay available. Preserve existing files and show the difference |
 
-Remaining gates include independent release authorization, atomic work draining, UI and database compatibility, post-switch health, safe receipt reconciliation and rollback after new writes. Keep both versions and the current data when effects are unknown. Do not reinstall the old database, restore grants or retry a task to infer its outcome.
+The slot marker, registration evidence and SQLite history are fixtures. The signed host and Worker run their real self-checks without opening the test history. The drill verifies the database digest, newer schema, pending event and revoked grant after fallback. It does not establish that the older application can use the newer schema.
+
+Remaining gates include independent release authorization, atomic work draining, UI and database compatibility, post-switch health, safe receipt reconciliation and installed rollback after new writes. Keep both versions and the current data when effects are unknown. Do not reinstall the old database, restore grants or retry a task to infer its outcome.
