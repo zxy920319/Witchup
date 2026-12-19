@@ -4,6 +4,8 @@ The Windows shell lets you choose a local folder, run a one-time inventory, canc
 
 Open 本机监控 and choose 开启本次监控 to read aggregate Windows CPU, physical memory and process counts. CPU needs two samples. The view requests data every two seconds, marks data stale after six seconds and keeps up to 30 readings in memory. Leaving the view or hiding the window stops monitoring. A monitor subscription cannot inspect sessions, control processes or query remote devices.
 
+Review the [proposed native session and result contract](HARNESS-DECISION.md) separately from the runtime behavior of this preview.
+
 ## Build and test
 
 Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.
