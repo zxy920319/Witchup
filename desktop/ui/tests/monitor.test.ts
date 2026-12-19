@@ -252,6 +252,49 @@ it("stops a stalled first read and drops its late reply", async () => {
   expect(call).toHaveBeenCalledTimes(3);
   v.unmount();
 });
+it("expires cached counters, capacity and services independently between reads", async () => {
+  vi.useFakeTimers();
+  const v = mount(LocalMonitor);
+  const at_ms = Date.now();
+  call.mockResolvedValueOnce(9).mockResolvedValueOnce([
+    {
+      ...sample,
+      at_ms,
+      performance: {
+        at_ms: at_ms - 14800,
+        read_bps: 0,
+        write_bps: null,
+        dedicated_bytes: null,
+      },
+      volume: { at_ms: at_ms - 59600, total: 100, free: 5 },
+      services: {
+        device: "local",
+        source: "Windows SCM",
+        generation: 9,
+        at_ms: at_ms - 44400,
+        ttl_ms: 45000,
+        items: [{ name: "WSearch", state: "running" }],
+      },
+    },
+  ]);
+  await v.get("[data-monitor-start]").trigger("click");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(v.text()).toContain("读取 0.0 KiB/s");
+  expect(v.text()).toContain("系统盘可用 5.0%");
+  expect(v.get(".services").text()).toContain("运行中");
+  await vi.advanceTimersByTimeAsync(200);
+  expect(v.text()).toContain("读取 已过期");
+  expect(v.text()).toContain("系统盘可用 5.0%");
+  await vi.advanceTimersByTimeAsync(200);
+  expect(v.text()).not.toContain("系统盘可用 5.0%");
+  expect(v.get(".services").text()).toContain("运行中");
+  await vi.advanceTimersByTimeAsync(200);
+  expect(v.get(".services").text()).toContain("已过期");
+  expect(v.text()).toContain("123");
+  expect(call).toHaveBeenCalledTimes(2);
+  v.unmount();
+});
+
 it("expires a sample when its successor is stalled", async () => {
   vi.useFakeTimers();
   const v = mount(LocalMonitor);
