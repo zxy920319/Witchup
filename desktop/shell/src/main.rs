@@ -100,8 +100,10 @@ fn start_local(
     // Only an explicit opt-in starts a new generation. Restoring the window
     // reads the original one, so a late stop cannot revoke a newer opt-in.
     let mut local = state.monitor.lock().ok()?;
-    *state.revoked.lock().ok()? = Some(revoked);
-    Some(local.start_with(scope))
+    let mut channel = state.revoked.lock().ok()?;
+    let id = local.reserve(scope)?;
+    *channel = Some(revoked);
+    Some(id)
 }
 #[tauri::command]
 async fn read_local(
@@ -116,6 +118,9 @@ async fn read_local(
         return Some(Vec::new());
     }
     let desktop = app.state::<Arc<Desktop>>().inner().clone();
+    if !desktop.monitor.lock().ok()?.confirm_read(generation) {
+        return None;
+    }
     let worker = desktop.clone();
     let history = tauri::async_runtime::spawn_blocking(move || {
         Local::sample_shared(&worker.monitor, generation)
@@ -207,7 +212,7 @@ fn revoke_local(state: &Desktop, expected: Option<u64>) -> Result<(), ()> {
     let (id, channel) = {
         let mut slot = state.background.lock().map_err(|_| ())?;
         let mut local = state.monitor.lock().map_err(|_| ())?;
-        let Some(id) = local.active() else {
+        let Some(id) = local.cancellable() else {
             return Ok(());
         };
         if expected.is_some_and(|generation| generation != id) {

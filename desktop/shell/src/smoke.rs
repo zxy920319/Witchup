@@ -106,6 +106,20 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if app.tray_by_id("witchup").is_none() {
         return Ok(74);
     }
+    // A lost start reply cannot turn into a tray subscription.
+    let pending = state
+        .monitor
+        .lock()
+        .unwrap()
+        .reserve(Default::default())
+        .ok_or("reservation")?;
+    sample_hidden(&state);
+    if state.background.lock().unwrap().is_some()
+        || revoke_local(&state, Some(pending)).is_err()
+        || state.monitor.lock().unwrap().confirm_read(pending)
+    {
+        return Ok(131);
+    }
     let generation = state.monitor.lock().unwrap().start();
     if state.monitor.lock().unwrap().read(generation).is_none() {
         return Ok(80);
