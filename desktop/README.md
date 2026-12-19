@@ -6,6 +6,8 @@ Open 本机监控 and choose 开启本次监控 to read Windows CPU, physical me
 
 The service list requests query-only status for EventLog, WSearch and wuauserv from the local Windows Service Control Manager. A separate bounded poll runs about every 15 seconds while monitoring. Unavailable status stays unknown. At the same cadence Windows IP Helper checks only whether TCP ports 11434 and 8188 have a local listener. No connection is opened and no addresses or process IDs are retained. If either address family is unavailable and no listener was observed, the result stays unknown. Neither service state nor a bound port establishes application identity, health or task activity. Switching device and connection generations is tested with synthetic sources only. No Home endpoint or command channel is enabled.
 
+The GPU trend shows the busiest engine across adapters. The sampler groups Windows GPU engine counters by adapter, physical GPU and engine, adds the contributions to each engine and keeps the largest percentage. Process identifiers and counter names are discarded before publishing. Missing or invalid counters leave a gap. Utilization alone cannot establish which application is working.
+
 Select a service to review its observations within the current in-memory history. Repeated polls of the same cached status appear once. Changing the device, source or grant clears the selection. Reconnecting requires a new generation. No extra service query is sent when opening details.
 
 ## Build and test

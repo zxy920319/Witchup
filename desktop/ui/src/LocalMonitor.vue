@@ -33,6 +33,7 @@ type Reading = {
     read_bps: number | null;
     write_bps: number | null;
     dedicated_bytes: number | null;
+    busiest_gpu_percent?: number | null;
   } | null;
 };
 const rows = ref<Reading[]>([]);
@@ -77,9 +78,9 @@ const remaining = computed(() => {
     { name: "系统盘", value: disk ? (100 * disk.free) / disk.total : null },
   ];
 });
-const metric = ref<"cpu" | "memory" | "receive" | "send" | "read" | "write">(
-  "cpu",
-);
+const metric = ref<
+  "cpu" | "memory" | "receive" | "send" | "read" | "write" | "gpu"
+>("cpu");
 const perf = computed(() => latest.value?.performance);
 const expired = computed(
   () =>
@@ -94,6 +95,7 @@ const points = computed(() => {
   for (const row of [...visibleRows.value].reverse()) {
     let value: number | null;
     switch (metric.value) {
+      case "gpu":
       case "read":
       case "write": {
         const p = row.performance;
@@ -106,7 +108,12 @@ const points = computed(() => {
           continue;
         series.push({
           at: p.at_ms,
-          value: metric.value === "read" ? p.read_bps : p.write_bps,
+          value:
+            metric.value === "gpu"
+              ? (p.busiest_gpu_percent ?? null)
+              : metric.value === "read"
+                ? p.read_bps
+                : p.write_bps,
         });
         continue;
       }
@@ -338,6 +345,7 @@ const time = (n: number) =>
             <select aria-label="监控指标" v-model="metric">
               <option value="cpu">CPU 使用率</option>
               <option value="memory">内存使用率</option>
+              <option value="gpu">GPU 最忙引擎</option>
               <option value="receive">网络接收</option>
               <option value="send">网络发送</option>
               <option value="read">磁盘读取</option>
@@ -352,9 +360,9 @@ const time = (n: number) =>
         <Trend
           v-if="points.length"
           :points="points"
-          :percent="metric === 'cpu' || metric === 'memory'"
+          :percent="metric === 'cpu' || metric === 'memory' || metric === 'gpu'"
         />
-        <p v-else class="meta">暂无可用的磁盘读数</p>
+        <p v-else class="meta">暂无可用读数</p>
         <div class="tools net">
           <span>物理网卡合计</span
           ><span>接收 {{ stale ? "已过期" : rate(latest.receive_bps) }}</span
@@ -366,6 +374,12 @@ const time = (n: number) =>
           <span>写入 {{ expired ? "已过期" : rate(perf?.write_bps) }}</span>
         </div>
         <div class="tools net">
+          <span
+            >GPU 最忙引擎
+            {{
+              expired ? "已过期" : percent(perf?.busiest_gpu_percent ?? null)
+            }}</span
+          >
           <span>专用显存合计</span>
           <span>{{
             expired
@@ -435,13 +449,14 @@ const time = (n: number) =>
       <Activity />
       <h2>{{ enabled ? "正在读取本机计数" : "尚未开启监控" }}</h2>
       <span
-        >读取
-        CPU、内存、进程总数、系统盘容量、物理磁盘读写速率、专用显存用量、物理网卡流量及三项
-        Windows 服务状态。</span
+        >读取 CPU、内存、进程总数、系统盘容量、物理磁盘读写速率、GPU
+        最忙引擎使用率、专用显存用量、物理网卡流量及三项 Windows
+        服务状态。</span
       >
       <span
         >查询事件日志、搜索和系统更新服务，以及本机 TCP 11434、8188
-        的监听状态。不连接应用，不读取会话或网络内容。</span
+        的监听状态。GPU
+        计数按引擎汇总，不保存进程标识。不连接应用，不读取会话或网络内容。</span
       >
       <span
         >切换页面后继续采样，关窗后每 10 秒采样。仅在内存保留最近 30

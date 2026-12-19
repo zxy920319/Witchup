@@ -104,6 +104,7 @@ it("keeps measured zero distinct from missing counters and expires delayed PDH d
     read_bps: 0,
     write_bps: null,
     dedicated_bytes: 3 * 1024 ** 3,
+    busiest_gpu_percent: 36.5,
   };
   call
     .mockResolvedValueOnce(13)
@@ -113,6 +114,10 @@ it("keeps measured zero distinct from missing counters and expires delayed PDH d
   expect(v.text()).toContain("读取 0.0 KiB/s");
   expect(v.text()).toContain("写入 未知");
   expect(v.text()).toContain("3.00 GiB");
+  expect(v.text()).toContain("GPU 最忙引擎 36.5%");
+  await v.get('[aria-label="监控指标"]').setValue("gpu");
+  expect(v.findAll("figure circle")).toHaveLength(1);
+  expect(v.get("figure").text()).toContain("100%");
   await v.get("button").trigger("click");
   call.mockResolvedValueOnce(14).mockResolvedValueOnce([
     {
@@ -125,6 +130,8 @@ it("keeps measured zero distinct from missing counters and expires delayed PDH d
   await flushPromises();
   expect(v.text()).toContain("读取 已过期");
   expect(v.text()).not.toContain("3.00 GiB");
+  expect(v.text()).not.toContain("36.5%");
+  expect(v.findAll("figure circle")).toHaveLength(0);
   v.unmount();
 });
 it("releases the grant when the document is discarded", async () => {
@@ -152,6 +159,7 @@ it("collects only after opt-in and clears the local view", async () => {
   expect(v.text()).toContain("2.0 GiB");
   expect(v.text()).toContain("123");
   expect(v.text()).toContain("任务活动未知");
+  expect(v.text()).toContain("GPU 最忙引擎 未知");
   await v.get("button").trigger("click");
   expect(v.find("table").exists()).toBe(false);
   expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 1 });

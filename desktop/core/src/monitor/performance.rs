@@ -1,4 +1,4 @@
-//! Fixed machine-wide PDH counters. No process counters or user supplied paths.
+//! Fixed PDH counters. Only machine-wide aggregates leave the sampling thread.
 use super::{Duration, Instant, Serialize, SystemTime, UNIX_EPOCH};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -10,6 +10,7 @@ pub struct Sample {
     read_bps: Option<f64>,
     write_bps: Option<f64>,
     dedicated_bytes: Option<f64>,
+    busiest_gpu_percent: Option<f64>,
 }
 
 // Keep query handles on one thread. Never queue another measurement while
@@ -62,6 +63,7 @@ struct Query {
     read: PDH_HCOUNTER,
     write: PDH_HCOUNTER,
     gpu: PDH_HCOUNTER,
+    engines: PDH_HCOUNTER,
     prior: Option<Instant>,
 }
 impl Drop for Query {
@@ -98,7 +100,11 @@ fn rate(handle: PDH_HCOUNTER) -> Option<f64> {
     }
     valid(value)
 }
-fn dedicated(handle: PDH_HCOUNTER) -> Option<f64> {
+type Item = PDH_FMT_COUNTERVALUE_ITEM_W;
+fn array(
+    handle: PDH_HCOUNTER,
+    summarize: impl FnOnce(&[Item], usize, usize) -> Option<f64>,
+) -> Option<f64> {
     if handle.is_null() {
         return None;
     }
@@ -110,7 +116,6 @@ fn dedicated(handle: PDH_HCOUNTER) -> Option<f64> {
     {
         return None;
     }
-    type Item = PDH_FMT_COUNTERVALUE_ITEM_W;
     // The aligned allocation also accommodates trailing instance strings.
     let mut data = vec![Item::default(); (bytes as usize).div_ceil(size_of::<Item>())];
     if unsafe {
@@ -126,10 +131,80 @@ fn dedicated(handle: PDH_HCOUNTER) -> Option<f64> {
     {
         return None;
     }
-    data.get(..count as usize)?
-        .iter()
-        .map(|item| valid(item.FmtValue))
-        .sum()
+    let rows = data.get(..count as usize)?;
+    let start = data.as_ptr() as usize + size_of_val(rows);
+    let end = data.as_ptr() as usize + (bytes as usize).min(size_of_val(data.as_slice()));
+    summarize(rows, start, end)
+}
+fn dedicated(handle: PDH_HCOUNTER) -> Option<f64> {
+    array(handle, |rows, _, _| {
+        rows.iter().map(|item| valid(item.FmtValue)).sum()
+    })
+}
+// One engine has contributions from many processes. Do not retain PID prefixes
+// or sum unrelated physical engines as if they were one percentage.
+fn engine_key(name: &str) -> Option<&str> {
+    let (_, suffix) = name.split_once("_luid_")?;
+    let (key, _) = suffix.split_once("_engtype_")?;
+    let (adapter, indices) = key.split_once("_phys_")?;
+    if adapter.is_empty() {
+        return None;
+    }
+    let (physical, engine) = indices.split_once("_eng_")?;
+    physical.parse::<u32>().ok()?;
+    engine.parse::<u32>().ok()?;
+    Some(key)
+}
+#[derive(Default)]
+struct Engines(std::collections::BTreeMap<String, f64>);
+impl Engines {
+    fn add(&mut self, name: &str, percent: f64) -> Option<()> {
+        let key = engine_key(name)?;
+        if let Some(total) = self.0.get_mut(key) {
+            *total += percent;
+        } else {
+            self.0.insert(key.to_owned(), percent);
+        }
+        Some(())
+    }
+    fn busiest(self) -> Option<f64> {
+        self.0.into_values().reduce(f64::max).map(|p| p.min(100.0))
+    }
+}
+fn busiest(handle: PDH_HCOUNTER) -> Option<f64> {
+    array(handle, |rows, start, end| {
+        let mut totals = Engines::default();
+        for item in rows {
+            let ptr = item.szName;
+            if (ptr as usize) < start || !ptr.is_aligned() {
+                return None;
+            }
+            let n = (end.checked_sub(ptr as usize)? / 2).min(256);
+            if n == 0 {
+                return None;
+            }
+            // PDH embeds each null-terminated name in the returned allocation.
+            // Read only within the trailing bytes and stop at the first NUL.
+            let mut name = [0u8; 256];
+            let mut length = 0;
+            for (i, byte) in name.iter_mut().take(n).enumerate() {
+                let unit = unsafe { ptr.add(i).read() };
+                if unit == 0 {
+                    break;
+                }
+                if i + 1 == n || unit > 127 {
+                    return None;
+                }
+                *byte = unit as u8;
+                length += 1;
+            }
+            totals.add(
+                std::str::from_utf8(&name[..length]).ok()?,
+                valid(item.FmtValue)?,
+            )?;
+        }
+        totals.busiest()
+    })
 }
 impl Query {
     fn open() -> Option<Self> {
@@ -142,6 +217,7 @@ impl Query {
             read: counter(query, r"\PhysicalDisk(_Total)\Disk Read Bytes/sec"),
             write: counter(query, r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"),
             gpu: counter(query, r"\GPU Adapter Memory(*)\Dedicated Usage"),
+            engines: counter(query, r"\GPU Engine(*)\Utilization Percentage"),
             prior: None,
         })
     }
@@ -163,6 +239,7 @@ impl Query {
             read_bps: continuous.then(|| rate(self.read)).flatten(),
             write_bps: continuous.then(|| rate(self.write)).flatten(),
             dedicated_bytes: ok.then(|| dedicated(self.gpu)).flatten(),
+            busiest_gpu_percent: continuous.then(|| busiest(self.engines)).flatten(),
         })
     }
 }
@@ -170,9 +247,24 @@ impl Query {
 mod tests {
     use super::*;
     #[test]
+    fn busiest_combines_processes_but_not_devices_or_engines() {
+        let mut e = Engines::default();
+        assert_eq!(Engines::default().busiest(), None);
+        assert_eq!(busiest(null_mut()), None);
+        assert!(e.add("invalid", 55.).is_none());
+        e.add("pid_1_luid_a_phys_0_eng_0_engtype_3D", 32.).unwrap();
+        e.add("pid_2_luid_a_phys_0_eng_0_engtype_3D", 41.).unwrap();
+        e.add("pid_2_luid_b_phys_0_eng_0_engtype_3D", 62.).unwrap();
+        e.add("pid_1_luid_a_phys_1_eng_0_engtype_3D", 20.).unwrap();
+        e.add("pid_1_luid_a_phys_0_eng_2_engtype_Copy", 14.)
+            .unwrap();
+        assert_eq!(e.busiest(), Some(73.));
+    }
+    #[test]
     fn first_sample_has_no_rates() {
         let Some(mut q) = Query::open() else { return };
         let first = q.sample().unwrap();
+        assert!(first.busiest_gpu_percent.is_none());
         assert_eq!((first.read_bps, first.write_bps), (None, None));
         std::thread::sleep(Duration::from_millis(1100));
         let next = q.sample().unwrap();
