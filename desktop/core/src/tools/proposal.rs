@@ -57,6 +57,12 @@ pub fn latest(dir: &Path, before: Option<[u8; 16]>) -> Result<Option<Saved>> {
     let Some(id) = db.latest_text(before)? else {
         return Ok(None);
     };
+    Ok(Some(read_saved(&db, id)?))
+}
+pub fn selected(dir: &Path, id: [u8; 16]) -> Result<Saved> {
+    read_saved(&Ledger::open(dir)?, id)
+}
+fn read_saved(db: &Ledger, id: [u8; 16]) -> Result<Saved> {
     let bytes = db.desktop_frame(id)?;
     let req: Request = canonical(&bytes)?;
     let k = req.intent()?;
@@ -66,7 +72,7 @@ pub fn latest(dir: &Path, before: Option<[u8; 16]>) -> Result<Option<Saved>> {
     }
     let tool = text_tool(cap).ok_or("invalid text capability")?;
     let target = req.grant.offer.target;
-    Ok(Some(Saved {
+    Ok(Saved {
         cursor: id,
         older: db.latest_text(Some(id))?.is_some(),
         request: uuid(k.request),
@@ -75,7 +81,93 @@ pub fn latest(dir: &Path, before: Option<[u8; 16]>) -> Result<Option<Saved>> {
         tool: tool.name().to_owned(),
         pending: !db.pending(&k)?.is_empty(),
         answer: db.full_text(&k)?,
-    }))
+    })
+}
+
+#[derive(Serialize)]
+pub struct TaskRow {
+    cursor: [u8; 16],
+    project: String,
+    ticket: String,
+    request: String,
+    tool: &'static str,
+    phase: String,
+    started: i64,
+    pending: usize,
+    events: Vec<(String, i64, bool)>,
+    text: bool,
+}
+// The list reads metadata only. Opening a result separately rechecks the
+// execution binding, exit proof and sealed payload in full_text.
+pub fn recent(dir: &Path) -> Result<Vec<TaskRow>> {
+    let db = Ledger::open(dir)?;
+    let _snapshot = db.history_snapshot()?;
+    db.recent_desktop()?
+        .into_iter()
+        .map(|(cursor, started)| {
+            let req: Request = canonical(&db.desktop_frame(cursor)?)?;
+            let k = req.intent()?;
+            if cursor != k.execution {
+                return Err("changed execution".into());
+            }
+            let phase = db.existing(&k)?.ok_or("missing turn")?;
+            let target = req.grant.offer.target;
+            let cap = req.grant.offer.capability;
+            let tool = match cap {
+                Capability::CodexFilterChange
+                | Capability::CodexNativeCheck
+                | Capability::CodexProposal
+                | Capability::CodexText => Tool::Codex,
+                Capability::DshNativeCheck
+                | Capability::DshApiCheck
+                | Capability::DshProposal
+                | Capability::DshApiText => Tool::Dsh,
+                Capability::AgyNativeCheck | Capability::AgyText => Tool::Agy,
+                _ => return Err("unexpected capability".into()),
+            };
+            let events = db.timeline(cursor)?;
+            if events.is_empty()
+                || events.len() == 32
+                || events.iter().any(|e| {
+                    !matches!(
+                        e.0.as_str(),
+                        "intent"
+                            | "approved"
+                            | "launch"
+                            | "result"
+                            | "exit_ok"
+                            | "apply_intent"
+                            | "verified_change"
+                            | "diff"
+                            | "build"
+                            | "unit"
+                            | "integration"
+                            | "acceptance"
+                            | "commit"
+                            | "pr"
+                            | "merged"
+                            | "hub_confirmed"
+                            | "stopped"
+                            | "uncertain"
+                    )
+                })
+            {
+                return Err("unrecognized receipts".into());
+            }
+            Ok(TaskRow {
+                cursor,
+                project: uuid(target.project),
+                ticket: uuid(target.ticket),
+                request: uuid(k.request),
+                tool: tool.name(),
+                started,
+                pending: events.iter().filter(|e| !e.2).count(),
+                events,
+                text: text_tool(cap).is_some() && phase == "proposed",
+                phase,
+            })
+        })
+        .collect()
 }
 fn split(bytes: &[u8]) -> Result<(&[u8], Option<&str>)> {
     if bytes.len() > 6144 {
@@ -152,6 +244,93 @@ fn uuid(id: [u8; 16]) -> String {
         &h[20..]
     )
 }
+mod batch;
+pub use batch::{BatchTask, pool};
+/// One native handoff. The renderer can only confirm the current request.
+#[derive(Clone, Serialize)]
+pub struct Schedule {
+    pub project: String,
+    pub execution: String,
+    pub ticket: String,
+    pub request: String,
+    pub origin: Option<String>,
+    pub paired_locally: bool,
+    pub tool: &'static str,
+    #[serde(skip)]
+    target: Target,
+    #[serde(skip)]
+    bytes: std::sync::Arc<[u8]>,
+}
+impl Schedule {
+    pub fn parse(input: &[u8]) -> Result<Self> {
+        if input.len() > 6401 {
+            return Err("oversized schedule".into());
+        }
+        let n = input
+            .iter()
+            .position(|&b| b == b'\n')
+            .ok_or("missing origin")?;
+        let source = std::str::from_utf8(&input[..n])?;
+        let origin = if source == "-" {
+            None
+        } else {
+            let host = source.strip_prefix("https://").ok_or("invalid origin")?;
+            if host.is_empty()
+                || n > 256
+                || !host
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-:".contains(&c))
+            {
+                return Err("invalid host".into());
+            }
+            Some(source.to_owned())
+        };
+        let bytes = &input[n + 1..];
+        let plan = Plan::parse(bytes)?;
+        let target = plan.target;
+        if !target.valid() {
+            return Err("missing target".into());
+        }
+        let tool = match plan.capability {
+            Capability::CodexFilterChange
+            | Capability::CodexNativeCheck
+            | Capability::CodexText => "Codex",
+            Capability::DshNativeCheck | Capability::DshProposal => "DSH",
+            Capability::AgyNativeCheck | Capability::AgyText => "AGY",
+            _ => return Err("separate local opt-in required".into()),
+        };
+        Ok(Self {
+            project: uuid(target.project),
+            execution: uuid(target.execution),
+            ticket: uuid(target.ticket),
+            request: uuid(plan.request),
+            origin,
+            paired_locally: false,
+            tool,
+            target,
+            bytes: bytes.into(),
+        })
+    }
+    pub fn initialize(&self) -> Result<String> {
+        let origin = self.origin.as_deref().ok_or("existing binding only")?;
+        let client = Client::open(self.target)?;
+        let digest: [u8; 32] = canonical(&client.invoke(
+            &["desktop", "init", &self.project, &self.execution, origin],
+            b"",
+            || true,
+        )?)?;
+        Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    }
+    pub fn ready(&self) -> bool {
+        self.origin.is_none() || self.paired_locally
+    }
+    pub fn into_plan(self) -> Result<std::sync::Arc<[u8]>> {
+        if !self.ready() {
+            return Err("not initialized".into());
+        }
+        Ok(self.bytes)
+    }
+}
 struct Client {
     target: Target,
     _pins: Pins,
@@ -184,19 +363,26 @@ impl Client {
         data: &impl Serialize,
         live: impl Fn() -> bool,
     ) -> Result<Vec<u8>> {
+        self.invoke(
+            &[
+                "desktop",
+                op,
+                &uuid(self.target.project),
+                &uuid(self.target.execution),
+            ],
+            &serde_json::to_vec(data)?,
+            live,
+        )
+    }
+    fn invoke(&self, args: &[&str], input: &[u8], live: impl Fn() -> bool) -> Result<Vec<u8>> {
         let mut env = environment(&profile()?)?;
         env.insert("APPDATA".into(), std::env::var("APPDATA")?);
         let result = Run {
             single_process: true,
             image: &self.image,
             env,
-            args: &[
-                "desktop",
-                op,
-                &uuid(self.target.project),
-                &uuid(self.target.execution),
-            ],
-            input: &serde_json::to_vec(data)?,
+            args,
+            input,
             cwd: self.cwd.path(),
             timeout: Duration::from_secs(5),
         }
@@ -369,6 +555,15 @@ impl Ledger {
 /// The native launcher supplies exactly one operator-selected plan over stdin.
 /// Only the Hub may deliver it and the visible window must consent separately.
 pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>) -> Result<Phase> {
+    run_checked(dir, bytes, ui, key, || Ok(()))
+}
+fn run_checked(
+    dir: &Path,
+    bytes: &[u8],
+    ui: &impl Controls,
+    key: Option<LocalInput>,
+    check: impl Fn() -> Result<()>,
+) -> Result<Phase> {
     let plan = Plan::parse(bytes)?;
     let api = matches!(
         plan.capability,
@@ -488,6 +683,7 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls, key: Option<LocalInput>
             }
             sleep(Duration::from_millis(40));
         }
+        check()?;
         if ui.cancelled() || !poll() {
             return Err("no confirmation".into());
         }
@@ -658,6 +854,84 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "requires a pinned Client beside the test executable and a disposable APPDATA"]
+    fn isolated_pair_setup() -> Result<()> {
+        let dir = std::env::var_os("APPDATA").ok_or("missing profile")?;
+        let root = Path::new(&dir);
+        if !root
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .starts_with("witchup-pair-test-")
+            || root.read_dir()?.next().is_some()
+        {
+            return Err("empty fixture required".into());
+        }
+        let input = format!(
+            "https://example.invalid\n{}",
+            serde_json::to_string(&sample())?
+        );
+        let plan = Schedule::parse(input.as_bytes())?;
+        let fingerprint = plan.initialize()?;
+        assert_eq!(fingerprint.len(), 64);
+        assert!(plan.initialize().is_err());
+        assert!(!serde_json::to_string(&plan)?.contains(&fingerprint));
+        Ok(())
+    }
+    #[test]
+    fn schedule_is_native_bounded_and_excludes_api() -> Result<()> {
+        let mut p = sample();
+        p.capability = Capability::DshProposal;
+        p.input = dsh::fixture_digest();
+        let data = serde_json::to_string(&p)?;
+        let init = Schedule::parse(format!("https://example.invalid\n{data}").as_bytes())?;
+        assert!(!init.ready());
+        assert!(init.into_plan().is_err());
+        let attached = Schedule::parse(format!("-\n{data}").as_bytes())?;
+        assert_eq!(&*attached.into_plan()?, data.as_bytes());
+        for origin in [
+            "https://user@host",
+            "http://host",
+            "https://host/path",
+            "https://host?key",
+        ] {
+            assert!(Schedule::parse(format!("{origin}\n{data}").as_bytes()).is_err())
+        }
+        p.capability = Capability::DshApiCheck;
+        p.input = native::commitment(Tool::Dsh, true)?;
+        assert!(Schedule::parse(format!("-\n{}", serde_json::to_string(&p)?).as_bytes()).is_err());
+        Ok(())
+    }
+    #[test]
+    fn batch_binds_recipient_and_refuses_duplicate_work() -> Result<()> {
+        let mut p = sample();
+        p.capability = Capability::CodexText;
+        p.input = native::Task::new(Tool::Codex, "fixture")?.digest()?;
+        let plan = format!("{}\nfixture", serde_json::to_string(&p)?);
+        let one = serde_json::json!({"plan":plan,"session":([12u8;16]),"recipient":([13u8;16]),"handoff":([14u8;16])});
+        let bytes = |x: Vec<serde_json::Value>| serde_json::to_vec(&x).unwrap();
+        let tasks = BatchTask::parse(&bytes(vec![one.clone()]))?;
+        assert!(tasks[0].transfer(tempfile::tempdir()?.path()).is_err());
+        assert!(BatchTask::parse(&bytes(vec![one.clone(), one.clone()])).is_err());
+        p.request = [20; 16];
+        p.approval = [21; 16];
+        p.target.ticket = [22; 16];
+        p.target.execution = [23; 16];
+        p.worktree = [24; 32];
+        let mut second = one.clone();
+        second["plan"] = format!("{}\nfixture", serde_json::to_string(&p)?).into();
+        assert!(BatchTask::parse(&bytes(vec![one.clone(), second.clone()])).is_err());
+        second["handoff"] = serde_json::json!(([25u8; 16]));
+        assert_eq!(
+            BatchTask::parse(&bytes(vec![one.clone(), second]))?.len(),
+            2
+        );
+        let mut self_transfer = one.clone();
+        self_transfer["recipient"] = one["session"].clone();
+        assert!(BatchTask::parse(&bytes(vec![self_transfer])).is_err());
+        Ok(())
+    }
+    #[test]
     fn text_requires_exact_input_and_profile() -> Result<()> {
         let mut p = sample();
         p.capability = Capability::CodexText;
@@ -761,6 +1035,14 @@ mod tests {
         d.admit(&mut ledger, &req, true, |_| true)?;
         drop(d);
         assert!(sync_stop(dir.path(), &data).is_err());
+        let rows = recent(dir.path())?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].phase, "intent");
+        assert_eq!(rows[0].pending, 1);
+        assert_eq!(rows[0].events[0].0, "intent");
+        assert!(!rows[0].text);
+        assert!(selected(dir.path(), rows[0].cursor).is_err());
+        assert!(selected(dir.path(), [0; 16]).is_err());
         assert_eq!(ledger.pending(&req.intent()?)?, vec![(1, "intent".into())]);
         Ok(())
     }

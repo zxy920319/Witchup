@@ -21,6 +21,83 @@ fn main() -> Result<()> {
         .join("witchup-file-worker.exe");
     let digest = Sha256::digest(fs::read(&path)?).into();
     let image = Image { path, digest };
+    if env::args().nth(1).as_deref() == Some("--cleanup") {
+        use witchup_core::cleanup;
+        let state = dir.path();
+        cleanup::add(state, &root, "allow")?;
+        cleanup::add(state, &root.join("protected"), "protect")?;
+        let grant = Grant::local(&root, &[state.into()], true)?;
+        let run = scan(state, &image, &grant, |_| {})?;
+        let p = cleanup::Preview::inspect(state, &root, run.id)?;
+        let row = p
+            .rows
+            .iter()
+            .find(|r| r.relative == "30.tmp")
+            .ok_or("missing")?;
+        assert_eq!(fs::read(root.join("30.tmp"))?, b"fixture");
+        let id = p.apply(state, &image, row)?;
+        assert!(!root.join("30.tmp").exists());
+        cleanup::restore(state, &root, id, &image)?;
+        assert_eq!(fs::read(root.join("30.tmp"))?, b"fixture");
+        let choices = p
+            .rows
+            .iter()
+            .map(|r| (&r.relative, r.kind))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        println!("{}", serde_json::to_string(&choices)?);
+        return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("--advice") {
+        let g = Grant::local(&root, &[], false)?;
+        let summary = scan(dir.path(), &image, &g, |_| {})?;
+        let rows = page(dir.path(), summary.id, "", 0)?;
+        let advice = rows
+            .into_iter()
+            .map(|r| (r.path, r.advice))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        println!("{}", serde_json::to_string(&advice)?);
+        return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("--daily") {
+        for hash in [false, true] {
+            let summary = scan(dir.path(), &image, &Grant::local(&root, &[], hash)?, |_| {})?;
+            assert_eq!(summary.status, "complete");
+            let mut levels = Vec::new();
+            for prefix in ["", "many\\", "many\\nested\\"] {
+                let rows = witchup_core::folders(dir.path(), summary.id, prefix, 0)?;
+                levels.push(
+                    rows.into_iter()
+                        .map(|r| (r.name, r.bytes, r.files, r.total))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            let mut matches =
+                witchup_core::selected_page(dir.path(), summary.id, "", 0, false, Some(0))?
+                    .into_iter()
+                    .map(|r| r.path)
+                    .collect::<Vec<_>>();
+            matches.sort();
+            let mut large = witchup_core::selected_page(
+                dir.path(),
+                summary.id,
+                "",
+                0,
+                false,
+                Some(16 * 1024 * 1024),
+            )?
+            .into_iter()
+            .map(|r| r.path)
+            .collect::<Vec<_>>();
+            large.sort();
+            let page2 = page(dir.path(), summary.id, "", 50)?;
+            let narrowed = page(dir.path(), summary.id, "one big", 0)?;
+            println!(
+                "{}",
+                serde_json::to_string(&(levels, matches, large, page2.len(), narrowed.len()))?
+            );
+        }
+        return Ok(());
+    }
     let t = Instant::now();
     let summary = scan(dir.path(), &image, &Grant::local(&root, &[], true)?, |_| {})?;
     let scan_time = t.elapsed();

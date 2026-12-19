@@ -276,3 +276,21 @@ footer {
     width: 100%;
   }
 }
+aside {
+  overflow-y: auto;
+}
+.tools {
+  flex-wrap: wrap;
+}
+.tools label {
+  margin: 0;
+}
+nav {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+nav button[aria-pressed="true"] {
+  background: #eee7fb;
+  color: #4a2d96;
+}

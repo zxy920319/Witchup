@@ -16,7 +16,8 @@ const item = ref<Saved | null>(null);
 const status = ref("");
 let generation = 0;
 const beforePrevious = ref(false);
-async function open(before: number[] | null = null) {
+defineExpose({ select: (cursor: number[]) => open(null, cursor) });
+async function open(before: number[] | null = null, cursor?: number[]) {
   if (document.hidden) return;
   const turn = ++generation;
   item.value = null;
@@ -25,13 +26,15 @@ async function open(before: number[] | null = null) {
   let deadline = 0;
   try {
     const saved = await Promise.race([
-      invoke<Saved | null>("latest_answer", { before }),
+      cursor
+        ? invoke<Saved>("selected_answer", { cursor })
+        : invoke<Saved | null>("latest_answer", { before }),
       new Promise<never>((_, reject) => {
         deadline = window.setTimeout(reject, 6000);
       }),
     ]);
     if (turn !== generation) return;
-    beforePrevious.value = before !== null;
+    beforePrevious.value = before !== null || !!cursor;
     item.value = saved;
     status.value = saved ? "" : "暂无已保存的文本结果";
   } catch {

@@ -65,6 +65,32 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(73);
     };
     let state = app.state::<Arc<Desktop>>();
+    if std::env::args_os().skip(1).eq(["--desktop-batch"]) {
+        // Read-only exercise. Never click dispatch, approval or handoff.
+        w.eval("document.querySelector('[data-tasks]')?.click()")?;
+        if !until(|| {
+            let _=w.eval("var checkButton=document.querySelector('.queue article button'); if(checkButton && checkButton.textContent.trim()==='核对依赖'){checkButton.click();location.hash='checking-batch'}");
+            w.url()
+                .is_ok_and(|s| s.fragment() == Some("checking-batch"))
+        }) {
+            return Ok(103);
+        }
+        let script = if std::env::var("WITCHUP_TEST_WINDOW").as_deref() == Ok("stale") {
+            "if(document.querySelector('.queue article')?.textContent.includes('无法确认依赖') && document.querySelector('[data-batch-start]')?.disabled)location.hash='batch-result'"
+        } else {
+            "if(document.querySelector('.queue article')?.textContent.includes('依赖已核对') && document.querySelector('[data-batch-start]')?.disabled===false)location.hash='batch-result'"
+        };
+        return Ok(
+            if until(|| {
+                let _ = w.eval(script);
+                w.url().is_ok_and(|s| s.fragment() == Some("batch-result"))
+            }) {
+                0
+            } else {
+                104
+            },
+        );
+    }
     if std::env::args_os().any(|a| a == "--restore-test") {
         let saved =
             witchup_core::tools::proposal::latest(&state.dir, None)?.ok_or("missing answer")?;
@@ -75,7 +101,13 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         {
             return Ok(91);
         }
-        w.eval("document.querySelector('[data-saved]')?.click()")?;
+        w.eval("document.querySelector('[data-tasks]')?.click()")?;
+        if !until(|| {
+            let _=w.eval("var btn=document.querySelector('[data-open-answer]'); if(btn){btn.click();location.hash='selected-task'}");
+            w.url().is_ok_and(|s| s.fragment() == Some("selected-task"))
+        }) {
+            return Ok(93);
+        }
         return Ok(
             if until(|| {
                 let _=w.eval("var elSaved = document.querySelector('[data-restored]'); if(elSaved?.textContent.includes('Orchid') && elSaved.textContent.includes('Cedar')) location.hash='verified-local-answer'");
@@ -87,6 +119,19 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
                 92
             },
         );
+    }
+    if std::env::args_os().any(|a| a == "--desktop-schedule") {
+        if std::env::var("WITCHUP_TEST_WINDOW").as_deref() != Ok("decline") {
+            return Ok(96);
+        }
+        w.eval("document.querySelector('[data-tasks]')?.click()")?;
+        if !until(|| {
+            let _ = w.eval("document.querySelector('[data-dispatch]')?.click()");
+            state.job.lock().unwrap().card.is_some()
+        }) {
+            return Ok(97);
+        }
+        return proposal_test(&w, &state);
     }
     if std::env::args_os().any(|a| a == "--desktop-proposal") {
         return proposal_test(&w, &state);
@@ -158,9 +203,16 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }
     let root = tmp.path().join("sample");
     std::fs::create_dir(&root)?;
-    let models = root.join("models");
-    std::fs::create_dir(&models)?;
-    std::fs::write(models.join("fixture.gguf"), b"fixture")?;
+    let vault_mode = std::env::args_os().any(|a| a == "--vault");
+    if vault_mode {
+        std::fs::write(root.join("visible"), b"fixture")?;
+        std::fs::create_dir_all(root.join("parent/child"))?;
+        std::fs::write(root.join("parent/child/file with spaces"), b"fixture")?;
+    } else {
+        let models = root.join("models");
+        std::fs::create_dir(&models)?;
+        std::fs::write(models.join("fixture.gguf"), b"fixture")?;
+    }
     let image = Image {
         path: std::env::current_exe()?.with_file_name("witchup-file-worker.exe"),
         digest: PIN.ok_or("no worker")?,
@@ -182,20 +234,121 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(0);
     }
     let first = scan(&state.dir, &image, &g, |_| {})?;
-    if first.files != 1 || first.bytes != 7 {
+    if first.files != (if vault_mode { 2 } else { 1 })
+        || first.bytes != (if vault_mode { 14 } else { 7 })
+    {
         return Ok(76);
     }
     if std::env::args_os().any(|arg| arg == "--fault") {
         return rebuild_during_scan(app, &w, &root, first.id);
     }
+    state.job.lock().unwrap().sequence += 1;
     let mut second = Command::new(std::env::current_exe()?)
         .arg("--second")
         .spawn()?;
     if !until(|| matches!(w.is_visible(), Ok(true))) || !second.wait()?.success() {
         return Ok(77);
     }
-    if app.tray_by_id("witchup").is_none() || page(&state.dir, first.id, "", 0)?.len() != 1 {
+    if app.tray_by_id("witchup").is_none()
+        || witchup_core::page(&state.dir, first.id, "", 0)?.len()
+            != (if vault_mode { 2 } else { 1 })
+    {
         return Ok(78);
+    }
+    if vault_mode {
+        if !until(|| {
+            let _=w.eval(r#"if(!location.hash && document.querySelectorAll('tbody tr').length===2){
+        document.querySelector('[data-duplicates]')?.click();location.hash='filter'
+        }else if(location.hash==='#filter' && document.querySelectorAll('tbody tr').length===2 && document.querySelector('tbody')?.innerText.includes('内容重复')){
+        document.querySelector('[data-folders]')?.click();location.hash='root'
+        }else if(location.hash==='#root' && document.querySelector('[data-child]')?.textContent.includes('parent')){
+        document.querySelector('[data-child]').click();location.hash='parent'
+        }else if(location.hash==='#parent' && document.querySelector('[data-child]')?.textContent.includes('child')){
+        document.querySelector('[data-child]').click();location.hash='child'
+        }else if(location.hash==='#child' && !document.querySelector('[data-child]') && document.querySelector('tbody')?.innerText.includes('100.0%')){
+        location.hash='drilled'
+        }"#);
+            w.url().is_ok_and(|s| s.fragment() == Some("drilled"))
+        }) {
+            return Ok(94);
+        }
+        w.eval("document.querySelector('[data-staging]')?.click()")?;
+        if !until(|| {
+            let _=w.eval("if(document.querySelector('main')?.textContent.includes('选择源和目标'))location.hash='staging'");
+            w.url().is_ok_and(|s| s.fragment() == Some("staging"))
+        }) {
+            return Ok(98);
+        }
+        let rows = witchup_core::page(&state.dir, first.id, "file with spaces", 0)?;
+        let entry = rows.first().ok_or("missing fixture")?.entry;
+        let renewed = Grant::local(&root, &[], false)?;
+        let name = root.join("parent/child/file with spaces");
+        let expected = std::fs::canonicalize(&name)?;
+        renewed.locate(&state.dir, first.id, entry, |path| {
+            assert_eq!(path, expected);
+            Ok(())
+        })?;
+        std::fs::rename(&name, name.with_extension("old"))?;
+        std::fs::write(&name, b"fixture")?;
+        if renewed
+            .locate(&state.dir, first.id, entry, |_| Ok(()))
+            .is_ok()
+        {
+            return Ok(95);
+        }
+        if std::env::var("WITCHUP_TEST_STAGE").as_deref() == Ok("1") {
+            let source = tmp.path().join("cache");
+            std::fs::create_dir(&source)?;
+            std::fs::write(source.join("test.bin"), b"fixture")?;
+            let target =
+                tempfile::tempdir_in(std::env::current_exe()?.parent().ok_or("exe parent")?)?;
+            if !vault::rehearsal(state.inner().clone(), &source, target.path())
+                || std::fs::read(source.join("test.bin"))? != b"fixture"
+                || std::fs::read(target.path().join("test.bin"))? != b"fixture"
+            {
+                return Ok(99);
+            }
+            if !until(|| {
+                let _=w.eval("if(document.querySelector('main')?.textContent.includes('复核已有 1 个'))location.hash='rechecked'");
+                w.url().is_ok_and(|s| s.fragment() == Some("rechecked"))
+            }) {
+                return Ok(100);
+            }
+        }
+        use witchup_core::cleanup as holds;
+        let folder = tmp.path().join("retention");
+        std::fs::create_dir(&folder)?;
+        let path = folder.join("example.tmp");
+        std::fs::write(&path, b"fixture")?;
+        std::fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86400),
+            )?;
+        holds::add(&state.dir, &folder, "allow")?;
+        let grant = Grant::local(&folder, std::slice::from_ref(&state.dir), true)?;
+        let run = scan(&state.dir, &image, &grant, |_| {})?;
+        let p = holds::Preview::inspect(&state.dir, &folder, run.id)?;
+        let id = p.apply(&state.dir, &image, p.rows.first().ok_or("missing preview")?)?;
+        w.eval("document.querySelector('[data-cleanup]')?.click()")?;
+        if !until(|| {
+            let _=w.eval("if(document.querySelector('main')?.textContent.includes('example.tmp') && document.querySelector('main').textContent.includes('已核验') && document.querySelector('main').textContent.includes('自动清除已关闭'))location.hash='held'");
+            w.url().is_ok_and(|s| s.fragment() == Some("held"))
+        }) {
+            return Ok(101);
+        }
+        holds::restore(&state.dir, &folder, id, &image)?;
+        w.eval("document.querySelector('[data-refresh-holds]')?.click()")?;
+        if std::fs::read(path)? != b"fixture"
+            || !until(|| {
+                let _=w.eval("if(document.querySelector('main')?.textContent.includes('暂无隔离文件') && document.querySelector('main').textContent.split('已核验').length>=3)location.hash='restored'");
+                w.url().is_ok_and(|s| s.fragment() == Some("restored"))
+            })
+        {
+            return Ok(102);
+        }
+        return Ok(0);
     }
     if !until(|| state.background.lock().unwrap().is_none()) {
         return Ok(90);
@@ -436,8 +589,8 @@ fn rebuild_during_scan(
         || rows[0].status != "interrupted"
         || rows[1].id != baseline
         || rows[1].status != "complete"
-        || page(&state.dir, id, "", 0).is_ok()
-        || page(&state.dir, baseline, "", 0)?.len() != 1
+        || witchup_core::page(&state.dir, id, "", 0).is_ok()
+        || witchup_core::page(&state.dir, baseline, "", 0)?.len() != 1
         || app.webview_windows().len() != 1
     {
         return Ok(109);

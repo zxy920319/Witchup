@@ -1,0 +1,268 @@
+use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use witchup_core::transfer::{CopyPreview, CopyRoots};
+
+fn visible(window: &tauri::WebviewWindow) -> bool {
+    cfg!(debug_assertions) && window.label() == "main" && window.is_visible().unwrap_or(false)
+}
+
+fn reveal(path: &std::path::Path) -> witchup_core::Result<()> {
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt};
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ILCreateFromPathW(path: *const u16) -> *mut c_void;
+        fn ILFree(item: *mut c_void);
+        fn SHOpenFolderAndSelectItems(
+            item: *const c_void,
+            count: u32,
+            children: *const *const c_void,
+            flags: u32,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
+        fn CoUninitialize();
+    }
+    let raw = path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .ok_or("local path")?;
+    let wide: Vec<_> = std::ffi::OsStr::new(raw).encode_wide().chain([0]).collect();
+    if wide.len() > 260 {
+        return Err("shell path too long".into());
+    }
+    // Absolute PIDL with zero children selects the file in its parent. No shell command.
+    unsafe {
+        if CoInitializeEx(std::ptr::null_mut(), 2) < 0 {
+            return Err("COM unavailable".into());
+        }
+        let item = ILCreateFromPathW(wide.as_ptr());
+        let ok = if item.is_null() {
+            false
+        } else {
+            let status = SHOpenFolderAndSelectItems(item, 0, std::ptr::null(), 0);
+            ILFree(item);
+            status == 0
+        };
+        CoUninitialize();
+        if !ok {
+            return Err("shell unavailable".into());
+        }
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn locate(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    entry: i64,
+) -> Result<bool, String> {
+    if !visible(&window) {
+        return Err("窗口不可用".into());
+    }
+    let Some(root) = rfd::AsyncFileDialog::new()
+        .set_title("选择原扫描根目录以核对并定位文件")
+        .pick_folder()
+        .await
+    else {
+        return Ok(false);
+    };
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Grant::local(root.path(), std::slice::from_ref(&d.dir), false)
+            .and_then(|g| {
+                g.locate(&d.dir, id, entry, |path| {
+                    if !visible(&window) || d.job.lock().unwrap().quitting {
+                        return Err("closed".into());
+                    }
+                    reveal(path)
+                })
+            })
+            .map(|_| true)
+            .map_err(|_| "根目录不匹配、文件已变化或无法定位，请重新扫描。".to_owned())
+    })
+    .await
+    .map_err(|_| "定位中断")?
+}
+
+#[derive(Clone, Serialize, Default)]
+pub struct CopyState {
+    phase: &'static str,
+    files: usize,
+    bytes: u64,
+    verified: usize,
+    copied: usize,
+    rechecked: usize,
+}
+struct Active(Arc<Desktop>);
+impl Active {
+    fn update(&self, f: impl FnOnce(&mut CopyState)) {
+        let mut j = self.0.job.lock().unwrap();
+        f(&mut j.copy);
+        j.sequence += 1;
+    }
+}
+impl Drop for Active {
+    fn drop(&mut self) {
+        let mut j = self.0.job.lock().unwrap();
+        let cancelled = j
+            .copy_stop
+            .take()
+            .is_some_and(|s| s.load(Ordering::Acquire));
+        if !matches!(j.copy.phase, "verified" | "cancelled") {
+            j.copy.phase = if cancelled { "cancelled" } else { "failed" };
+        }
+        j.sequence += 1;
+    }
+}
+#[tauri::command]
+pub fn cancel_copy(state: State<Arc<Desktop>>) {
+    if let Some(stop) = &state.job.lock().unwrap().copy_stop {
+        stop.store(true, Ordering::Release)
+    }
+}
+#[tauri::command]
+pub async fn stage_copy(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    if !visible(&window) {
+        return Err("窗口不可用".into());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let active = {
+        let mut j = state.job.lock().unwrap();
+        if j.paused
+            || j.quitting
+            || j.copy_stop.is_some()
+            || j.grant.is_some()
+            || j.pairing
+            || j.delegated()
+        {
+            return Err("请先结束其他操作或恢复新任务".into());
+        }
+        j.copy_stop = Some(stop.clone());
+        j.copy = CopyState {
+            phase: "selecting",
+            ..Default::default()
+        };
+        j.sequence += 1;
+        Active(state.inner().clone())
+    };
+    let pick = |title: &str| rfd::AsyncFileDialog::new().set_title(title).pick_folder();
+    let Some(source) = pick("选择允许读取和核对内容的源目录").await else {
+        active.update(|s| s.phase = "cancelled");
+        return Ok(());
+    };
+    if stop.load(Ordering::Acquire) || !visible(&window) {
+        return Ok(());
+    }
+    let Some(target) = pick("选择另一卷的空目录或原暂存目录").await else {
+        active.update(|s| s.phase = "cancelled");
+        return Ok(());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        run_stage(
+            active,
+            stop,
+            source.path(),
+            target.path(),
+            || visible(&window),
+            |prompt| {
+                rfd::MessageDialog::new()
+                    .set_title("确认跨卷暂存")
+                    .set_description(prompt)
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show()
+                    == rfd::MessageDialogResult::Ok
+            },
+        )
+    })
+    .await
+    .map_err(|_| "暂存中断".to_owned())
+}
+fn run_stage(
+    active: Active,
+    stop: Arc<AtomicBool>,
+    a: &std::path::Path,
+    b: &std::path::Path,
+    visible: impl Fn() -> bool,
+    confirm: impl FnOnce(String) -> bool,
+) {
+    let live = || {
+        let j = active.0.job.lock().unwrap();
+        !j.paused && !j.quitting && !stop.load(Ordering::Acquire)
+    };
+    if !live() || !visible() {
+        return;
+    }
+    active.update(|s| s.phase = "inspecting");
+
+    let Ok(plan) = CopyRoots::select(a, b, std::slice::from_ref(&active.0.dir))
+        .and_then(|r| CopyPreview::inspect(r, &stop))
+    else {
+        return;
+    };
+    if !live() || !visible() {
+        return;
+    }
+    active.update(|s| {
+        s.files = plan.files;
+        s.bytes = plan.bytes;
+        s.phase = "review"
+    });
+    let prompt = format!(
+        "源目录  {}\n目标目录  {}\n共 {} 个文件，{} 字节。\n复核已有副本，仅补传缺少的文件。保留源目录，不切换路径。",
+        a.display(),
+        b.display(),
+        plan.files,
+        plan.bytes
+    );
+    if !confirm(prompt) || !live() || !visible() {
+        active.update(|s| s.phase = "cancelled");
+        return;
+    }
+    active.update(|s| s.phase = "copying");
+    if let Ok(receipt) = plan.stage(&active.0.dir, &stop, |n| active.update(|s| s.verified = n)) {
+        active.update(|s| {
+            s.phase = "verified";
+            s.copied = receipt.copied;
+            s.rechecked = receipt.rechecked
+        })
+    }
+}
+
+#[cfg(feature = "smoke")]
+pub fn rehearsal(d: Arc<Desktop>, source: &std::path::Path, target: &std::path::Path) -> bool {
+    for (allow, expected, copied, rechecked) in [
+        (false, "cancelled", 0, 0),
+        (true, "verified", 1, 0),
+        (true, "verified", 0, 1),
+    ] {
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut j = d.job.lock().unwrap();
+            j.copy_stop = Some(stop.clone());
+            j.copy = CopyState::default();
+        }
+        run_stage(
+            Active(d.clone()),
+            stop,
+            source,
+            target,
+            || true,
+            |s| allow && s.contains("1 个文件"),
+        );
+        let j = d.job.lock().unwrap();
+        if j.copy_stop.is_some()
+            || j.copy.phase != expected
+            || j.copy.copied != copied
+            || j.copy.rechecked != rechecked
+        {
+            return false;
+        }
+    }
+    true
+}

@@ -2,6 +2,8 @@
 import { ref, onMounted, onUnmounted, watch, nextTick } from "vue";
 import {
   Activity,
+  FolderSync,
+  ListChecks,
   HardDrive,
   History,
   FolderOpen,
@@ -20,6 +22,16 @@ import LocalMonitor from "./LocalMonitor.vue";
 import SpaceMap from "./SpaceMap.vue";
 import SavedAnswer from "./SavedAnswer.vue";
 import Proposal from "./Proposal.vue";
+import TaskHistory from "./TaskHistory.vue";
+import FolderUsage from "./FolderUsage.vue";
+const saved = ref<InstanceType<typeof SavedAnswer>>();
+import FileReview from "./FileReview.vue";
+import Staging from "./Staging.vue";
+import Cleanup from "./Cleanup.vue";
+const cleaning = ref(false);
+const staging = ref(false);
+const tasks = ref(false);
+const folders = ref(false);
 const monitoring = ref(false);
 const monitorActive = ref(false);
 const stopStatus = ref("");
@@ -52,6 +64,7 @@ function backToHistory() {
 }
 let returnPoint: { top: number; focus: HTMLElement | null } | null = null;
 function openInventory(history: boolean, modelsOnly = false) {
+  folders.value = false;
   historyPoint.value = undefined;
   returnPoint = {
     top: window.scrollY,
@@ -66,6 +79,7 @@ function openInventory(history: boolean, modelsOnly = false) {
   });
 }
 function openMonitor() {
+  tasks.value = cleaning.value = staging.value = false;
   historyPoint.value = undefined;
   monitoring.value = true;
   const saved = returnPoint;
@@ -126,6 +140,10 @@ async function tick() {
       document.hidden
         ? 4000
         : store.busy ||
+            store.state.copy?.phase === "copying" ||
+            store.state.batch?.some((t) =>
+              ["checking", "running", "sending", "syncing"].includes(t.status),
+            ) ||
             (store.state.proposal &&
               ![
                 "proposed",
@@ -146,8 +164,28 @@ watch(
     debounce = window.setTimeout(() => store.load(), 180);
   },
 );
+watch(
+  () => store.minimum,
+  () => {
+    clearTimeout(debounce);
+    void store.load();
+  },
+);
 function keys(e: KeyboardEvent) {
-  if (e.ctrlKey && e.key === "f" && !historyView.value && !monitoring.value) {
+  if (e.altKey && e.key === "Home") {
+    cleaning.value = false;
+    staging.value = false;
+    tasks.value = false;
+    folders.value = false;
+  }
+  if (tasks.value || staging.value || cleaning.value) return;
+  if (
+    e.ctrlKey &&
+    e.key === "f" &&
+    !folders.value &&
+    !historyView.value &&
+    !monitoring.value
+  ) {
     e.preventDefault();
     search.value?.focus();
   }
@@ -197,21 +235,32 @@ onUnmounted(() => {
     </div>
     <p>本机存储</p>
     <button
-      :class="{ selected: !historyView && !monitoring }"
+      :class="{
+        selected:
+          !historyView && !monitoring && !tasks && !staging && !cleaning,
+      }"
       @click="
         historyPoint = undefined;
         historyView = false;
         monitoring = false;
+        tasks = false;
+        cleaning = false;
+        staging = false;
       "
     >
       <HardDrive />文件盘点
     </button>
     <button
-      :class="{ selected: historyView && !monitoring }"
+      :class="{
+        selected: historyView && !monitoring && !tasks && !staging && !cleaning,
+      }"
       @click="
         historyPoint = undefined;
         historyView = true;
         monitoring = false;
+        tasks = false;
+        cleaning = false;
+        staging = false;
       "
     >
       <History />扫描历史
@@ -231,8 +280,47 @@ onUnmounted(() => {
     <small v-if="stopStatus && !monitoring" role="alert">{{
       stopStatus
     }}</small>
-    <SavedAnswer />
-    <small><ShieldCheck />本机只读模式</small>
+    <button
+      data-staging
+      :class="{ selected: staging }"
+      @click="
+        tasks = false;
+        monitoring = false;
+        cleaning = false;
+        staging = true;
+      "
+    >
+      <FolderSync />跨卷暂存
+    </button>
+    <button
+      data-cleanup
+      :class="{ selected: cleaning }"
+      @click="
+        tasks = false;
+        monitoring = false;
+        staging = false;
+        cleaning = true;
+      "
+    >
+      <ShieldCheck />清理与恢复
+    </button>
+    <p>Assistant</p>
+    <button
+      data-tasks
+      :class="{ selected: tasks }"
+      @click="
+        tasks = true;
+        cleaning = false;
+        staging = false;
+        monitoring = false;
+      "
+    >
+      <ListChecks />受托任务{{
+        store.state.batch?.length ? " · " + store.state.batch.length : ""
+      }}
+    </button>
+    <SavedAnswer ref="saved" />
+    <small><ShieldCheck />文件操作需授权</small>
   </aside>
   <Proposal
     v-if="store.state.proposal"
@@ -256,7 +344,10 @@ onUnmounted(() => {
     :native="store.state.proposal?.native"
     :last="store.last"
   />
-  <main v-if="!monitoring">
+  <Cleanup v-if="cleaning" />
+  <Staging v-else-if="staging" />
+  <TaskHistory v-else-if="tasks" @open="saved?.select($event)" />
+  <main v-else-if="!monitoring">
     <button v-if="historyPoint" data-back-history @click="backToHistory">
       <ChevronLeft />返回扫描历史
     </button>
@@ -435,7 +526,21 @@ onUnmounted(() => {
         {{ store.last.offline }} · 无法读取
         {{ store.last.errors }}。分配空间按路径累计，硬链接可能重复计入。
       </p>
-      <section>
+      <nav aria-label="盘点视图">
+        <button :aria-pressed="!folders" @click="folders = false">
+          文件明细
+        </button>
+        <button data-folders :aria-pressed="folders" @click="folders = true">
+          目录占用
+        </button>
+      </nav>
+      <FolderUsage
+        v-if="folders"
+        :key="store.last.id"
+        :id="store.last.id"
+        :size="size"
+      />
+      <section v-else style="overflow-x: auto">
         <div class="tools">
           <h2>{{ store.modelsOnly ? "模型候选" : "文件明细" }}</h2>
           <button
@@ -446,6 +551,16 @@ onUnmounted(() => {
           >
             {{ store.modelsOnly ? "显示全部文件" : "只看模型候选" }}
           </button>
+          <label
+            ><input
+              data-duplicates
+              type="checkbox"
+              v-model="store.duplicates"
+            />仅看重复文件</label
+          >
+          <label v-if="store.duplicates"
+            ><input type="checkbox" v-model="store.large" />至少 16 MiB</label
+          >
           <div class="search">
             <Search /><input
               ref="search"
@@ -466,6 +581,9 @@ onUnmounted(() => {
           :models-only="store.modelsOnly"
           :size="size"
         />
+        <p v-if="store.duplicates" class="meta">
+          按本次扫描中已核对的相同内容筛选。未启用内容检测时没有匹配项。
+        </p>
         <table>
           <thead>
             <tr>
@@ -474,6 +592,7 @@ onUnmounted(() => {
               <th v-if="store.modelsOnly">标注精度</th>
               <th>逻辑大小</th>
               <th>分配空间</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -493,6 +612,13 @@ onUnmounted(() => {
               <td v-if="store.modelsOnly">{{ file.precision || "未知" }}</td>
               <td>{{ size(file.bytes) }}</td>
               <td>{{ size(file.allocated) }}</td>
+              <td>
+                <FileReview
+                  :key="store.last.id + '-' + file.entry"
+                  :file="file"
+                  :id="store.last.id"
+                />
+              </td>
             </tr>
           </tbody>
         </table>

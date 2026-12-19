@@ -113,6 +113,8 @@ pub(crate) fn difference(
 }
 #[derive(Serialize, Debug)]
 pub struct Item {
+    pub entry: i64,
+    pub advice: Option<String>,
     pub path: String,
     pub bytes: u64,
     pub allocated: Option<u64>,
@@ -137,6 +139,10 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
     let c = Connection::open(dir.join("inventory.db"))?;
     c.execute_batch("PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS entries(run INTEGER,path TEXT,bytes INTEGER,allocated INTEGER,category TEXT,digest BLOB,PRIMARY KEY(run,path));
+ CREATE TABLE IF NOT EXISTS locations(run INTEGER,entry INTEGER,stamp BLOB NOT NULL,advice TEXT NOT NULL,PRIMARY KEY(run,entry));
+ CREATE TRIGGER IF NOT EXISTS forget_location AFTER DELETE ON entries BEGIN
+ DELETE FROM locations WHERE run=OLD.run AND entry=OLD.rowid;
+ END;
  CREATE INDEX IF NOT EXISTS by_size ON entries(run,bytes DESC,path);
  CREATE INDEX IF NOT EXISTS by_digest ON entries(run,digest);
  CREATE TABLE IF NOT EXISTS checkpoint(run INTEGER PRIMARY KEY,files INTEGER,bytes INTEGER);
@@ -211,42 +217,115 @@ pub fn recover(dir: &Path) -> Result<()> {
     Ok(())
 }
 pub fn page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>> {
-    filtered_page(dir, id, filter, offset, false)
+    selected_page(dir, id, filter, offset, false, None)
 }
 pub fn model_page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>> {
-    filtered_page(dir, id, filter, offset, true)
+    selected_page(dir, id, filter, offset, true, None)
 }
-const MODEL_CATEGORIES: &str = "('model','model_partial','model_disabled','model_blob')";
-
-fn filtered_page(
+#[derive(serde::Serialize)]
+pub struct Folder {
+    pub name: String, // Empty for the files directly under this prefix.
+    pub files: u64,
+    pub bytes: u64,
+    pub total: u64,
+}
+pub fn folders(dir: &Path, id: i64, prefix: &str, offset: u32) -> Result<Vec<Folder>> {
+    if prefix.len() > 32768
+        || prefix.contains(['/', '\0'])
+        || (!prefix.is_empty() && !prefix.ends_with('\\'))
+    {
+        return Err("invalid prefix".into());
+    }
+    published(dir, id, |tx| {
+        // A literal index prefix only. Never resolve a renderer string on disk.
+        let mut stmt=tx.prepare("WITH relative AS (
+            SELECT substr(path,length(?2)+1) AS tail,bytes FROM entries
+            WHERE run=?1 AND substr(path,1,length(?2))=?2
+        ) SELECT substr(tail,1,instr(tail,char(92))) AS name,count(*),sum(bytes) AS size,sum(sum(bytes)) OVER ()
+        FROM relative GROUP BY name ORDER BY size DESC,name LIMIT 51 OFFSET ?3")?;
+        Ok(stmt
+            .query_map(params![id, prefix, offset], |r| {
+                Ok(Folder {
+                    name: r.get(0)?,
+                    files: r.get(1)?,
+                    bytes: r.get(2)?,
+                    total: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    })
+}
+pub fn selected_page(
     dir: &Path,
     id: i64,
     filter: &str,
     offset: u32,
-    models_only: bool,
+    models: bool,
+    duplicate_min: Option<u64>,
 ) -> Result<Vec<Item>> {
-    with_index(dir, id, filter, |tx| {
-        let mut s = tx.prepare(&format!(
-            "SELECT e.path,e.bytes,e.allocated,e.category,
-            EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path)
-            FROM entries e WHERE run=?1 AND (?4=0 OR e.category IN {MODEL_CATEGORIES})
-            AND instr(lower(path),lower(?2))>0 ORDER BY bytes DESC,path LIMIT 51 OFFSET ?3",
-        ))?;
-        Ok(s.query_map(params![id, filter, offset, models_only], |r| {
-            let path: String = r.get(0)?;
-            let category: String = r.get(3)?;
-            Ok(Item {
-                precision: crate::models::precision(&path, &category),
-                path,
-                bytes: r.get(1)?,
-                allocated: r.get(2)?,
-                category,
-                duplicate: r.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+    if filter.len() > 512 || filter.contains('\0') {
+        return Err("invalid filter".into());
+    }
+    published(dir, id, |tx| {
+        let mut s=tx.prepare("SELECT e.path,e.bytes,e.allocated,e.category,EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path),e.rowid,(SELECT advice FROM locations WHERE run=e.run AND entry=e.rowid) FROM entries e WHERE run=?1 AND (?4=0 OR category IN ('model','model_partial','model_disabled','model_blob')) AND instr(lower(path),lower(?2))>0 AND (?5 IS NULL OR (e.bytes>=?5 AND EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path))) ORDER BY bytes DESC,path LIMIT 51 OFFSET ?3")?;
+        Ok(
+            s.query_map(params![id, filter, offset, models, duplicate_min], |r| {
+                let path: String = r.get(0)?;
+                let category: String = r.get(3)?;
+                Ok(Item {
+                    precision: crate::models::precision(&path, &category),
+                    path,
+                    bytes: r.get(1)?,
+                    allocated: r.get(2)?,
+                    category,
+                    duplicate: r.get(4)?,
+                    entry: r.get(5)?,
+                    advice: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?,
+        )
     })
 }
+pub(crate) fn published<T>(
+    dir: &Path,
+    id: i64,
+    read: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+) -> Result<T> {
+    let c = control(dir)?;
+    let idx = inventory(dir)?;
+    let valid = c
+        .query_row(
+            "SELECT id,files,bytes FROM scans WHERE status IN ('complete','partial') ORDER BY id DESC LIMIT 1",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, u64>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((latest, files, bytes)) = valid else {
+        return Err("snapshot expired".into());
+    };
+    if latest != id {
+        return Err("snapshot expired".into());
+    }
+    let tx = idx.unchecked_transaction()?;
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=? AND files=? AND bytes=?)",
+        params![id, files, bytes],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err("rebuild required".into());
+    }
+
+    read(&tx)
+}
+
+const MODEL_CATEGORIES: &str = "('model','model_partial','model_disabled','model_blob')";
 
 #[derive(Serialize, Debug)]
 pub struct SpaceEntry {
@@ -277,7 +356,10 @@ pub fn space_page(
     } else {
         format!("{prefix}\\")
     };
-    with_index(dir, id, filter, |tx| {
+    if filter.len() > 512 || filter.contains('\0') {
+        return Err("invalid filter".into());
+    }
+    published(dir, id, |tx| {
         let mut stmt = tx.prepare(&format!(
             "WITH paths AS (
                 SELECT substr(path,length(?2)+1) AS tail,bytes FROM entries
@@ -304,50 +386,41 @@ pub fn space_page(
     })
 }
 
-fn with_index<T>(
-    dir: &Path,
-    id: i64,
-    filter: &str,
-    read: impl FnOnce(&Connection) -> Result<T>,
-) -> Result<T> {
-    if filter.len() > 512 || filter.contains('\0') {
-        return Err("invalid filter".into());
-    }
-    let c = control(dir)?;
-    let idx = inventory(dir)?;
-    let valid = c
-        .query_row(
-            "SELECT id,files,bytes FROM scans WHERE status IN ('complete','partial') ORDER BY id DESC LIMIT 1",
-            [],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, u64>(1)?,
-                    r.get::<_, u64>(2)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((latest, files, bytes)) = valid else {
-        return Err("snapshot expired".into());
-    };
-    if latest != id {
-        return Err("snapshot expired".into());
-    }
-    let tx = idx.unchecked_transaction()?;
-    if !tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=? AND files=? AND bytes=?)",
-        params![id, files, bytes],
-        |r| r.get::<_, bool>(0),
-    )? {
-        return Err("rebuild required".into());
-    }
-    read(&tx)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn directory_totals_and_duplicates_are_snapshot_scoped() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        control(dir.path())?.execute(
+            "INSERT INTO scans(id,status,files,bytes) VALUES(1,'complete',5,26)",
+            [],
+        )?;
+        let db = inventory(dir.path())?;
+        db.execute_batch(r"INSERT INTO entries VALUES (1,'a%\内\one',5,5,'model',zeroblob(32)), (1,'a%\two',5,5,'other',zeroblob(32)), (1,'abc\three',5,5,'other',randomblob(32)), (1,'four',5,5,'other',NULL), (1,'five',6,6,'other',NULL);
+INSERT INTO checkpoint VALUES(1,5,26);")?;
+        let root = folders(dir.path(), 1, "", 0)?;
+        assert_eq!(root.len(), 3);
+        assert_eq!(
+            (&*root[0].name, root[0].files, root[0].bytes, root[0].total),
+            ("", 2, 11, 26)
+        );
+        let sub = folders(dir.path(), 1, "a%\\", 1)?;
+        assert_eq!((&*sub[0].name, sub[0].total), ("内\\", 10));
+        assert_eq!(folders(dir.path(), 1, "a%\\内\\", 0)?[0].bytes, 5);
+        assert_eq!(
+            selected_page(dir.path(), 1, "", 0, false, Some(0))?.len(),
+            2
+        );
+        assert_eq!(
+            selected_page(dir.path(), 1, "one", 0, true, Some(0))?.len(),
+            1
+        );
+        assert!(folders(dir.path(), 2, "", 0).is_err());
+        db.execute("DELETE FROM entries", [])?;
+        assert!(folders(dir.path(), 1, "", 0).is_err());
+        Ok(())
+    }
     #[test]
     fn published_index_rejects_edits_until_rebuilt() -> Result<()> {
         let dir = tempfile::tempdir()?;

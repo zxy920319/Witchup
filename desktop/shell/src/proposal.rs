@@ -1,4 +1,5 @@
 use super::*;
+pub mod batch;
 use std::io::Read;
 use witchup_core::delegation::Capability;
 use witchup_core::tools::proposal::{Controls, Phase, Review};
@@ -194,9 +195,14 @@ impl Card {
 }
 impl Job {
     pub fn delegated(&self) -> bool {
-        self.card.as_ref().is_some_and(|c| !c.phase.finished())
+        self.batch.iter().any(batch::Slot::busy)
+            || self.card.as_ref().is_some_and(|c| !c.phase.finished())
     }
     pub fn stop_proposal(&mut self) {
+        for slot in &mut self.batch {
+            slot.stop()
+        }
+        self.sequence += 1;
         if self.card.as_mut().is_some_and(Card::stop) {
             self.sequence += 1;
         }
@@ -276,6 +282,128 @@ impl Controls for Desktop {
         j.quitting || j.card.as_ref().is_none_or(|c| c.cancelled)
     }
 }
+pub fn load_schedule(d: Arc<Desktop>) {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let schedule = std::io::stdin()
+            .take(6402)
+            .read_to_end(&mut bytes)
+            .ok()
+            .and_then(|_| witchup_core::tools::proposal::Schedule::parse(&bytes).ok());
+        let mut job = d.job.lock().unwrap();
+        job.schedule_error = schedule.is_none();
+        job.schedule = schedule;
+        job.sequence += 1;
+    });
+}
+fn can_schedule(job: &Job, request: &str) -> bool {
+    !job.paused
+        && !job.quitting
+        && !job.pairing
+        && job.card.is_none()
+        && job.copy_stop.is_none()
+        && job.schedule.as_ref().is_some_and(|s| s.request == request)
+}
+#[tauri::command]
+pub async fn pair_local(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    request: String,
+) -> Result<bool, String> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Ok(false);
+    }
+    let schedule = {
+        let mut job = state.job.lock().unwrap();
+        if !can_schedule(&job, &request) {
+            return Ok(false);
+        }
+        let s = job.schedule.clone().unwrap();
+        if s.ready() {
+            return Ok(false);
+        }
+        job.pairing = true;
+        job.sequence += 1;
+        s
+    };
+    let d = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let message = format!(
+            "Hub  {}\n项目  {}\n执行  {}\n仅为本次执行创建独立的本机配对。已有绑定不会被替换。",
+            schedule.origin.as_deref().unwrap_or_default(),
+            schedule.project,
+            schedule.execution
+        );
+        if rfd::MessageDialog::new()
+            .set_title("核对本机配对")
+            .set_description(message)
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show()
+            != rfd::MessageDialogResult::Ok
+            || !window.is_visible().unwrap_or(false)
+        {
+            return Ok(false);
+        }
+        {
+            let j = d.job.lock().unwrap();
+            if j.quitting || j.paused {
+                return Ok(false);
+            }
+        }
+        let fingerprint = schedule
+            .initialize()
+            .map_err(|_| "无法创建配对，请检查 Client 或已有绑定。".to_owned())?;
+        rfd::MessageDialog::new()
+            .set_title("等待所有者确认")
+            .set_description(format!(
+                "请在 Hub 独立核对本次配对指纹，确认后再请求调度。\n{fingerprint}"
+            ))
+            .show();
+        Ok(true)
+    })
+    .await
+    .unwrap_or_else(|_| Err("配对中断".into()));
+    let mut job = state.job.lock().unwrap();
+    job.pairing = false;
+    if matches!(result, Ok(true))
+        && let Some(s) = job.schedule.as_mut()
+        && s.request == request
+    {
+        s.paired_locally = true
+    }
+    job.sequence += 1;
+    result
+}
+#[tauri::command]
+pub fn dispatch(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, request: String) -> bool {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return false;
+    }
+    let d = state.inner().clone();
+    let plan = {
+        let mut job = d.job.lock().unwrap();
+        if !can_schedule(&job, &request) || !job.schedule.as_ref().is_some_and(|s| s.ready()) {
+            return false;
+        }
+        let Ok(plan) = job.schedule.take().unwrap().into_plan() else {
+            return false;
+        };
+        job.card = Some(Card::new());
+        job.sequence += 1;
+        plan
+    };
+    std::thread::spawn(move || {
+        let phase =
+            witchup_core::tools::proposal::run(&d.dir, &plan, &*d, None).unwrap_or(Phase::Unknown);
+        if phase == Phase::StoppedPending
+            && let Some(card) = d.job.lock().unwrap().card.as_mut()
+        {
+            card.plan = Some(plan)
+        }
+        d.display(phase);
+    });
+    true
+}
 pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::LocalInput>) {
     d.job.lock().unwrap().card = Some(Card::new());
     std::thread::spawn(move || {
@@ -301,6 +429,34 @@ pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::Local
             .unwrap_or(Phase::Unknown);
         d.display(phase);
     });
+}
+#[tauri::command]
+pub fn recent_tasks(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Vec<witchup_core::tools::proposal::TaskRow>, String> {
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || state.job.lock().unwrap().quitting
+    {
+        return Err("unavailable".into());
+    }
+    witchup_core::tools::proposal::recent(&state.dir).map_err(|_| "unavailable".to_owned())
+}
+#[tauri::command]
+pub fn selected_answer(
+    cursor: [u8; 16],
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<witchup_core::tools::proposal::Saved, String> {
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || state.job.lock().unwrap().quitting
+    {
+        return Err("unavailable".into());
+    }
+    witchup_core::tools::proposal::selected(&state.dir, cursor)
+        .map_err(|_| "unavailable".to_owned())
 }
 #[tauri::command]
 pub async fn latest_answer(

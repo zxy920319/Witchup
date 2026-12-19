@@ -69,6 +69,134 @@ def desktop(root, old, standard):
     print("isolated desktop",values)
     assert values==[old["summary"][1],old["summary"][0],standard,old["protected"],old["duplicates"]*2,1,1,1]
 
+def advice():
+    from witchup_vault import engine
+    import time
+    labels = {"保护":"protect","核查下载":"download","旧临时文件":"temporary","保留":"keep"}
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
+        root = Path(tmp)
+        expected = {}
+        for folder, ext in [("Cache","tmp"), ("Logs","log"), ("CrashDumps","dmp"),
+                            ("src","part"), ("src","crdownload"), ("src","incomplete"),
+                            ("Documents","tmp"), ("models","gguf"), ("src","unknown")]:
+            for days in (13,14,29,30,31):
+                path = root / folder / f"{days}.{ext}"
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"fixture")
+                when = time.time() - days*86400 - 5
+                os.utime(path, (when,when))
+                label = engine.file_review(str(path), when, {}, {})[1]
+                expected[str(path.relative_to(root))] = labels[label]
+        actual = json.loads(subprocess.check_output([SCAN.with_name("compare.exe"), "--advice"], cwd=root))
+        assert actual == expected and set(actual.values())==set(labels.values())
+        print("daily V10-11 file_review cases=45 matched", {k:list(actual.values()).count(k) for k in labels.values()})
+
+
+def cleanup():
+    from witchup_vault import ops
+    import time
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp, tempfile.TemporaryDirectory() as state:
+        root = Path(tmp)
+        ops.ROOT = Path(state)
+        ops.rule(root, "白名单")
+        child = root / "protected"
+        child.mkdir()
+        ops.rule(child, "保护")
+        now = time.time()
+        expected = {}
+        for ext in ("tmp","dmp","log","crdownload","part","incomplete","pyc","db","txt"):
+            for days in (13,14,29,30,31):
+                path = root / f"{days}.{ext}"
+                path.write_bytes(b"fixture")
+                stamp = now - days*86400 - 10
+                os.utime(path, (stamp, stamp))
+                kind = ops.category(path, ops.rules(), now)
+                if kind:
+                    expected[path.name] = {"低风险":"low", "人工复核":"review"}[kind]
+        hidden = child / "hidden.tmp"
+        hidden.write_bytes(b"protected")
+        os.utime(hidden, (stamp, stamp))
+        assert not ops.category(hidden, ops.rules(), now)
+        path = root / "30.tmp"
+        ops.hold(ops.ticket(path, "低风险"))
+        assert not path.exists()
+        uid = ops.vault()[0]["id"]
+        ops.release(uid)
+        assert path.read_bytes() == b"fixture"
+        actual = json.loads(subprocess.check_output([SCAN.with_name("compare.exe"), "--cleanup"], cwd=root))
+        assert actual == expected and len(actual) == 28
+        print("daily V26-32 candidates=28 protected=1 old+new restore=matched")
+        # Only the disposable fixtures created here may reach legacy purge.
+        entries = {}
+        for days in (29, 30, 31):
+            sample = root / f"expire-{days}.tmp"
+            sample.write_bytes(b"fixture")
+            os.utime(sample, (stamp, stamp))
+            key = ops.hold(ops.ticket(sample, "低风险"))
+            ops.sql("update vault set t=? where id=?", now-days*ops.DAY, key)
+            held = Path(next(r["location"] for r in ops.vault() if r["id"] == key))
+            assert held.resolve().is_relative_to(root.resolve()) and held.read_bytes() == b"fixture"
+            entries[days] = held
+        entries[31].write_bytes(b"changed")
+        ops.expire()
+        assert entries[29].exists() and not entries[30].exists()
+        assert entries[31].read_bytes() == b"changed"
+        entries[31].write_bytes(b"fixture")
+        ops.expire()
+        assert not entries[31].exists() and entries[29].exists()
+        ops.low_cleanup([ops.ticket(path, "低风险")])
+        assert not path.exists() and (root/"31.tmp").read_bytes() == b"fixture"
+        print("legacy V33-35 expiry=29 retained,30 removed,31 changed skipped then retried; selected=1 other retained")
+
+
+def daily():
+    from witchup_vault import CDrive, engine
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
+        root = Path(tmp)
+        nested = root / "many" / "nested"
+        nested.mkdir(parents=True)
+        for i in range(64):
+            (nested / str(i)).write_bytes(bytes([i]))
+        mib = 1024**2
+        for name, size in (("one big", 26*mib), ("below", 16*mib-1),
+                           ("at", 16*mib), ("above", 16*mib+1)):
+            data = b"x"*size
+            (nested / name).write_bytes(data)
+            if name != "one big":
+                (root / name).write_bytes(data)
+                with (root / (name+" different")).open("wb") as out:
+                    out.write(data)
+                    out.seek(size//2)
+                    out.write(b"y")
+        all_sizes, standard = engine.Duplicates(0), engine.Duplicates()
+        def add(path, stat):
+            all_sizes.add(path, stat)
+            standard.add(path, stat)
+        def matches(index):
+            return sorted(str(Path(p).relative_to(root)) for _, _, group in index.finish() for p in group)
+        try:
+            old = CDrive.collect(tmp, add)
+            expected = matches(all_sizes)
+            default = matches(standard)
+        finally:
+            all_sizes.close()
+            standard.close()
+        assert len(expected)==6 and len(default)==4 and all("different" not in p for p in expected)
+        totals = {Path(p): (n, count) for p,n,count,*_ in old["rows"]}
+        result = subprocess.check_output([SCAN.with_name("compare.exe"), "--daily"], cwd=root)
+        off, on = map(json.loads, result.splitlines())
+        assert off[1:3] == [[], []] and on[1:3] == [expected, default]
+        for levels, _, _, second, filtered in [off, on]:
+            assert (second, filtered) == (24, 1)
+            for parent, level in zip([root, nested.parent, nested], levels, strict=True):
+                assert (sum(r[1] for r in level), sum(r[2] for r in level)) == totals[parent]
+                for name, size, count, total in level:
+                    assert total == totals[parent][0]
+                    if name:
+                        assert (size, count) == totals[parent / name]
+        print("daily V06-08 V13 levels=3 files=74 page2=24 narrowed=1 legacy16=4 legacyAll=6 desktopOff=0 desktopOn=6 desktop16=4")
+
+
 def profile():
     from witchup_vault import CDrive
     import time, hashlib
@@ -103,12 +231,17 @@ def main(repo):
         package=Path(dist)/"witchup_vault"
         package.mkdir()
         (package/"__init__.py").touch()
-        for module in ("CDrive","DiskCare","advice","engine"):
+        for module in ("CDrive","DiskCare","advice","engine","locking","ops"):
             source=subprocess.check_output(["git","-C",repo,"show",f"{REV}:witchup_vault/{module}.py"])
             (package/f"{module}.py").write_bytes(source)
         sys.path.insert(0,dist)
         if "--profile" in sys.argv:
             profile()
+            return
+        if "--daily" in sys.argv:
+            daily()
+            advice()
+            cleanup()
             return
         for base in [None,Path("target").resolve()]:
             extended = "\\\\?\\" + str(base or tempfile.gettempdir())

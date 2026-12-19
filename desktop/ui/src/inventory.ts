@@ -24,6 +24,8 @@ export interface Scan {
   errors: number;
 }
 interface FileItem {
+  entry: number;
+  advice?: string | null;
   path: string;
   bytes: number;
   allocated: number | null;
@@ -33,6 +35,35 @@ interface FileItem {
 }
 interface Snapshot {
   scan_generation?: number | null;
+  handoff_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
+  batch?: {
+    request: string;
+    ticket: string;
+    tool: string;
+    status: string;
+    count: number | null;
+    card: import("./Proposal.vue").Proposal | null;
+    recipient: string | null;
+  }[];
+  copy?: {
+    phase: string;
+    files: number;
+    bytes: number;
+    verified: number;
+    copied: number;
+    rechecked: number;
+  };
+  schedule?: {
+    origin: string | null;
+    project: string;
+    ticket: string;
+    execution: string;
+    request: string;
+    tool: string;
+    paired_locally: boolean;
+  } | null;
+  pairing?: boolean;
+  schedule_error?: boolean;
   proposal?: import("./Proposal.vue").Proposal | null;
   startup_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
   sequence: number;
@@ -61,6 +92,11 @@ export const useInventory = defineStore("inventory", () => {
   const more = ref(false);
   const error = ref("");
   const offset = ref(0);
+  const duplicates = ref(false),
+    large = ref(false);
+  const minimum = computed(() =>
+    duplicates.value ? (large.value ? 16 * 1024 * 1024 : 0) : null,
+  );
   const filter = ref("");
   const modelsOnly = ref(false);
   async function showModels(value: boolean) {
@@ -129,6 +165,7 @@ export const useInventory = defineStore("inventory", () => {
   async function load(start = 0) {
     const current = ++generation,
       onlyModels = modelsOnly.value,
+      onlyDuplicates = minimum.value,
       query = filter.value;
     const id = last.value?.id;
     retryPage = false;
@@ -142,12 +179,14 @@ export const useInventory = defineStore("inventory", () => {
           id,
           filter: query,
           models: onlyModels,
+          ...(onlyDuplicates !== null ? { duplicateMin: onlyDuplicates } : {}),
           offset: start,
         }),
         "文件列表",
       );
       if (
         current === generation &&
+        minimum.value === onlyDuplicates &&
         modelsOnly.value === onlyModels &&
         filter.value === query &&
         last.value?.id === id
@@ -159,6 +198,7 @@ export const useInventory = defineStore("inventory", () => {
     } catch (e) {
       if (
         current === generation &&
+        minimum.value === onlyDuplicates &&
         modelsOnly.value === onlyModels &&
         filter.value === query &&
         last.value?.id === id
@@ -261,6 +301,9 @@ export const useInventory = defineStore("inventory", () => {
     filter,
     modelsOnly,
     showModels,
+    duplicates,
+    large,
+    minimum,
     busy,
     pending,
     load,

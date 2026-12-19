@@ -1,0 +1,45 @@
+"""Run the pinned Assistant tests with disposable homes and injected transports."""
+from pathlib import Path
+import os
+import runpy
+import subprocess
+import sys
+import tempfile
+
+migration = runpy.run_path(str(Path(__file__).with_name("migration.py")))
+git = migration["git"]
+
+
+def check(repo, variant, rev):
+    with tempfile.TemporaryDirectory(prefix="witchup-daily-") as work:
+        root = Path(work)
+        for name in git(repo, "ls-tree", "--name-only", rev).decode().splitlines():
+            if name.endswith(".ts") or name in ("package.json", "win32-x64.json"):
+                (root / name).write_bytes(git(repo, "show", rev + ":" + name))
+        home = root / "empty"
+        home.mkdir()
+        env = {k: os.environ[k] for k in ("SystemRoot", "PATH")}
+        env.update(WITCHUP_ASSISTANT_HOME=str(home), TEMP=work, TMP=work, USERPROFILE=str(home))
+        # Leave the legacy runtime absent. This checks only the refusal path.
+        subprocess.run(["node", "--input-type=module", "-e", """
+            import assert from 'node:assert/strict';
+            import {pair} from './connect.ts';
+            assert.throws(()=>pair('https://example.invalid','11111111-1111-4111-8111-111111111111'),/install_required/);
+        """], cwd=root, env=env, check=True)
+        assert not (home / "assistant.dpapi").exists()
+        print(variant, rev, "missing runtime refused without binding", flush=True)
+        for suite in ("hub", "dispatch", "schedule", "ledger"):
+            result = subprocess.run(["node", "--test", "--test-reporter=tap", suite+".test.ts"],
+                                    cwd=root, env=env, capture_output=True, timeout=60)
+            lines = result.stdout.decode("utf8", errors="replace").splitlines()
+            if result.returncode:
+                raise RuntimeError((variant, suite, [s for s in lines if s.startswith("not ok")]))
+            counts = {s.split()[1]:int(s.split()[2]) for s in lines
+                      if s.startswith(("# pass ", "# fail ", "# skipped "))}
+            assert counts["pass"] and not counts["fail"] and not counts["skipped"]
+            print(variant, suite, counts, flush=True)
+
+
+if __name__ == "__main__":
+    check(sys.argv[1], "public", migration["PUBLIC"])
+    check(sys.argv[2], "internal", migration["INTERNAL"])

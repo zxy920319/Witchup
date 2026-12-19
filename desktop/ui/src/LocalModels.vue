@@ -61,7 +61,12 @@ const readings = computed(() => {
   <button class="outline" :disabled="busy" @click="query">
     读取一次本机 Ollama 状态
   </button>
-  <p v-if="!result" role="status">{{ message }}</p>
+  <ModelStatus
+    v-if="!result && message === '未连接模型服务'"
+    connection="unconfigured"
+    :now="now"
+  />
+  <p v-else-if="!result" role="status">{{ message }}</p>
   <p v-else-if="expired || now - result.at_ms >= 15000">
     本次模型状态已过期，请重新读取。
   </p>
