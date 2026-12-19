@@ -30,6 +30,7 @@ struct Job {
 }
 struct Desktop {
     monitor: Mutex<Local>,
+    background: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     dir: PathBuf,
     job: Mutex<Job>,
 }
@@ -38,6 +39,8 @@ fn start_local(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) -> Opti
     if window.label() != "main" || !window.is_visible().ok()? {
         return None;
     }
+    // Only an explicit opt-in starts a new generation. Restoring the window
+    // reads the original one, so a late stop cannot revoke a newer opt-in.
     Some(state.monitor.lock().ok()?.start())
 }
 #[tauri::command]
@@ -45,11 +48,48 @@ fn read_local(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
     generation: u64,
-) -> Option<Reading> {
-    if window.label() != "main" || !window.is_visible().ok()? {
+) -> Option<Vec<Reading>> {
+    if window.label() != "main" {
         return None;
     }
-    state.monitor.lock().ok()?.read(generation)
+    if !window.is_visible().ok()? {
+        return Some(Vec::new());
+    }
+    state.monitor.lock().ok()?.snapshot(generation)
+}
+// A hidden window cannot drive timers reliably. Dropping the only sender
+// wakes the sampler immediately. A stale generation cannot restart a grant.
+fn sample_hidden(state: &Arc<Desktop>) {
+    let Ok(mut slot) = state.background.lock() else {
+        return;
+    };
+    if slot.is_some() {
+        return;
+    }
+    let Some(id) = state.monitor.lock().ok().and_then(|local| local.active()) else {
+        return;
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let weak = Arc::downgrade(state);
+    if std::thread::Builder::new()
+        .name("monitor-hidden".into())
+        .spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                rx.recv_timeout(std::time::Duration::from_secs(10))
+            {
+                let Some(desktop) = weak.upgrade() else { break };
+                let Ok(mut local) = desktop.monitor.lock() else {
+                    break;
+                };
+                if local.read(id).is_none() {
+                    break;
+                }
+            }
+        })
+        .is_ok()
+    {
+        *slot = Some(tx);
+    }
 }
 #[tauri::command]
 fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
@@ -171,7 +211,12 @@ fn cancel(state: State<Arc<Desktop>>) {
 }
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
+        if w.show().is_ok()
+            && let Some(state) = app.try_state::<Arc<Desktop>>()
+            && let Ok(mut slot) = state.background.lock()
+        {
+            slot.take();
+        }
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
@@ -190,6 +235,7 @@ fn main() {
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
                 monitor: Mutex::default(),
+                background: Mutex::default(),
                 dir,
                 job: Mutex::default(),
             }));
@@ -293,12 +339,11 @@ fn main() {
         .on_window_event(|w, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                if let Some(state) = w.try_state::<Arc<Desktop>>()
-                    && let Ok(mut local) = state.monitor.lock()
+                if w.hide().is_ok()
+                    && let Some(state) = w.try_state::<Arc<Desktop>>()
                 {
-                    local.stop()
+                    sample_hidden(&state)
                 }
-                let _ = w.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![

@@ -61,7 +61,17 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !until(|| matches!(w.is_visible(), Ok(false))) {
         return Ok(75);
     }
-    if state.monitor.lock().unwrap().read(generation).is_some() {
+    // Inspect the buffer without triggering a foreground sample.
+    if !until(|| {
+        state
+            .monitor
+            .lock()
+            .unwrap()
+            .history(generation)
+            .is_some_and(|samples| {
+                samples.len() == 2 && samples[0].at_ms >= samples[1].at_ms + 9000
+            })
+    }) {
         return Ok(81);
     }
     let root = tmp.path().join("sample");
@@ -84,6 +94,17 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }
     if app.tray_by_id("witchup").is_none() || page(&state.dir, first.id, "", 0)?.len() != 1 {
         return Ok(78);
+    }
+    if !until(|| state.background.lock().unwrap().is_none()) {
+        return Ok(90);
+    }
+    let mut local = state.monitor.lock().unwrap();
+    if local.active() != Some(generation) {
+        return Ok(91);
+    }
+    local.end(generation);
+    if local.history(generation).is_some() {
+        return Ok(92);
     }
     Ok(0)
 }

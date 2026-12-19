@@ -1,6 +1,7 @@
 //! Opt-in Windows aggregate counters. No process enumeration, account, endpoint
 //! or CLI access. A reading gives no permission to manage an object.
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::{
     Foundation::FILETIME,
@@ -56,6 +57,7 @@ pub struct Local {
     enabled: bool,
     previous: Option<Cpu>,
     cached: Option<(Instant, Reading)>,
+    history: VecDeque<Reading>,
 }
 impl Local {
     pub fn start(&mut self) -> u64 {
@@ -68,6 +70,20 @@ impl Local {
         self.generation = self.generation.wrapping_add(1);
         self.previous = None;
         self.cached = None;
+        self.history.clear();
+    }
+    pub fn active(&self) -> Option<u64> {
+        self.enabled.then_some(self.generation)
+    }
+    pub fn snapshot(&mut self, generation: u64) -> Option<Vec<Reading>> {
+        self.read(generation)?;
+        self.history(generation)
+    }
+    pub fn history(&self, generation: u64) -> Option<Vec<Reading>> {
+        if self.active() != Some(generation) {
+            return None;
+        }
+        Some(self.history.iter().copied().collect())
     }
     pub fn end(&mut self, generation: u64) {
         if generation == self.generation {
@@ -84,7 +100,7 @@ impl Local {
             if elapsed < Duration::from_secs(1) {
                 return Some(reading);
             }
-            if elapsed > Duration::from_secs(6) {
+            if elapsed > Duration::from_secs(15) {
                 self.previous = None
             }
         }
@@ -121,6 +137,8 @@ impl Local {
             process_count: got.then_some(info.ProcessCount),
         };
         self.cached = Some((now, reading));
+        self.history.push_front(reading);
+        self.history.truncate(30);
         Some(reading)
     }
 }
@@ -151,6 +169,22 @@ mod tests {
             .since(a),
             Some(75.0)
         );
+    }
+    #[test]
+    fn history_is_bounded_and_scoped_to_one_grant() {
+        let mut local = Local::default();
+        let id = local.start();
+        for _ in 0..35 {
+            local.cached = None;
+            local.read(id).unwrap();
+        }
+        assert_eq!(local.snapshot(id).unwrap().len(), 30);
+        local.end(id);
+        assert_eq!(local.active(), None);
+        assert!(local.snapshot(id).is_none());
+        let next = local.start();
+        assert!(local.snapshot(id).is_none());
+        assert_eq!(local.snapshot(next).unwrap().len(), 1);
     }
     #[test]
     fn local_counts_and_revoke() {

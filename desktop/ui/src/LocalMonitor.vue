@@ -38,23 +38,32 @@ function stop() {
 }
 async function read(token: number, g: number) {
   try {
-    const sample = await invoke<Reading | null>("read_local", {
+    const history = await invoke<Reading[] | null>("read_local", {
       generation: g,
     });
     if (token !== version) return;
-    if (!sample || sample.device !== "local" || sample.source !== "Win32") {
+    if (
+      !history ||
+      history.some((r) => r.device !== "local" || r.source !== "Win32")
+    ) {
       stop();
+      return;
+    }
+    const sample = history[0];
+    if (!sample) {
+      if (!document.hidden)
+        timer = window.setTimeout(() => read(token, g), 2000);
       return;
     }
     const left = sample.at_ms + sample.ttl_ms - Date.now();
     if (
       left > 0 &&
       left <= sample.ttl_ms + 1000 &&
-      (!latest.value || sample.at_ms > latest.value.at_ms)
+      (!latest.value || sample.at_ms >= latest.value.at_ms)
     ) {
       clearTimeout(expiry);
       stale.value = false;
-      rows.value = [sample, ...rows.value].slice(0, 30);
+      rows.value = history.slice(0, 30);
       expiry = window.setTimeout(() => {
         if (token === version) stale.value = true;
       }, left);
@@ -84,7 +93,7 @@ async function start() {
       return;
     }
     generation = g;
-    await read(token, g);
+    if (!document.hidden) await read(token, g);
   } catch {
     if (token === version) {
       stop();
@@ -93,11 +102,20 @@ async function start() {
   }
 }
 function visibility() {
-  if (document.hidden) stop();
+  if (!enabled.value || generation === undefined) return;
+  clearTimeout(timer);
+  clearTimeout(expiry);
+  ++version;
+  stale.value = true;
+  if (!document.hidden) void read(version, generation);
 }
-onMounted(() => document.addEventListener("visibilitychange", visibility));
+onMounted(() => {
+  document.addEventListener("visibilitychange", visibility);
+  window.addEventListener("pagehide", stop);
+});
 onUnmounted(() => {
   document.removeEventListener("visibilitychange", visibility);
+  window.removeEventListener("pagehide", stop);
   stop();
 });
 const percent = (n: number | null) =>
@@ -114,7 +132,7 @@ const time = (n: number) =>
     <header>
       <div>
         <h1>本机监控</h1>
-        <span>Windows · 只读系统计数 · 每 2 秒更新</span>
+        <span>Windows · 只读系统计数 · 前台每 2 秒，关窗后每 10 秒</span>
       </div>
       <button class="outline" v-if="enabled" @click="stop">
         <Square />停止并清空
@@ -174,7 +192,7 @@ const time = (n: number) =>
       <Activity />
       <h2>{{ enabled ? "正在读取本机计数" : "尚未开启监控" }}</h2>
       <span>仅采集 CPU、物理内存与进程总数，不读取会话。</span>
-      <span>离开此页或隐藏窗口时停止采样并清空记录。</span>
+      <span>关窗后每 10 秒采样，保留最近 30 条。切换页面或停止时清空。</span>
     </section>
   </main>
 </template>

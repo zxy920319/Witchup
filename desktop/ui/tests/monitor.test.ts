@@ -20,12 +20,25 @@ beforeEach(() => {
   call.mockResolvedValue(undefined);
 });
 afterEach(() => vi.useRealTimers());
+it("releases the grant when the document is discarded", async () => {
+  const v = mount(LocalMonitor);
+  call
+    .mockResolvedValueOnce(9)
+    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+  await v.get("button").trigger("click");
+  await flushPromises();
+  window.dispatchEvent(new Event("pagehide"));
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 9 });
+  expect(v.find("table").exists()).toBe(false);
+  v.unmount();
+});
 it("collects only after opt-in and clears the local view", async () => {
   const v = mount(LocalMonitor);
   expect(call).not.toHaveBeenCalled();
   call
     .mockResolvedValueOnce(1)
-    .mockResolvedValueOnce({ ...sample, at_ms: Date.now() });
+    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
   await v.get("button").trigger("click");
   await flushPromises();
   expect(v.text()).toContain("未知");
@@ -46,7 +59,7 @@ it("discards a late reply after revocation", async () => {
   await v.get("button").trigger("click");
   await flushPromises();
   await v.get("button").trigger("click");
-  done(sample);
+  done([sample]);
   await flushPromises();
   expect(v.find("table").exists()).toBe(false);
   v.unmount();
@@ -55,7 +68,7 @@ it("rejects other devices and retains no rows", async () => {
   const v = mount(LocalMonitor);
   call
     .mockResolvedValueOnce(3)
-    .mockResolvedValueOnce({ ...sample, device: "pi" });
+    .mockResolvedValueOnce([{ ...sample, device: "pi" }]);
   await v.get("button").trigger("click");
   await flushPromises();
   expect(v.find("table").exists()).toBe(false);
@@ -67,11 +80,40 @@ it("expires a sample when its successor is stalled", async () => {
   const v = mount(LocalMonitor);
   call
     .mockResolvedValueOnce(4)
-    .mockResolvedValueOnce({ ...sample, at_ms: Date.now() })
+    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }])
     .mockImplementationOnce(() => new Promise(() => {}));
   await v.get("button").trigger("click");
   await vi.advanceTimersByTimeAsync(6100);
   expect(v.text()).toContain("已过期");
   v.unmount();
   expect(call).toHaveBeenLastCalledWith("stop_local", { generation: 4 });
+});
+it("resumes the same grant and restores hidden samples without duplicate timers", async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const v = mount(LocalMonitor);
+  try {
+    const first = { ...sample, at_ms: Date.now() };
+    call.mockResolvedValueOnce(5).mockResolvedValueOnce([first]);
+    await v.get("button").trigger("click");
+    await vi.advanceTimersByTimeAsync(0);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(call).toHaveBeenCalledTimes(2);
+    call.mockResolvedValue([
+      { ...first, at_ms: Date.now(), process_count: 77 },
+      first,
+    ]);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(v.findAll("tbody tr")).toHaveLength(2);
+    expect(v.text()).toContain("77");
+    expect(call).toHaveBeenCalledTimes(4);
+    expect(call).toHaveBeenLastCalledWith("read_local", { generation: 5 });
+  } finally {
+    hidden.mockRestore();
+    v.unmount();
+  }
 });
