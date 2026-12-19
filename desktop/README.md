@@ -38,6 +38,10 @@ cargo build --locked -p witchup-desktop
 
 The smoke build pins a separate test child that returns one complete response and exits partway through the next. The host destroys the window after the first file. It waits for the restored view to query the in-flight ID before continuing. Exit code zero requires one interruption for that ID, the original completed page, rejection of the partial page and exactly four host state transitions. Only the smoke build accepts this test mode. The production picker has no image parameter.
 
+### Independent process lifetime
+
+After building the regular Worker and UI, run `cargo test --locked -p witchup-desktop --features smoke --test lifetime -- --test-threads=1`. The test launches a separate fixture, checks that pausing blocks new scans while monitoring continues, then calls the same exit handler as the tray. The host checks that it released its hidden sampler. The fixture must answer a second request after Desktop exits. This checks process lifetime without accessing an installed AI tool or a real session. Rebuild the default desktop binary for interactive use.
+
 ## Boundaries
 
 - The webview requests a native picker. It cannot provide a scan path or executable. A selection authorizes one traversal. Known private roots, offline entries, links and sensitive file names are skipped. Unknown custom locations need explicit exclusions at the core boundary. Keep private data outside test roots.

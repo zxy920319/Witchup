@@ -320,6 +320,86 @@ fn show(app: &AppHandle) {
         });
     }
 }
+fn tray_action(app: &AppHandle, action: &str) {
+    let d = app.state::<Arc<Desktop>>();
+    match action {
+        "open" => show(app),
+        "cancel" => stop(&d),
+        "stop_monitor" => {
+            let _ = revoke_local(&d, None);
+        }
+        "stop_turn" => d.job.lock().unwrap().stop_proposal(),
+        "pause" => {
+            let mut j = d.job.lock().unwrap();
+            if j.quitting {
+                return;
+            }
+            j.paused = !j.paused;
+            j.sequence += 1;
+        }
+        "exit" => {
+            let notice = {
+                let j = d.job.lock().unwrap();
+                if j.quitting {
+                    return;
+                }
+                j.exit_notice()
+            };
+            if let Some(message) = notice
+                && rfd::MessageDialog::new()
+                    .set_title("退出 Witchup")
+                    .set_description(message)
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show()
+                    != rfd::MessageDialogResult::Ok
+            {
+                return;
+            }
+            {
+                let mut j = d.job.lock().unwrap();
+                if j.quitting {
+                    return;
+                }
+                j.quitting = true;
+                j.paused = true;
+                j.sequence += 1;
+                j.stop_proposal();
+            }
+            let _ = revoke_local(&d, None);
+            stop(&d);
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let d = app.state::<Arc<Desktop>>();
+                while d.job.lock().unwrap().pending_work() {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                // The outcome can change during cancellation. Keep the
+                // pending receipt or unconfirmed process visible at exit.
+                let outcome = d.job.lock().unwrap().exit_notice();
+                if let Some(message) = outcome
+                    && outcome != notice
+                {
+                    rfd::MessageDialog::new()
+                        .set_title("Witchup 退出前的任务状态")
+                        .set_description(message)
+                        .show();
+                }
+                #[cfg(feature = "smoke")]
+                if smoke::TRAY_TEST.load(std::sync::atomic::Ordering::Acquire) {
+                    // A distinct code prevents a second-instance forwarding exit
+                    // from passing the independent-tool lifetime test.
+                    let background_stopped = d.background.lock().unwrap().is_none();
+                    let stopped =
+                        background_stopped && d.monitor.lock().unwrap().active().is_none();
+                    app.exit(if stopped { smoke::TRAY_OK } else { 115 });
+                    return;
+                }
+                app.exit(0);
+            });
+        }
+        _ => (),
+    }
+}
 fn main() {
     let context = tauri::generate_context!();
     #[cfg(feature = "smoke")]
@@ -402,73 +482,7 @@ fn main() {
                         show(tray.app_handle())
                     }
                 })
-                .on_menu_event(|app, event| {
-                    let d = app.state::<Arc<Desktop>>();
-                    match event.id().as_ref() {
-                        "open" => show(app),
-                        "cancel" => stop(&d),
-                        "stop_monitor" => {
-                            let _ = revoke_local(&d, None);
-                        }
-                        "stop_turn" => d.job.lock().unwrap().stop_proposal(),
-                        "pause" => {
-                            let mut j = d.job.lock().unwrap();
-                            j.paused = !j.paused;
-                            j.sequence += 1;
-                        }
-                        "exit" => {
-                            let notice = {
-                                let j = d.job.lock().unwrap();
-                                if j.quitting {
-                                    return;
-                                }
-                                j.exit_notice()
-                            };
-                            if let Some(message) = notice
-                                && rfd::MessageDialog::new()
-                                    .set_title("退出 Witchup")
-                                    .set_description(message)
-                                    .set_buttons(rfd::MessageButtons::OkCancel)
-                                    .show()
-                                    != rfd::MessageDialogResult::Ok
-                            {
-                                return;
-                            }
-                            {
-                                let mut j = d.job.lock().unwrap();
-                                if j.quitting {
-                                    return;
-                                }
-                                j.quitting = true;
-                                j.paused = true;
-                                j.sequence += 1;
-                                j.stop_proposal();
-                            }
-                            let _ = revoke_local(&d, None);
-                            stop(&d);
-                            let app = app.clone();
-                            std::thread::spawn(move || {
-                                let d = app.state::<Arc<Desktop>>();
-                                while d.job.lock().unwrap().pending_work() {
-                                    std::thread::sleep(std::time::Duration::from_millis(50))
-                                }
-                                // The outcome can change during cancellation. Keep the
-                                // pending receipt or unconfirmed process visible at exit.
-                                let outcome = d.job.lock().unwrap().exit_notice();
-                                if let Some(message) = outcome
-                                    && outcome != notice
-                                {
-                                    rfd::MessageDialog::new()
-                                        .set_title("Witchup 退出前的任务状态")
-                                        .set_description(message)
-                                        .show();
-                                }
-                                app.exit(0);
-                            });
-                        }
-                        _ => (),
-                    }
-                })
+                .on_menu_event(|app, event| tray_action(app, event.id().as_ref()))
                 .build(app)?;
             #[cfg(feature = "smoke")]
             smoke::start(app.handle().clone(), tmp);

@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 pub static READY: AtomicBool = AtomicBool::new(false);
+pub static TRAY_TEST: AtomicBool = AtomicBool::new(false);
+pub const TRAY_OK: i32 = 114;
 include!(concat!(env!("OUT_DIR"), "/fault.rs"));
 pub static LIVE_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 pub static INTERRUPTED_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -25,6 +27,10 @@ pub fn start(app: AppHandle, tmp: tempfile::TempDir) {
     thread::spawn(move || {
         let code = exercise(&app, &tmp).unwrap_or(79);
         drop(tmp);
+        if code == 0 && TRAY_TEST.load(Ordering::Acquire) {
+            tray_action(&app, "exit");
+            return;
+        }
         app.exit(code);
     });
 }
@@ -101,6 +107,21 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         digest: PIN.ok_or("no worker")?,
     };
     let g = Grant::local(&root, &[], true)?;
+    if std::env::args_os().any(|arg| arg == "--tray-lifetime") {
+        tray_action(app, "pause");
+        if begin_scan(state.inner().clone(), image, g, |_| {}).is_ok()
+            || !history(&state.dir)?.is_empty()
+            || state.monitor.lock().unwrap().active() != Some(generation)
+        {
+            return Ok(116);
+        }
+        tray_action(app, "pause");
+        if state.job.lock().unwrap().paused || state.background.lock().unwrap().is_none() {
+            return Ok(117);
+        }
+        TRAY_TEST.store(true, Ordering::Release);
+        return Ok(0);
+    }
     let first = scan(&state.dir, &image, &g, |_| {})?;
     if first.files != 1 || first.bytes != 7 {
         return Ok(76);
