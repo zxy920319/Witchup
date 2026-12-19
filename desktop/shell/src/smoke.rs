@@ -101,14 +101,26 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !until(|| state.background.lock().unwrap().is_none()) {
         return Ok(90);
     }
-    let mut local = state.monitor.lock().unwrap();
-    if local.active() != Some(generation) {
+    if state.monitor.lock().unwrap().active() != Some(generation) {
         return Ok(91);
     }
-    local.end(generation);
-    if local.history(generation).is_some() {
+    w.close()?;
+    if !until(|| state.background.lock().unwrap().is_some()) {
+        return Ok(93);
+    }
+    if revoke_local(&state, None).is_err()
+        || state.background.lock().unwrap().is_some()
+        || state.monitor.lock().unwrap().history(generation).is_some()
+    {
         return Ok(92);
     }
+    let next = state.monitor.lock().unwrap().start();
+    if revoke_local(&state, Some(generation)).is_err()
+        || state.monitor.lock().unwrap().active() != Some(next)
+    {
+        return Ok(94);
+    }
+    state.monitor.lock().unwrap().end(next);
     Ok(0)
 }
 

@@ -3,7 +3,7 @@ import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
 import LocalMonitor from "../src/LocalMonitor.vue";
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
 const call = vi.mocked(invoke);
 const sample = {
   device: "local",
@@ -20,6 +20,28 @@ beforeEach(() => {
   call.mockResolvedValue(undefined);
 });
 afterEach(() => vi.useRealTimers());
+it("clears on tray revoke and ignores stale notifications after restart", async () => {
+  const v = mount(LocalMonitor);
+  call.mockResolvedValueOnce(7).mockResolvedValueOnce([sample]);
+  await v.get("button").trigger("click");
+  await flushPromises();
+  const { revoked } = call.mock.calls[0][1] as {
+    revoked: { onmessage: (id: number) => void };
+  };
+  revoked.onmessage(7);
+  await flushPromises();
+  expect(v.text()).toContain("从托盘停止");
+  expect(v.text()).not.toContain("123");
+  call
+    .mockResolvedValueOnce(8)
+    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+  await v.get("button").trigger("click");
+  await flushPromises();
+  revoked.onmessage(7);
+  await flushPromises();
+  expect(v.text()).toContain("123");
+  v.unmount();
+});
 it("keeps measured zero distinct from missing counters and expires delayed PDH data", async () => {
   const v = mount(LocalMonitor);
   const at_ms = Date.now();
@@ -38,15 +60,13 @@ it("keeps measured zero distinct from missing counters and expires delayed PDH d
   expect(v.text()).toContain("写入 未知");
   expect(v.text()).toContain("3.00 GiB");
   await v.get("button").trigger("click");
-  call
-    .mockResolvedValueOnce(14)
-    .mockResolvedValueOnce([
-      {
-        ...sample,
-        at_ms,
-        performance: { ...performance, at_ms: at_ms - 16000 },
-      },
-    ]);
+  call.mockResolvedValueOnce(14).mockResolvedValueOnce([
+    {
+      ...sample,
+      at_ms,
+      performance: { ...performance, at_ms: at_ms - 16000 },
+    },
+  ]);
   await v.get("button").trigger("click");
   await flushPromises();
   expect(v.text()).toContain("读取 已过期");

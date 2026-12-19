@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import App from "../src/App.vue";
 import { useInventory } from "../src/inventory";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
 const mock = vi.mocked(invoke);
 const init = {
   ready: true,

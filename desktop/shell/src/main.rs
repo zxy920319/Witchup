@@ -30,18 +30,25 @@ struct Job {
 }
 struct Desktop {
     monitor: Mutex<Local>,
+    revoked: Mutex<Option<tauri::ipc::Channel<u64>>>,
     background: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     dir: PathBuf,
     job: Mutex<Job>,
 }
 #[tauri::command]
-fn start_local(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) -> Option<u64> {
-    if window.label() != "main" || !window.is_visible().ok()? {
+fn start_local(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    revoked: tauri::ipc::Channel<u64>,
+) -> Option<u64> {
+    if window.label() != "main" || !window.is_visible().ok()? || state.job.lock().ok()?.quitting {
         return None;
     }
     // Only an explicit opt-in starts a new generation. Restoring the window
     // reads the original one, so a late stop cannot revoke a newer opt-in.
-    Some(state.monitor.lock().ok()?.start())
+    let mut local = state.monitor.lock().ok()?;
+    *state.revoked.lock().ok()? = Some(revoked);
+    Some(local.start())
 }
 #[tauri::command]
 async fn read_local(
@@ -95,10 +102,30 @@ fn sample_hidden(state: &Arc<Desktop>) {
     }
 }
 #[tauri::command]
-fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
-    if let Ok(mut local) = state.monitor.lock() {
-        local.end(generation)
+fn stop_local(state: State<Arc<Desktop>>, generation: u64) -> Result<(), ()> {
+    revoke_local(&state, Some(generation))
+}
+// Match sample_hidden's lock order. Release all locks before notifying the view.
+fn revoke_local(state: &Desktop, expected: Option<u64>) -> Result<(), ()> {
+    let (id, channel) = {
+        let mut slot = state.background.lock().map_err(|_| ())?;
+        let mut local = state.monitor.lock().map_err(|_| ())?;
+        let Some(id) = local.active() else {
+            return Ok(());
+        };
+        if expected.is_some_and(|generation| generation != id) {
+            return Ok(());
+        }
+        slot.take();
+        local.stop();
+        (id, state.revoked.lock().map_err(|_| ())?.take())
+    };
+    if expected.is_none()
+        && let Some(channel) = channel
+    {
+        let _ = channel.send(id);
     }
+    Ok(())
 }
 #[derive(Serialize)]
 struct View {
@@ -238,6 +265,7 @@ fn main() {
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
                 monitor: Mutex::default(),
+                revoked: Mutex::default(),
                 background: Mutex::default(),
                 dir,
                 job: Mutex::default(),
@@ -266,8 +294,12 @@ fn main() {
             let pause = item("pause", "暂停或恢复新任务")?;
             let stop_turn = item("stop_turn", "停止本次受托任务")?;
             let cancel = item("cancel", "取消当前扫描")?;
+            let stop_monitor = item("stop_monitor", "停止本机监控并清空趋势")?;
             let quit = item("exit", "退出 Witchup")?;
-            let menu = Menu::with_items(app, &[&open, &pause, &cancel, &stop_turn, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[&open, &stop_monitor, &pause, &cancel, &stop_turn, &quit],
+            )?;
             TrayIconBuilder::with_id("witchup")
                 .tooltip("Witchup")
                 .icon(app.default_window_icon().unwrap().clone())
@@ -290,6 +322,9 @@ fn main() {
                     match event.id().as_ref() {
                         "open" => show(app),
                         "cancel" => stop(&d),
+                        "stop_monitor" => {
+                            let _ = revoke_local(&d, None);
+                        }
                         "stop_turn" => d.job.lock().unwrap().stop_proposal(),
                         "pause" => {
                             let mut j = d.job.lock().unwrap();
@@ -318,6 +353,7 @@ fn main() {
                                 j.quitting = true;
                                 j.stop_proposal();
                             }
+                            let _ = revoke_local(&d, None);
                             stop(&d);
                             let app = app.clone();
                             std::thread::spawn(move || {

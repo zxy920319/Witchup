@@ -12,7 +12,7 @@ defineProps<{
 }>();
 const emit = defineEmits<{ active: [boolean]; inventory: [boolean] }>();
 defineExpose({ stop });
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { Activity, Square } from "@lucide/vue";
 type Reading = {
   device: string;
@@ -165,7 +165,16 @@ async function start() {
   enabled.value = true;
   const token = ++version;
   try {
-    const g = await invoke<number | null>("start_local");
+    const revoked = new Channel<number>();
+    let early: number | undefined;
+    revoked.onmessage = (id) => {
+      if (generation === id) {
+        generation = undefined;
+        stop();
+        message.value = "本机监控已从托盘停止，趋势已清空。";
+      } else early = id;
+    };
+    const g = await invoke<number | null>("start_local", { revoked });
     if (token !== version) {
       if (g != null) release(g);
       return;
@@ -176,6 +185,10 @@ async function start() {
       return;
     }
     generation = g;
+    if (early === g) {
+      revoked.onmessage(g);
+      return;
+    }
     if (!document.hidden) await read(token, g);
   } catch {
     if (token === version) {
