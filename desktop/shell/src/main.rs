@@ -19,6 +19,8 @@ mod smoke;
 
 #[derive(Default)]
 struct Job {
+    binding_epoch: u64,
+    inspecting: bool,
     binding: Option<witchup_core::tools::bridge::Binding>,
     pairing: Option<witchup_core::tools::bridge::Pairing>,
     card: Option<proposal::Card>,
@@ -41,6 +43,29 @@ struct Desktop {
     job: Mutex<Job>,
 }
 impl Job {
+    fn invalidate_binding(&mut self) -> u64 {
+        if self.startup_check.is_some() {
+            self.binding_epoch += 1;
+            self.startup_check = Some(Observation::Unavailable);
+            self.pairing = None;
+            self.sequence += 1;
+        }
+        self.sequence
+    }
+
+    fn finish_inspection(
+        &mut self,
+        epoch: u64,
+        result: (Observation, Option<witchup_core::tools::bridge::Pairing>),
+    ) {
+        self.inspecting = false;
+        if !self.quitting && epoch == self.binding_epoch {
+            self.startup_check = Some(result.0);
+            self.pairing = result.1;
+        }
+        self.sequence += 1;
+    }
+
     fn admit_scan(&mut self, grant: Grant) -> Result<(), String> {
         if self.quitting || self.paused || self.grant.is_some() {
             return Err("当前无法开始新扫描".into());
@@ -188,6 +213,7 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) -> Result<(), ()> {
 }
 #[derive(Serialize)]
 struct AccessStatus {
+    sequence: u64,
     can_recheck: bool,
     check: Option<Observation>,
     pairing: Option<witchup_core::tools::bridge::Pairing>,
@@ -201,7 +227,8 @@ fn access_status(state: State<Arc<Desktop>>) -> Result<AccessStatus, ()> {
     let monitor = state.monitor.try_lock().map_err(|_| ())?.subscription();
     let job = state.job.try_lock().map_err(|_| ())?;
     Ok(AccessStatus {
-        can_recheck: job.binding.is_some() && job.startup_check != Some(Observation::Checking),
+        sequence: job.sequence,
+        can_recheck: job.binding.is_some() && !job.inspecting,
         check: job.startup_check,
         pairing: job.pairing.clone(),
         scan: job.active_scan(),
@@ -211,32 +238,36 @@ fn access_status(state: State<Arc<Desktop>>) -> Result<AccessStatus, ()> {
 }
 
 #[tauri::command]
+fn invalidate_binding(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) -> Result<u64, ()> {
+    if window.label() != "main" {
+        return Err(());
+    }
+    Ok(state.job.lock().map_err(|_| ())?.invalidate_binding())
+}
+
+#[tauri::command]
 fn recheck_binding(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) -> bool {
     if window.label() != "main" || !window.is_visible().unwrap_or(false) {
         return false;
     }
     let d = state.inner().clone();
-    let binding = {
+    let (binding, epoch) = {
         let mut job = d.job.lock().unwrap();
-        if job.quitting || job.startup_check == Some(Observation::Checking) {
+        if job.quitting || job.inspecting {
             return false;
         }
         let Some(binding) = job.binding.clone() else {
             return false;
         };
         job.pairing = None;
+        job.inspecting = true;
         job.startup_check = Some(Observation::Checking);
         job.sequence += 1;
-        binding
+        (binding, job.binding_epoch)
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let (observed, pairing) = binding.inspect();
-        let mut j = d.job.lock().unwrap();
-        if !j.quitting {
-            j.startup_check = Some(observed);
-            j.pairing = pairing;
-            j.sequence += 1;
-        }
+        let result = binding.inspect();
+        d.job.lock().unwrap().finish_inspection(epoch, result);
     });
     true
 }
@@ -454,6 +485,30 @@ fn cancel(state: State<Arc<Desktop>>, generation: u64) -> bool {
 
 #[cfg(all(test, feature = "smoke"))]
 #[test]
+fn offline_invalidates_inflight_checks_without_stopping_local_work() {
+    let mut job = Job {
+        inspecting: true,
+        startup_check: Some(Observation::Checking),
+        ..Default::default()
+    };
+    let epoch = job.binding_epoch;
+    let tmp = tempfile::tempdir().unwrap();
+    job.admit_scan(Grant::local(tmp.path(), &[], false).unwrap())
+        .unwrap();
+    let scan = job.active_scan().unwrap();
+    let floor = job.invalidate_binding();
+    assert!(floor > scan);
+    assert!(job.inspecting);
+    job.finish_inspection(epoch, (Observation::Matched, None));
+    assert!(!job.inspecting);
+    assert!(job.startup_check == Some(Observation::Unavailable));
+    assert!(job.cancel_scan(scan));
+    job.finish_inspection(job.binding_epoch, (Observation::Mismatch, None));
+    assert!(job.startup_check == Some(Observation::Mismatch));
+}
+
+#[cfg(all(test, feature = "smoke"))]
+#[test]
 fn delayed_cancel_cannot_revoke_the_next_scan() {
     let root = tempfile::tempdir().unwrap();
     let grant = || Grant::local(root.path(), &[], false).unwrap();
@@ -640,7 +695,12 @@ fn main() {
                 proposal::start(app.state::<Arc<Desktop>>().inner().clone());
             } else if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--check-active") {
                 let d = app.state::<Arc<Desktop>>().inner().clone();
-                d.job.lock().unwrap().startup_check = Some(Observation::Checking);
+                let epoch = {
+                    let mut job = d.job.lock().unwrap();
+                    job.inspecting = true;
+                    job.startup_check = Some(Observation::Checking);
+                    job.binding_epoch
+                };
                 std::thread::spawn(move || {
                     use std::io::Read;
                     let mut b = Vec::new();
@@ -654,9 +714,7 @@ fn main() {
                         .map_or((Observation::Unavailable, None), |b| b.inspect());
                     let mut j = d.job.lock().unwrap();
                     j.binding = binding;
-                    j.startup_check = Some(observed);
-                    j.pairing = pairing;
-                    j.sequence += 1;
+                    j.finish_inspection(epoch, (observed, pairing));
                 });
             }
             let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
@@ -723,6 +781,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             access_status,
+            invalidate_binding,
             recheck_binding,
             revoke_monitor,
             snapshot,

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+const props = defineProps<{ offline?: boolean; bindingFloor?: number }>();
 import { X } from "@lucide/vue";
 type Status = {
+  sequence: number;
   check: "checking" | "matched" | "mismatch" | "unavailable" | null;
   can_recheck: boolean;
   pairing: {
@@ -17,9 +19,15 @@ type Status = {
   hashing: boolean;
   monitor: [number, { services: boolean; performance: boolean }] | null;
 };
-const emit = defineEmits<{ close: []; refresh: [] }>();
+const emit = defineEmits<{ close: []; refresh: []; retry: [] }>();
 const panel = ref<HTMLDialogElement>();
 const status = ref<Status>();
+const masked = computed(
+  () =>
+    props.offline ||
+    (!!props.bindingFloor &&
+      !(status.value && status.value.sequence >= props.bindingFloor)),
+);
 const busy = ref(false);
 const unavailable = ref(false);
 const message = ref("");
@@ -43,7 +51,7 @@ let epoch = 0,
 const label = (v: boolean | null) =>
   v === true ? "允许" : v === false ? "拒绝" : "未核实";
 async function recheck() {
-  if (busy.value || !status.value?.can_recheck) return;
+  if (masked.value || busy.value || !status.value?.can_recheck) return;
   const token = ++epoch;
   clearTimeout(timer);
   busy.value = true;
@@ -146,12 +154,16 @@ onUnmounted(() => {
       <h2>Hub 与项目绑定</h2>
       <p>
         {{
-          status.check
-            ? checks[status.check]
-            : "本次启动未通过 Client 核对绑定。"
+          offline
+            ? "当前离线，本机仍可停止。"
+            : masked
+              ? "尚未重新核对绑定。"
+              : status.check
+                ? checks[status.check]
+                : "本次启动未通过 Client 核对绑定。"
         }}
       </p>
-      <div v-if="status.check === 'matched' && status.pairing">
+      <div v-if="!masked && status.check === 'matched' && status.pairing">
         <p>
           设备 <code>{{ status.pairing.device }}</code>
         </p>
@@ -174,12 +186,19 @@ onUnmounted(() => {
       </div>
       <button
         class="outline"
-        v-if="status.can_recheck"
+        v-if="!masked && status.can_recheck"
         data-recheck
         :disabled="busy"
         @click="recheck"
       >
         重新核对原绑定
+      </button>
+      <button
+        v-if="!offline && bindingFloor === Infinity"
+        class="outline"
+        @click="emit('retry')"
+      >
+        重试连接检查
       </button>
       <h2>本机临时授权</h2>
       <article>

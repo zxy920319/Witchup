@@ -6,6 +6,7 @@ import Access from "../src/AccessSettings.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
 const active = {
+  sequence: 7,
   check: "matched",
   can_recheck: true,
   pairing: {
@@ -33,6 +34,35 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
   vi.useRealTimers();
+});
+it("masks cached grants across reconnect while allowing local revocation", async () => {
+  call
+    .mockResolvedValueOnce(active)
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce({ ...active, monitor: null })
+    .mockResolvedValueOnce({
+      ...active,
+      monitor: null,
+      sequence: 9,
+      check: "mismatch",
+      pairing: null,
+    });
+  const v = mount(Access);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(v.text()).toContain("device-a");
+  await v.setProps({ offline: true, bindingFloor: Infinity });
+  expect(v.text()).not.toContain("device-a");
+  expect(v.find("[data-recheck]").exists()).toBe(false);
+  await v.get("[data-revoke-monitor]").trigger("click");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(call).toHaveBeenCalledWith("revoke_monitor", { generation: 4 });
+  await v.setProps({ offline: false, bindingFloor: 8 });
+  expect(v.text()).not.toContain("project-b");
+  expect(v.text()).toContain("尚未重新核对");
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(v.text()).toContain("绑定冲突");
+  expect(v.text()).not.toContain("device-a");
+  v.unmount();
 });
 it("rechecks the original native binding with no renderer-selected identity", async () => {
   call

@@ -84,6 +84,33 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         }) {
             return Ok(121);
         }
+        if expected == Some(Observation::Matched) {
+            let before = state.job.lock().unwrap().sequence;
+            w.eval("window.dispatchEvent(new Event('offline'))")?;
+            if !until(|| {
+                let job = state.job.lock().unwrap();
+                job.sequence > before
+                    && job.startup_check == Some(Observation::Unavailable)
+                    && job.pairing.is_none()
+            }) {
+                return Ok(122);
+            }
+            if !until(|| {
+                let _ = w.eval(
+                    r#"
+                if (!document.body.dataset.reconnected &&
+                    document.querySelector('dialog')?.textContent.includes('当前离线') &&
+                    !document.querySelector('dialog code')) {
+                    document.body.dataset.reconnected='yes';
+                    window.dispatchEvent(new Event('online'));
+                }"#,
+                );
+                let job = state.job.lock().unwrap();
+                job.sequence >= before + 4 && job.startup_check == expected && job.pairing.is_some()
+            }) {
+                return Ok(123);
+            }
+        }
         w.eval("document.querySelector('dialog header button')?.click()")?;
     }
     if app.tray_by_id("witchup").is_none() {

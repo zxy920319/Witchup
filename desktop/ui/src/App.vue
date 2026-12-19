@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch, nextTick } from "vue";
+import { ref, onMounted, onUnmounted, watch, nextTick, computed } from "vue";
+import { invoke } from "@tauri-apps/api/core";
 import {
   Activity,
   HardDrive,
@@ -84,6 +85,36 @@ const startupChecks = {
   unavailable: "未能核对 Hub 执行记录。本机盘点仍可使用。",
 };
 const store = useInventory();
+// A connectivity hint can invalidate a result, never grant access. Wait for
+// the native sequence barrier before displaying either polling stream again.
+const offline = ref(!navigator.onLine);
+const bindingFloor = ref(0);
+const masked = computed(
+  () =>
+    offline.value || store.stale || store.state.sequence < bindingFloor.value,
+);
+let transition = 0;
+async function connectionChanged(event?: Event) {
+  const token = ++transition;
+  offline.value = event ? event.type === "offline" : !navigator.onLine;
+  bindingFloor.value = Infinity;
+  try {
+    const sequence = await invoke<number>("invalidate_binding");
+    if (
+      !active ||
+      token !== transition ||
+      !Number.isSafeInteger(sequence) ||
+      sequence < 0
+    )
+      return;
+    bindingFloor.value = sequence;
+    if (!offline.value && store.state.startup_check && !document.hidden)
+      await invoke("recheck_binding");
+    if (active && token === transition) void store.refresh(true);
+  } catch {
+    // Keep an unconfirmed barrier masked. Local controls stay independent.
+  }
+}
 const historyView = ref(false);
 const hash = ref(false);
 const excludePrivate = ref(false);
@@ -165,11 +196,16 @@ function keys(e: KeyboardEvent) {
   }
 }
 onMounted(() => {
+  window.addEventListener("offline", connectionChanged);
+  window.addEventListener("online", connectionChanged);
+  if (offline.value) void connectionChanged();
   void tick();
   window.addEventListener("keydown", keys);
 });
 onUnmounted(() => {
   active = false;
+  window.removeEventListener("offline", connectionChanged);
+  window.removeEventListener("online", connectionChanged);
   clearTimeout(timer);
   clearTimeout(debounce);
   window.removeEventListener("keydown", keys);
@@ -235,13 +271,16 @@ onUnmounted(() => {
   </aside>
   <AccessSettings
     v-if="settings"
+    :offline="offline"
+    :binding-floor="bindingFloor"
+    @retry="connectionChanged()"
     @close="settings = false"
     @refresh="store.refresh"
   />
   <Proposal
     v-if="store.state.proposal"
     :key="store.state.proposal.request"
-    :stale="store.stale"
+    :stale="store.stale || offline"
     :card="store.state.proposal"
     :paused="store.state.paused"
     @refresh="store.refresh"
@@ -305,10 +344,16 @@ onUnmounted(() => {
     </header>
     <div
       v-if="store.state.startup_check"
-      :class="store.state.startup_check === 'matched' ? 'notice' : 'alert'"
+      :class="
+        !masked && store.state.startup_check === 'matched' ? 'notice' : 'alert'
+      "
       role="status"
     >
-      <ShieldCheck />{{ startupChecks[store.state.startup_check] }}
+      <ShieldCheck />{{
+        masked
+          ? startupChecks.unavailable
+          : startupChecks[store.state.startup_check]
+      }}
     </div>
     <div
       class="alert"

@@ -446,6 +446,45 @@ it.each([
   expect(view.get("header button").attributes("disabled")).toBeUndefined();
   view.unmount();
 });
+it("rechecks only the original binding after reconnect and ignores delayed disconnect replies", async () => {
+  let release!: (n: number) => void;
+  const delayed = new Promise<number>((resolve) => {
+    release = resolve;
+  });
+  let invalidations = 0;
+  mock.mockImplementation(async (cmd) => {
+    if (cmd === "snapshot")
+      return {
+        ...init,
+        sequence: invalidations ? 4 : 1,
+        startup_check: invalidations ? "mismatch" : "matched",
+      };
+    if (cmd === "invalidate_binding")
+      return ++invalidations === 1 ? delayed : 3;
+    if (cmd === "recheck_binding") return true;
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  expect(v.text()).toContain("仅供查看");
+  window.dispatchEvent(new Event("offline"));
+  await flushPromises();
+  expect(v.text()).not.toContain("仅供查看");
+  expect(mock.mock.calls.some(([cmd]) => cmd === "recheck_binding")).toBe(
+    false,
+  );
+  window.dispatchEvent(new Event("online"));
+  await flushPromises();
+  release(2);
+  await flushPromises();
+  expect(v.text()).toContain("未接管任务");
+  expect(mock.mock.calls.filter(([cmd]) => cmd === "recheck_binding")).toEqual([
+    ["recheck_binding"],
+  ]);
+  v.unmount();
+  window.dispatchEvent(new Event("online"));
+  expect(invalidations).toBe(2);
+});
 it("filters model candidates before pagination and labels filename precision", async () => {
   const store = useInventory();
   store.modelsOnly = true;
