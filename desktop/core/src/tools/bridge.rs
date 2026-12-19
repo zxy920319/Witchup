@@ -104,16 +104,22 @@ impl Binding {
             && v["device_id"] == self.device_id
             && v["session_id"] == self.session_id
     }
-    fn status(&self, v: &Value) -> bool {
+    fn status(&self, v: &Value) -> Result<()> {
         let c = &v["context"];
+        if !self.same(v) || c["project_id"] != self.project_id {
+            return Err(Mismatch.into());
+        }
         // Only this observed non-expiring grant profile is supported here.
-        self.same(v)
-            && c["project_id"] == self.project_id
-            && c["access_pending"] == false
+        if c["access_pending"] == false
             && c["unified_device"] == true
             && c["project_scopes"]["read"] == true
             && c["project_scopes"]["execution:report"] == true
             && c["expires_at"] == "9999-12-31T00:00:00Z"
+        {
+            Ok(())
+        } else {
+            Err("grant unavailable".into())
+        }
     }
     fn current(&self, v: &Value) -> bool {
         let c = &v["context"];
@@ -186,9 +192,7 @@ impl Binding {
             crate::unique::check(&result.stdout).map_err(|_| "ambiguous client reply")?;
             serde_json::from_slice(&result.stdout).map_err(|_| "invalid client reply".into())
         };
-        if !self.status(&query("status", b"")?) {
-            return Err("grant mismatch".into());
-        }
+        self.status(&query("status", b"")?)?;
         if !self.current(&query(
             "context",
             &serde_json::to_vec(&json!({"ticket_id":self.ticket_id}))?,
@@ -260,6 +264,38 @@ impl Binding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn binding_conflict_differs_from_missing_scope_and_never_switches_target() -> Result<()> {
+        let b = Binding {
+            device_id: "d".into(),
+            project_id: "p".into(),
+            session_id: "s".into(),
+            ticket_id: "t".into(),
+            execution_id: "e".into(),
+            snapshot_id: "snap".into(),
+            row_version: 1,
+        };
+        let status = json!({"codex_device":true,"device_id":"d","session_id":"s","context":{"project_id":"p","access_pending":false,"unified_device":true,"project_scopes":{"read":true,"execution:report":true},"expires_at":"9999-12-31T00:00:00Z"}});
+        b.status(&status)?;
+        for field in ["/device_id", "/session_id", "/context/project_id"] {
+            let mut other = status.clone();
+            *other.pointer_mut(field).unwrap() = json!("other");
+            assert!(b.status(&other).unwrap_err().is::<Mismatch>());
+        }
+        for field in [
+            "/context/project_scopes/read",
+            "/context/project_scopes/execution:report",
+            "/context/unified_device",
+            "/context/expires_at",
+            "/context/access_pending",
+        ] {
+            let mut other = status.clone();
+            *other.pointer_mut(field).unwrap() = Value::Null;
+            assert!(!b.status(&other).unwrap_err().is::<Mismatch>());
+        }
+        b.status(&status)?;
+        Ok(())
+    }
     #[test]
     fn rejects_injected_or_empty_identity() {
         assert!(!valid("--project"));

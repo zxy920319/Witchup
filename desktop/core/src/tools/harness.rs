@@ -120,17 +120,20 @@ pub struct Capability {
     pub flags_exit: u32,
     pub diagnostic_bytes: usize,
 }
+pub(super) fn pinned_version(tool: Tool) -> Result<&'static str> {
+    match tool {
+        Tool::Codex => Ok("0.175.0"),
+        Tool::Dsh => Ok("0.3.0-rc.2"),
+        _ => Err("unsupported".into()),
+    }
+}
 /// These are advertised switches only and do not authorize a turn.
 pub fn inspect(p: &Package) -> Result<Capability> {
     let w = Workspace::new()?;
-    let (version, sub, permission, policy) = match p.tool() {
-        Tool::Codex => ("0.175.0", "exec", "--sandbox", "--ignore-user-config"),
-        Tool::Dsh => (
-            "0.3.0-rc.2",
-            "headless",
-            "--permission-mode",
-            "--approval-policy",
-        ),
+    let version = pinned_version(p.tool())?;
+    let (sub, permission, policy) = match p.tool() {
+        Tool::Codex => ("exec", "--sandbox", "--ignore-user-config"),
+        Tool::Dsh => ("headless", "--permission-mode", "--approval-policy"),
         _ => return Err("unsupported".into()),
     };
     let v = w.probe(p, &["--version"])?;

@@ -1,6 +1,6 @@
 use super::*;
 use std::io::Read;
-use witchup_core::tools::proposal::{Controls, Phase};
+use witchup_core::tools::proposal::{Controls, Phase, Preview, Review};
 
 #[derive(Clone, Serialize)]
 struct Activity {
@@ -28,6 +28,7 @@ pub struct Card {
     project: String,
     ticket: String,
     execution: String,
+    preview: Option<Preview>,
     request: String,
     revision: i64,
     codex: bool,
@@ -66,6 +67,7 @@ impl Card {
             project: String::new(),
             ticket: String::new(),
             execution: String::new(),
+            preview: None,
             request: String::new(),
             revision: 0,
             codex: false,
@@ -82,6 +84,11 @@ impl Card {
             return;
         }
         self.phase = phase;
+        if phase == Phase::ChangeReview
+            && let Some(preview) = self.preview.as_mut()
+        {
+            preview.for_change();
+        }
         let number = self.activity.back().map_or(1, |last| last.number + 1);
         if self.activity.len() >= 32 {
             self.activity.pop_front();
@@ -148,27 +155,20 @@ impl Controls for Desktop {
             job.sequence += 1
         }
     }
-    fn review(
-        &self,
-        project: String,
-        ticket: String,
-        execution: String,
-        request: String,
-        revision: i64,
-        codex: bool,
-    ) {
+    fn review(&self, review: Review) {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
             && let Some(c) = j.card.as_mut()
             && !c.cancelled
         {
             c.transition(Phase::Review);
-            c.project = project;
-            c.ticket = ticket;
-            c.execution = execution;
-            c.request = request;
-            c.revision = revision;
-            c.codex = codex;
+            c.project = review.project;
+            c.ticket = review.ticket;
+            c.execution = review.execution;
+            c.request = review.request;
+            c.revision = review.revision;
+            c.codex = review.codex;
+            c.preview = Some(review.preview);
             j.sequence += 1
         }
     }
@@ -259,12 +259,18 @@ pub fn approve_proposal(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
     request: String,
+    proof: String,
 ) -> bool {
     if window.label() != "main" || !window.is_visible().unwrap_or(false) {
         return false;
     }
     let mut j = state.job.lock().unwrap();
-    if j.paused || j.quitting || !j.card.as_mut().is_some_and(|c| c.approve(&request)) {
+    if j.paused
+        || j.quitting
+        || !j.card.as_mut().is_some_and(|c| {
+            c.preview.as_ref().is_some_and(|p| p.accepts(&proof)) && c.approve(&request)
+        })
+    {
         return false;
     }
     j.sequence += 1;
@@ -275,12 +281,18 @@ pub fn apply_filter_change(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
     request: String,
+    proof: String,
 ) -> bool {
     if window.label() != "main" || !window.is_visible().unwrap_or(false) {
         return false;
     }
     let mut j = state.job.lock().unwrap();
-    if j.paused || j.quitting || !j.card.as_mut().is_some_and(|c| c.approve_change(&request)) {
+    if j.paused
+        || j.quitting
+        || !j.card.as_mut().is_some_and(|c| {
+            c.preview.as_ref().is_some_and(|p| p.accepts(&proof)) && c.approve_change(&request)
+        })
+    {
         return false;
     }
     j.sequence += 1;

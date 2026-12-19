@@ -9,6 +9,13 @@ const card = {
   project: "p",
   ticket: "t",
   request: "r",
+  preview: {
+    device: "dev-a",
+    version: "test",
+    epoch: "5",
+    expires: Math.floor(Date.now() / 1000) + 1000,
+    proof: "approval-5",
+  },
   revision: 9,
 };
 it("shows only the current execution without exposing transport identifiers or promising resume", async () => {
@@ -31,14 +38,41 @@ it("shows only the current execution without exposing transport identifiers or p
   expect(view.find("[data-stop]").exists()).toBe(true);
   view.unmount();
 });
-it("sends only the selected request, never starts without approval", async () => {
+it("disables late approvals but keeps the request-bound stop", async () => {
+  vi.useFakeTimers();
+  const view = mount(Proposal, {
+    props: {
+      card: {
+        ...card,
+        preview: {
+          ...card.preview,
+          expires: Math.floor(Date.now() / 1000) + 2,
+        },
+      },
+      paused: false,
+    },
+  });
+  try {
+    expect(view.text()).toContain("授权代次 5");
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
+    expect(view.get("[data-stop]").attributes("disabled")).toBeUndefined();
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+it("sends the selected request and local approval proof", async () => {
   const view = mount(Proposal, { props: { card, paused: true } });
   expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
   expect(invoke).not.toHaveBeenCalled();
   await view.setProps({ paused: false });
   await view.get("[data-approve]").trigger("click");
   await flushPromises();
-  expect(invoke).toHaveBeenLastCalledWith("approve_proposal", { request: "r" });
+  expect(invoke).toHaveBeenLastCalledWith("approve_proposal", {
+    request: "r",
+    proof: "approval-5",
+  });
   await view.setProps({ card: { ...card, phase: "running" } });
   expect(view.find("[data-approve]").exists()).toBe(false);
   await view.get("[data-stop]").trigger("click");
@@ -119,6 +153,7 @@ it("keeps Codex execution separate from a one-file write", async () => {
   await flushPromises();
   expect(invoke).toHaveBeenLastCalledWith("apply_filter_change", {
     request: "r",
+    proof: "approval-5",
   });
   await view.setProps({ card: { ...c, phase: "applied" } });
   expect(view.text()).toContain("尚待测试");

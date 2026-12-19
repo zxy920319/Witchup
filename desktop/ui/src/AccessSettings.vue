@@ -128,7 +128,7 @@ onUnmounted(() => {
           项目 <code>{{ status.pairing.project }}</code>
         </p>
         <p>
-          来源为启动时的 Client 回读。当前有效期和撤销请在 Hub 设备授权中核对。
+          启动时 Client 回读为长期授权。当前有效期和撤销请在 Hub 设备授权中核对。
         </p>
       </div>
       <h2>本机临时授权</h2>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ShieldCheck, Square } from "@lucide/vue";
 import { taskStatus as messages } from "./taskStatus";
@@ -16,6 +16,13 @@ export type Proposal = {
   revision: number;
   request: string;
   execution?: string;
+  preview?: {
+    device: string;
+    epoch: string;
+    version: string;
+    expires: number;
+    proof: string;
+  } | null;
 };
 const props = defineProps<{
   card: Proposal;
@@ -23,12 +30,36 @@ const props = defineProps<{
   stale?: boolean;
 }>();
 const emit = defineEmits<{ refresh: [] }>();
+const expired = ref(true);
+watch(
+  () => props.card.preview,
+  (p, _, cleanup) => {
+    const left = (p?.expires ?? 0) * 1000 - Date.now();
+    expired.value = !p?.proof || !Number.isSafeInteger(left) || left <= 0;
+    if (!expired.value) {
+      const timer = window.setTimeout(
+        () => (expired.value = true),
+        Math.min(left, 2147483647),
+      );
+      cleanup(() => clearTimeout(timer));
+    }
+  },
+  { immediate: true },
+);
 const pending = ref(false),
   failed = ref(false);
 async function decide(
   action:
     "approve_proposal" | "apply_filter_change" | "stop_proposal" | "sync_stop",
 ) {
+  const approval =
+    action === "approve_proposal" || action === "apply_filter_change";
+  const preview = props.card.preview;
+  if (
+    approval &&
+    (!preview || expired.value || preview.expires * 1000 <= Date.now())
+  )
+    return;
   if (
     pending.value ||
     (props.stale && action !== "stop_proposal") ||
@@ -41,6 +72,7 @@ async function decide(
   try {
     const result = await invoke(action, {
       request: props.card.request,
+      ...(approval ? { proof: preview?.proof } : {}),
     });
     failed.value = result === false;
   } catch {
@@ -73,6 +105,29 @@ async function decide(
       >
       <span>无可用原生会话引用 · 仅跟踪本轮，不支持续聊</span>
     </div>
+    <div
+      v-if="!stale && ['review', 'change_review'].includes(card.phase)"
+      class="binding"
+    >
+      <span v-if="!card.preview || expired" role="status"
+        >授权缺失或已到期，请重新核对。</span
+      >
+      <template v-else>
+        <span>设备 {{ card.preview.device }}</span>
+        <span
+          >工具版本 {{ card.preview.version }} · 授权代次
+          {{ card.preview.epoch }}</span
+        >
+        <span
+          >有效至
+          {{
+            new Date(card.preview.expires * 1000).toLocaleTimeString("zh-CN", {
+              hour12: false,
+            })
+          }}</span
+        >
+      </template>
+    </div>
     <p v-if="card.phase === 'review' && card.codex">
       使用本机 Codex 已有登录，向模型发送一次固定的 Rust
       过滤条件编程题。工具自行鉴权，可能拥有当前用户的文件与网络权限。写入独立工作树前需再次确认。
@@ -99,7 +154,7 @@ async function decide(
       <button
         v-if="card.codex && card.phase === 'change_review'"
         data-apply
-        :disabled="paused || pending || stale"
+        :disabled="paused || pending || stale || expired"
         @click="decide('apply_filter_change')"
       >
         应用这一处修改
@@ -108,10 +163,10 @@ async function decide(
         v-if="card.phase === 'review'"
         data-approve
         class="primary"
-        :disabled="paused || pending || stale"
+        :disabled="paused || pending || stale || expired"
         @click="decide('approve_proposal')"
       >
-        {{ card.codex ? "允许本次只读运行" : "允许本次验证" }}
+        {{ card.codex ? "允许本次运行" : "允许本次验证" }}
       </button>
       <button
         data-stop

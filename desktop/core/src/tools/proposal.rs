@@ -239,17 +239,78 @@ impl Phase {
         )
     }
 }
+/// A local approval is bound to the exact delivered action and reviewed package.
+/// The UI can return a proof but never receives the live permit.
+#[derive(Clone, Serialize)]
+pub struct Preview {
+    device: String,
+    epoch: String,
+    expires: i64,
+    version: &'static str,
+    proof: String,
+    #[serde(skip)]
+    permit: crate::delegation::Permit,
+}
+impl Preview {
+    fn new(
+        req: &Request,
+        permit: &crate::delegation::Permit,
+        tool: Tool,
+        package: [u8; 32],
+    ) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        if !permit.matches(req)
+            || package == [0; 32]
+            || !matches!(
+                (req.grant.offer.capability, tool),
+                (Capability::CodexFilterChange, Tool::Codex) | (Capability::DshProposal, Tool::Dsh)
+            )
+        {
+            return Err("unavailable approval".into());
+        }
+        let version = super::harness::pinned_version(tool)?;
+        let proof = Sha256::new()
+            .chain_update(b"desktop-review-v1")
+            .chain_update(req.intent()?.digest)
+            .chain_update(package)
+            .chain_update(tool.name())
+            .chain_update(version)
+            .finalize();
+        Ok(Self {
+            device: uuid(req.grant.offer.target.device),
+            epoch: req.grant.epoch.to_string(),
+            expires: req.grant.expires,
+            version,
+            proof: format!("{proof:x}"),
+            permit: permit.clone(),
+        })
+    }
+    pub fn accepts(&self, proof: &str) -> bool {
+        self.proof == proof && self.permit.valid()
+    }
+    pub fn for_change(&mut self) {
+        use sha2::{Digest, Sha256};
+        self.proof = format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update(b"apply-filter-change")
+                .chain_update(&self.proof)
+                .finalize()
+        );
+    }
+}
+pub struct Review {
+    pub project: String,
+    pub ticket: String,
+    pub execution: String,
+    pub request: String,
+    pub revision: i64,
+    pub codex: bool,
+    pub preview: Preview,
+}
 pub trait Controls {
     fn display(&self, state: Phase);
-    fn review(
-        &self,
-        project: String,
-        ticket: String,
-        execution: String,
-        request: String,
-        revision: i64,
-        codex: bool,
-    );
+    fn review(&self, review: Review);
     fn change_approved(&self) -> bool;
     fn approved(&self) -> bool;
     fn cancelled(&self) -> bool;
@@ -358,14 +419,15 @@ pub fn run(dir: &Path, bytes: &[u8], ui: &impl Controls) -> Result<Phase> {
             }
             break;
         }
-        ui.review(
-            uuid(plan.target.project),
-            uuid(plan.target.ticket),
-            uuid(plan.target.execution),
-            uuid(plan.request),
-            plan.target.revision,
-            change,
-        );
+        ui.review(Review {
+            project: uuid(plan.target.project),
+            ticket: uuid(plan.target.ticket),
+            execution: uuid(plan.target.execution),
+            request: uuid(plan.request),
+            revision: plan.target.revision,
+            codex: change,
+            preview: Preview::new(&req, &permit, package.tool(), package.hash())?,
+        });
         let poll =
             || permit.confirm_delivery(&req, client.exchange("poll", &g, || !ui.cancelled()));
         let mut when = Instant::now();
@@ -510,6 +572,41 @@ mod tests {
             baseline: [12; 32],
             input: dsh::fixture_digest(),
         }
+    }
+    #[test]
+    fn preview_is_scoped_to_delivery_package_and_live_lease() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let p = sample();
+        let mut desk = Desktop::open(d.path(), p.target)?;
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64;
+        let grant = Grant {
+            offer: desk.offer(p.capability)?,
+            epoch: 1,
+            lease: [22; 16],
+            issued: t,
+            expires: t + 60,
+        };
+        let permit = desk.accept(grant)?;
+        let req = p.request(grant);
+        let preview = Preview::new(&req, &permit, Tool::Dsh, [1; 32])?;
+        assert!(preview.accepts(&preview.proof));
+        assert!(Preview::new(&req, &permit, Tool::Codex, [1; 32]).is_err());
+        let mut other = req;
+        other.grant.offer.target.device = [9; 16];
+        assert!(Preview::new(&other, &permit, Tool::Dsh, [1; 32]).is_err());
+        other = req;
+        other.input = [99; 32];
+        assert!(!Preview::new(&other, &permit, Tool::Dsh, [1; 32])?.accepts(&preview.proof));
+        assert!(!Preview::new(&req, &permit, Tool::Dsh, [2; 32])?.accepts(&preview.proof));
+        let mut write = preview.clone();
+        write.for_change();
+        assert!(!write.accepts(&preview.proof));
+        desk.revoke(grant)?;
+        assert!(!preview.accepts(&preview.proof));
+        assert!(!write.accepts(&write.proof));
+        Ok(())
     }
     #[test]
     fn filter_change_never_inherits_a_proposal_grant() -> Result<()> {
