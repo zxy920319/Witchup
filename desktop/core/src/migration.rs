@@ -38,6 +38,8 @@ pub enum Kind {
     Development,
     Home,
     Review,
+    PublicReviews,
+    InternalReviews,
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -684,6 +686,37 @@ impl Stage {
                     add("D04", r.get(0)?, data, true)?;
                 }
             }
+            Kind::PublicReviews | Kind::InternalReviews => {
+                let c = freeze.snapshot(path, origin)?;
+                // Pending reports stay at the original location. Do not copy
+                // their contents or infer that a missing ACK permits resending.
+                let mut q =
+                    c.prepare("SELECT id,version,report IS NOT NULL,delivered FROM reviews")?;
+                let mut rows = q.query([])?;
+                let variant = if matches!(kind, Kind::PublicReviews) {
+                    "public"
+                } else {
+                    "internal"
+                };
+                while let Some(r) = rows.next()? {
+                    let version: String = r.get(1)?;
+                    if version.is_empty() || version.len() > 512 {
+                        return Err("invalid review version".into());
+                    }
+                    let status = match (r.get::<_, bool>(2)?, r.get::<_, i64>(3)?) {
+                        (false, 1) => "delivered",
+                        (false, 0) => "unknown",
+                        (true, 0) => "pending_ack",
+                        _ => return Err("inconsistent review delivery".into()),
+                    };
+                    add(
+                        "D18",
+                        r.get(0)?,
+                        serde_json::to_vec(&(variant, version, status))?,
+                        status != "delivered",
+                    )?;
+                }
+            }
             Kind::Public | Kind::Internal => {
                 let c = freeze.snapshot(path, origin)?;
                 let mut q =
@@ -704,6 +737,15 @@ impl Stage {
                         r.get::<_, Option<String>>(5)?,
                     ))?;
                     add("D18", r.get(0)?, data, phase != "closed")?;
+                }
+                if c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='closing' AND type='table')",[],|row|row.get::<_,bool>(0))? {
+                    // Closing is an optional legacy table. Never inspect a PID
+                    // list or ask a former terminal host to complete a close.
+                    let mut q=c.prepare("SELECT id FROM closing")?;
+                    let mut rows=q.query([])?;
+                    while let Some(row)=rows.next()? {
+                        add("D20",row.get(0)?,b"close_unconfirmed".to_vec(),true)?;
+                    }
                 }
             }
         }
@@ -811,6 +853,33 @@ mod tests {
         assert_eq!(fs::read(jobs)?, data);
         assert_eq!(fs::read(runtime)?, br#"["only-fixture"]"#);
         assert!(!fs::read(path)?.windows(15).any(|s| s == b"excluded-marker"));
+        Ok(())
+    }
+    #[test]
+    fn contradictory_review_state_rolls_back_whole_batch() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("reviews.sqlite");
+        let source = Connection::open(&path)?;
+        source.execute_batch(
+            "CREATE TABLE reviews(id TEXT PRIMARY KEY,version TEXT,report TEXT,delivered INTEGER);
+        INSERT INTO reviews VALUES('ok','v1',NULL,1),('contradiction','v1','excluded-marker',1)",
+        )?;
+        drop(source);
+        let original = fs::read(&path)?;
+        let mut stage = Stage::create()?;
+        assert!(
+            stage
+                .import(
+                    &mut Freeze::default(),
+                    &path,
+                    [1; 16],
+                    Kind::PublicReviews,
+                    || true
+                )
+                .is_err()
+        );
+        assert_eq!(stage.count()?, 0);
+        assert_eq!(original, fs::read(path)?);
         Ok(())
     }
     #[test]

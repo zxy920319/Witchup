@@ -34,8 +34,8 @@ fn main() -> Result<()> {
         for (n, (name, kind, total, pending)) in [
             ("timeline.sqlite", Kind::Timeline, 2, 0),
             ("actions.db", Kind::Actions, 13, 1),
-            ("public/executions.sqlite", Kind::Public, 1, 1),
-            ("internal/executions.sqlite", Kind::Internal, 1, 1),
+            ("public/executions.sqlite", Kind::Public, 2, 2),
+            ("internal/executions.sqlite", Kind::Internal, 2, 2),
             ("activity.sqlite", Kind::Activity, 2, 1),
             ("settings.json", Kind::Settings, 1, 0),
             ("known_runtime.json", Kind::KnownRuntime, 1, 0),
@@ -54,6 +54,8 @@ fn main() -> Result<()> {
             ("internal/job.json", Kind::Development, 1, 1),
             ("internal/home.json", Kind::Home, 1, 1),
             (journal.as_str(), Kind::Review, 1, 1),
+            ("public/reviews.sqlite", Kind::PublicReviews, 3, 2),
+            ("internal/reviews.sqlite", Kind::InternalReviews, 3, 2),
         ]
         .into_iter()
         .enumerate()
@@ -86,8 +88,8 @@ fn main() -> Result<()> {
                 assert_eq!((c.imported, c.pending, c.duplicate), (0, 0, total))
             }
         }
-        assert_eq!((stage.count()?, stage.pending()?), (39, 15));
-        println!("stage pass {pass}: 39 rows, 15 unresolved, switch disabled");
+        assert_eq!((stage.count()?, stage.pending()?), (47, 21));
+        println!("stage pass {pass}: 47 rows, 21 unresolved, switch disabled");
     }
     let sealed = stage.archived([22; 16], "D12", &key)?.unwrap();
     assert!(sealed == fs::read(dir.join(&journal))?);
@@ -146,13 +148,25 @@ fn main() -> Result<()> {
         }
     }
     freeze.snapshot(&dir.join("alias.sqlite"), [1; 16])?;
-    assert_eq!(freeze.alias_count(), 6);
+    assert_eq!(freeze.alias_count(), 8);
     assert!(
         freeze
             .snapshot(&dir.join("timeline.sqlite"), [9; 16])
             .is_err()
     );
-    assert_eq!(freeze.physical_count(), 5);
+    assert_eq!(freeze.physical_count(), 7);
+    for (origin, variant) in [([23; 16], "public"), ([24; 16], "internal")] {
+        for (id, status) in [
+            ("delivered", "delivered"),
+            ("unknown", "unknown"),
+            ("pending", "pending_ack"),
+        ] {
+            assert_eq!(
+                stage.archived(origin, "D18", id)?.unwrap(),
+                serde_json::to_vec(&(variant, "v1", status))?
+            );
+        }
+    }
     let config = stage.archived([6; 16], "D01", "paths")?.unwrap();
     let cfg = serde_json::from_slice::<serde_json::Value>(&config)?;
     assert!(cfg.get("backend").is_none() && cfg.get("online").is_none());
@@ -247,6 +261,10 @@ fn main() -> Result<()> {
         );
     }
     for (origin, variant) in [([3; 16], "public"), ([4; 16], "internal")] {
+        assert_eq!(
+            stage.archived(origin, "D20", "same-id")?.unwrap(),
+            b"close_unconfirmed"
+        );
         let payload = stage.archived(origin, "D18", "same-id")?.unwrap();
         assert!(!payload.windows(15).any(|s| s == b"excluded-marker"));
         let fields = serde_json::from_slice::<serde_json::Value>(&payload)?;
@@ -272,7 +290,7 @@ fn main() -> Result<()> {
     )?;
     assert_eq!(
         (conflict.source, conflict.failed, stage.count()?),
-        (2, 2, 39)
+        (2, 2, 47)
     );
     assert!(stage.archived([2; 16], "D03", "new")?.is_none());
     assert_eq!(
@@ -324,7 +342,7 @@ fn main() -> Result<()> {
     drop(stage);
     assert_eq!(Stage::create()?.count()?, 0);
     println!(
-        "PASS 5 physical snapshots, 16 JSON documents, cancelled batches rolled back, original hold in place"
+        "PASS 7 physical snapshots, 16 JSON documents, D18 review states, D20 pending close, cancelled batches rolled back, original hold in place"
     );
     Ok(())
 }

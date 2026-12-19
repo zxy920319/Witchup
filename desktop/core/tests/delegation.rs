@@ -207,6 +207,30 @@ fn recovery_grant_cannot_relaunch_or_ack_a_different_request() -> Result<()> {
     Ok(())
 }
 #[test]
+fn fresh_poll_is_mandatory_and_failure_is_sticky() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut desk = Desktop::open(d.path(), target())?;
+    for mode in 1..=4 {
+        let g = issue(desk.offer(Capability::DshProposal)?, mode);
+        let watch = desk.accept(g)?;
+        let req = request(g);
+        let mut bad = req;
+        bad.input = [98; 32];
+        let valid = || Ok(serde_json::to_vec(&req)?);
+        assert!(watch.confirm_delivery(&req, valid()));
+        let reply = match mode {
+            1 => Err("offline".into()),
+            2 => Ok(serde_json::to_vec(&bad)?),
+            3 => Ok(br#"{"cancel_requested":true}"#.to_vec()),
+            _ => Ok(vec![0; 4097]),
+        };
+        assert!(!watch.confirm_delivery(&req, reply));
+        assert!(!watch.confirm_delivery(&req, valid()));
+        desk.disconnect()?;
+    }
+    Ok(())
+}
+#[test]
 fn routes_reject_operation_smuggling() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut desk = Desktop::open(d.path(), target())?;

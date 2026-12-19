@@ -32,6 +32,7 @@ def assistant(repo, rev, dest):
     # across versions to detect accidental overwrites in the new archive.
     subprocess.run(["node", "--input-type=module", "-e", """
         import { Ledger } from './ledger.ts';
+        import { reviewWorker } from './worker.ts';
         import { configure } from './providers.ts';
         import { requestFor } from './observe.ts';
         import { writeFileSync, mkdirSync } from 'node:fs';
@@ -56,7 +57,29 @@ def assistant(repo, rev, dest):
         if(l.launch(...args,()=>{throw Error('replay')}).id!==result.id) throw Error('duplicate');
         l.db.prepare('UPDATE executions SET id=? WHERE id=?').run('same-id',result.id);
         if(l.get('same-id').phase!=='active') throw Error('phase');
+        // Interrupted close as stored in the optional legacy table.
+        // No terminal, runtime or live process is accessed.
+        l.db.exec("CREATE TABLE closing(id TEXT PRIMARY KEY, pids TEXT NOT NULL)");
+        l.db.prepare('INSERT INTO closing VALUES(?,?)').run('same-id','excluded-marker');
         l.close();
+        let calls = 0;
+        const report = {issues:[],impact:[],suggestions:[],evidence:['excluded-marker'],unverified:[]};
+        const worker=reviewWorker('./reviews.sqlite',async s=>{
+            calls++;
+            if(s.Ticket.id==='unknown')throw Error('interrupted');
+            return report;
+        });
+        for(const id of ['delivered','unknown','unknown','pending']){
+            const channel={online:()=>true,review:async op=>{
+                if(op==='take') return {reviewId:id,version:'v1',snapshot:{Ticket:{id}}};
+                if(id==='pending')throw Error('lost_ack');
+                return {ok:true};
+            }};
+            try {await worker.run(channel)}
+            catch(e){if(!['review_unverified','lost_ack'].includes(e.message))throw e}
+        }
+        if(calls!==3)throw Error('repeated inference');
+        worker.close();
     """], cwd=dest, check=True, env={**os.environ,"WITCHUP_ASSISTANT_HOME":str(dest),
                                     "FIXTURE_PROVIDER":"openai" if rev == PUBLIC else "ollama"})
     home = json.loads(git(repo, "show", rev + ":home.example.json"))

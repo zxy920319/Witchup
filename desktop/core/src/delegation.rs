@@ -169,6 +169,21 @@ pub struct Permit {
     deadline: Instant,
 }
 impl Permit {
+    /// Validate a fresh poll on the authenticated Client channel. Only the
+    /// same request can continue. Status-only replies (including cancel),
+    /// errors and changed requests all permanently invalidate this permit.
+    pub fn confirm_delivery(&self, selected: &Request, reply: Result<Vec<u8>>) -> bool {
+        if self.matches(selected)
+            && reply
+                .and_then(|b| Request::parse(&b))
+                .is_ok_and(|r| r == *selected)
+            && self.valid()
+        {
+            return true;
+        }
+        self.invalidate();
+        false
+    }
     /// Stop this generation from the native cancellation listener even
     /// while the coordinator is blocked. The owner calls disconnect to audit
     /// the withdrawal before offering another generation.
