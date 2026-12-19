@@ -33,6 +33,22 @@ const snap = (
   ttl_ms: 75,
   items: [{ name: "同名服务", state }],
 });
+it("keeps revoked service generations retired across target changes", async () => {
+  const props = { target: pc, snapshot: snap(pc, 95, "running"), now: 100 };
+  const v = mount(ServiceList, { props });
+  await v.setProps({ target: null, snapshot: null });
+  await v.setProps(props);
+  expect(v.text()).not.toContain("同名服务");
+  const other = { ...pc, device: "other" };
+  await v.setProps({ target: other, snapshot: snap(other, 96, "stopped") });
+  expect(v.text()).toContain("已停止");
+  await v.setProps(props);
+  expect(v.text()).not.toContain("同名服务");
+  const next = { ...pc, generation: 2 };
+  await v.setProps({ target: next, snapshot: snap(next, 97, "running") });
+  expect(v.text()).toContain("运行中");
+  v.unmount();
+});
 it("keeps service details scoped to the selected device and grant and deduplicates cached polls", async () => {
   const current = snap(pc, 95, "running");
   const old = snap(pc, 70, "stopped");

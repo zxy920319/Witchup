@@ -51,6 +51,37 @@ it("keeps a listening socket, failed service, resident model and idle inference 
   ports.unmount();
   v.unmount();
 });
+it("does not revive a revoked model subscription after removing the target", async () => {
+  const v = mount(ModelStatus, { props });
+  await v.setProps({
+    connection: "denied",
+    target: undefined,
+    reading: undefined,
+  });
+  await v.setProps(props);
+  expect(v.text()).not.toContain("demo");
+  expect(v.findAll("time")).toHaveLength(0);
+  await v.setProps({
+    target: { ...target, generation: 9 },
+    reading: { ...reading, generation: 9 },
+  });
+  expect(v.text()).toContain("已驻留");
+  await v.setProps(props);
+  expect(v.text()).not.toContain("已驻留");
+  v.unmount();
+});
+it("ignores model timestamps outside the Date range", () => {
+  const now = Number.MAX_SAFE_INTEGER;
+  const v = mount(ModelStatus, {
+    props: {
+      ...props,
+      now,
+      reading: { ...target, health: { at_ms: now, ttl_ms: 20, value: true } },
+    },
+  });
+  expect(v.findAll("time")).toHaveLength(0);
+  v.unmount();
+});
 it("rejects older signals and requires a fresh subscription after disconnect", async () => {
   const v = mount(ModelStatus, { props });
   await v.setProps({
