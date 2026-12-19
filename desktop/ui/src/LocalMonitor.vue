@@ -24,6 +24,7 @@ defineExpose({ stop });
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Activity, Square } from "@lucide/vue";
 type Reading = {
+  generation: number;
   device: string;
   source: string;
   at_ms: number;
@@ -243,7 +244,10 @@ async function read(token: number, g: number) {
     if (token !== version) return;
     if (
       !history ||
-      history.some((r) => r.device !== "local" || r.source !== "Win32")
+      history.some(
+        (r) =>
+          r.generation !== g || r.device !== "local" || r.source !== "Win32",
+      )
     ) {
       stop();
       return;

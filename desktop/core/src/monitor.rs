@@ -21,6 +21,7 @@ use windows_sys::Win32::{
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Reading {
+    pub generation: u64,
     pub device: &'static str,
     pub source: &'static str,
     pub at_ms: u64,
@@ -173,6 +174,7 @@ impl Local {
             self.volume = Some((now, Volume::sample()));
         }
         let reading = Reading {
+            generation,
             performance: if self.scope.performance {
                 self.performance
                     .get_or_insert_with(performance::Sampler::new)
@@ -275,13 +277,18 @@ mod tests {
             local.cached = None;
             local.read(id).unwrap();
         }
-        assert_eq!(local.snapshot(id).unwrap().len(), 30);
+        let history = local.snapshot(id).unwrap();
+        assert_eq!(history.len(), 30);
+        assert!(history.iter().all(|sample| sample.generation == id));
         local.end(id);
         assert_eq!(local.active(), None);
         assert!(local.snapshot(id).is_none());
         let next = local.start();
         assert!(local.snapshot(id).is_none());
-        assert_eq!(local.snapshot(next).unwrap().len(), 1);
+        let restarted = local.snapshot(next).unwrap();
+        assert_eq!(restarted.len(), 1);
+        assert_ne!(id, next);
+        assert_eq!(restarted[0].generation, next);
     }
     #[test]
     fn local_counts_and_revoke() {
