@@ -11,6 +11,8 @@ const labels: Record<string, string> = {
   inspecting: "正在核对目录和文件内容",
   review: "等待原生窗口确认",
   copying: "复制并逐项校验",
+  cache_target: "已核验副本，演练配置已指向目标。重新选择同一对目录可回退。",
+  cache_source: "演练配置已回退到源目录，两份缓存均保留。",
   verified: "已验证副本",
   cancelled: "已取消，保留已有副本",
   failed: "暂存未完成。请检查卷、受保护项和目标冲突后重新选择。",
@@ -20,12 +22,13 @@ const busy = computed(() =>
     copy.value?.phase || "",
   ),
 );
-async function action(stop: boolean, checkout = false) {
+async function action(stop: boolean, checkout = false, cache = false) {
   if (!stop && pending.value) return;
   error.value = "";
   if (!stop) pending.value = true;
   try {
-    if (checkout) await invoke("stage_copy", { checkout: true });
+    if (cache) await invoke("stage_copy", { cache: true });
+    else if (checkout) await invoke("stage_copy", { checkout: true });
     else await invoke(stop ? "cancel_copy" : "stage_copy");
     await store.refresh();
   } catch {
@@ -78,6 +81,25 @@ async function action(stop: boolean, checkout = false) {
         @click="action(false, true)"
       >
         选择两棵工作树…
+      </button>
+    </section>
+    <section>
+      <h2>共享缓存迁移演练</h2>
+      <p>
+        先停止使用缓存，选择源和另一卷的空目录。仅支持普通文件，遇到硬链接会停止。验证后切换桌面演练配置，保留原缓存和工具设置。回退时按原顺序重选两个目录。
+      </p>
+      <button
+        data-stage-cache
+        :disabled="
+          busy ||
+          pending ||
+          store.busy ||
+          store.state.paused ||
+          !store.state.ready
+        "
+        @click="action(false, false, true)"
+      >
+        迁移或回退缓存…
       </button>
     </section>
     <section>

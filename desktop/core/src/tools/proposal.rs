@@ -233,7 +233,7 @@ fn canonical<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T> {
     }
     Ok(parsed)
 }
-fn uuid(id: [u8; 16]) -> String {
+pub(crate) fn uuid(id: [u8; 16]) -> String {
     let h = format!("{:032x}", u128::from_be_bytes(id));
     format!(
         "{}-{}-{}-{}-{}",

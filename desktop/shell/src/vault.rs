@@ -111,7 +111,10 @@ impl Drop for Active {
             .copy_stop
             .take()
             .is_some_and(|s| s.load(Ordering::Acquire));
-        if !matches!(j.copy.phase, "verified" | "cancelled") {
+        if !matches!(
+            j.copy.phase,
+            "verified" | "cache_target" | "cache_source" | "cancelled"
+        ) {
             j.copy.phase = if cancelled { "cancelled" } else { "failed" };
         }
         j.sequence += 1;
@@ -126,11 +129,15 @@ pub fn cancel_copy(state: State<Arc<Desktop>>) {
 #[tauri::command]
 pub async fn stage_copy(
     checkout: Option<bool>,
+    cache: Option<bool>,
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
     if !visible(&window) {
         return Err("窗口不可用".into());
+    }
+    if cache == Some(true) && checkout == Some(true) {
+        return Err("模式冲突".into());
     }
     let stop = Arc::new(AtomicBool::new(false));
     let active = {
@@ -211,7 +218,7 @@ pub async fn stage_copy(
             stop,
             source.path(),
             target.path(),
-            main.as_ref().map(|m| m.path()),
+            (main.as_ref().map(|m| m.path()), cache == Some(true)),
             || visible(&window),
             |prompt| {
                 rfd::MessageDialog::new()
@@ -231,10 +238,11 @@ fn run_stage(
     stop: Arc<AtomicBool>,
     a: &std::path::Path,
     b: &std::path::Path,
-    main: Option<&std::path::Path>,
+    mode: (Option<&std::path::Path>, bool),
     visible: impl Fn() -> bool,
     confirm: impl FnOnce(String) -> bool,
 ) {
+    let (main, cache) = mode;
     let live = || {
         let j = active.0.job.lock().unwrap();
         !j.paused && !j.quitting && !stop.load(Ordering::Acquire)
@@ -267,7 +275,25 @@ fn run_stage(
         plan.files,
         plan.bytes
     );
-    let prompt = if main.is_some() {
+    let rollback = cache
+        && match plan.cache_on_target(&active.0.dir) {
+            Ok(value) => value,
+            Err(_) => return,
+        };
+    let prompt = if cache {
+        let mode = if rollback {
+            "仅复核并回退到源目录，不复制文件"
+        } else {
+            "复制、复核后切换到目标目录"
+        };
+        format!(
+            "共享缓存演练 · 请确认已停止所有写入。{mode}。仅修改桌面演练配置，保留两份缓存，不更改工具设置。\n源 {}\n目标 {}\n{} 个文件，{} 字节",
+            a.display(),
+            b.display(),
+            plan.files,
+            plan.bytes
+        )
+    } else if main.is_some() {
         format!("跨卷工作树副本 · 保留各自的 Git 登记及分支。包括未跟踪和忽略文件。\n{prompt}")
     } else {
         prompt
@@ -277,9 +303,24 @@ fn run_stage(
         return;
     }
     active.update(|s| s.phase = "copying");
-    if let Ok(receipt) = plan.stage(&active.0.dir, &stop, |n| active.update(|s| s.verified = n)) {
+    if rollback {
+        if plan
+            .switch_cache(&active.0.dir, &stop, false, || live() && visible())
+            .is_ok()
+        {
+            active.update(|s| s.phase = "cache_source")
+        }
+        return;
+    }
+    let after = |n| active.update(|s| s.verified = n);
+    let result = if cache {
+        plan.stage_cache(&active.0.dir, &stop, after, || live() && visible())
+    } else {
+        plan.stage(&active.0.dir, &stop, after)
+    };
+    if let Ok(receipt) = result {
         active.update(|s| {
-            s.phase = "verified";
+            s.phase = if cache { "cache_target" } else { "verified" };
             s.copied = receipt.copied;
             s.rechecked = receipt.rechecked
         })
@@ -291,6 +332,9 @@ pub fn rehearsal(d: Arc<Desktop>, source: &std::path::Path, target: &std::path::
     for (allow, expected, copied, rechecked) in [
         (false, "cancelled", 0, 0),
         (true, "verified", 1, 0),
+        (true, "verified", 0, 1),
+        (true, "cache_target", 0, 1),
+        (true, "cache_source", 0, 0),
         (true, "verified", 0, 1),
     ] {
         let stop = Arc::new(AtomicBool::new(false));
@@ -304,7 +348,7 @@ pub fn rehearsal(d: Arc<Desktop>, source: &std::path::Path, target: &std::path::
             stop,
             source,
             target,
-            None,
+            (None, expected.starts_with("cache_")),
             || true,
             |s| allow && s.contains("1 个文件"),
         );

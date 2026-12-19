@@ -405,9 +405,9 @@ pub async fn remote_delivery(
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         let live=||check(&window,&d);
         let pin=GH_PIN.ok_or("missing")?;
-        let prompt=format!("允许本次使用已安装的 GitHub CLI 联网只读查询以下 PR 及其目标分支的提交关系？\n{url}\n不发送本地路径、分支、文件或提交编号。");
+        let prompt=format!("允许本次使用已安装的 GitHub CLI 联网只读查询以下 PR 及其目标分支的提交关系？\n{url}\n同时比对本机工单交付回执，不改变工单状态。不发送本地路径、分支、文件或提交编号。");
         if !live()||!confirm(prompt){return Ok(None)}
-        let evidence=request.lookup(pin,live).map_err(|_|"unknown")?;
+        let evidence=request.delivery(pin,&d.dir,live).map_err(|_|"unknown")?;
         if !live(){return Err("revoked".to_string())}
         Ok(Some(evidence))
     }).await.map_err(|_|"interrupted")?

@@ -303,6 +303,9 @@ it("requests native staging without paths and renders the verified receipt", asy
   await v.get("[data-stage-tree]").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("stage_copy", { checkout: true });
+  await v.get("[data-stage-cache]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("stage_copy", { cache: true });
   v.unmount();
 });
 it("requires local setup before asking for dispatch, without sending the plan", async () => {
@@ -712,7 +715,13 @@ it("only queries an explicit pull and clears evidence on changes", async () => {
     if (op === "snapshot") return init;
     if (op === "cleanup_records") return { holds: [], rules: [] };
     if (op === "remote_delivery")
-      return { state: "merged", target: "main", head: "abc", included: true };
+      return {
+        ticket: "fixture",
+        state: "merged",
+        target: "main",
+        head: "abc",
+        included: true,
+      };
     return [];
   });
   const v = mount(App);
@@ -726,6 +735,7 @@ it("only queries an explicit pull and clears evidence on changes", async () => {
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("remote_delivery", { url });
   expect(v.text()).toContain("目标分支已包含合并提交");
+  expect(v.text()).toContain("匹配本机交付工单 fixture");
   await v.get("[data-pr-link]").setValue("");
   expect(v.text()).not.toContain("目标分支已包含合并提交");
   v.unmount();

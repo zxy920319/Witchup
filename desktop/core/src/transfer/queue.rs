@@ -106,6 +106,7 @@ pub struct CopyPreview {
     plan: [u8; 32],
     pub files: usize,
     pub bytes: u64,
+    remaining: u64,
 }
 #[derive(Debug, Default)]
 pub struct CopyReceipt {
@@ -187,7 +188,18 @@ impl CopyPreview {
         {
             return Err("occupied target".into());
         }
+        let mut remaining = bytes;
+        for (path, item) in &existing {
+            if item.digest.is_some() {
+                let full = b.join(path);
+                let _parents = local_directory(full.parent().ok_or("parent")?)?;
+                remaining = remaining
+                    .checked_sub(open(&full, false)?.metadata()?.len())
+                    .ok_or("changed target")?;
+            }
+        }
         Ok(Self {
+            remaining,
             pair,
             source,
             target,
@@ -202,6 +214,49 @@ impl CopyPreview {
     /// paths or overwrite partial results. A failed intent needs a new review.
     pub fn stage(
         self,
+        state: &Path,
+        cancel: &AtomicBool,
+        after: impl FnMut(usize),
+    ) -> Result<CopyReceipt> {
+        self.copy_items(state, cancel, after)
+    }
+    pub fn stage_cache(
+        self,
+        state: &Path,
+        cancel: &AtomicBool,
+        after: impl FnMut(usize),
+        live: impl Fn() -> bool,
+    ) -> Result<CopyReceipt> {
+        if self.cache_on_target(state)? || !live() {
+            return Err("already active or cancelled".into());
+        }
+        let mut available = 0;
+        if unsafe {
+            GetDiskFreeSpaceExW(
+                wide(self.target.staging_root()?).as_ptr(),
+                &mut available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        self.require_capacity(available)?;
+        let receipt = self.copy_items(state, cancel, after)?;
+        self.switch_cache(state, cancel, true, live)?;
+        Ok(receipt)
+    }
+    // A lower bound only. Allocation and racing writers can still fail a
+    // later copy, which must leave the previous route intact.
+    pub fn require_capacity(&self, available: u64) -> Result<()> {
+        if self.remaining > available {
+            return Err("insufficient space".into());
+        }
+        Ok(())
+    }
+    fn copy_items(
+        &self,
         state: &Path,
         cancel: &AtomicBool,
         mut after: impl FnMut(usize),
@@ -334,5 +389,102 @@ impl CopyPreview {
             p.review(&state)?;
         }
         Ok(receipt)
+    }
+}
+
+// Private cache rehearsal only. Never write user config or persist a path
+// capability. Both locations must be granted again after restart.
+impl CopyPreview {
+    fn cache_db(&self, state: &Path) -> Result<(rusqlite::Connection, [u8; 32])> {
+        let a = self.source.staging_root()?;
+        let b = self.target.staging_root()?;
+        let state = fs::canonicalize(state)?;
+        if self.pair.is_some() || state.starts_with(a) || state.starts_with(b) {
+            return Err("invalid cache roots".into());
+        }
+        let db = control(&state)?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS cache_rehearsal(
+            source BLOB PRIMARY KEY NOT NULL, plan BLOB UNIQUE NOT NULL)",
+        )?;
+        Ok((db, key(a)))
+    }
+    pub fn cache_on_target(&self, state: &Path) -> Result<bool> {
+        let (db, source) = self.cache_db(state)?;
+        Self::route(&db, source, self.plan)
+    }
+    fn route(db: &rusqlite::Connection, source: [u8; 32], plan: [u8; 32]) -> Result<bool> {
+        use rusqlite::OptionalExtension;
+        match db
+            .query_row(
+                "SELECT plan FROM cache_rehearsal WHERE source=?",
+                [source],
+                |r| r.get::<_, [u8; 32]>(0),
+            )
+            .optional()?
+        {
+            None => Ok(false),
+            Some(p) if p == plan => Ok(true),
+            _ => Err("other cache binding".into()),
+        }
+    }
+    /// On failure SQLite restores the previous route, including on process
+    /// termination. The caller must separately approve either direction.
+    pub fn switch_cache(
+        &self,
+        state: &Path,
+        cancel: &AtomicBool,
+        to_target: bool,
+        live: impl Fn() -> bool,
+    ) -> Result<()> {
+        let cancel = &Stop(&self.source, &self.target, cancel);
+        cancel.check()?;
+        let a = self.source.staging_root()?;
+        let b = self.target.staging_root()?;
+        let (mut db, source) = self.cache_db(state)?;
+        if !live() || tree_manifest(a, cancel, None)? != self.manifest {
+            return Err("source changed".into());
+        }
+        let target = tree_manifest(b, cancel, None)?;
+        if !same_data(&self.manifest, &target) {
+            return Err("cache mismatch".into());
+        }
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if Self::route(&tx, source, self.plan)? == to_target {
+            return Err("stale route".into());
+        }
+        for (path, proof) in &target {
+            cancel.check()?;
+            let id: [u8; 24] = tx.query_row(
+                "SELECT object FROM staging_items WHERE plan=? AND item=? AND phase='verified'",
+                params![self.plan, key(path)],
+                |r| r.get(0),
+            )?;
+            if id[8..] != proof.identity {
+                return Err("cache replaced".into());
+            }
+        }
+        if to_target {
+            tx.execute(
+                "INSERT INTO cache_rehearsal VALUES(?,?)",
+                params![source, self.plan],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM cache_rehearsal WHERE source=? AND plan=?",
+                params![source, self.plan],
+            )?;
+        }
+        if Self::route(&tx, source, self.plan)? != to_target
+            || !live()
+            || tree_manifest(b, cancel, None)? != target
+            || tree_manifest(a, cancel, None)? != self.manifest
+            || !live()
+        {
+            return Err("route verification".into());
+        }
+        cancel.check()?;
+        tx.commit()?;
+        Ok(())
     }
 }

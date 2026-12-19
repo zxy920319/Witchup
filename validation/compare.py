@@ -185,6 +185,57 @@ def legacy_dependency_plan(package):
         print("legacy V59 uv+pnpm frozen plans, missing tools and occupied rejected, no install")
 
 
+def legacy_cache_switch(package):
+    """Pinned legacy copy/rollback with synthetic policy, busy and audit inputs."""
+    import ast, hashlib, shutil
+    from types import SimpleNamespace
+    module = ast.parse((package/"projects.py").read_bytes())
+    module.body = [f for f in module.body if isinstance(f, ast.FunctionDef) and f.name == "cache_copy"]
+    assert len(module.body) == 1
+    for failure in ("protected", "busy", "switch", None):
+        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory(dir=Path("target").resolve()) as dst:
+            base = Path(src)
+            cache, target = base/"uv/cache", Path(dst)/"copy"
+            assert cache.drive != target.drive
+            cache.mkdir(parents=True)
+            data = cache/"item"
+            data.write_bytes(b"fixture")
+            initial = data.stat().st_ino
+            if failure == "protected":
+                (cache/".env").touch()
+            def switch(_, env):
+                assert env == {"GUARD_ORIGIN":str(cache), "GUARD_DEST":str(target)}
+                if failure == "switch":
+                    raise OSError("injected switch failure")
+                assert failure is None and not os.path.lexists(cache)
+                subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",
+                    "New-Item -ItemType Junction -Path $env:GUARD_ORIGIN -Target $env:GUARD_DEST -ErrorAction Stop | Out-Null"],
+                    check=True, env={"SystemRoot":os.environ["SystemRoot"], **env}, timeout=15)
+            ops = SimpleNamespace(protected=lambda *a,**k: False, HOLDS=set(),
+                proof=lambda p:(p.stat().st_ino,p.stat().st_mtime_ns,p.stat().st_size),
+                sha=lambda p: hashlib.sha256(p.read_bytes()).digest(),
+                walk_files=lambda root:(x for x in root.rglob("*") if x.is_file()),audit=lambda *a:None)
+            scope = dict(Path=Path, L=base, H=base, o=ops, os=os, shutil=shutil, uuid=uuid,
+                safe=lambda p: not p.is_junction() and not p.is_symlink(),
+                sub=lambda p,q:p.is_relative_to(q),busy=lambda p:failure=="busy",PS=None,run=switch)
+            exec(compile(module,"projects.py","exec"),scope)
+            try:
+                scope["cache_copy"](cache,target)
+            except ValueError:
+                assert failure in ("protected","busy") and not target.exists()
+            except OSError as err:
+                assert failure=="switch" and str(err)=="injected switch failure"
+                assert (target/"item").read_bytes()==b"fixture"
+            else:
+                assert failure is None and cache.is_junction() and cache.samefile(target)
+                backup, = cache.parent.glob("cache.witchup-vault-backup-*")
+                assert (backup/"item").stat().st_ino == initial
+            assert data.read_bytes()==b"fixture"
+            if failure:
+                assert not cache.is_junction() and data.stat().st_ino==initial
+    print("legacy V61 protected/busy veto, failed switch restored identity, junction + backup verified")
+
+
 def finished_estimate():
     from witchup_vault import ops
     import ast
@@ -321,6 +372,7 @@ def main(repo):
             advice()
             cleanup()
             legacy_dependency_plan(package)
+            legacy_cache_switch(package)
             finished_estimate()
             return
         for base in [None,Path("target").resolve()]:

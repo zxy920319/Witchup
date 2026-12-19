@@ -69,6 +69,7 @@ async function checkRemote() {
   try {
     const result = await invoke<{
       state: string;
+      ticket: string | null;
       head: string;
       target: string;
       merge: string | null;
@@ -101,6 +102,7 @@ async function checkRemote() {
       result.target,
       proof,
       local,
+      result.ticket ? `匹配本机交付工单 ${result.ticket}` : "未关联唯一工单",
     ].join(" · ");
   } catch {
     remote.value = "无法确认，请检查 GitHub PR 链接、CLI 登录与网络。";

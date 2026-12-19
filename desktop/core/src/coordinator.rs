@@ -231,6 +231,36 @@ impl Ledger {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
+    // Never use a renderer-supplied ticket or pick the latest of several matches.
+    pub(crate) fn delivery_candidate(
+        &self,
+        commit: [u8; 32],
+        pr: [u8; 32],
+    ) -> Result<Option<crate::delegation::Target>> {
+        let _read = self.history_snapshot()?;
+        let mut stmt=self.0.prepare("SELECT t.execution FROM turns t
+            JOIN turn_events c ON c.execution=t.execution AND c.kind='commit' AND c.proof=?1
+            JOIN turn_events p ON p.execution=t.execution AND p.kind='pr' AND p.proof=?2 AND p.seq>c.seq
+            JOIN desktop_requests d ON d.execution=t.execution
+            WHERE t.phase IN ('review','merged','complete') LIMIT 2")?;
+        let ids = stmt
+            .query_map(params![commit, pr], |r| r.get::<_, [u8; 16]>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let [id] = ids.as_slice() else {
+            return Ok(None);
+        };
+        let req = crate::delegation::Request::parse(&self.desktop_frame(*id)?)?;
+        let k = req.intent()?;
+        let target = req.grant.offer.target;
+        if k.execution != *id
+            || !target.valid()
+            || self.existing(&k)?.is_none()
+            || req.grant.offer.capability != crate::delegation::Capability::CodexFilterChange
+        {
+            return Err("unbound change".into());
+        }
+        Ok(Some(target))
+    }
     pub(crate) fn desktop_frame(&self, execution: [u8; 16]) -> Result<Vec<u8>> {
         Ok(self.0.query_row(
             "SELECT frame FROM desktop_requests WHERE execution=? AND length(frame) BETWEEN 1 AND 4096",

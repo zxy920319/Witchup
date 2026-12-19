@@ -16,6 +16,7 @@ pub struct PullRequest {
 }
 #[derive(serde::Serialize)]
 pub struct RemoteEvidence {
+    pub ticket: Option<String>,
     pub state: &'static str,
     pub target: String,
     pub head: String,
@@ -51,6 +52,49 @@ impl PullRequest {
             repo: format!("{owner}/{repo}"),
             number,
         })
+    }
+    /// Typed receipts for the native publisher. Use only its independently
+    /// verified commit and PR response, never the cleanup form's input.
+    pub fn publication_proofs(&self, target: &str, head: &str) -> Result<([u8; 32], [u8; 32])> {
+        if !valid_oid(head) || target.len() > 220 || !target.split('/').all(component) {
+            return Err("invalid publication".into());
+        }
+        let repo = self.repo.to_ascii_lowercase();
+        let commit = Sha256::digest(serde_json::to_vec(&("commit-v1", &repo, head))?).into();
+        let pr = Sha256::digest(serde_json::to_vec(&(
+            "pull-v1",
+            &repo,
+            self.number,
+            target,
+            head,
+        ))?)
+        .into();
+        Ok((commit, pr))
+    }
+    fn associate(&self, dir: &Path, e: &mut RemoteEvidence) -> Result<()> {
+        e.ticket = None;
+        if e.state == "merged" && e.included == Some(true) && e.merge.is_some() {
+            let (commit, pr) = self.publication_proofs(&e.target, &e.head)?;
+            if let Some(t) =
+                crate::coordinator::Ledger::open(dir)?.delivery_candidate(commit, pr)?
+            {
+                e.ticket = Some(crate::tools::proposal::uuid(t.ticket));
+            }
+        }
+        Ok(())
+    }
+    pub fn delivery(
+        &self,
+        pin: [u8; 32],
+        dir: &Path,
+        live: impl Fn() -> bool,
+    ) -> Result<RemoteEvidence> {
+        let mut evidence = self.lookup(pin, &live)?;
+        if !live() {
+            return Err("cancelled".into());
+        }
+        self.associate(dir, &mut evidence)?;
+        Ok(evidence)
     }
     pub fn lookup(&self, pin: [u8; 32], live: impl Fn() -> bool) -> Result<RemoteEvidence> {
         if !cfg!(debug_assertions) || !live() {
@@ -193,6 +237,7 @@ impl PullRequest {
             None
         };
         Ok(RemoteEvidence {
+            ticket: None,
             state,
             target,
             head,
@@ -243,13 +288,95 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn receipt_requires_unique_execution() -> Result<()> {
+        use crate::{
+            coordinator::{Event, Ledger},
+            delegation::{Capability, Grant, Offer, Request, Target},
+        };
+        let dir = tempfile::tempdir()?;
+        let p = PullRequest::parse("https://github.com/example/sample/pull/1")?;
+        let other = PullRequest::parse("https://github.com/example/sample/pull/2")?;
+        let head = "1".repeat(40);
+        let (commit, pr) = p.publication_proofs("main", &head)?;
+        let mut e = RemoteEvidence {
+            ticket: None,
+            state: "merged",
+            target: "main".into(),
+            head: head.clone(),
+            merge: Some("2".repeat(40)),
+            included: Some(true),
+        };
+        let mut ledger = Ledger::open(dir.path())?;
+        let db = crate::store::control(dir.path())?;
+        for i in [1, 2] {
+            let target = Target {
+                workspace: [1; 16],
+                project: [2; 16],
+                device: [3; 16],
+                operator: [4; 16],
+                ticket: [i; 16],
+                execution: [i; 16],
+                snapshot: [7; 16],
+                revision: 1,
+            };
+            let req = Request {
+                grant: Grant {
+                    offer: Offer {
+                        version: 1,
+                        target,
+                        challenge: [8; 16],
+                        capability: Capability::CodexFilterChange,
+                    },
+                    lease: [9; 16],
+                    epoch: 1,
+                    issued: 1,
+                    expires: i64::MAX,
+                },
+                request: [i; 16],
+                approval: [10; 16],
+                worktree: [i; 32],
+                baseline: [11; 32],
+                input: [12; 32],
+            };
+            let k = req.intent()?;
+            ledger.admit_bound(&k, true, || true, Some(&serde_json::to_vec(&req)?))?;
+            // Seed only the preceding phase in this disposable database.
+            db.execute(
+                "UPDATE turns SET phase='accepted' WHERE execution=?",
+                [k.execution],
+            )?;
+            ledger.record(&k, Event::Commit, commit, || true)?;
+            ledger.record(&k, Event::PullRequest, pr, || true)?;
+            p.associate(dir.path(), &mut e)?;
+            assert_eq!(e.ticket.is_some(), i == 1);
+            assert_eq!(ledger.existing(&k)?.as_deref(), Some("review"));
+            other.associate(dir.path(), &mut e)?;
+            assert!(e.ticket.is_none());
+            e.included = Some(false);
+            p.associate(dir.path(), &mut e)?;
+            assert!(e.ticket.is_none());
+            e.included = Some(true);
+            e.target = "other".into();
+            p.associate(dir.path(), &mut e)?;
+            assert!(e.ticket.is_none());
+            e.target = "main".into();
+            e.head = "3".repeat(40);
+            p.associate(dir.path(), &mut e)?;
+            assert!(e.ticket.is_none());
+            e.head = head.clone();
+        }
+        Ok(())
+    }
+    #[test]
     #[ignore = "explicit read-only GitHub verification"]
     fn read_known_pulls() -> Result<()> {
         let pin = Sha256::digest(fs::read(GH)?).into();
         for n in [2, 3] {
             let p = PullRequest::parse(&format!("https://github.com/zxy920319/Witchup/pull/{n}"))?;
             assert!(p.lookup(pin, || false).is_err());
-            let e = p.lookup(pin, || true)?;
+            let dir = tempfile::tempdir()?;
+            let e = p.delivery(pin, dir.path(), || true)?;
+            assert!(e.ticket.is_none());
             println!("PR {n} {} contained={:?}", e.state, e.included);
             if n == 2 {
                 assert_eq!(e.included, Some(true))

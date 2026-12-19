@@ -404,7 +404,7 @@ fn offline_dependencies() -> Result<()> {
                 .args(["-I"])
                 .arg(&script)
                 .arg(tool)
-                .arg(exe)
+                .arg(&exe)
                 .arg(state.path())
                 .arg(mode)
                 .current_dir(root)
@@ -432,6 +432,90 @@ fn offline_dependencies() -> Result<()> {
                 assert!(plan.shared() > 0);
             }
             plan.apply(&|| true)?;
+        }
+        if mode == "copy" {
+            use witchup_core::transfer::{CopyPreview, CopyRoots};
+            let other = tempfile::tempdir_in(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .ancestors()
+                    .nth(2)
+                    .unwrap()
+                    .join("target"),
+            )?;
+            let a = state
+                .path()
+                .join(if tool == "uv" { "cache" } else { "store" });
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            // Never copy uv's nested Git marker or pnpm's live SQLite index.
+            let original = a;
+            let replacement = other.path();
+            assert!(
+                CopyPreview::inspect(CopyRoots::select(&original, replacement, &[])?, &stop)
+                    .is_err()
+            );
+            let data = if tool == "uv" {
+                "archive-v0"
+            } else {
+                "v11/files"
+            };
+            let a = original.join(data);
+            let dest = replacement.join(data);
+            fs::create_dir_all(&dest)?;
+            let inspect = || CopyPreview::inspect(CopyRoots::select(&a, &dest, &[])?, &stop);
+            let receipt = inspect()?.stage_cache(ledger.path(), &stop, |_| {}, || true)?;
+            for target in [true, false] {
+                let plan = inspect()?;
+                if !target {
+                    plan.switch_cache(ledger.path(), &stop, false, || true)?
+                }
+                let selected = if inspect()?.cache_on_target(ledger.path())? {
+                    replacement
+                } else {
+                    original.as_path()
+                };
+                let mut probe = Command::new(&exe);
+                probe
+                    .current_dir(root)
+                    .env_clear()
+                    .env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+                for key in [
+                    "USERPROFILE",
+                    "HOME",
+                    "APPDATA",
+                    "LOCALAPPDATA",
+                    "TEMP",
+                    "TMP",
+                    "PNPM_HOME",
+                ] {
+                    probe.env(key, state.path());
+                }
+                if tool == "uv" {
+                    probe.env("UV_CACHE_DIR", selected).args([
+                        "cache",
+                        "dir",
+                        "--no-config",
+                        "--offline",
+                    ]);
+                } else {
+                    probe
+                        .env("npm_config_manage_package_manager_versions", "false")
+                        .args(["store", "path", "--offline", "--store-dir"])
+                        .arg(selected);
+                }
+                let output = probe.output()?;
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let actual = fs::canonicalize(String::from_utf8(output.stdout)?.trim())?;
+                assert!(actual.starts_with(fs::canonicalize(if target {
+                    replacement
+                } else {
+                    &original
+                })?));
+                println!("tool={tool} cache files={} target={target}", receipt.copied);
+            }
         }
         let mut cmd = if tool == "uv" {
             let mut c = Command::new(root.join(".venv/Scripts/python.exe"));
@@ -684,5 +768,56 @@ fn cross_volume_linked_recovery() -> Result<()> {
         "cross-volume checkout count={count} resumed={} restored={}",
         receipt.rechecked, back.copied
     );
+    Ok(())
+}
+
+#[test]
+fn cache_route_restart_and_rollback() -> Result<()> {
+    use std::sync::atomic::AtomicBool;
+    use witchup_core::transfer::{CopyPreview, CopyRoots};
+    let temp = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let other = tempfile::tempdir_in(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("target"),
+    )?;
+    let a = temp.path();
+    let b = other.path();
+    let dir = state.path();
+    fs::create_dir(a.join("store"))?;
+    fs::write(a.join("store/item"), b"cached")?;
+    let stop = AtomicBool::new(false);
+    let inspect = || CopyPreview::inspect(CopyRoots::select(a, b, &[])?, &stop);
+    let plan = inspect()?;
+    assert!(plan.require_capacity(5).is_err());
+    plan.require_capacity(6)?;
+    assert!(!plan.cache_on_target(dir)?);
+    assert!(plan.switch_cache(dir, &stop, true, || true).is_err());
+    inspect()?.stage(dir, &stop, |_| {})?;
+    inspect()?.require_capacity(0)?;
+    for direction in [true, false] {
+        let n = std::cell::Cell::new(0);
+        assert!(
+            inspect()?
+                .switch_cache(dir, &stop, direction, || {
+                    n.set(n.get() + 1);
+                    n.get() < 3
+                })
+                .is_err()
+        );
+        assert_eq!(n.get(), 3);
+        assert_ne!(inspect()?.cache_on_target(dir)?, direction);
+        inspect()?.switch_cache(dir, &stop, direction, || true)?;
+        assert_eq!(inspect()?.cache_on_target(dir)?, direction);
+        assert!(plan.switch_cache(dir, &stop, direction, || true).is_err());
+    }
+    fs::rename(b.join("store/item"), b.join("old"))?;
+    fs::write(b.join("store/item"), b"cached")?;
+    fs::remove_file(b.join("old"))?;
+    assert!(plan.switch_cache(dir, &stop, true, || true).is_err());
+    assert_eq!(fs::read(a.join("store/item"))?, b"cached");
     Ok(())
 }
