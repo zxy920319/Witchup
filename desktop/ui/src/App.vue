@@ -168,7 +168,7 @@ onUnmounted(() => {
     >
       <History />扫描历史
     </button>
-    <button :class="{ selected: monitoring }" @click="openMonitor">
+    <button data-monitor :class="{ selected: monitoring }" @click="openMonitor">
       <Activity />本机监控
     </button>
     <button v-if="monitorActive && !monitoring" @click="monitor?.stop()">

@@ -282,6 +282,21 @@ fn show(app: &AppHandle) {
     }
 }
 fn main() {
+    let context = tauri::generate_context!();
+    #[cfg(feature = "smoke")]
+    let context = {
+        // A disposable test must never restore a user's interactive preview
+        // or a different worktree's test while checking hidden sampling.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut path = DefaultHasher::new();
+        env!("CARGO_MANIFEST_DIR").hash(&mut path);
+        let mut context = context;
+        context
+            .config_mut()
+            .identifier
+            .push_str(&format!(".smoke-{:x}", path.finish()));
+        context
+    };
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .setup(|app| {
@@ -437,7 +452,7 @@ fn main() {
             read_local,
             stop_local
         ])
-        .build(tauri::generate_context!());
+        .build(context);
     if let Ok(app) = result {
         app.run(|_, event| {
             // Losing the last window leaves the tray and existing jobs alive.

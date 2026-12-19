@@ -41,6 +41,41 @@ const enabled = ref(false),
   stale = ref(false);
 watch(enabled, (value) => emit("active", value));
 const range = ref(30);
+const threshold = ref(10);
+const volume = computed(() => {
+  const row = latest.value,
+    v = row?.volume;
+  if (
+    !v ||
+    stale.value ||
+    v.at_ms > row.at_ms ||
+    row.at_ms - v.at_ms >= 60000 ||
+    !(v.total > 0 && v.free >= 0 && v.free <= v.total)
+  )
+    return;
+  return v;
+});
+const remaining = computed(() => {
+  const row = latest.value;
+  const memory = row?.available_bytes,
+    total = row?.total_bytes,
+    disk = volume.value;
+  return [
+    {
+      name: "内存",
+      value:
+        !stale.value &&
+        memory != null &&
+        total != null &&
+        total > 0 &&
+        memory >= 0 &&
+        memory <= total
+          ? (100 * memory) / total
+          : null,
+    },
+    { name: "系统盘", value: disk ? (100 * disk.free) / disk.total : null },
+  ];
+});
 const metric = ref<"cpu" | "memory" | "receive" | "send" | "read" | "write">(
   "cpu",
 );
@@ -111,6 +146,7 @@ function release(g: number) {
 }
 function stop() {
   ++version;
+  threshold.value = 10;
   enabled.value = false;
   rows.value = [];
   stale.value = false;
@@ -230,10 +266,10 @@ const time = (n: number) =>
         <h1>本机监控</h1>
         <span>Windows · 只读系统计数 · 前台每 2 秒，关窗后每 10 秒</span>
       </div>
-      <button class="outline" v-if="enabled" @click="stop">
+      <button data-monitor-stop class="outline" v-if="enabled" @click="stop">
         <Square />停止并清空
       </button>
-      <button class="primary" v-else @click="start">
+      <button data-monitor-start class="primary" v-else @click="start">
         <Activity />开启本次监控
       </button>
     </header>
@@ -265,6 +301,30 @@ const time = (n: number) =>
               : "任务活动未知"
         }}
       </p>
+      <div class="reserve">
+        <span
+          v-for="r in remaining"
+          :key="r.name"
+          :class="{ low: r.value != null && r.value < threshold }"
+        >
+          {{ r.name }}可用 {{ stale ? "已过期" : percent(r.value) }}
+          <strong v-if="r.value != null && r.value < threshold">
+            · 低于 {{ threshold }}%</strong
+          >
+        </span>
+        <label
+          >本次提醒阈值
+          <input
+            type="range"
+            min="0"
+            max="30"
+            step="5"
+            v-model.number="threshold"
+            aria-label="余量提醒阈值"
+          />
+          {{ threshold ? threshold + "%" : "关闭" }}
+        </label>
+      </div>
       <section class="trend">
         <div class="tools">
           <h2>资源趋势</h2>
@@ -324,16 +384,10 @@ const time = (n: number) =>
       <section class="tools storage">
         <div>
           <h2>Windows 系统盘</h2>
-          <span
-            v-if="
-              latest.volume &&
-              !stale &&
-              latest.at_ms - latest.volume.at_ms < 60000
-            "
-          >
-            可用 {{ (latest.volume.free / 1073741824).toFixed(1) }} /
-            {{ (latest.volume.total / 1073741824).toFixed(1) }} GiB ·
-            {{ time(latest.volume.at_ms) }} </span
+          <span v-if="volume">
+            可用 {{ (volume.free / 1073741824).toFixed(1) }} /
+            {{ (volume.total / 1073741824).toFixed(1) }} GiB ·
+            {{ time(volume.at_ms) }} </span
           ><span v-else>{{ stale ? "已过期" : "容量未知" }}</span>
           <div v-if="busy">盘点中 · {{ files ?? 0 }} 个文件</div>
           <div v-else-if="last">最近一次目录盘点 · {{ last.files }} 个文件</div>
@@ -390,6 +444,31 @@ const time = (n: number) =>
   </main>
 </template>
 <style scoped>
+.reserve,
+.reserve label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.reserve {
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+.reserve label {
+  margin-left: auto;
+  gap: 6px;
+}
+.reserve input {
+  width: 85px;
+  accent-color: #62459b;
+}
+.low {
+  color: #8e400c;
+  background: #fff2df;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
 .trend,
 .storage {
   margin-bottom: 16px;

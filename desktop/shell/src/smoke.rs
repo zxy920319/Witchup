@@ -58,6 +58,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if state.monitor.lock().unwrap().read(generation).is_none() {
         return Ok(80);
     }
+    let hidden_at = Instant::now();
     w.close()?;
     if !until(|| matches!(w.is_visible(), Ok(false))) {
         return Ok(75);
@@ -69,14 +70,25 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             .lock()
             .unwrap()
             .history(generation)
-            .is_some_and(|samples| {
-                samples.len() == 2
-                    && samples[0].at_ms >= samples[1].at_ms + 9000
-                    && samples[0].services.is_some()
-                    && samples[0].volume.is_some()
-            })
+            .is_some_and(|samples| samples.len() >= 2)
     }) {
         return Ok(81);
+    }
+    // Measure cadence with a monotonic clock, even across a system time adjustment.
+    let samples = state
+        .monitor
+        .lock()
+        .unwrap()
+        .history(generation)
+        .ok_or("lost grant")?;
+    if samples.len() != 2 || hidden_at.elapsed() < Duration::from_secs(9) {
+        return Ok(102);
+    }
+    if samples[0].services.is_none() {
+        return Ok(103);
+    }
+    if samples[0].volume.is_none() {
+        return Ok(104);
     }
     let root = tmp.path().join("sample");
     std::fs::create_dir(&root)?;
@@ -139,6 +151,41 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         || state.monitor.lock().unwrap().active().is_some()
     {
         return Ok(97);
+    }
+    let restored = app
+        .get_webview_window("main")
+        .ok_or("lost restored window")?;
+    restored.eval("document.querySelector('[data-monitor]')?.click()")?;
+    if !until(|| {
+        let _ = restored.eval("document.querySelector('[data-monitor-start]')?.click()");
+        state.monitor.lock().unwrap().active().is_some()
+    }) {
+        return Ok(98);
+    }
+    let sampled = || {
+        let local = state.monitor.lock().unwrap();
+        local
+            .active()
+            .and_then(|id| local.history(id))
+            .is_some_and(|rows| !rows.is_empty())
+    };
+    if !until(sampled) {
+        return Ok(99);
+    }
+    revoke_local(&state, None).map_err(|_| "revoke failed")?;
+    // Only the channel notification produces this message. A polling fallback
+    // must not make the real WebView IPC check pass.
+    if !until(|| {
+        let _ = restored.eval("if(document.querySelector('main [role=alert]')?.textContent.includes('从托盘停止') && !document.querySelector('main table')) document.querySelector('[data-monitor-start]')?.click()");
+        sampled()
+    }) {
+        return Ok(100);
+    }
+    if !until(|| {
+        let _ = restored.eval("if(document.querySelector('main .reserve input')) document.querySelector('[data-monitor-stop]')?.click()");
+        state.monitor.lock().unwrap().active().is_none()
+    }) {
+        return Ok(101);
     }
     Ok(0)
 }

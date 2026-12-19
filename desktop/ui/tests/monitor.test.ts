@@ -20,6 +20,37 @@ beforeEach(() => {
   call.mockResolvedValue(undefined);
 });
 afterEach(() => vi.useRealTimers());
+it("evaluates free space locally, ignores future volume data and clears stale warnings", async () => {
+  vi.useFakeTimers();
+  const at_ms = Date.now();
+  const v = mount(LocalMonitor);
+  call
+    .mockResolvedValueOnce(12)
+    .mockResolvedValueOnce([
+      {
+        ...sample,
+        at_ms,
+        total_bytes: 20 * 1024 ** 3,
+        volume: { at_ms: at_ms + 1, total: 100, free: 1 },
+      },
+    ])
+    .mockImplementationOnce(() => new Promise(() => {}));
+  await v.get("button").trigger("click");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(v.text()).toContain("内存可用 5.0%");
+  expect(v.text()).toContain("低于 10%");
+  expect(v.text()).not.toContain("系统盘可用 1.0%");
+  await v.get('input[aria-label="余量提醒阈值"]').setValue("5");
+  expect(v.text()).not.toContain("低于 5%");
+  await vi.advanceTimersByTimeAsync(6200);
+  expect(v.text()).not.toContain("内存可用 5.0%");
+  expect(call.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "start_local",
+    "read_local",
+    "read_local",
+  ]);
+  v.unmount();
+});
 it("clears on tray revoke and ignores stale notifications after restart", async () => {
   const v = mount(LocalMonitor);
   call.mockResolvedValueOnce(7).mockResolvedValueOnce([sample]);
