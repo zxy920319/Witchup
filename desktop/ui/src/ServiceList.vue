@@ -28,6 +28,8 @@ const latest = ref<ServiceSnapshot>();
 const filter = ref("");
 const selected = ref("");
 const disconnected = ref(false);
+// A missing poll clears the display, not the last observed timestamp.
+const clearedThrough = ref(-1);
 function matches(s: ServiceSnapshot) {
   const t = props.target;
   return (
@@ -37,8 +39,11 @@ function matches(s: ServiceSnapshot) {
     s.generation === t.generation &&
     Number.isSafeInteger(s.at_ms) &&
     s.at_ms >= 0 &&
+    s.at_ms > clearedThrough.value &&
+    Number.isSafeInteger(props.now) &&
+    s.at_ms <= 8640000000000000 &&
     s.at_ms <= props.now &&
-    Number.isFinite(s.ttl_ms) &&
+    Number.isSafeInteger(s.ttl_ms) &&
     s.ttl_ms > 0
   );
 }
@@ -78,6 +83,7 @@ const identity = computed(() =>
     : "",
 );
 watch(identity, () => {
+  clearedThrough.value = -1;
   disconnected.value = false;
   selected.value = "";
   latest.value = undefined;
@@ -92,16 +98,13 @@ watch(
       disconnected.value = true;
       selected.value = "";
     }
-    if (!t || !s) {
+    if (!t || !s || disconnected.value) {
+      if (latest.value) clearedThrough.value = latest.value.at_ms;
+      selected.value = "";
       latest.value = undefined;
       return;
     }
-    if (
-      disconnected.value ||
-      !matches(s) ||
-      (latest.value && s.at_ms <= latest.value.at_ms)
-    )
-      return;
+    if (!matches(s) || (latest.value && s.at_ms <= latest.value.at_ms)) return;
     latest.value = s;
   },
   { immediate: true },

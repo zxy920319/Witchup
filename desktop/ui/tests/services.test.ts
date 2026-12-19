@@ -103,6 +103,32 @@ it("switches devices, rejects late and stale generations and clears on revocatio
   expect(v.text()).not.toContain("同名服务");
   v.unmount();
 });
+it("does not revive a cleared service or listener from a delayed same-grant poll", async () => {
+  const first = {
+    ...snap(pc, 95, "running"),
+    listeners: [{ port: 11434, listening: true }],
+  };
+  const v = mount(ServiceList, {
+    props: { target: pc, snapshot: first, now: 100 },
+  });
+  await v.get("button").trigger("click");
+  await v.setProps({ snapshot: null });
+  expect(v.text()).not.toContain("11434");
+  for (const at_ms of [90, 95]) {
+    await v.setProps({ snapshot: { ...first, at_ms } });
+    expect(v.text()).not.toContain("同名服务");
+    expect(v.text()).not.toContain("有监听");
+  }
+  await v.setProps({ snapshot: { ...first, at_ms: 96 }, history: [first] });
+  expect(v.text()).toContain("有监听");
+  expect(v.find("ol").exists()).toBe(false);
+  await v.get("button").trigger("click");
+  expect(v.findAll("ol li")).toHaveLength(1);
+  await v.setProps({ offline: true });
+  expect(v.text()).not.toContain("同名服务");
+  expect(v.text()).not.toContain("11434");
+  v.unmount();
+});
 it("filters Windows service names and never promotes running into a health claim", async () => {
   const v = mount(ServiceList, {
     props: {
