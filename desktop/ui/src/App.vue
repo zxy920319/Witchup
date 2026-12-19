@@ -161,11 +161,17 @@ function keys(e: KeyboardEvent) {
     search.value?.blur();
   }
 }
+function visibilityChanged() {
+  store.invalidateSnapshot();
+  if (!document.hidden) void store.refresh(true);
+}
 onMounted(() => {
+  document.addEventListener("visibilitychange", visibilityChanged);
   void tick();
   window.addEventListener("keydown", keys);
 });
 onUnmounted(() => {
+  document.removeEventListener("visibilitychange", visibilityChanged);
   active = false;
   clearTimeout(timer);
   clearTimeout(debounce);
