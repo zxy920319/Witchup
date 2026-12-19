@@ -44,8 +44,8 @@ fn start_local(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) -> Opti
     Some(state.monitor.lock().ok()?.start())
 }
 #[tauri::command]
-fn read_local(
-    state: State<Arc<Desktop>>,
+async fn read_local(
+    app: AppHandle,
     window: tauri::WebviewWindow,
     generation: u64,
 ) -> Option<Vec<Reading>> {
@@ -55,7 +55,10 @@ fn read_local(
     if !window.is_visible().ok()? {
         return Some(Vec::new());
     }
-    state.monitor.lock().ok()?.snapshot(generation)
+    let desktop = app.state::<Arc<Desktop>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || desktop.monitor.lock().ok()?.snapshot(generation))
+        .await
+        .ok()?
 }
 // A hidden window cannot drive timers reliably. Dropping the only sender
 // wakes the sampler immediately. A stale generation cannot restart a grant.

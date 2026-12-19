@@ -1,5 +1,16 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed } from "vue";
+import { ref, onMounted, onUnmounted, computed, watch } from "vue";
+import type { Scan } from "./inventory";
+import type { Proposal } from "./Proposal.vue";
+import Trend from "./Trend.vue";
+defineProps<{
+  busy?: boolean;
+  files?: number;
+  phase?: Proposal["phase"];
+  last?: Scan;
+}>();
+const emit = defineEmits<{ active: [boolean]; inventory: [boolean] }>();
+defineExpose({ stop });
 import { invoke } from "@tauri-apps/api/core";
 import { Activity, Square } from "@lucide/vue";
 type Reading = {
@@ -11,19 +22,48 @@ type Reading = {
   total_bytes: number | null;
   available_bytes: number | null;
   process_count: number | null;
+  volume?: { at_ms: number; total: number; free: number } | null;
+  receive_bps?: number | null;
+  send_bps?: number | null;
 };
 const rows = ref<Reading[]>([]);
 const latest = computed(() => rows.value[0]);
 const enabled = ref(false),
   message = ref(""),
   stale = ref(false);
+watch(enabled, (value) => emit("active", value));
+const range = ref(30);
+const metric = ref<"cpu" | "memory" | "receive" | "send">("cpu");
+const visibleRows = computed(() => rows.value.slice(0, range.value));
+const points = computed(() =>
+  visibleRows.value
+    .map((row) => ({
+      at: row.at_ms,
+      value:
+        metric.value === "cpu"
+          ? row.cpu_percent
+          : metric.value === "memory"
+            ? row.total_bytes && row.available_bytes !== null
+              ? (1 - row.available_bytes / row.total_bytes) * 100
+              : null
+            : ((metric.value === "receive" ? row.receive_bps : row.send_bps) ??
+              null),
+    }))
+    .reverse(),
+);
+const rate = (value?: number | null) =>
+  value == null
+    ? "未知"
+    : value >= 1048576
+      ? (value / 1048576).toFixed(2) + " MiB/s"
+      : (value / 1024).toFixed(1) + " KiB/s";
 let version = 0,
   generation: number | undefined,
   timer = 0,
   expiry = 0;
 function release(g: number) {
   void invoke("stop_local", { generation: g }).catch(() => {
-    message.value = "无法确认停止，请关闭窗口。";
+    message.value = "无法确认停止，请从托盘退出 Witchup。";
   });
 }
 function stop() {
@@ -161,12 +201,68 @@ const time = (n: number) =>
       </div>
       <p class="meta">
         来源 {{ latest.source }} · 最近采样 {{ time(latest.at_ms) }} ·
-        任务活动未知
+        {{
+          phase === "running"
+            ? "受托进程运行中，任务进度未知"
+            : phase === "review"
+              ? "受托任务等待确认"
+              : "任务活动未知"
+        }}
       </p>
+      <section class="trend">
+        <div class="tools">
+          <h2>资源趋势</h2>
+          <div class="filters">
+            <select aria-label="监控指标" v-model="metric">
+              <option value="cpu">CPU 使用率</option>
+              <option value="memory">内存使用率</option>
+              <option value="receive">网络接收</option>
+              <option value="send">网络发送</option>
+            </select>
+            <select aria-label="采样范围" v-model="range">
+              <option :value="10">最近 10 条</option>
+              <option :value="30">最近 30 条</option>
+            </select>
+          </div>
+        </div>
+        <Trend
+          :points="points"
+          :percent="metric === 'cpu' || metric === 'memory'"
+        />
+        <div class="tools net">
+          <span>物理网卡合计</span
+          ><span>接收 {{ stale ? "已过期" : rate(latest.receive_bps) }}</span
+          ><span>发送 {{ stale ? "已过期" : rate(latest.send_bps) }}</span>
+        </div>
+      </section>
+      <section class="tools storage">
+        <div>
+          <h2>Windows 系统盘</h2>
+          <span
+            v-if="
+              latest.volume &&
+              !stale &&
+              latest.at_ms - latest.volume.at_ms < 60000
+            "
+          >
+            可用 {{ (latest.volume.free / 1073741824).toFixed(1) }} /
+            {{ (latest.volume.total / 1073741824).toFixed(1) }} GiB ·
+            {{ time(latest.volume.at_ms) }} </span
+          ><span v-else>{{ stale ? "已过期" : "容量未知" }}</span>
+          <div v-if="busy">盘点中 · {{ files ?? 0 }} 个文件</div>
+          <div v-else-if="last">最近一次目录盘点 · {{ last.files }} 个文件</div>
+        </div>
+        <div class="filters">
+          <button @click="emit('inventory', true)">扫描历史</button
+          ><button class="outline" @click="emit('inventory', false)">
+            文件盘点
+          </button>
+        </div>
+      </section>
       <section>
         <div class="tools">
           <h2>本次采样</h2>
-          <span>最多保留 30 条</span>
+          <span>显示 {{ visibleRows.length }} 条 · 停止后清空</span>
         </div>
         <table>
           <thead>
@@ -178,7 +274,7 @@ const time = (n: number) =>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="r of rows" :key="r.at_ms">
+            <tr v-for="r of visibleRows" :key="r.at_ms">
               <td>{{ time(r.at_ms) }}</td>
               <td>{{ percent(r.cpu_percent) }}</td>
               <td>{{ memory(r) }}</td>
@@ -191,8 +287,45 @@ const time = (n: number) =>
     <section v-else class="empty">
       <Activity />
       <h2>{{ enabled ? "正在读取本机计数" : "尚未开启监控" }}</h2>
-      <span>仅采集 CPU、物理内存与进程总数，不读取会话。</span>
-      <span>关窗后每 10 秒采样，保留最近 30 条。切换页面或停止时清空。</span>
+      <span
+        >读取
+        CPU、内存、进程总数、系统盘容量与物理网卡流量，不读取会话或网络内容。</span
+      >
+      <span
+        >切换页面后继续采样，关窗后每 10 秒采样。仅在内存保留最近 30
+        条，停止后清空。</span
+      >
     </section>
   </main>
 </template>
+<style scoped>
+.trend,
+.storage {
+  margin-bottom: 16px;
+}
+.filters {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+select {
+  background: white;
+  color: #392859;
+  font: inherit;
+  border: 1px solid #ded9e9;
+  border-radius: 8px;
+  padding: 6px;
+}
+.net {
+  background: #faf9fc;
+  flex-wrap: wrap;
+}
+.storage,
+.empty {
+  text-wrap: pretty;
+  flex-wrap: wrap;
+}
+.filters button {
+  white-space: nowrap;
+}
+</style>

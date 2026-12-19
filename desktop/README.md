@@ -2,7 +2,7 @@
 
 The Windows shell lets you choose a local folder, run a one-time inventory, cancel it, and inspect the latest results and local scan history. Content hashing is opt-in. Closing the window hides it. Use the tray to restore the window, pause new scans, cancel the current scan or quit. A second launch restores the first instance.
 
-Open 本机监控 and choose 开启本次监控 to read aggregate Windows CPU, physical memory and process counts. CPU needs two samples. The view requests data every two seconds and marks data stale after six seconds. Closing to the tray samples every ten seconds. Reopening restores up to 30 readings from the same in-memory subscription. Leaving the page or choosing 停止并清空 ends it and clears the history. A monitor subscription cannot inspect sessions, control processes or query remote devices.
+Open 本机监控 and choose 开启本次监控 to read Windows CPU, physical memory, process count, system volume capacity and physical adapter byte rates. CPU and network rates need two continuous samples. Network changes and counter resets leave gaps. No network payloads or adapter names are displayed or stored. Capacity refreshes every 30 seconds. The view requests data every two seconds and marks data stale after six seconds. Closing to the tray samples every ten seconds. Reopening restores up to 30 readings from the same in-memory subscription. Switching to file inventory or scan history keeps the grant active with a sidebar stop action. Stopping or discarding the page clears history. A monitor subscription cannot inspect sessions, control processes or query remote devices.
 
 ## Build and test
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from "vue";
+import { ref, onMounted, onUnmounted, watch, nextTick } from "vue";
 import {
   Activity,
   HardDrive,
@@ -19,6 +19,31 @@ import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
 import Proposal from "./Proposal.vue";
 const monitoring = ref(false);
+const monitorActive = ref(false);
+const monitor = ref<InstanceType<typeof LocalMonitor>>();
+let returnPoint: { top: number; focus: HTMLElement | null } | null = null;
+function openInventory(history: boolean) {
+  returnPoint = {
+    top: window.scrollY,
+    focus: document.activeElement as HTMLElement | null,
+  };
+  monitoring.value = false;
+  historyView.value = history;
+  nextTick(() => {
+    window.scrollTo(0, 0);
+    document.querySelector<HTMLElement>("[data-return]")?.focus();
+  });
+}
+function openMonitor() {
+  monitoring.value = true;
+  const saved = returnPoint;
+  returnPoint = null;
+  if (saved)
+    nextTick(() => {
+      saved.focus?.focus({ preventScroll: true });
+      window.scrollTo(0, saved.top);
+    });
+}
 const startupChecks = {
   checking: "正在通过 Client 核对 Hub 执行记录…",
   matched: "启动时已核对 Hub 执行记录。此结果仅供查看。",
@@ -143,8 +168,11 @@ onUnmounted(() => {
     >
       <History />扫描历史
     </button>
-    <button :class="{ selected: monitoring }" @click="monitoring = true">
+    <button :class="{ selected: monitoring }" @click="openMonitor">
       <Activity />本机监控
+    </button>
+    <button v-if="monitorActive && !monitoring" @click="monitor?.stop()">
+      <Square />停止监控并清空
     </button>
     <small><ShieldCheck />本机只读模式</small>
   </aside>
@@ -154,8 +182,21 @@ onUnmounted(() => {
     :paused="store.state.paused"
     @refresh="store.refresh"
   />
-  <LocalMonitor v-if="monitoring" />
-  <main v-else>
+  <LocalMonitor
+    v-if="monitoring || monitorActive"
+    v-show="monitoring"
+    ref="monitor"
+    @active="monitorActive = $event"
+    @inventory="openInventory"
+    :busy="store.state.busy"
+    :files="store.state.progress?.files"
+    :phase="store.state.proposal?.phase"
+    :last="store.last"
+  />
+  <main v-if="!monitoring">
+    <button v-if="returnPoint" data-return @click="openMonitor">
+      <ChevronLeft />返回本机监控
+    </button>
     <header>
       <div>
         <h1>{{ historyView ? "扫描历史" : "文件盘点" }}</h1>

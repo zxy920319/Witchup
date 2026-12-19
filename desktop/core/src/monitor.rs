@@ -1,6 +1,8 @@
 //! Opt-in Windows aggregate counters. No process enumeration, account, endpoint
 //! or CLI access. A reading gives no permission to manage an object.
 use serde::Serialize;
+mod counters;
+use counters::{Network, Volume};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::{
@@ -22,6 +24,9 @@ pub struct Reading {
     pub available_bytes: Option<u64>,
     pub total_bytes: Option<u64>,
     pub process_count: Option<u32>,
+    pub volume: Option<Volume>,
+    pub receive_bps: Option<f64>,
+    pub send_bps: Option<f64>,
 }
 #[derive(Clone, Copy)]
 struct Cpu {
@@ -58,6 +63,8 @@ pub struct Local {
     previous: Option<Cpu>,
     cached: Option<(Instant, Reading)>,
     history: VecDeque<Reading>,
+    network: Option<Network>,
+    volume: Option<(Instant, Option<Volume>)>,
 }
 impl Local {
     pub fn start(&mut self) -> u64 {
@@ -71,6 +78,8 @@ impl Local {
         self.previous = None;
         self.cached = None;
         self.history.clear();
+        self.network = None;
+        self.volume = None;
     }
     pub fn active(&self) -> Option<u64> {
         self.enabled.then_some(self.generation)
@@ -121,7 +130,22 @@ impl Local {
                 std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
             )
         } != 0;
+        let network = Network::sample(now);
+        let rates = network
+            .as_ref()
+            .zip(self.network.as_ref())
+            .and_then(|(new, old)| new.since(old));
+        self.network = network;
+        if self
+            .volume
+            .is_none_or(|(then, _)| now.duration_since(then) >= Duration::from_secs(30))
+        {
+            self.volume = Some((now, Volume::sample()));
+        }
         let reading = Reading {
+            volume: self.volume.and_then(|(_, v)| v),
+            receive_bps: rates.map(|r| r.0),
+            send_bps: rates.map(|r| r.1),
             device: "local",
             source: "Win32",
             at_ms: SystemTime::now()

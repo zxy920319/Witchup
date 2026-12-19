@@ -35,6 +35,70 @@ const row = {
   category: "other",
   duplicate: false,
 };
+it("keeps the metric, range and file filter through a round trip, with one active grant", async () => {
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  const now = Date.now();
+  const readings = Array.from({ length: 12 }, (_, i) => ({
+    device: "local",
+    source: "Win32",
+    at_ms: now - i * 2000,
+    ttl_ms: 6000,
+    cpu_percent: 35,
+    total_bytes: 2 ** 30,
+    available_bytes: 2 ** 29,
+    process_count: 312,
+    receive_bps: i === 1 ? null : 1024,
+    send_bps: null,
+    volume: { total: 2 ** 34, free: 2 ** 33, at_ms: now },
+  }));
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockResolvedValueOnce([row])
+    .mockResolvedValueOnce(7)
+    .mockResolvedValueOnce(readings)
+    .mockResolvedValue(undefined);
+  const view = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    useInventory().filter = "demo";
+    await view.findAll("aside button")[2].trigger("click");
+    await view.get("header button").trigger("click");
+    await flushPromises();
+    await view.get("select[aria-label=监控指标]").setValue("receive");
+    await view.get("select[aria-label=采样范围]").setValue("10");
+    expect(view.get("figure").findAll("circle")).toHaveLength(9);
+    expect(
+      view.get("figure svg path:nth-child(2)").attributes("d").match(/M/g),
+    ).toHaveLength(2);
+    expect(view.text()).toContain("8.0 / 16.0 GiB");
+    const jump = view.get(".storage button.outline");
+    (jump.element as HTMLButtonElement).focus();
+    await jump.trigger("click");
+    await flushPromises();
+    expect(
+      (view.get("input[type=search]").element as HTMLInputElement).value,
+    ).toBe("demo");
+    await view.get("[data-return]").trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(jump.element);
+    expect(view.findAll("tbody tr")).toHaveLength(10);
+    expect((view.get("select").element as HTMLSelectElement).value).toBe(
+      "receive",
+    );
+    expect(
+      mock.mock.calls.filter(([cmd]) => cmd === "start_local"),
+    ).toHaveLength(1);
+    await jump.trigger("click");
+    await view.findAll("aside button")[3].trigger("click");
+    await flushPromises();
+    expect(mock).toHaveBeenCalledWith("stop_local", { generation: 7 });
+    expect(view.find("figure").exists()).toBe(false);
+  } finally {
+    view.unmount();
+    scroll.mockRestore();
+  }
+});
 beforeEach(() => {
   mock.mockReset();
   setActivePinia(createPinia());
