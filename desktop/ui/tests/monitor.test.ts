@@ -20,6 +20,24 @@ beforeEach(() => {
   call.mockResolvedValue(undefined);
 });
 afterEach(() => vi.useRealTimers());
+it("requests a basic scope without optional service or PDH queries", async () => {
+  const v = mount(LocalMonitor);
+  await v.get("[data-performance]").setValue(false);
+  await v.get("[data-services]").setValue(false);
+  expect(call).not.toHaveBeenCalled();
+  call
+    .mockResolvedValueOnce(18)
+    .mockResolvedValueOnce([{ ...sample, at_ms: Date.now() }]);
+  await v.get("[data-monitor-start]").trigger("click");
+  await flushPromises();
+  expect(call.mock.calls[0][1]).toMatchObject({
+    scope: { services: false, performance: false },
+  });
+  expect(v.text()).toContain("系统进程数");
+  expect(v.text()).not.toContain("服务状态");
+  expect(v.find('option[value="gpu"]').exists()).toBe(false);
+  v.unmount();
+});
 it("keeps one confirmed request separate from host processes and external activity", async () => {
   const v = mount(LocalMonitor, { props: { phase: "running" } });
   call

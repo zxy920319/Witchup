@@ -14,6 +14,8 @@ The Desktop process tree is a separate one-shot view inside an active local subs
 
 Model files opens a read-only category filter on the latest completed directory inventory. It combines the current path search with extension-based classification before pagination. File sizes and counts in the header describe the whole scan. The filter neither reads weights nor queries a running model server.
 
+Before starting, uncheck either optional group to omit its native queries for this subscription. Basic monitoring keeps CPU, memory, process count, volume capacity and network rates. The service option controls SCM and local listeners. The performance option controls disk throughput, GPU usage and dedicated memory. Stop and start again to change scope. Device authorization and external tool access remain separate.
+
 ## Build and test
 
 Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.

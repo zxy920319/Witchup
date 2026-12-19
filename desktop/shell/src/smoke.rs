@@ -244,10 +244,36 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !until(|| RESULT_ID.load(Ordering::Acquire) == first.id) {
         return Ok(112);
     }
-    let local = state.monitor.lock().unwrap();
-    if local.active().is_some() || local.history(orphan).is_some() {
-        return Ok(113);
+    {
+        let local = state.monitor.lock().unwrap();
+        if local.active().is_some() || local.history(orphan).is_some() {
+            return Ok(113);
+        }
     }
+    restored.eval("document.querySelector('[data-monitor]')?.click()")?;
+    if !until(|| {
+        let _=restored.eval(r#"
+          if (document.querySelector('[data-monitor-start]')) {
+            document.querySelectorAll('[data-performance]:checked,[data-services]:checked').forEach(box => box.click());
+            document.querySelector('[data-monitor-start]').click();
+          }
+        "#);
+        let local = state.monitor.lock().unwrap();
+        local
+            .active()
+            .and_then(|id| local.history(id))
+            .is_some_and(|rows| {
+                rows.len() >= 2
+                    && rows.iter().all(|row| {
+                        row.services.is_none()
+                            && row.performance.is_none()
+                            && row.process_count.is_some()
+                    })
+            })
+    }) {
+        return Ok(118);
+    }
+    tray_action(app, "stop_monitor");
     Ok(0)
 }
 

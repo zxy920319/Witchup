@@ -97,6 +97,10 @@ pub(super) struct Poll {
     pending: Option<std::sync::mpsc::Receiver<Services>>,
 }
 impl Poll {
+    #[cfg(test)]
+    pub(super) fn requested(&self) -> bool {
+        self.requested.is_some()
+    }
     pub fn latest(&mut self, now: std::time::Instant, generation: u64) -> Option<Services> {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {

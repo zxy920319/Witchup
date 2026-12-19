@@ -63,6 +63,7 @@ fn start_local(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
     revoked: tauri::ipc::Channel<u64>,
+    scope: witchup_core::monitor::Scope,
 ) -> Option<u64> {
     if window.label() != "main" || !window.is_visible().ok()? || state.job.lock().ok()?.quitting {
         return None;
@@ -71,7 +72,7 @@ fn start_local(
     // reads the original one, so a late stop cannot revoke a newer opt-in.
     let mut local = state.monitor.lock().ok()?;
     *state.revoked.lock().ok()? = Some(revoked);
-    Some(local.start())
+    Some(local.start_with(scope))
 }
 #[tauri::command]
 async fn read_local(

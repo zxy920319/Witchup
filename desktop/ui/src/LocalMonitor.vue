@@ -48,6 +48,8 @@ const enabled = ref(false),
   stale = ref(false);
 watch(enabled, (value) => emit("active", value));
 const range = ref(30);
+const services = ref(true),
+  performanceCounters = ref(true);
 const threshold = ref(10);
 const volume = computed(() => {
   const row = latest.value,
@@ -223,7 +225,18 @@ async function start() {
         message.value = "本机监控已从托盘停止，趋势已清空。";
       } else early = id;
     };
-    const g = await invoke<number | null>("start_local", { revoked });
+    if (
+      !performanceCounters.value &&
+      ["gpu", "read", "write"].includes(metric.value)
+    )
+      metric.value = "cpu";
+    const g = await invoke<number | null>("start_local", {
+      revoked,
+      scope: {
+        services: services.value,
+        performance: performanceCounters.value,
+      },
+    });
     if (token !== version) {
       if (g != null) release(g);
       return;
@@ -350,11 +363,13 @@ const time = (n: number) =>
             <select aria-label="监控指标" v-model="metric">
               <option value="cpu">CPU 使用率</option>
               <option value="memory">内存使用率</option>
-              <option value="gpu">GPU 最忙引擎</option>
+              <option v-if="performanceCounters" value="gpu">
+                GPU 最忙引擎
+              </option>
               <option value="receive">网络接收</option>
               <option value="send">网络发送</option>
-              <option value="read">磁盘读取</option>
-              <option value="write">磁盘写入</option>
+              <option v-if="performanceCounters" value="read">磁盘读取</option>
+              <option v-if="performanceCounters" value="write">磁盘写入</option>
             </select>
             <select aria-label="采样范围" v-model="range">
               <option :value="10">最近 10 条</option>
@@ -373,12 +388,12 @@ const time = (n: number) =>
           ><span>接收 {{ stale ? "已过期" : rate(latest.receive_bps) }}</span
           ><span>发送 {{ stale ? "已过期" : rate(latest.send_bps) }}</span>
         </div>
-        <div class="tools net">
+        <div v-if="performanceCounters" class="tools net">
           <span>物理磁盘合计</span>
           <span>读取 {{ expired ? "已过期" : rate(perf?.read_bps) }}</span>
           <span>写入 {{ expired ? "已过期" : rate(perf?.write_bps) }}</span>
         </div>
-        <div class="tools net">
+        <div v-if="performanceCounters" class="tools net">
           <span
             >GPU 最忙引擎
             {{
@@ -402,6 +417,7 @@ const time = (n: number) =>
         :generation="generation"
       />
       <ServiceList
+        v-if="services"
         :history="rows.map((row) => row.services)"
         :snapshot="latest.services"
         :target="{
@@ -472,16 +488,29 @@ const time = (n: number) =>
     <section v-else class="empty">
       <Activity />
       <h2>{{ enabled ? "正在读取本机计数" : "尚未开启监控" }}</h2>
+      <span>基础监控读取 CPU、内存、进程总数、系统盘容量和物理网卡流量。</span>
+      <fieldset :disabled="enabled">
+        <legend>本次附加读数</legend>
+        <label
+          ><input
+            type="checkbox"
+            v-model="performanceCounters"
+            data-performance
+          />磁盘读写速率、GPU 最忙引擎和专用显存</label
+        >
+        <label
+          ><input
+            type="checkbox"
+            v-model="services"
+            data-services
+          />事件日志、搜索、系统更新服务和 TCP 11434、8188 监听状态</label
+        >
+      </fieldset>
       <span
-        >读取 CPU、内存、进程总数、系统盘容量、物理磁盘读写速率、GPU
-        最忙引擎使用率、专用显存用量、物理网卡流量及三项 Windows
-        服务状态。</span
-      >
-      <span
-        >查询事件日志、搜索和系统更新服务，以及本机 TCP 11434、8188
-        的监听状态。GPU
+        >GPU
         计数按引擎汇总，不保存进程标识。不连接应用，不读取会话或网络内容。</span
       >
+      <span>树莓派未配置，不采集远端数据。</span>
       <span
         >切换页面后继续采样，关窗后每 10 秒采样。仅在内存保留最近 30
         条，停止后清空。</span
@@ -490,6 +519,18 @@ const time = (n: number) =>
   </main>
 </template>
 <style scoped>
+fieldset {
+  border: 1px solid #ded9e9;
+  border-radius: 10px;
+  padding: 12px 18px;
+  text-align: left;
+  display: grid;
+  gap: 8px;
+  max-width: 100%;
+}
+fieldset input {
+  accent-color: #6142b8;
+}
 .reserve,
 .reserve label {
   display: flex;

@@ -63,8 +63,16 @@ impl Cpu {
         Some((total - idle) as f64 * 100.0 / total as f64)
     }
 }
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    pub services: bool,
+    pub performance: bool,
+}
+
 #[derive(Default)]
 pub struct Local {
+    scope: Scope,
     generation: u64,
     enabled: bool,
     previous: Option<Cpu>,
@@ -77,11 +85,19 @@ pub struct Local {
 }
 impl Local {
     pub fn start(&mut self) -> u64 {
+        self.start_with(Scope {
+            services: true,
+            performance: true,
+        })
+    }
+    pub fn start_with(&mut self, scope: Scope) -> u64 {
         self.stop();
+        self.scope = scope;
         self.enabled = true;
         self.generation
     }
     pub fn stop(&mut self) {
+        self.scope = Scope::default();
         self.enabled = false;
         self.generation = self.generation.wrapping_add(1);
         self.previous = None;
@@ -154,11 +170,18 @@ impl Local {
             self.volume = Some((now, Volume::sample()));
         }
         let reading = Reading {
-            performance: self
-                .performance
-                .get_or_insert_with(performance::Sampler::new)
-                .poll(),
-            services: self.services.latest(now, generation),
+            performance: if self.scope.performance {
+                self.performance
+                    .get_or_insert_with(performance::Sampler::new)
+                    .poll()
+            } else {
+                None
+            },
+            services: if self.scope.services {
+                self.services.latest(now, generation)
+            } else {
+                None
+            },
             volume: self.volume.and_then(|(_, v)| v),
             receive_bps: rates.map(|r| r.0),
             send_bps: rates.map(|r| r.1),
@@ -186,6 +209,24 @@ impl Local {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn basic_scope_never_starts_optional_queries_or_reuses_prior_results() {
+        let mut local = Local::default();
+        let full = local.start();
+        local.read(full).unwrap();
+        assert!(local.performance.is_some());
+        let basic = local.start_with(Scope::default());
+        assert!(local.read(full).is_none());
+        let row = local.read(basic).unwrap();
+        assert!(row.process_count.is_some());
+        assert!(row.performance.is_none() && row.services.is_none());
+        assert!(local.performance.is_none());
+        assert!(!local.services.requested());
+        assert!(
+            serde_json::from_str::<Scope>(r#"{"services":true,"performance":false,"remote":true}"#)
+                .is_err()
+        );
+    }
     #[test]
     fn missing_cpu_is_unknown() {
         let a = Cpu {
