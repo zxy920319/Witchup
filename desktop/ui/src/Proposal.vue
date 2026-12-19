@@ -35,6 +35,7 @@ const props = defineProps<{
   card: Proposal;
   paused: boolean;
   stale?: boolean;
+  batch?: boolean;
 }>();
 const name = computed(() => {
   const c = props.card;
@@ -93,10 +94,16 @@ async function decide(
   pending.value = true;
   failed.value = false;
   try {
-    const result = await invoke(action, {
-      request: props.card.request,
-      ...(approval ? { proof: preview?.proof } : {}),
-    });
+    const result = props.batch
+      ? await invoke("batch_action", {
+          action,
+          request: props.card.request,
+          ...(approval ? { proof: preview?.proof } : {}),
+        })
+      : await invoke(action, {
+          request: props.card.request,
+          ...(approval ? { proof: preview?.proof } : {}),
+        });
     failed.value = result === false;
   } catch {
     failed.value = true;
@@ -108,7 +115,7 @@ async function decide(
 </script>
 <template>
   <section
-    id="current-task"
+    :id="batch ? undefined : 'current-task'"
     tabindex="-1"
     class="proposal"
     aria-label="本次受托任务"

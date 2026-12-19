@@ -1,0 +1,240 @@
+<script setup lang="ts">
+import { ref, computed, onMounted, watch } from "vue";
+import Batch from "./Batch.vue";
+import Schedule from "./Schedule.vue";
+import { useInventory } from "./inventory";
+const inventory = useInventory();
+import { invoke } from "@tauri-apps/api/core";
+import { RefreshCw, Search } from "@lucide/vue";
+const emit = defineEmits<{ open: [cursor: number[]] }>();
+type Task = {
+  cursor: number[];
+  project: string;
+  ticket: string;
+  request: string;
+  tool: string;
+  phase: string;
+  started: number;
+  pending: number;
+  events: [string, number, boolean][];
+  text: boolean;
+};
+const checks = {
+  diff: "已核对差异",
+  build: "构建通过",
+  unit: "单测通过",
+  merged: "已合并",
+};
+const events: Record<string, string> = {
+  ...checks,
+  intent: "登记请求",
+  approved: "批准执行",
+  launch: "启动工具",
+  result: "接收结果",
+  exit_ok: "正常退出",
+  apply_intent: "批准变更",
+  verified_change: "验证变更",
+  integration: "集成测试",
+  acceptance: "验收",
+  commit: "提交",
+  pr: "发起评审",
+  hub_confirmed: "Hub 确认",
+  stopped: "停止执行",
+  uncertain: "状态待核实",
+};
+const phases: Record<string, string> = {
+  ...checks,
+  tested: "集成通过",
+  accepted: "本机验收已记录",
+  committed: "已提交",
+  review: "待评审",
+  intent: "已登记",
+  approved: "已批准",
+  started: "已启动",
+  result: "已收到输出",
+  proposed: "已生成结果",
+  applying: "已登记变更",
+  applied: "已应用",
+  cancelled: "已取消",
+  complete: "本机完成",
+  unknown: "状态待核实",
+};
+const tasks = ref<Task[]>([]),
+  query = ref(""),
+  tool = ref(""),
+  filter = ref(""),
+  page = ref(0);
+const loading = ref(false),
+  failed = ref(false);
+const filtered = computed(() =>
+  tasks.value.filter(
+    (t) =>
+      (!tool.value || tool.value === t.tool) &&
+      (!filter.value ||
+        (filter.value === "pending"
+          ? t.pending > 0
+          : filter.value === "text"
+            ? t.text
+            : t.phase === filter.value)) &&
+      [t.ticket, t.project, t.request].some((id) =>
+        id.includes(query.value.trim().toLowerCase()),
+      ),
+  ),
+);
+watch([query, tool, filter], () => (page.value = 0));
+let generation = 0;
+async function refresh() {
+  const turn = ++generation;
+  loading.value = true;
+  tasks.value = [];
+  failed.value = false;
+  page.value = 0;
+  try {
+    const rows = await invoke<Task[]>("recent_tasks");
+    if (generation === turn) tasks.value = rows;
+  } catch {
+    if (generation === turn) failed.value = true;
+  } finally {
+    if (generation === turn) loading.value = false;
+  }
+}
+watch(
+  () =>
+    [
+      inventory.state.proposal?.phase,
+      ...(inventory.state.batch ?? []).map((t) => t.card?.phase),
+    ].join(","),
+  () => void refresh(),
+);
+onMounted(refresh);
+</script>
+<template>
+  <main>
+    <header>
+      <div>
+        <h1>受托任务</h1>
+        <span>本机最近 100 条记录 · 回执送达不代表工单验收通过</span>
+      </div>
+      <button class="outline" :disabled="loading" @click="refresh">
+        <RefreshCw />刷新
+      </button>
+    </header>
+    <Batch v-if="inventory.state.batch?.length" /><Schedule v-else />
+    <section>
+      <div class="tools">
+        <div class="search">
+          <Search /><input
+            type="search"
+            aria-label="搜索受托任务"
+            v-model="query"
+            placeholder="项目、工单或请求 ID"
+          />
+        </div>
+        <select aria-label="工具" v-model="tool">
+          <option value="">全部工具</option>
+          <option v-for="v in ['codex', 'dsh', 'agy']" :key="v" :value="v">
+            {{ v.toUpperCase() }}
+          </option>
+        </select>
+        <select aria-label="记录筛选" v-model="filter">
+          <option value="">全部记录</option>
+          <option value="pending">回执待同步</option>
+          <option value="text">有文本结果</option>
+          <option value="cancelled">已取消</option>
+          <option value="unknown">状态待核实</option>
+        </select>
+        <span>{{ filtered.length }} 条</span>
+      </div>
+      <p
+        class="meta"
+        role="status"
+        v-if="loading || failed || !filtered.length"
+      >
+        {{
+          loading
+            ? "正在读取本机记录…"
+            : failed
+              ? "无法核对本机记录，请刷新重试。"
+              : tasks.length
+                ? "没有匹配的记录"
+                : "暂无本机受托任务"
+        }}
+      </p>
+      <article
+        v-for="t in filtered.slice(page * 10, page * 10 + 10)"
+        :key="t.cursor.join('-')"
+      >
+        <div>
+          <b
+            >{{ t.tool.toUpperCase() }} ·
+            {{ phases[t.phase] || "状态待核实" }}</b
+          >
+          <span
+            >{{ new Date(t.started * 1000).toLocaleString("zh-CN") }} ·
+            {{ t.pending ? t.pending + " 条回执待同步" : "回执已送达" }}</span
+          >
+          <details>
+            <summary>工单 {{ t.ticket }}</summary>
+            项目 {{ t.project }}<br />请求 {{ t.request }}
+            <ol>
+              <li v-for="[kind, at, ack] in t.events" :key="kind">
+                {{ new Date(at * 1000).toLocaleString("zh-CN") }} ·
+                {{ events[kind] }} · {{ ack ? "已送达" : "待同步" }}
+              </li>
+            </ol>
+          </details>
+        </div>
+        <button
+          v-if="t.text"
+          class="outline"
+          data-open-answer
+          @click="emit('open', t.cursor)"
+        >
+          查看结果
+        </button>
+      </article>
+      <footer v-if="filtered.length > 10">
+        <button :disabled="!page" @click="page--">上一页</button>第
+        {{ page + 1 }} 页<button
+          :disabled="(page + 1) * 10 >= filtered.length"
+          @click="page++"
+        >
+          下一页
+        </button>
+      </footer>
+    </section>
+  </main>
+</template>
+<style scoped>
+article {
+  border-top: 1px solid #eeeaf5;
+  padding: 18px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+article button {
+  flex-shrink: 0;
+}
+article span {
+  display: block;
+  margin: 4px 0;
+}
+details {
+  font-size: 13px;
+  color: #625a73;
+  overflow-wrap: anywhere;
+}
+summary {
+  cursor: pointer;
+}
+select {
+  font: inherit;
+  border: 1px solid #ded9e9;
+  padding: 7px;
+  border-radius: 8px;
+  color: inherit;
+  background: white;
+}
+</style>

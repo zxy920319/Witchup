@@ -234,3 +234,47 @@ The scanner omits credential YAML files and SQLite sidecars before delegation. T
 The two-volume CopyFile2 rehearsal verifies source identity and content before each copy and reads back the destination digest before recording its receipt. A changed source, cancellation or damaged destination prevents the switch. This remains a test-only operation.
 
 The scan transaction writes its checkpoint after the last entry. Later inserts, updates and deletes invalidate the affected checkpoint in the same SQLite transaction. Paging then requires a rebuild and the next scan cannot infer growth from the invalid snapshot. This also covers same-size metadata edits. It does not detect offline database replacement or tampering with the triggers themselves.
+
+### Browsing the local inventory and task ledger
+
+In 文件盘点, choose 目录占用 for the latest complete or partial scan. Each level lists indexed descendants by logical bytes, with a separate bucket for direct files. The denominator includes all pages at that level. Folder navigation uses literal relative prefixes in the published index. It does not open a path or request a new grant. Empty folders and entries skipped by the scan are absent. A partial scan covers only indexed files.
+
+Use 仅看重复文件 after a content scan. At least two distinct paths in that scan must have the same digest. The optional 至少 16 MiB display filter matches the legacy size cutoff. Neither filter changes which files are hashed. A path or model filter may hide the other copy. The list offers no deletion action.
+
+For a reproducible Windows comparison, build the debug file worker and the compare example, then run `python -I validation/compare.py <vault-repo> --daily`. The driver extracts pinned legacy modules into a temporary directory, builds 74 files and compares three levels, page boundaries and same-size files with different middles. Allow about 130 MiB of temporary disk space.
+
+Open 受托任务 to read up to 100 recent local desktop admissions. Filter by tool, state or identifier, expand a ticket to inspect receipt timestamps and delivery status, and use 刷新 to reread. The page shows a local snapshot. It does not poll the provider or verify live process state. 查看结果 explicitly opens one saved text answer through the same checks as 上次文本结果. A delivered receipt alone cannot establish ticket acceptance.
+
+### Local review, selection and staging
+
+Expand 清理建议 on a file row. Review uses the scan-time age, extension, directory rules and link count. It cannot infer an active writer. 未知 and old rows without verification data are never considered safe to delete. 定位文件 asks for the original directory again. The host resolves only a published scan and integer entry, checks the scope and stored file identity, pins the path and asks Windows Shell to select the file. The feature declines unsupported long Shell paths and missing or replaced entries. Re-scan older inventories before locating.
+
+跨卷暂存 requests two independent native selections. It checks both trees and asks for native confirmation of the paths and totals. The queue retains original data and never switches a live path. After interruption, reselect the same directories for a new preview and receipt verification. Changed or unrecognized destinations require review. The development smoke option `WITCHUP_TEST_STAGE=1` requires two local volumes. It uses synthetic directories and a test confirmation callback for cancellation, first copy and rechecking the same destination.
+
+### Scheduling one native plan
+
+The debug launcher can start a fresh desktop instance with `--desktop-schedule`. Supply a single HTTPS origin or a single hyphen on the first line of stdin, one LF, then the existing canonical plan bytes including the optional text suffix. The hyphen selects an existing independent Client binding. The renderer cannot supply an origin, profile path, executable or plan. DSH API plans require the existing separate opt-in flow and are refused here.
+
+In 受托任务, choose 创建本机配对 for a fresh origin, verify the project and execution in the native window and have the owner independently confirm the displayed fingerprint with the Hub. This creates a local slot only. The pinned Client refuses replacement. 请求一次调度 consumes the local handoff once. The Hub controls dispatch and the operator still approves execution separately. The single-plan entry has no automatic replay or implicit credential import. Receipt history refreshes when the active phase changes.
+
+Run `python -I validation/assistant_daily.py <public-repo> <internal-repo>` for the two pinned legacy test sets. The suites use mocked transports, temporary ledgers and no installed runtime. The installation refusal check does not exercise successful legacy pairing. The native pairing test requires a fresh disposable APPDATA and a pinned Client beside the test executable.
+
+### Cleanup and recovery in the desktop development build
+
+After a content scan, choose 清理与恢复 and reselect the same root. Preview lists up to 200 eligible files at a time. Local Temp and explicit allow rules are subject to built-in exclusions and protected directories. Remove a conflicting protection explicitly before adding an allow rule. The preview starts empty of selections. Confirm up to 20 files at once in the native dialog. Re-scan after changes.
+
+The coordinator journals moves before renaming by handle into a sibling .witchup-vault-hold directory on the same volume. This is reversible staging, not secure storage or permanent deletion. The isolated file worker only receives a reduced read handle. Refresh records even if the volume is offline. 检查位置 queries presence only. 恢复原位置 requires reselecting the original root, matching identity and content, and a free destination. An interrupted move may require checking both locations. No automatic expiry or purge runs.
+
+### Independent text tasks
+
+Launch a fresh development instance with `--desktop-batch`. Native stdin accepts up to 65536 bytes of UTF-8 JSON, an array of 1–8 objects. Each has a plan string (canonical plan, LF, task text), session (16 UUID bytes), and optionally recipient and handoff (two distinct-purpose UUID arrays for the receiving session and idempotent request). Use already paired Codex or AGY text plans with distinct tickets, executions, worktree commitments, approval and request identifiers. DSH API consent stays single-use outside this path. No renderer-supplied commands, credentials or plan editing.
+
+Under 受托任务 check each dependency set and select one or two concurrent slots. Approval and cancellation are per request. A stopped task with synchronized receipts and a preselected recipient can request a separately confirmed handoff. Unknown outcomes or pending stop receipts suspend new batches. No automatic replay. On the receiving device launch `--check-handoff` with a JSON object containing sender (session UUID) and binding (recipient device_id, session_id, project_id, ticket_id, previous execution_id, snapshot_id and previous row_version). This checks current assignment and revision using the pinned Client. It does not authenticate the historical sender or start an execution. Verify the handoff history in Hub before starting separately.
+
+### Failure and concurrency checks
+
+The cleanup history displays the latest 100 operations with local numeric references. Interrupted operations stay unconfirmed in history. Reselect the original root and use 核对并恢复 to resolve a pending move. A verified original can close an interrupted restore without renaming it again. A conflict leaves both files untouched. Run the core library test `four_interruption_boundaries` after building the file worker to exercise four abrupt subprocess exits. Test-only exit points are absent from desktop builds.
+
+The scheduler binds the reviewed set of prerequisite ticket and completion IDs. A missing done state, absent completion, duplicate, or changed result prevents using the prior review. The Hub test `TestDeviceTicketMatrix/dependency_then_active_desktop_handoff` uses separate HTTPS clients in a disposable schema.
+
+The opt-in debug example `profiles` with feature `native-pair-test` accepts `--native-pair-test` only with explicit local authorization and WITCHUP_TEST_NATIVE_PAIR set to codex-agy. It uses both native accounts and can consume quota. This fixed-input integration exercise starts two independent jobs in the shared pool, cancels AGY and checks the surviving Codex answer after reopening the local ledger. It does not dispatch a Hub ticket. Normal tests make no such calls.

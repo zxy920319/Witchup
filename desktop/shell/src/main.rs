@@ -12,11 +12,13 @@ use tauri::{
 use witchup_core::model_settings::{self, Preference, Saved, Use};
 use witchup_core::monitor::{Local, Reading};
 use witchup_core::tools::bridge::Observation;
-use witchup_core::{Grant, Image, Item, Summary, history, page, recover, scan};
+use witchup_core::{Grant, Image, Item, Summary, history, recover, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
+mod cleanup;
 mod proposal;
 #[cfg(feature = "smoke")]
 mod smoke;
+mod vault;
 
 #[derive(Default)]
 struct Job {
@@ -24,6 +26,13 @@ struct Job {
     inspecting: bool,
     binding: Option<witchup_core::tools::bridge::Binding>,
     pairing: Option<witchup_core::tools::bridge::Pairing>,
+    batch: Vec<proposal::batch::Slot>,
+    handoff_check: Option<Observation>,
+    schedule: Option<witchup_core::tools::proposal::Schedule>,
+    pairing_busy: bool,
+    schedule_error: bool,
+    copy: vault::CopyState,
+    copy_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     card: Option<proposal::Card>,
     startup_check: Option<Observation>,
     grant: Option<Grant>,
@@ -39,6 +48,7 @@ struct Desktop {
     model_query: Mutex<()>,
     cpu_request: Mutex<Option<(u64, u32)>>,
     rebuilding: std::sync::atomic::AtomicBool,
+    cleanup: Mutex<cleanup::Session>,
     monitor: Mutex<Local>,
     revoked: Mutex<Option<tauri::ipc::Channel<u64>>>,
     background: Mutex<Option<std::sync::mpsc::Sender<()>>>,
@@ -57,6 +67,9 @@ impl Job {
         // must still fail and both polling streams need a new sequence.
         if let Some(card) = self.card.as_mut() {
             card.invalidate_display();
+        }
+        for slot in &self.batch {
+            slot.invalidate_display();
         }
         if self.startup_check.is_some() {
             self.binding_epoch += 1;
@@ -82,7 +95,7 @@ impl Job {
     }
 
     fn admit_scan(&mut self, grant: Grant) -> Result<(), String> {
-        if self.quitting || self.paused || self.grant.is_some() {
+        if self.quitting || self.paused || self.grant.is_some() || self.copy_stop.is_some() {
             return Err("当前无法开始新扫描".into());
         }
         self.sequence += 1;
@@ -110,7 +123,7 @@ impl Job {
     }
 
     fn pending_work(&self) -> bool {
-        self.grant.is_some() || self.delegated()
+        self.grant.is_some() || self.copy_stop.is_some() || self.delegated()
     }
 
     fn exit_notice(&self) -> Option<&'static str> {
@@ -123,7 +136,7 @@ impl Job {
                 "受托进程已退出，Hub 停止回执仍待同步。退出会取消当前扫描并保留本机记录，不会停止外部工具。",
             ),
             _ if self.pending_work() => Some(
-                "退出会请求停止本次受托任务和扫描，并保留本机记录。独立启动的外部工具不受影响。",
+                "退出会请求停止本次受托任务、复制和扫描，并保留本机记录。独立启动的外部工具不受影响。",
             ),
             _ => None,
         }
@@ -472,6 +485,12 @@ fn end_subscription(state: &Desktop, expected: Option<u64>, notify: bool) -> Res
 #[derive(Serialize)]
 struct View {
     scan_generation: Option<u64>,
+    batch: Vec<proposal::batch::Row>,
+    handoff_check: Option<Observation>,
+    schedule: Option<witchup_core::tools::proposal::Schedule>,
+    pairing: bool,
+    schedule_error: bool,
+    copy: vault::CopyState,
     proposal: Option<proposal::Card>,
     startup_check: Option<Observation>,
     busy: bool,
@@ -493,14 +512,21 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         }
         smoke::READY.store(true, std::sync::atomic::Ordering::Release);
     }
+    let (batch, sequence) = proposal::batch::snapshot(&job);
     View {
         scan_generation: job.active_scan(),
+        batch,
         proposal: job.card.as_ref().map(proposal::Card::for_view),
+        handoff_check: job.handoff_check,
+        schedule: job.schedule.clone(),
+        pairing: job.pairing_busy,
+        schedule_error: job.schedule_error,
+        copy: job.copy.clone(),
         startup_check: job.startup_check,
         busy: job.grant.is_some(),
         paused: job.paused,
         progress: job.last.clone(),
-        sequence: job.sequence,
+        sequence,
         failure: job.failure,
         ready: PIN.is_some() && cfg!(debug_assertions),
     }
@@ -543,16 +569,12 @@ async fn results(
     filter: String,
     offset: u32,
     models: bool,
+    duplicate_min: Option<u64>,
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let query = if models {
-            witchup_core::model_page
-        } else {
-            page
-        };
-        let rows =
-            query(&dir, id, &filter, offset).map_err(|_| "索引不可用，请重新扫描".to_owned())?;
+        let rows = witchup_core::selected_page(&dir, id, &filter, offset, models, duplicate_min)
+            .map_err(|_| "索引不可用，请重新扫描".to_owned())?;
         #[cfg(feature = "smoke")]
         if !rows.is_empty() {
             smoke::RESULT_ID.store(id, std::sync::atomic::Ordering::Release);
@@ -561,6 +583,20 @@ async fn results(
     })
     .await
     .map_err(|_| "结果读取中断")?
+}
+#[tauri::command]
+async fn folders(
+    state: State<'_, Arc<Desktop>>,
+    id: i64,
+    prefix: String,
+    offset: u32,
+) -> Result<Vec<witchup_core::Folder>, String> {
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::folders(&dir, id, &prefix, offset).map_err(|_| "目录汇总不可用".to_owned())
+    })
+    .await
+    .map_err(|_| "读取中断")?
 }
 #[tauri::command]
 async fn pick_scan(
@@ -586,21 +622,8 @@ async fn pick_scan(
     else {
         return Ok(false);
     };
-    let private = if exclude_private {
-        let Some(items) = rfd::AsyncFileDialog::new()
-            .set_directory(folder.path())
-            .set_title("选择本次排除的私密子目录，可多选。取消将放弃整个扫描")
-            .pick_folders()
-            .await
-        else {
-            return Ok(false);
-        };
-        if items.is_empty() {
-            return Ok(false);
-        }
-        items.iter().map(|item| item.path().to_owned()).collect()
-    } else {
-        Vec::new()
+    let Some(private) = private_roots(folder.path(), exclude_private).await else {
+        return Ok(false);
     };
     let grant = Grant::inventory(folder.path(), &state.dir, &private, hash)
         .map_err(|_| "目录不可用或受保护。排除项必须是所选目录内的子目录。")?;
@@ -612,6 +635,17 @@ async fn pick_scan(
         |_| {},
     )?;
     Ok(true)
+}
+async fn private_roots(root: &std::path::Path, enabled: bool) -> Option<Vec<PathBuf>> {
+    if !enabled {
+        return Some(Vec::new());
+    }
+    let items = rfd::AsyncFileDialog::new()
+        .set_directory(root)
+        .set_title("选择扫描时排除的私密子目录，可多选。取消将放弃本次操作")
+        .pick_folders()
+        .await?;
+    (!items.is_empty()).then(|| items.iter().map(|i| i.path().to_owned()).collect())
 }
 fn begin_scan(
     desktop: Arc<Desktop>,
@@ -752,6 +786,9 @@ fn tray_action(app: &AppHandle, action: &str) {
                 return;
             }
             j.paused = !j.paused;
+            for slot in &j.batch {
+                slot.pause(j.paused)
+            }
             j.sequence += 1;
         }
         "exit" => {
@@ -778,6 +815,9 @@ fn tray_action(app: &AppHandle, action: &str) {
                     return;
                 }
                 j.quitting = true;
+                if let Some(stop) = &j.copy_stop {
+                    stop.store(true, std::sync::atomic::Ordering::Release)
+                }
                 j.paused = true;
                 j.sequence += 1;
                 j.stop_proposal();
@@ -868,12 +908,37 @@ fn main() {
                 monitor: Mutex::default(),
                 revoked: Mutex::default(),
                 background: Mutex::default(),
+                cleanup: Mutex::default(),
                 dir,
                 job: Mutex::default(),
             }));
             // Only a native launcher may select a scoped plan, never the WebView.
-            if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--desktop-proposal") {
+            if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
+                proposal::batch::load(app.state::<Arc<Desktop>>().inner().clone())
+            } else if cfg!(debug_assertions)
+                && std::env::args_os().any(|a| a == "--desktop-proposal")
+            {
                 proposal::start(app.state::<Arc<Desktop>>().inner().clone(), input);
+            } else if cfg!(debug_assertions)
+                && std::env::args_os().skip(1).eq(["--desktop-schedule"])
+            {
+                proposal::load_schedule(app.state::<Arc<Desktop>>().inner().clone());
+            } else if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--check-handoff"])
+            {
+                let d = app.state::<Arc<Desktop>>().inner().clone();
+                d.job.lock().unwrap().handoff_check = Some(Observation::Checking);
+                std::thread::spawn(move || {
+                    use std::io::Read;
+                    let mut b = Vec::new();
+                    let observed = if std::io::stdin().take(1537).read_to_end(&mut b).is_ok() {
+                        witchup_core::tools::bridge::observe_handoff(&b)
+                    } else {
+                        Observation::Unavailable
+                    };
+                    let mut j = d.job.lock().unwrap();
+                    j.handoff_check = Some(observed);
+                    j.sequence += 1;
+                });
             } else if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--check-active") {
                 let d = app.state::<Arc<Desktop>>().inner().clone();
                 let epoch = {
@@ -968,6 +1033,10 @@ fn main() {
             recheck_binding,
             revoke_monitor,
             snapshot,
+            proposal::batch::batch_action,
+            proposal::batch::batch_start,
+            proposal::pair_local,
+            proposal::dispatch,
             proposal::approve_proposal,
             proposal::apply_filter_change,
             proposal::stop_proposal,
@@ -976,6 +1045,17 @@ fn main() {
             scans,
             results,
             space_map,
+            cleanup::cleanup_discard,
+            cleanup::cleanup_records,
+            cleanup::cleanup_pick,
+            cleanup::cleanup_probe,
+            cleanup::cleanup_hold,
+            vault::locate,
+            vault::stage_copy,
+            vault::cancel_copy,
+            folders,
+            proposal::recent_tasks,
+            proposal::selected_answer,
             pick_scan,
             cancel,
             start_local,

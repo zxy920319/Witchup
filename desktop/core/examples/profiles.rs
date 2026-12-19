@@ -13,6 +13,10 @@ fn main() -> witchup_core::Result<()> {
         }
         return Err("unproven protection".into());
     }
+    #[cfg(all(debug_assertions, feature = "native-pair-test"))]
+    if std::env::args_os().skip(1).eq(["--native-pair-test"]) {
+        return witchup_core::tools::harness::native::concurrent_native_cancel();
+    }
     let r = Registry::default();
     if std::env::args().nth(1).as_deref() == Some("--text-digests") {
         use std::io::Read;

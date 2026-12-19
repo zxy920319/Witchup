@@ -31,7 +31,7 @@ pub struct Target {
     pub revision: i64,
 }
 impl Target {
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         self.revision > 0
             && ![
                 self.workspace,
