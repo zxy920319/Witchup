@@ -257,6 +257,117 @@ fn scoped_path(value: &str, excluded: &[PathBuf]) -> bool {
     let path = Path::new(value);
     path.is_absolute() && value.as_bytes().get(1) == Some(&b':') && permitted(path, excluded)
 }
+// SQLite is allowed to deduplicate hard links, but every name of the
+// physical file has to be in scope before SQLite opens it. Keep the parent
+// directories pinned while the snapshot is made.
+fn check_sqlite_links(path: &Path, file: &File, excluded: &[PathBuf]) -> Result<Vec<File>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{
+        ERROR_HANDLE_EOF, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    struct Search(HANDLE);
+    impl Drop for Search {
+        fn drop(&mut self) {
+            unsafe {
+                FindClose(self.0);
+            }
+        }
+    }
+    let count = crate::scan::links(file)?;
+    if count == 1 {
+        return Ok(Vec::new());
+    }
+    if count == 0 {
+        return Err("missing migration source".into());
+    }
+    let absolute = path.canonicalize()?;
+    let original = folded(&absolute)?;
+    let root = absolute.ancestors().last().ok_or("missing volume")?;
+    let name: Vec<u16> = absolute.as_os_str().encode_wide().chain([0]).collect();
+    let mut buffer = vec![0u16; 32768];
+    let mut length = buffer.len() as u32;
+    let search = unsafe { FindFirstFileNameW(name.as_ptr(), 0, &mut length, buffer.as_mut_ptr()) };
+    if search == INVALID_HANDLE_VALUE {
+        return Err("cannot verify migration aliases".into());
+    }
+    let search = Search(search);
+    let mut parents = std::collections::BTreeSet::new();
+    let mut seen = 0;
+    let mut found = false;
+    loop {
+        let end = buffer
+            .iter()
+            .position(|v| *v == 0)
+            .ok_or("unterminated alias")?;
+        let relative = String::from_utf16(&buffer[..end]).map_err(|_| "invalid alias")?;
+        let relative = Path::new(relative.strip_prefix('\\').ok_or("missing volume root")?);
+        if relative.has_root()
+            || !relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err("unsupported alias".into());
+        }
+        let alias = root.join(relative);
+        if !permitted(&alias, excluded) {
+            return Err("excluded migration source".into());
+        }
+        found |= folded(&alias)? == original;
+        parents.insert(alias.parent().ok_or("missing alias parent")?.to_owned());
+        seen += 1;
+        length = buffer.len() as u32;
+        if unsafe { FindNextFileNameW(search.0, &mut length, buffer.as_mut_ptr()) } == 0 {
+            if unsafe { GetLastError() } != ERROR_HANDLE_EOF {
+                return Err("incomplete alias list".into());
+            }
+            break;
+        }
+    }
+    if !found || seen != count {
+        return Err("unconfirmed aliases".into());
+    }
+    let mut pins = Vec::new();
+    for parent in parents {
+        pins.extend(crate::scan::local_directory(&parent)?);
+    }
+    if crate::scan::links(file)? != count {
+        return Err("migration aliases changed".into());
+    }
+    Ok(pins)
+}
+// SQLite may open these alongside the main database. Unlike the database
+// itself, an auxiliary file has no legitimate alias in the import manifest.
+fn pin_sidecars(path: &Path) -> Result<Vec<File>> {
+    let mut pins = Vec::new();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let file = match File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&name)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("unavailable migration sidecar".into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.file_attributes()
+                & (FILE_ATTRIBUTE_REPARSE_POINT
+                    | FILE_ATTRIBUTE_OFFLINE
+                    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+                != 0
+            || crate::scan::links(&file)? != 1
+        {
+            return Err("unsupported migration sidecar".into());
+        }
+        pins.push(file);
+    }
+    Ok(pins)
+}
 fn bounded_source(path: &Path) -> Result<Vec<u8>> {
     let _parents = crate::scan::local_directory(path.parent().ok_or("missing source directory")?)?;
     let f = crate::scan::open(path, false)?;
@@ -337,6 +448,11 @@ impl Freeze {
             return Err("unbound source".into());
         }
         let _parents = self.check_source(path, false)?;
+        let _aliases = check_sqlite_links(
+            path,
+            _parents.last().ok_or("missing source pin")?,
+            &self.excluded,
+        )?;
         let pin = File::options()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -376,6 +492,7 @@ impl Freeze {
         let entry = match self.files.entry(key) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
+                let _sidecars = pin_sidecars(path)?;
                 let from = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
                 from.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN")?;
                 let mut copy = Connection::open_in_memory()?;
@@ -1022,6 +1139,73 @@ mod tests {
             ));
             assert_eq!(stage.count()?, 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_sidecars_reject_links_but_keep_committed_wal_rows() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let private = root.join("sessions");
+        fs::create_dir(&private)?;
+        let marker = private.join("private");
+        fs::write(&marker, b"external-marker-76934")?;
+        let mut freeze = Freeze::default();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let db = root.join(format!("legacy{suffix}.sqlite"));
+            Connection::open(&db)?.execute_batch("CREATE TABLE sample(i INTEGER)")?;
+            let mut sidecar = db.as_os_str().to_owned();
+            sidecar.push(suffix);
+            fs::hard_link(&marker, &sidecar)?;
+            assert_eq!(
+                freeze
+                    .snapshot(&db, [1; 16])
+                    .err()
+                    .map(|e| e.to_string())
+                    .as_deref(),
+                Some("unsupported migration sidecar")
+            );
+        }
+        assert_eq!(freeze.physical_count(), 0);
+        let path = root.join("live.sqlite");
+        let writer = Connection::open(&path)?;
+        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE sample(i INTEGER); INSERT INTO sample VALUES(42); BEGIN IMMEDIATE; INSERT INTO sample VALUES(43)")?;
+        let db = freeze.snapshot(&path, [2; 16])?;
+        assert_eq!(
+            db.query_row("SELECT sum(i) FROM sample", [], |row| row.get::<_, i64>(0))?,
+            42
+        );
+        writer.execute_batch("ROLLBACK")?;
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_aliases_respect_builtin_and_custom_exclusions() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let custom = root.join("PrivateHome");
+        fs::create_dir(&custom)?;
+        let mut freeze = Freeze::with_exclusions(std::slice::from_ref(&custom))?;
+        for (i, private) in [custom, root.join(".CoDeX/sessions")].iter().enumerate() {
+            fs::create_dir_all(private)?;
+            let source = private.join("session.sqlite");
+            Connection::open(&source)?.execute_batch("CREATE TABLE sample(note TEXT); INSERT INTO sample VALUES('external-marker-76934')")?;
+            let alias = root.join(format!("public-{i}.sqlite"));
+            fs::hard_link(&source, &alias)?;
+            let result = freeze.snapshot(&alias, [1; 16]);
+            assert_eq!(
+                result.err().map(|e| e.to_string()).as_deref(),
+                Some("excluded migration source")
+            );
+            assert_eq!(freeze.physical_count(), 0);
+        }
+        let source = root.join("valid.sqlite");
+        Connection::open(&source)?.execute_batch("CREATE TABLE ok(id INTEGER)")?;
+        let alias = root.join("valid-copy.sqlite");
+        fs::hard_link(&source, &alias)?;
+        freeze.snapshot(&source, [2; 16])?;
+        freeze.snapshot(&alias, [2; 16])?;
+        assert_eq!((freeze.physical_count(), freeze.alias_count()), (1, 2));
         Ok(())
     }
 
