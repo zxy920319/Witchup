@@ -85,6 +85,45 @@ fn inspect(
             .map(|i| i + 1),
     }
 }
+fn legacy_presence() -> serde_json::Value {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+        Storage::FileSystem::SYNCHRONIZE,
+        System::Threading::OpenMutexW,
+    };
+    let startup = |name| {
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Software\Microsoft\Windows\CurrentVersion\Run"),
+                name,
+                RRF_RT_ANY,
+                null_mut(),
+                null_mut(),
+                &mut 0,
+            )
+        };
+        match rc {
+            ERROR_SUCCESS => "present",
+            ERROR_FILE_NOT_FOUND => "absent",
+            _ => "unknown",
+        }
+    };
+    let mutex = unsafe { OpenMutexW(SYNCHRONIZE, 0, w!(r"Local\DiskSenseDesktop")) };
+    let desktop = if !mutex.is_null() {
+        unsafe { CloseHandle(mutex) };
+        "present"
+    } else if std::io::Error::last_os_error().raw_os_error() == Some(2) {
+        "absent"
+    } else {
+        "unknown"
+    };
+    serde_json::json!({
+        "vault_startup":startup(w!("Witchup Vault")),
+        "disksense_startup":startup(w!("DiskSense")),
+        "session_desktop":desktop
+    })
+}
 pub fn run() -> i32 {
     let Ok(home) = profile() else { return 41 };
     let status = inspect(
@@ -93,7 +132,7 @@ pub fn run() -> i32 {
         registration(),
         CLIENT_SHA256,
     );
-    let json = serde_json::json!({"installation":status,"pairing":"not_checked","tool_trust":"not_granted","changes":0});
+    let json = serde_json::json!({"installation":status,"legacy":legacy_presence(),"pairing":"not_checked","tool_trust":"not_granted","changes":0});
     if writeln!(std::io::stdout().lock(), "{json}").is_err() {
         return 41;
     }

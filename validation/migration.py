@@ -282,6 +282,13 @@ def main():
                         assert (root / ".witchup-vault-hold" / "item").read_bytes() == b"fixture"
                         assert preflight(plan) == report
                         resume = dict(plan, expected_checkpoint=report["checkpoint"])
+                        with (root / "writer.lock").open("a+b") as writer:
+                            import msvcrt
+                            msvcrt.locking(writer.fileno(), msvcrt.LK_NBLCK, 1)
+                            assert preflight(resume, 33)["error"] == "legacy_writer_busy"
+                            assert writer.tell() == 0
+                        assert (root / "writer.lock").read_bytes() == b""
+                        print("PASS packaged live Vault writer blocked, idle lock retained")
                         assert preflight(resume)["matches_checkpoint"] is True
                         preflight(dict(plan, expected_checkpoint=None), 31)
                         # Commit a same-count update into the live synthetic WAL.

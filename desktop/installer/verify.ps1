@@ -68,6 +68,9 @@ try {
     $expectedCode = if (($manifest.components.signature | Where-Object {$_ -ne 'Valid'})) {22} else {0}
     Test-DesktopCheck $exe $expectedCode
     $client = & $exe --client-check | ConvertFrom-Json
+    foreach ($signal in 'vault_startup','disksense_startup','session_desktop') {
+        if ($client.legacy.$signal -notin 'present','absent','unknown') { throw 'Invalid legacy diagnostic' }
+    }
     if ($LASTEXITCODE -notin 0,40 -or $client.changes -ne 0 -or $null -ne $client.installation.path_entry -or $client.tool_trust -ne 'not_granted') {
         throw 'Independent Client check failed'
     }

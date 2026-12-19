@@ -138,6 +138,26 @@ fn reconcile_hold(
     report.unexpected += names.len();
     Ok(())
 }
+#[derive(Debug)]
+struct WriterBusy;
+impl std::fmt::Display for WriterBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("legacy writer may be active")
+    }
+}
+impl std::error::Error for WriterBusy {}
+
+// Vault holds writer.lock open for append for the lifetime of serve().
+// The scanner's read-only handle denies sharing with writers. Drop it
+// immediately so this observation never becomes a migration lease.
+fn check_writer(path: &std::path::Path) -> Result<()> {
+    match crate::scan::open(path, false) {
+        Ok(file) if crate::scan::links(&file)? == 1 => Ok(()),
+        Err(e) if e.raw_os_error() == Some(2) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(32) => Err(WriterBusy.into()),
+        _ => Err("cannot verify writer".into()),
+    }
+}
 impl Role {
     fn files(self) -> Vec<(&'static str, Kind)> {
         use Kind::*;
@@ -190,6 +210,7 @@ fn probe(plan: Plan) -> Result<Report> {
     let mut holds = Holds::default();
     let mut pins = Vec::new();
     let mut identities = Vec::new();
+    let mut writers = Vec::new();
     let mut missing = 0;
     let mut inputs = Vec::new();
     for source in &plan.sources {
@@ -234,6 +255,14 @@ fn probe(plan: Plan) -> Result<Report> {
             continue;
         }
         pins.push(handles);
+        if source.role == Role::Vault {
+            let lock = path.join("writer.lock");
+            if !permitted(&lock, &freeze.excluded) {
+                return Err("excluded writer".into());
+            }
+            check_writer(&lock)?;
+            writers.push(lock);
+        }
         let before = inputs.len();
         for (name, kind) in source.role.files() {
             let file = path.join(name);
@@ -302,6 +331,9 @@ fn probe(plan: Plan) -> Result<Report> {
     let restored = stage.restore_copy(&manifest, || true)?;
     if restored.manifest()? != manifest {
         return Err("unverified restore".into());
+    }
+    for lock in writers {
+        check_writer(&lock)?;
     }
     // Include empty inputs and physical root identity, even when the row counts
     // and staged data are identical. Never emit source paths or record keys.
@@ -372,6 +404,14 @@ pub fn run() -> i32 {
             } else {
                 0
             }
+        }
+        Err(error) if error.is::<WriterBusy>() => {
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::json!({"cutover":false,"error":"legacy_writer_busy"})
+            );
+            33
         }
         Err(_) => {
             let _ = writeln!(

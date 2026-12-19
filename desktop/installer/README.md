@@ -21,6 +21,8 @@ Verification opens a disposable administrative image with Windows Installer /a. 
 
 Use `--client-check` separately to inspect the independent Client. The expected path and hash are the same ones used by the native bridge. The PATH position refers to the directory only. A matching registry command does not prove that the browser permits link launches. The check never launches a handler, opens an authentication session, writes a Skill or requests a trust grant.
 
+The Client check also reports presence, absence or unknown status for the current user's Witchup Vault and DiskSense Run entries and the current session's DiskSenseDesktop mutex. It does not retrieve the startup commands. These are diagnostic hints only. The Vault service can run independently of the desktop. Migration preflight checks the selected Vault roots for a write-open writer.lock before importing and after restore verification. A sharing conflict stops the check with exit 33. A stale unlocked file is preserved. These point-in-time checks neither stop services nor rule out intervening writes or other writers.
+
 Pass only user-selected absolute local directories to the extracted host. Select Vault-data, DiskSense-data or the old source data directory directly as a vault source. Use public and internal for the two Assistant Homes. Provide the full exclusion list explicitly. An optional review path must point to a specific legacy review journal directly under a selected Vault root. The command does not search for private folders, read login keys or infer ownership. It reports counts and a verified in-memory restore. It cannot change a writer, apply a pending task or switch an installation.
 
 ```powershell

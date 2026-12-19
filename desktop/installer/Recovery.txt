@@ -27,6 +27,9 @@ the current user's witchup-core URI command points there. It never executes
 the handler or rewrites user Skills. Code 40 means the pinned Client could
 not be confirmed. Code 41 means the check itself failed. Login and pairing
 require separate confirmation.
+The legacy section reports the presence of the two known HKCU startup
+entries and the current session's desktop mutex. Unknown results require
+manual reconciliation. A closed window does not imply a stopped writer.
 
 Before rollback, stop new dispatches and review pending tasks. Keep the
 original data, outstanding receipts, quarantine files and new changes together.
@@ -44,3 +47,6 @@ Keep the first report separately. After interruption, supply its checkpoint
 as expected_checkpoint with the identical selection and exclusions. Code 32
 means the selection or staged evidence changed. Keep both versions and the
 original report. Do not overwrite or automatically accept the newer state.
+Code 33 means a selected Vault writer.lock is busy. Keep the data in place.
+Wait for the old service to stop normally before repeating the check.
+Do not delete the lock file. An idle lock can remain after shutdown.
