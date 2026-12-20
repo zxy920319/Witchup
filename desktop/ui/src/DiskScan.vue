@@ -347,9 +347,9 @@ onBeforeUnmount(() => {
       "
     >
       <input type="checkbox" data-mft v-model="mft" :disabled="locked" />MFT
-      盘点（需管理员确认）
+      盘点（按需请求管理员权限）
       <span
-        >仅用于本次整盘扫描。会在内存处理整卷文件名和大小，包含私密目录。不可用时自动回退。</span
+        >优先用 USN 变更日志更新本地索引。重建时会在内存处理整卷文件名和大小，包含私密目录。仅保存授权范围内的结果和编号。</span
       >
     </label>
     <p v-if="error" role="alert">{{ error }}</p>

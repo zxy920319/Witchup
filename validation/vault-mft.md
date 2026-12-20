@@ -2,6 +2,14 @@
 
 Use ordinary quick inventory by default. On the tested drive the separate metadata pass took longer overall. This feature is absent from the standard installer.
 
+## Desktop cache update (unverified)
+
+A confirmed MFT request first tries the latest published quick inventory for the same scope. The local manifest contains directory names, directory and file references, counts, sizes and a USN cursor. Large manifests use zlib with a 64 MiB storage limit and a 192 MiB decoded limit. A new seal version invalidates older manifests. No raw MFT records or whole-volume layout pages are stored.
+
+A valid cache avoids launching the elevated helper. Every directory is still opened with the current user token. Unchanged directories contribute their in-memory totals and copy their inventory rows in SQLite. Changed file references invalidate all cached parents, including hard links. Directories with skipped links, offline entries or failed child opens must be listed again. Partial scans can seed reuse but cannot supply a historical comparison baseline.
+
+A cold scan can seed the same cache from the Windows layout projection. The helper is bounded to 1536 one-MiB pages and four million names. Ambiguous attributes require ordinary enumeration. The raw reader from the separate D drive experiment remains excluded because its offline counts differed. Journal gaps, concurrent changes and oversized snapshots can still force full scans. The comparison command below does not exercise desktop cache reuse.
+
 ## Reproduce
 
 On Windows x64, build the local comparison tool and explicitly select a fixed NTFS drive. Substitute a drive letter only after obtaining consent for **all metadata on that volume**, including names under private and inaccessible directories. The command below uses E as an example.

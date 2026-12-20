@@ -72,7 +72,7 @@ pub async fn scan_disks(
         let grant = if mft.unwrap_or(false) {
             if selection.len()!=1 || !quick.unwrap_or(false) || grant.ranges().len()!=1 || !visible(&window){return Err("MFT 仅限单个本地磁盘的快速盘点".into())}
             if let (Some(pin),Some(cert))=(MFT_PIN,WORKER_CERT)
-                && cleanup::confirm_action(&window,&format!("本次允许独立组件请求管理员权限，读取 {} 盘全部 NTFS 文件名、编号、属性与大小吗？包括私密及无访问权目录的元数据。仅将普通权限允许的盘点结果写入索引。拒绝或失败则使用普通快速盘点。",selection[0].0),windows_sys::w!("可选的 MFT 盘点")) {
+                && cleanup::confirm_action(&window,&format!("本次允许读取 {} 盘无文件名的 USN 变更记录并复用本地索引吗？无法复用时，独立组件可请求管理员权限读取整卷 NTFS 文件名、编号、属性与大小，包括私密及无访问权目录的元数据。仅在本地保存普通权限允许的盘点结果和编号。拒绝或失败则使用普通快速盘点。",selection[0].0),windows_sys::w!("可选的 MFT 盘点")) {
                 grant.allow_mft(pin,cert).map_err(|_|"MFT 范围无效")?
             } else {grant}
         } else if quick.unwrap_or(false) && grant.ranges().len() == 1 && visible(&window)

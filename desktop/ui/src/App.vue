@@ -719,7 +719,13 @@ onUnmounted(() => {
         :status="store.last.status"
       />
       <p class="meta" v-if="store.last.mft_directories != null">
-        {{ store.last.mft_directories ? 'MFT 索引覆盖 ' + store.last.mft_directories + ' 个目录' : '未使用 MFT，已按普通权限盘点' }}
+        <template v-if="store.last.mft_directories">
+          MFT 索引覆盖 {{ store.last.mft_directories }} 个目录
+        </template>
+        <template v-else-if="store.last.journal_directories != null">
+          已用 USN 更新本地索引
+        </template>
+        <template v-else>未使用 MFT，已按普通权限盘点</template>
       </p>
       <p class="meta" v-if="store.last.journal_directories != null">
         NTFS 变更日志 · 本次枚举 {{ store.last.journal_directories }} 个目录

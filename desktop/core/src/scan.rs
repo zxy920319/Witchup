@@ -942,7 +942,17 @@ fn run_scan(
         };
         progress(&summary, worker.as_ref());
         if grant.quick {
-            journal::index(grant, &tx, &mut summary, previous, |s| progress(s, None))?;
+            // A partial inventory may seed a directory cache, never a comparison.
+            let seed = if grant.journal || grant.mft.is_some() {
+                c.query_row(
+                    "SELECT id,files,bytes FROM scans JOIN baselines USING(id) JOIN scan_policy USING(id)
+                     WHERE policy=4 AND scope=?1 AND status IN ('complete','partial')
+                     ORDER BY id DESC LIMIT 1",
+                    params![scope],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ).optional()?
+            } else { None };
+            journal::index(grant, &tx, &mut summary, seed, previous, |s| progress(s, None))?;
         } else {
             for grant in grant.roots() {
                 Walker {

@@ -14,6 +14,11 @@ pub(super) struct Request {
     cert: [u8; 32],
     unused: Arc<AtomicBool>,
 }
+impl Request {
+    pub(super) fn take(&self) -> bool {
+        self.unused.swap(false, Ordering::SeqCst)
+    }
+}
 impl Grant {
     /// Called only after an explicit one-scan native confirmation.
     pub fn allow_mft(mut self, image: [u8; 32], cert: [u8; 32]) -> Result<Self> {
@@ -70,6 +75,9 @@ impl Table {
 
     pub(super) fn children(&self, pin: &File) -> Option<&[layout::Entry]> {
         let id = journal::identity(pin).ok()?;
+        self.children_by_id(id)
+    }
+    pub(super) fn children_by_id(&self, id: u64) -> Option<&[layout::Entry]> {
         if self.retry.contains(&id) {
             return None;
         }
@@ -136,9 +144,6 @@ impl Monitor {
 }
 fn load(g: &Grant) -> Result<(Grant, Monitor)> {
     let request = g.mft.as_ref().ok_or("missing request")?;
-    if !request.unused.swap(false, Ordering::SeqCst) {
-        return Err("already attempted".into());
-    }
     let path = std::env::current_exe()?.with_file_name("WuMode-MFT.exe");
     let _parents = local_directory(path.parent().ok_or("missing parent")?)?;
     let _pin = open(&path, false)?;
@@ -160,7 +165,16 @@ pub(super) fn index(
     if let Ok((scoped, end)) = load(g) {
         tx.execute_batch("SAVEPOINT mft_walk")?;
         let mut candidate = s.clone();
-        let result = quick::index(&scoped, tx, &mut candidate, &mut progress);
+        let result = if matches!(&end, Monitor::Journal(_))
+            && journal::try_index(&scoped, tx, &mut candidate, None, None, &mut progress)?
+        {
+            Ok(())
+        } else {
+            if let Some(table) = &scoped.layout {
+                table.used.store(0, Ordering::Relaxed);
+            }
+            quick::index(&scoped, tx, &mut candidate, &mut progress)
+        };
         if result.is_ok()
             && scoped.check_root().is_ok()
             && let Some(table) = &scoped.layout

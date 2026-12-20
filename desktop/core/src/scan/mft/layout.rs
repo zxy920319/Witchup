@@ -174,7 +174,7 @@ impl Table {
                 }
                 if let Some(bytes) = bytes {
                     self.count += 1;
-                    if self.count > 3_000_000 {
+                    if self.count > 4_000_000 {
                         return Err("layout budget".into());
                     }
                     self.dirs.entry(parent).or_default().push(Entry {
@@ -196,7 +196,7 @@ impl Table {
 }
 
 pub(super) const PAGE: usize = 1024 * 1024;
-pub(super) const LIMIT: usize = 512;
+pub(super) const LIMIT: usize = 1536;
 pub(super) fn pages(volume: &File, mut consume: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let mut req = QUERY_FILE_LAYOUT_INPUT {
         Flags: QUERY_FILE_LAYOUT_RESTART
