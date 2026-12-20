@@ -241,6 +241,62 @@ fn can_schedule(job: &Job, request: &str) -> bool {
         && job.schedule.as_ref().is_some_and(|s| s.request == request)
 }
 #[tauri::command]
+pub async fn disconnect_local(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    request: String,
+) -> Result<bool, String> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Ok(false);
+    }
+    let schedule = {
+        let mut job = state.job.lock().unwrap();
+        if !can_schedule(&job, &request) {
+            return Ok(false);
+        }
+        let s = job.schedule.clone().unwrap();
+        if !s.paired_locally || s.origin.is_none() {
+            return Ok(false);
+        }
+        job.pairing = true;
+        job.sequence += 1;
+        s
+    };
+    let d = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let message = format!(
+            "Hub  {}\n项目  {}\n设备  {}\n执行  {}\n仅撤销尚未派发的本次授权。断开后须新建执行。本机加密记录保留，不影响运行中的任务。",
+            schedule.origin.as_deref().unwrap_or_default(), schedule.project, schedule.device, schedule.execution
+        );
+        let live = || {
+            if !window.is_visible().unwrap_or(false) {return false;}
+            let job = d.job.lock().unwrap();
+            job.pairing && !job.quitting && !job.paused && job.schedule.as_ref().is_some_and(|s|s.request==schedule.request)
+        };
+        if rfd::MessageDialog::new()
+            .set_title("断开本次配对？")
+            .set_description(message)
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show() != rfd::MessageDialogResult::Ok || !live()
+        {
+            return Ok(false);
+        }
+        schedule.disconnect(live).map_err(|_| "未确认断开，请到 Hub 核对授权状态。".to_owned())?;
+        Ok(true)
+    }).await.unwrap_or_else(|_| Err("操作中断，请到 Hub 核对授权状态。".into()));
+    let mut job = state.job.lock().unwrap();
+    job.pairing = false;
+    if job.schedule.as_ref().is_some_and(|s| s.request == request) {
+        match &result {
+            Ok(true) => job.schedule = None,
+            Err(_) => job.schedule.as_mut().unwrap().paired_locally = false,
+            Ok(false) => {}
+        }
+    }
+    job.sequence += 1;
+    result
+}
+#[tauri::command]
 pub async fn pair_local(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,

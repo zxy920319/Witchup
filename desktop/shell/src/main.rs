@@ -585,6 +585,7 @@ fn main() {
             proposal::batch::batch_action,
             proposal::batch::batch_start,
             proposal::pair_local,
+            proposal::disconnect_local,
             proposal::dispatch,
             proposal::approve_proposal,
             proposal::apply_filter_change,

@@ -6,11 +6,33 @@ const store = useInventory();
 const task = computed(() => store.state.schedule);
 const pending = ref(false),
   message = ref("");
+const lastRequest = ref("");
+async function disconnect() {
+  const plan = task.value;
+  if (!plan?.origin || !plan.paired_locally || pending.value) return;
+  lastRequest.value = plan.request;
+  pending.value = true;
+  message.value = "";
+  try {
+    const ok = await invoke<boolean>("disconnect_local", {
+      request: plan.request,
+    });
+    message.value = ok
+      ? "Hub 已撤销本次授权，本机加密记录已保留。"
+      : "未执行断开。";
+  } catch {
+    message.value = "未确认断开，请到 Hub 核对授权状态。";
+  } finally {
+    await store.refresh();
+    pending.value = false;
+  }
+}
 async function act(pair: boolean, restore = false) {
   if (!task.value || pending.value) return;
   pending.value = true;
   message.value = "";
   try {
+    lastRequest.value = task.value.request;
     const ok = await invoke<boolean>(pair ? "pair_local" : "dispatch", {
       request: task.value.request,
       ...(restore ? { restore: true } : {}),
@@ -76,13 +98,20 @@ async function act(pair: boolean, restore = false) {
         v-else
         data-dispatch
         class="primary"
-        :disabled="pending || store.state.paused"
+        :disabled="pending || store.state.pairing || store.state.paused"
         @click="act(false)"
       >
         请求一次调度
       </button>
+      <button
+        v-if="task.origin && task.paired_locally"
+        data-disconnect
+        :disabled="pending || store.state.pairing || store.state.paused"
+        @click="disconnect"
+      >
+        断开本次配对
+      </button>
       <p>Hub 决定是否派发。收到任务后，仍需单独批准执行。</p>
-      <p v-if="message" role="status">{{ message }}</p>
     </template>
     <p v-else-if="store.state.schedule_error" role="alert">
       无法核验原生计划，请从可信启动器重新发起。
@@ -93,6 +122,9 @@ async function act(pair: boolean, restore = false) {
           ? "本次调度状态见执行卡片。"
           : "暂无待调度计划。请从可信启动器传入单次计划。"
       }}
+    </p>
+    <p v-if="message && (!task || task.request === lastRequest)" role="status">
+      {{ message }}
     </p>
   </section>
 </template>

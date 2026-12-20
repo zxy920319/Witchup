@@ -326,6 +326,31 @@ impl Schedule {
     pub fn initialize(&self) -> Result<String> {
         self.binding("init")
     }
+    fn disconnect_frame(bytes: &[u8]) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&Plan::parse(bytes)?)?)
+    }
+    pub fn disconnect(&self, live: impl Fn() -> bool) -> Result<()> {
+        let origin = self.origin.as_deref().ok_or("missing origin")?;
+        if !self.paired_locally || !live() {
+            return Err("unavailable binding".into());
+        }
+        let frame = Self::disconnect_frame(&self.bytes)?;
+        let ack = Client::open(self.target)?.invoke(
+            &[
+                "desktop",
+                "disconnect",
+                &self.project,
+                &self.execution,
+                origin,
+            ],
+            &frame,
+            live,
+        )?;
+        if ack != b"true" {
+            return Err("unconfirmed disconnect".into());
+        }
+        Ok(())
+    }
     pub fn check_binding(&self) -> Result<String> {
         self.binding("check-binding")
     }
@@ -1131,8 +1156,9 @@ mod tests {
         let mut buf = serde_json::to_vec(&p)?;
         assert!(Plan::parse(&buf).is_err());
         buf.extend_from_slice(b"\nline\nsecond");
-        Plan::parse(&buf)?;
+        assert_eq!(Schedule::disconnect_frame(&buf)?, serde_json::to_vec(&p)?);
         buf.push(b'!');
+        assert!(Schedule::disconnect_frame(&buf).is_err());
         assert!(Plan::parse(&buf).is_err());
         p.capability = Capability::DshApiText;
         let mut buf = serde_json::to_vec(&p)?;

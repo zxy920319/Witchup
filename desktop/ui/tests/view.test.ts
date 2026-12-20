@@ -1071,6 +1071,54 @@ it("looks up an operation without triggering another move", async () => {
   ).toBe(false);
   v.unmount();
 });
+it.each(["cancel", "confirmed", "unknown"])(
+  "disconnects only a confirmed execution (%s)",
+  async (mode) => {
+    const schedule = {
+      tool: "Codex",
+      origin: "https://example.invalid",
+      ticket: "test",
+      request: "bound",
+      execution: "exec",
+      device: "expected",
+      project: "proj",
+      paired_locally: true,
+    };
+    mock
+      .mockResolvedValueOnce({ ...init, schedule })
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    const v = mount(App);
+    await flushPromises();
+    await v.get("[data-tasks]").trigger("click");
+    await flushPromises();
+    if (mode === "unknown") mock.mockRejectedValueOnce("lost");
+    else mock.mockResolvedValueOnce(mode === "confirmed");
+    mock
+      .mockResolvedValueOnce({
+        ...init,
+        sequence: 2,
+        schedule:
+          mode === "confirmed"
+            ? null
+            : { ...schedule, paired_locally: mode === "cancel" },
+      })
+      .mockResolvedValueOnce([]);
+    await v.get("[data-disconnect]").trigger("click");
+    await flushPromises();
+    expect(mock).toHaveBeenCalledWith("disconnect_local", { request: "bound" });
+    expect(v.text()).toContain(
+      mode === "confirmed"
+        ? "Hub 已撤销"
+        : mode === "cancel"
+          ? "未执行断开"
+          : "未确认断开",
+    );
+    expect(v.find("[data-dispatch]").exists()).toBe(mode === "cancel");
+    expect(v.find("[data-restore-binding]").exists()).toBe(mode === "unknown");
+    v.unmount();
+  },
+);
 it("restores only the current native pairing and never dispatches on failure", async () => {
   const schedule = {
     tool: "Codex",
