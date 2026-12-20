@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 mod session;
 pub mod summary;
+pub mod task;
 pub use session::local_session;
 
 /// Never deserialize authorization from the wire. Session identifies the

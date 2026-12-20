@@ -22,6 +22,7 @@ mod vault;
 
 #[derive(Default)]
 struct Job {
+    client_revoked: bool,
     binding_epoch: u64,
     inspecting: bool,
     binding: Option<witchup_core::tools::bridge::Binding>,
@@ -63,6 +64,7 @@ impl Job {
         }
     }
     fn invalidate_binding(&mut self) -> u64 {
+        self.client_revoked = true;
         // A task-only launch has no startup check, but its old approval
         // must still fail and both polling streams need a new sequence.
         if let Some(card) = self.card.as_mut() {
@@ -934,6 +936,26 @@ fn main() {
     };
     if std::env::args_os()
         .nth(1)
+        .is_some_and(|v| v == "--local-task")
+    {
+        use witchup_core::client::task::{self, Action};
+        if std::env::args_os().len() != 3 {
+            std::process::exit(2)
+        }
+        let action = match std::env::args_os()
+            .nth(2)
+            .and_then(|s| s.into_string().ok())
+            .as_deref()
+        {
+            Some("submit") => Action::Submit,
+            Some("status") => Action::Status,
+            Some("cancel") => Action::Cancel,
+            _ => std::process::exit(2),
+        };
+        std::process::exit(task::run(action));
+    }
+    if std::env::args_os()
+        .nth(1)
         .is_some_and(|v| v == "--local-summary")
     {
         let pid = std::env::args_os()
@@ -1038,6 +1060,12 @@ fn main() {
                 && std::env::args_os().skip(1).eq(["--desktop-schedule"])
             {
                 proposal::load_schedule(app.state::<Arc<Desktop>>().inner().clone());
+            } else if cfg!(debug_assertions)
+                && std::env::args_os()
+                    .skip(1)
+                    .eq(["--desktop-schedule-client"])
+            {
+                proposal::serve_schedule(app.state::<Arc<Desktop>>().inner().clone());
             } else if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--check-handoff"])
             {
                 let d = app.state::<Arc<Desktop>>().inner().clone();

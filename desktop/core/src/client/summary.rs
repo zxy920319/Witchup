@@ -27,7 +27,7 @@ fn name(pid: u32) -> String {
 
 // Only use a PID obtained from the kernel on the connected pipe. Hold the
 // process open while comparing its logon, session and executable to our own.
-fn peer(file: &File, server: Option<u32>) -> Option<OwnedHandle> {
+pub(super) fn peer(file: &File, server: Option<u32>) -> Option<OwnedHandle> {
     let mut pid = 0;
     // SAFETY: the pipe stays borrowed and all output pointers reference live storage.
     unsafe {

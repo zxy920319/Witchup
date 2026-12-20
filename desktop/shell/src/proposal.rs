@@ -347,6 +347,87 @@ fn can_schedule(job: &Job, request: &str) -> bool {
         && job.copy_stop.is_none()
         && job.schedule.as_ref().is_some_and(|s| s.request == request)
 }
+/// Only the launcher supplies a plan. The short-lived peer can select an
+/// action but cannot replace the plan, pair a device or approve a tool.
+pub fn serve_schedule(d: Arc<Desktop>) {
+    use witchup_core::{
+        client::task::{self, Action},
+        tools::proposal::Schedule,
+    };
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let schedule = std::io::stdin()
+            .take(6402)
+            .read_to_end(&mut bytes)
+            .ok()
+            .and_then(|_| Schedule::parse(&bytes).ok())
+            .filter(|s| s.origin.is_none());
+        let Some(plan) = schedule else {
+            let mut j = d.job.lock().unwrap();
+            j.schedule_error = true;
+            j.sequence += 1;
+            return;
+        };
+        let mut pending = Some(plan.clone());
+        let served = task::serve(&plan, |action| {
+            let mut j = d.job.lock().map_err(|_| "unknown")?;
+            if j.quitting || j.client_revoked {
+                return Err("denied");
+            }
+            if let Some(card) = j.card.as_mut() {
+                if card.request != plan.request
+                    || card.execution != plan.execution
+                    || card.project != plan.project
+                {
+                    return Err("denied");
+                }
+                let changed = matches!(action, Action::Cancel) && card.stop();
+                let phase = card.phase;
+                if changed {
+                    j.sequence += 1
+                }
+                return Ok(phase);
+            }
+            if pending.is_none() {
+                return Ok(Phase::Stopped);
+            }
+            match action {
+                Action::Status => return Ok(Phase::Waiting),
+                Action::Cancel => {
+                    pending = None;
+                    return Ok(Phase::Stopped);
+                }
+                Action::Submit => {}
+            }
+            if j.paused
+                || j.pairing_busy
+                || j.copy_stop.is_some()
+                || j.grant.is_some()
+                || j.delegated()
+                || j.schedule.is_some()
+            {
+                return Err("busy");
+            }
+            let selected = pending.take().ok_or("unknown")?;
+            let bytes = selected.into_plan().map_err(|_| "denied")?;
+            let mut card = Card::new();
+            card.project = plan.project.clone();
+            card.ticket = plan.ticket.clone();
+            card.request = plan.request.clone();
+            card.execution = plan.execution.clone();
+            j.card = Some(card);
+            j.sequence += 1;
+            drop(j);
+            launch_plan(d.clone(), bytes);
+            Ok(Phase::Checking)
+        });
+        if served.is_err() {
+            let mut j = d.job.lock().unwrap();
+            j.schedule_error = true;
+            j.sequence += 1;
+        }
+    });
+}
 #[tauri::command]
 pub async fn pair_local(
     state: State<'_, Arc<Desktop>>,
@@ -435,6 +516,10 @@ pub fn dispatch(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, reques
         job.sequence += 1;
         plan
     };
+    launch_plan(d, plan);
+    true
+}
+fn launch_plan(d: Arc<Desktop>, plan: Arc<[u8]>) {
     std::thread::spawn(move || {
         let phase =
             witchup_core::tools::proposal::run(&d.dir, &plan, &*d, None).unwrap_or(Phase::Unknown);
@@ -445,7 +530,6 @@ pub fn dispatch(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, reques
         }
         d.display(phase);
     });
-    true
 }
 pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::LocalInput>) {
     d.job.lock().unwrap().card = Some(Card::new());
