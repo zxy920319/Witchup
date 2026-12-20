@@ -1,10 +1,13 @@
 //! Local registry and closed Windows adapters. No caller-supplied commands.
 pub mod bridge;
+pub mod docker;
+pub mod environment;
 mod events;
 pub mod harness;
 pub mod package;
 mod process;
 pub mod proposal;
+pub mod skill_sync;
 use crate::{
     Result,
     scan::{local_directory, open, private},
@@ -36,7 +39,7 @@ pub const ALL: [Tool; 6] = [
     Tool::OpenCode,
 ];
 impl Tool {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Tool::Codex => "codex",
             Tool::Dsh => "dsh",
@@ -73,6 +76,9 @@ impl Fingerprint {
         }
         let _dir = local_directory(path.parent().ok_or("no directory")?)?;
         let mut file: File = open(path, false)?;
+        if file.metadata()?.len() > 512 * 1024 * 1024 || crate::scan::links(&file)? != 1 {
+            return Err("unsupported image".into());
+        }
         let mut info = FILE_ID_INFO::default();
         if unsafe {
             GetFileInformationByHandleEx(
@@ -122,6 +128,8 @@ impl Registry {
         confirmed: bool,
     ) -> Result<[u8; 32]> {
         if !confirmed
+            || self.1.contains(&tool)
+            || version.is_empty()
             || version.len() > 64
             || !version
                 .bytes()
@@ -159,6 +167,9 @@ impl Registry {
             },
         );
         Ok(hash)
+    }
+    pub fn selected(&self, tool: Tool) -> Option<&Path> {
+        self.0.get(&tool).map(|entry| entry.file.as_path())
     }
     pub fn disable(&mut self, tool: Tool) {
         self.1.insert(tool);
@@ -230,12 +241,35 @@ mod tests {
             assert_eq!(r.check(t), Status::Changed);
             r.disable(t);
             assert_eq!(r.check(t), Status::Disabled);
+            assert!(r.register(t, &p, "unknown", true).is_err());
+            assert_eq!(r.check(t), Status::Disabled);
             for (i, sibling) in ALL.iter().enumerate() {
                 if *sibling != t {
                     assert_eq!(r.check(*sibling), before[i])
                 }
             }
         }
+        Ok(())
+    }
+    #[test]
+    fn custom_selection_is_bounded_and_does_not_follow_aliases() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("claude.exe");
+        let mut registry = Registry::default();
+        File::create(&path)?.set_len(512 * 1024 * 1024 + 1)?;
+        assert!(
+            registry
+                .register(Tool::Claude, &path, "unknown", true)
+                .is_err()
+        );
+        fs::write(&path, "fixture")?;
+        fs::hard_link(&path, tmp.path().join("alias"))?;
+        assert!(
+            registry
+                .register(Tool::Claude, &path, "unknown", true)
+                .is_err()
+        );
+        assert_eq!(registry.selected(Tool::Claude), None);
         Ok(())
     }
     #[derive(serde::Deserialize)]

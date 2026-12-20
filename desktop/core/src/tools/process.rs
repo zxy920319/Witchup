@@ -197,6 +197,7 @@ pub(super) struct Output {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Diagnostic {
     None,
+    SkillConflict,
     PackageIdentity,
     Authentication,
     Permissions,
@@ -247,6 +248,9 @@ fn classify(bytes: &[u8]) -> Diagnostic {
     let s = String::from_utf8_lossy(bytes).to_ascii_lowercase();
     if s.is_empty() {
         Diagnostic::None
+    } else if s.contains("unmanaged or modified skill preserved") || s.contains("review preserved")
+    {
+        Diagnostic::SkillConflict
     } else if s.contains("no package identity") {
         Diagnostic::PackageIdentity
     } else if [
@@ -629,6 +633,71 @@ mod tests {
             }
             _ => panic!(),
         }
+    }
+    #[test]
+    fn cancellation_keeps_independent_same_image_peer_responsive() -> Result<()> {
+        use std::{
+            cell::Cell,
+            process::{Command, Stdio},
+        };
+        let cwd = tempfile::tempdir()?;
+        let exe = std::env::current_exe()?;
+        let mut env = environment(cwd.path())?;
+        env.insert("WITCHUP_JOB_FIXTURE".into(), "1".into());
+        let args = ["--exact", "tools::process::tests::fixture", "--nocapture"];
+        let mut peer = Command::new(&exe)
+            .env_clear()
+            .envs(&env)
+            .current_dir(cwd.path())
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let receipt = Cell::new(None);
+        let started = Cell::new(None::<Instant>);
+        let lost = Run {
+            single_process: true,
+            image: &exe,
+            args: &args,
+            input: b"block",
+            env,
+            cwd: cwd.path(),
+            timeout: Duration::from_secs(5),
+        }
+        .observed(
+            |launch| {
+                assert_ne!(launch.pid, peer.id());
+                receipt.set(Some(launch));
+                Ok(())
+            },
+            || {
+                started
+                    .get()
+                    .is_none_or(|t| t.elapsed() < Duration::from_millis(250))
+            },
+            || {
+                assert!(receipt.get().is_some());
+                started.set(Some(Instant::now()));
+                Ok(())
+            },
+            None,
+        )
+        .err()
+        .ok_or("cancellation lost")?;
+        assert!(started.get().is_some());
+        assert!(
+            Some(
+                lost.downcast_ref::<Interrupted>()
+                    .ok_or("unconfirmed stop")?
+                    .0
+            ) == receipt.get()
+        );
+        assert!(peer.try_wait()?.is_none());
+        peer.stdin.take().unwrap().write_all(b"ok")?;
+        let reply = peer.wait_with_output()?;
+        assert!(reply.status.success() && String::from_utf8(reply.stdout)?.contains("received"));
+        Ok(())
     }
     #[test]
     fn suspended_and_bounded() -> Result<()> {

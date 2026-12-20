@@ -1,11 +1,12 @@
-"""Destructive paths are never used. All Git repositories here are generated."""
+"""Only generated, isolated Git fixtures can be moved or removed here."""
+import shutil
 import ctypes, hashlib, os, subprocess, tempfile
 from pathlib import Path
 
 def git(root,*args):
     return subprocess.check_output(["git","-C",root,"-c","user.name=Fixture",
         "-c","user.email=test@example.invalid","-c","commit.gpgsign=false",
-        "-c","core.hooksPath=NUL", *args],text=True,stderr=subprocess.PIPE).strip()
+        "-c","core.hooksPath=NUL", *args],text=True,stderr=subprocess.STDOUT if "--dry-run" in args else subprocess.PIPE).strip()
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).digest()
@@ -38,6 +39,64 @@ def eligible(tree,snapshot):
             and not git(tree,"rev-list","main..HEAD"))
     except (OSError,ValueError,subprocess.CalledProcessError):
         return False
+
+def lifecycle(root, other):
+    # This fixture has two known files, no pre-existing registration or clients.
+    source = root.parent/"owned"
+    target = other/"moved"
+    branch = "owned"
+    git(root,"worktree","add","-b",branch,str(source),"main")
+    old = preview(source)
+    admin = Path(git(source,"rev-parse","--absolute-git-dir"))
+    original = source/".git"
+    parked = source/".git.saved"
+    def verified(tree):
+        head,name,files = preview(tree)
+        assert (head,name)==old[:2] and eligible(tree,(head,name,files))
+        assert set(files)==set(old[2])=={Path(".git"),Path(".gitignore"),Path("payload")}
+        assert all(files[p][1]==old[2][p][1] for p in files if p.name!=".git")
+        assert Path(git(tree,"rev-parse","--show-toplevel")).samefile(tree)
+        assert Path(git(tree,"rev-parse","--absolute-git-dir")).samefile(admin)
+        assert Path((admin/"gitdir").read_text().strip()).samefile(tree/".git")
+    verified(source)
+    assert source.drive!=target.drive
+    shutil.copytree(source,target)
+    for fault in ("parked","repaired",None):
+        assert eligible(source,old)
+        assert all(digest(target/p)==d for p,(_,d) in old[2].items())
+        original.rename(parked)
+        if fault!="parked":
+            git(root,"worktree","repair",str(target))
+            verified(target)
+        if fault:
+            parked.rename(original)
+            git(root,"worktree","repair",str(source))
+            verified(source)
+    assert not original.exists()
+    # Independent recovery path, including a real restore before removal.
+    backup = other/"backup.bundle"
+    git(root,"bundle","create",str(backup),"refs/heads/"+branch)
+    git(root,"bundle","verify",str(backup))
+    git(other,"clone","--branch",branch,str(backup),"restored")
+    restored=other/"restored"
+    assert git(restored,"rev-parse","HEAD")==old[0]
+    assert all(digest(restored/p)==d for p,(_,d) in old[2].items() if p.name!=".git")
+    before=git(root,"worktree","list","--porcelain").split("\n\n")
+    snap=preview(target)
+    (target/".env").write_text("fixture")
+    assert not eligible(target,snap)
+    (target/".env").rename(other/"retained")
+    verified(target)
+    assert eligible(target,snap)
+    git(root,"worktree","remove",str(target))
+    assert not target.exists() and not admin.exists()
+    assert git(root,"rev-parse",branch)==old[0]
+    assert git(root,"worktree","list","--porcelain").split("\n\n")==[
+        row for row in before if "branch refs/heads/owned" not in row]
+    admin = root/".git"/"worktrees"/target.name
+    git(root,"worktree","add",str(target),branch)
+    verified(target)
+    print("V55/V60 registration relocated, rollback x2, ignored veto, bundle restored, one removed and re-added")
 
 def exercise(base,other):
     root=base/"main"
@@ -88,7 +147,28 @@ def exercise(base,other):
         for path,(_,sha) in snap[2].items():
             assert digest(tree/path)==sha
         assert git(tree,"branch","--show-current")==snap[1]
+    # Move only the generated fixture while testing stale registration preview.
+    # An absent checkout may be an offline volume. Never prune on that evidence.
+    tree = base/"merged"
+    saved = base/"parked"
+    previous = preview(tree)
+    dry = ("worktree","prune","--dry-run","--verbose","--expire=now")
+    assert not git(root,*dry)
+    tree.rename(saved)
+    try:
+        stale = git(root,*dry)
+        assert "merged" in stale and "lock" not in stale, stale
+        assert git(root,*dry)==stale
+    finally:
+        saved.rename(tree)
+    assert not git(root,*dry) and preview(tree)==previous
+    print("V58 stale registration reported twice, recovered before approval, no prune")
+    lifecycle(root,other)
     print("AV05 main + 11 worktrees preserved; recovery=in place; reclaimed=0")
 if __name__=="__main__":
+    for name in list(os.environ):
+        if name.startswith("GIT_"):
+            del os.environ[name]
+    os.environ.update(GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL=os.devnull,GIT_TERMINAL_PROMPT="0")
     with tempfile.TemporaryDirectory(dir=Path("target").resolve()) as tmp,tempfile.TemporaryDirectory() as other:
         exercise(Path(tmp),Path(other))

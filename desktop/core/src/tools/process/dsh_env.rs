@@ -33,7 +33,7 @@ impl LocalInput {
 /// Call once on Windows before starting WebView, plugins or worker threads.
 /// No lookup of the value on ordinary startup. Only this process is changed.
 pub fn desktop_startup() -> Result<Option<LocalInput>> {
-    let opted = cfg!(debug_assertions)
+    let opted = cfg!(any(debug_assertions, feature = "local-rc"))
         && std::env::args_os()
             .skip(1)
             .eq(["--desktop-proposal", "--approve-dsh-api"]);

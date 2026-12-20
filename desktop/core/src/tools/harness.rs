@@ -288,6 +288,94 @@ const OFF: &[&str] = &[
     "view_image",
     "workspace_dependencies",
 ];
+pub(crate) fn edit_checkout(
+    root: &std::path::Path,
+    task: &str,
+    live: impl Fn() -> bool,
+) -> Result<(String, String)> {
+    native::Task::new(Tool::Codex, task)?;
+    let package = Package::verify(Tool::Codex)?;
+    let mut args = codex_args();
+    let mode = args
+        .iter_mut()
+        .find(|x| **x == "read-only")
+        .ok_or("missing sandbox")?;
+    *mode = "workspace-write";
+    // Shell tools remain disabled for text-only tasks. Local edits use
+    // Codex's own non-elevated workspace sandbox and approval policy.
+    for tool in ["shell_tool", "unified_exec"] {
+        let shell = args
+            .windows(2)
+            .position(|a| a == ["--disable", tool])
+            .ok_or("missing shell policy")?;
+        args.drain(shell..shell + 2);
+    }
+    args.pop();
+    args.extend(["-c", "windows.sandbox='unelevated'", "-"]);
+    let temp = tempfile::tempdir()?;
+    let mut env = environment(&super::package::profile()?)?;
+    for k in ["TMP", "TEMP"] {
+        env.insert(k.into(), temp.path().to_str().ok_or("invalid temp")?.into());
+    }
+    let input = format!(
+        "Work only in this checkout. Do not commit or push. If file tools are unavailable and the task asks for one new text file, propose it for separate human review. Return only JSON {{\"new_file\":\"relative/path\",\"text\":\"exact content\"}} in that case. Otherwise give a short report.\n{task}\n"
+    );
+    let result = Run {
+        single_process: false,
+        image: package.executable(),
+        env,
+        args: &args,
+        input: input.as_bytes(),
+        cwd: root,
+        timeout: Duration::from_secs(600),
+    }
+    .execute(|_| package.recheck(), &live)?;
+    if result.code != 0 || !live() {
+        return Err("Codex did not complete".into());
+    }
+    checkout_answer(&result.stdout)
+}
+fn checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
+    let mut session = None;
+    let mut answer = None;
+    let mut done = false;
+    for line in std::str::from_utf8(bytes)?
+        .lines()
+        .filter(|s| !s.trim().is_empty())
+    {
+        if done {
+            return Err("late output".into());
+        }
+        let v: serde_json::Value = serde_json::from_str(line)?;
+        match v["type"].as_str() {
+            Some("thread.started") if session.is_none() => {
+                session = v["thread_id"]
+                    .as_str()
+                    .filter(|s| {
+                        !s.is_empty()
+                            && s.len() <= 128
+                            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
+                    .map(str::to_owned)
+            }
+            Some("turn.started" | "item.started" | "item.updated") if session.is_some() => (),
+            Some("item.completed") if session.is_some() => {
+                if v["item"]["type"] == "agent_message" {
+                    answer = v["item"]["text"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                }
+            }
+            Some("turn.completed") if v["error"].is_null() => done = true,
+            _ => return Err("incomplete session".into()),
+        }
+    }
+    if !done {
+        return Err("turn incomplete".into());
+    }
+    Ok((session.ok_or("no session")?, answer.ok_or("no answer")?))
+}
 fn codex_args() -> Vec<&'static str> {
     let mut a = Vec::new();
     for flag in OFF {

@@ -64,7 +64,28 @@ watch(
   () => enabled.value || !!stopStatus.value,
   (value) => emit("active", value),
 );
-const range = ref(30);
+import { activeRequests, sampleValue } from "./monitor";
+import { useInventory } from "./inventory";
+const inventory = useInventory();
+const range = defineModel<number>("limit",{default:30});
+const showTasks = ref(false);
+const progress = computed(() => {
+  if (
+    !showTasks.value ||
+    !latest.value ||
+    stale.value ||
+    inventory.lastSnapshotAt === 0 ||
+    latest.value.at_ms - inventory.lastSnapshotAt > 4000
+  )
+    return null;
+  const state = inventory.state;
+  const cards = (state.batch ?? []).flatMap((t) =>
+    t.status === "running" && t.card ? [t.card] : [],
+  );
+  if (state.proposal) cards.push(state.proposal);
+  return activeRequests(cards);
+});
+
 const services = ref(true),
   performanceCounters = ref(true);
 const threshold = ref(10);
@@ -111,9 +132,9 @@ const remaining = computed(() => {
     },
   ];
 });
-const metric = ref<
-  "cpu" | "memory" | "receive" | "send" | "read" | "write" | "gpu"
->("cpu");
+const metric = defineModel<
+  "cpu" | "memory" | "receive" | "send" | "read" | "write" | "gpu" | "processes"
+>("metric",{default:"cpu"});
 const perf = computed(() => latest.value?.performance);
 const expired = computed(
   () =>
@@ -128,6 +149,7 @@ const points = computed(() => {
   for (const row of [...visibleRows.value].reverse()) {
     let value: number | null;
     switch (metric.value) {
+      case "processes": value = sampleValue(row,"processes"); break;
       case "gpu":
       case "read":
       case "write": {
@@ -219,6 +241,7 @@ async function release(g: number) {
   }
 }
 function stop() {
+  showTasks.value = false;
   if (releasing.value !== undefined) {
     if (stopFailed.value) void release(releasing.value);
     return;
@@ -453,11 +476,16 @@ const time = (n: number) =>
         </label>
       </div>
       <section class="trend">
+        <button data-metric="processes" :aria-pressed="metric === 'processes'" @click="metric = 'processes'">系统进程数</button>
+        <label><input data-active-requests type="checkbox" v-model="showTasks" />查看本桌面已报告的任务进度</label>
+        <p v-if="progress">本机受托请求 · 执行中 {{ progress.running }} · 等待 {{ progress.waiting }} · 待核对 {{ progress.uncertain }}。按请求去重，与系统进程数分开统计。</p>
+        <button data-monitor-vault @click="stop(); emit('inventory',false)">停止监控并查看文件</button>
         <div class="tools">
           <h2>资源趋势</h2>
           <div class="filters">
             <select aria-label="监控指标" v-model="metric">
               <option value="cpu">CPU 使用率</option>
+              <option value="processes">系统进程数</option>
               <option value="memory">内存使用率</option>
               <option v-if="performanceCounters" value="gpu">
                 GPU 最忙引擎
@@ -467,7 +495,7 @@ const time = (n: number) =>
               <option v-if="performanceCounters" value="read">磁盘读取</option>
               <option v-if="performanceCounters" value="write">磁盘写入</option>
             </select>
-            <select aria-label="采样范围" v-model="range">
+            <select data-sample-limit aria-label="采样范围" v-model="range">
               <option :value="10">最近 10 条</option>
               <option :value="30">最近 30 条</option>
             </select>

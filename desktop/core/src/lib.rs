@@ -11,18 +11,22 @@ mod model_http;
 pub mod model_settings;
 pub mod models;
 pub mod monitor;
+pub mod processes;
 mod refresh;
+pub mod reports;
+pub mod resident;
 pub mod review;
 mod scan;
+pub mod service;
 mod store;
 pub mod tools;
 pub mod transfer;
 mod unique;
 pub mod update;
-pub use scan::cleanup;
 pub use scan::{Grant, Image, scan, scan_measured, scan_reconciled};
+pub use scan::{cache, cleanup, edits, observer, projects, saved};
 pub use store::{
-    Folder, Item, SpaceEntry, Summary, folders, history, model_page, page, recover, selected_page,
-    space_page,
+    Folder, Item, SpaceEntry, Summary, folders, history, history_page, model_page, page, recover,
+    selected_page, space_page,
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

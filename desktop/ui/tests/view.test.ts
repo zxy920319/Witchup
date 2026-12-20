@@ -2,12 +2,15 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { invoke } from "@tauri-apps/api/core";
 import App from "../src/App.vue";
 import { useInventory } from "../src/inventory";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
-const mock = vi.mocked(invoke);
+const mock = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class {},
+  invoke: (...args: unknown[]) =>
+    args[0] === "list_disks" ? Promise.resolve([]) : mock(...args),
+}));
 const init = {
   ready: true,
   sequence: 1,
@@ -368,14 +371,25 @@ it("keeps same-size changes separate from unknown content", async () => {
 it("keeps stale pages out when a filter changes", async () => {
   const store = useInventory();
   store.history = [summary];
+  const rows = Array.from({ length: 2001 }, (_, entry) => ({
+    ...row,
+    entry,
+    path: entry === 2000 ? "new.txt" : `old-${entry}.txt`,
+  }));
+  mock.mockResolvedValueOnce(rows.slice(0, 51));
+  await store.load();
+  expect(store.more).toBe(true);
   let resolve: (rows: unknown[]) => void;
   mock.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
-  const earlier = store.load();
+  const earlier = store.load(50);
   store.filter = "new";
-  mock.mockResolvedValueOnce([{ ...row, path: "new.txt" }]);
+  mock.mockResolvedValueOnce([rows[2000]]);
   await store.load();
-  resolve!([row]);
+  resolve!(rows.slice(50, 101));
   await earlier;
+  expect(store.files).toEqual([rows[2000]]);
+  expect(store.offset).toBe(0);
+  expect(store.more).toBe(false);
   expect(store.files[0].path).toBe("new.txt");
 });
 it("queries model files without implying residency and rejects late unfiltered results", async () => {
@@ -710,7 +724,7 @@ it("filters receipts locally and decrypts only an explicitly opened result", asy
     ]);
   const view = mount(App);
   await flushPromises();
-  view.get("dialog").element.showModal = vi.fn();
+  view.get('dialog[aria-labelledby="saved-title"]').element.showModal = vi.fn();
   await view.get("[data-tasks]").trigger("click");
   await flushPromises();
   expect(mock.mock.calls.map(([n]) => n)).toEqual([
@@ -751,7 +765,7 @@ it("sends only snapshot and entry identifiers for file location", async () => {
   const v = mount(App);
   await flushPromises();
   expect(v.text()).toContain("来源未知");
-  await v.get("details button").trigger("click");
+  await v.get("td details button").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenLastCalledWith("locate", { id: 1, entry: 42 });
   expect(v.text()).toContain("无法定位");
@@ -776,6 +790,20 @@ it("requests native staging without paths and renders the verified receipt", asy
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("stage_copy");
   expect(v.text()).toContain("新复制 2 个，复核已有 1 个");
+  await v.get("[data-stage-tree]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("stage_copy", { checkout: true });
+  await v.get("[data-stage-cache]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("stage_copy", { cache: true });
+  await v.get("[data-shared-cache]").setValue(true);
+  expect(v.text()).toContain("必须全部核对，漏选时停止");
+  await v.get("[data-stage-cache]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("stage_copy", {
+    cache: true,
+    shared: true,
+  });
   v.unmount();
 });
 it("requires local setup before asking for dispatch, without sending the plan", async () => {
@@ -820,8 +848,8 @@ it("requires local setup before asking for dispatch, without sending the plan", 
 it("starts cleanup with no selection and submits only the remaining entry", async () => {
   const records = { rules: [], holds: [] };
   const rows = [
-    { entry: 1, relative: "one.tmp", kind: "low", bytes: 12 },
-    { entry: 2, relative: "two.log", kind: "review", bytes: 5 },
+    { entry: 1, relative: "one.tmp", kind: "low", bytes: 12, allocated: 8 },
+    { entry: 2, relative: "two.log", kind: "review", bytes: 5, allocated: 4 },
   ];
   mock.mockImplementation(
     async (name) =>
@@ -841,10 +869,18 @@ it("starts cleanup with no selection and submits only the remaining entry", asyn
   await v.get("[data-preview]").trigger("click");
   await flushPromises();
   expect(v.text()).toContain("已选 0 项");
-  const inputs = v.findAll("main label input");
+  const inputs = v.findAll("[data-cleanup-entry]");
+  expect(inputs).toHaveLength(2);
   await inputs[0].setValue(true);
   await inputs[1].setValue(true);
+  expect(v.text()).toContain("已选 2 项 · 17 字节");
+  expect(v.get("[data-picked]").text()).toContain("磁盘占用 12 字节");
+  expect(v.findAll("[data-picked] li")).toHaveLength(2);
   await inputs[0].setValue(false);
+  expect(v.get("[data-picked]").text()).toContain("磁盘占用 4 字节");
+  expect(v.get("[data-picked]").text()).toContain("隔离立即释放 0 字节");
+  expect(v.get("[data-picked]").text()).toContain("two.log");
+  expect(v.get("[data-picked]").text()).not.toContain("one.tmp");
   expect(v.text()).toContain("已选 1 项 · 5 字节");
   await v.get("main section button").trigger("click");
   await flushPromises();
@@ -853,7 +889,7 @@ it("starts cleanup with no selection and submits only the remaining entry", asyn
     entries: [2],
   });
   expect(v.text()).toContain("未确认 · two.log");
-  expect(v.findAll("main label input")).toHaveLength(0);
+  expect(v.findAll("[data-cleanup-entry]")).toHaveLength(0);
   v.unmount();
 });
 it("invalidates the cleanup selection on leaving the view", async () => {
@@ -994,4 +1030,911 @@ it("keeps interrupted moves visible until an explicit restore", async () => {
   expect(v.text()).toContain("10-3");
   expect(mock.mock.calls.some(([op]) => op === "cleanup_pick")).toBe(false);
   v.unmount();
+});
+it("updates the 30 day boundary without initiating cleanup", async () => {
+  const now = Date.now();
+  const at = Math.floor(now / 1000) - 30 * 86400 + 1;
+  const holds = [
+    { id: 7, relative: "boundary.tmp", bytes: 1, phase: "held", at },
+  ];
+  mock.mockImplementation(
+    async (op) =>
+      ({
+        snapshot: init,
+        scans: [summary],
+        results: [row],
+        cleanup_records: { holds, rules: [], audit: [] },
+      })[op as string],
+  );
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  vi.setSystemTime(now);
+  const v = mount(App);
+  try {
+    await flushPromises();
+    await v.get("[data-cleanup]").trigger("click");
+    await flushPromises();
+    expect((v.get("[data-due]").element as HTMLInputElement).checked).toBe(
+      false,
+    );
+    await v.get("[data-due]").setValue(true);
+    expect(v.text()).toContain("暂无到期文件");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(v.text()).toContain("boundary.tmp");
+    expect(v.findAll("[data-purge]")).toHaveLength(1);
+    expect(mock.mock.calls.some(([op]) => op === "cleanup_pick")).toBe(false);
+  } finally {
+    v.unmount();
+    vi.useRealTimers();
+  }
+});
+it("keeps expiry manual and only submits explicitly selected low risk rows", async () => {
+  const rows = [
+    { entry: 1, kind: "low", relative: "a.tmp", bytes: 3 },
+    { entry: 2, kind: "review", relative: "b.log", bytes: 4 },
+    { entry: 3, kind: "low", relative: "c.tmp", bytes: 7 },
+  ];
+  const holds = [
+    { id: 7, relative: "old.tmp", bytes: 1, phase: "held", at: 1 },
+    {
+      id: 8,
+      relative: "recent.tmp",
+      bytes: 1,
+      phase: "held",
+      at: Date.now() / 1000,
+    },
+    { id: 9, relative: "uncertain.tmp", bytes: 1, phase: "purging", at: 1 },
+  ];
+  mock.mockImplementation(
+    async (op) =>
+      ({
+        snapshot: init,
+        scans: [summary],
+        results: [row],
+        cleanup_records: { rules: [], holds },
+        cleanup_pick: { number: 8, rows },
+        cleanup_hold: [],
+      })[op as string],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  expect(v.findAll("[data-purge]")).toHaveLength(2);
+  expect(v.text()).toContain("清除结果待核对");
+  await v.get("[data-due]").setValue(true);
+  expect(v.findAll("[data-purge]")).toHaveLength(1);
+  expect(mock.mock.calls.some(([op]) => op === "cleanup_pick")).toBe(false);
+  await v.get("[data-purge]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("cleanup_pick", {
+    id: 7,
+    action: "expire",
+  });
+  await v.get("[data-preview]").trigger("click");
+  await flushPromises();
+  expect(v.get("[data-delete-low]").attributes("disabled")).toBeDefined();
+  await v.findAll("main section label input")[1].setValue(true);
+  expect(v.get("[data-delete-low]").attributes("disabled")).toBeDefined();
+  await v.get("[data-all-low]").trigger("click");
+  expect(v.text()).toContain("已选 2 项 · 10 字节");
+  expect(v.get("[data-picked]").text()).toContain("磁盘占用 未知");
+  expect(v.get("[data-picked]").text()).not.toContain("b.log");
+  await v.get("[data-preview]").trigger("click");
+  await flushPromises();
+  expect(v.find("[data-picked]").exists()).toBe(false);
+  expect(v.get("[data-delete-low]").attributes("disabled")).toBeDefined();
+  await v.get("[data-all-low]").trigger("click");
+  await v.findAll("[data-cleanup-entry]")[2].setValue(false);
+  expect(v.get("[data-picked]").text()).not.toContain("c.tmp");
+  expect(v.text()).toContain("已选 1 项 · 3 字节");
+  await v.get("[data-delete-low]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("cleanup_hold", {
+    number: 8,
+    entries: [1],
+    permanent: true,
+  });
+  expect(v.find("[data-delete-low]").exists()).toBe(false);
+  v.unmount();
+});
+it("cancels the requested preflight, queued work or running task without approving another", async () => {
+  const batch = ["checking", "queued", "running"].map((phase, i) => ({
+    request: "request" + i,
+    ticket: "job" + i,
+    tool: "Codex",
+    status: phase === "queued" ? "queued" : "running",
+    card:
+      phase === "queued"
+        ? null
+        : { request: "request" + i, phase, native: true, codex: true },
+  }));
+  mock.mockImplementation(async (op) =>
+    op === "snapshot" ? { ...init, batch } : op === "batch_action" ? true : [],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  const cards = v.findAll(".queue article");
+  expect(cards).toHaveLength(3);
+  for (const [i, card] of cards.entries()) {
+    await card.get("button").trigger("click");
+    await flushPromises();
+    expect(mock).toHaveBeenCalledWith("batch_action", {
+      action: "stop_proposal",
+      request: "request" + i,
+    });
+  }
+  expect(mock.mock.calls.filter(([op]) => op === "batch_action")).toHaveLength(
+    3,
+  );
+  v.unmount();
+});
+it("only estimates finished work on demand without invoking cleanup", async () => {
+  mock.mockImplementation(async (op) =>
+    op === "snapshot"
+      ? init
+      : op === "cleanup_records"
+        ? { holds: [], rules: [] }
+        : op === "completed_estimate"
+          ? {
+              kind: "linked",
+              total: 22,
+              dependencies: 19,
+              bytecode: 5,
+              candidates: 1,
+              samples: [["__pycache__\\app.b.pyc", 5]],
+              skipped: 1,
+              modules_bytes: 4,
+              venv_bytes: 0,
+              pnpm_found: false,
+              uv_found: true,
+              pnpm: true,
+              uv: false,
+            }
+          : [],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  expect(mock.mock.calls.some(([op]) => op === "completed_estimate")).toBe(
+    false,
+  );
+  await v.get("[data-tree-estimate]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("依赖及缓存 19 字节");
+  expect(v.text()).toContain("pnpm 齐全");
+  expect(v.text()).toContain("node_modules · 4 字节 · pnpm 默认位置未找到");
+  expect(v.text()).toContain(".venv · 0 字节 · uv 找到入口");
+  expect(v.text()).toContain("app.b.pyc");
+  expect(
+    mock.mock.calls.some(
+      ([op]) => op === "cleanup_hold" || op === "cleanup_pick",
+    ),
+  ).toBe(false);
+  v.unmount();
+});
+it("requests a separate native dependency preview and handles conflicts", async () => {
+  let conflict = false;
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "completed_dependencies") {
+      if (conflict) throw new Error("conflict");
+      return 123;
+    }
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  await v.get("[data-dep-tool]").setValue("pnpm");
+  await v.get("[data-dep-stage]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("completed_dependencies", {
+    tool: "pnpm",
+    restore: false,
+  });
+  expect(v.text()).toContain("核验 123 字节，释放空间为 0");
+  conflict = true;
+  await v.get("[data-dep-restore]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("completed_dependencies", {
+    tool: "pnpm",
+    restore: true,
+  });
+  expect(v.text()).toContain("保留两处内容");
+  v.unmount();
+});
+it("keeps local ancestry distinct from remote delivery and reports measured allocations", async () => {
+  mock.mockImplementation(async (op, args) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "local_delivery")
+      return { head: "aa", target: "bb", checked: 3, included: null };
+    if (op === "completed_dependencies")
+      return (args as { compress: boolean }).compress
+        ? { before: 4096, after: 2048 }
+        : { before: 2048, after: 4096 };
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  await v.get("[data-tree-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("证据不足");
+  expect(v.text()).toContain("不能确认远端");
+  await v.get("[data-dep-store]").setValue(true);
+  await v.get("[data-dep-compress]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("completed_dependencies", {
+    tool: "uv",
+    restore: true,
+    shared: true,
+    compress: true,
+  });
+  expect(v.text()).toContain("释放 " + (2048).toLocaleString() + " 字节");
+  await v.get("[data-dep-expand]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("增加 " + (2048).toLocaleString() + " 字节");
+  v.unmount();
+});
+it("only queries an explicit pull and clears evidence on changes", async () => {
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "remote_delivery")
+      return {
+        ticket: "fixture",
+        hub_ticket: "TEST-1",
+        checks: 0,
+        state: "merged",
+        target: "main",
+        head: "abc",
+        included: true,
+      };
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  const url = "https://github.com/example/sample/pull/2";
+  await v.get("[data-pr-link]").setValue(url);
+  expect(mock.mock.calls.some(([op]) => op === "remote_delivery")).toBe(false);
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("remote_delivery", { url });
+  expect(v.text()).toContain("目标分支已包含合并提交");
+  expect(v.text()).toContain("匹配本机交付工单 fixture");
+  await v.get("[data-hub-key]").setValue("test-1");
+  expect(v.text()).not.toContain("匹配本机交付工单 fixture");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("remote_delivery", {
+    url,
+    ticket: "TEST-1",
+  });
+  expect(v.text()).toContain("Hub 当前交付已匹配 TEST-1");
+  expect(v.text()).toContain("无远端检查记录");
+  mock.mockResolvedValueOnce({
+    state: "merged",
+    target: "main",
+    head: "abc",
+    included: true,
+    checks: null,
+    hub_ticket: "TEST-1",
+  });
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("不能确认交付");
+  expect(v.text()).not.toContain("Hub 当前交付已匹配");
+  mock.mockRejectedValueOnce("unknown");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("远端状态未知");
+  expect(v.text()).not.toContain("Hub 当前交付已匹配");
+  expect(v.text()).not.toContain("目标分支已包含合并提交");
+  mock.mockResolvedValueOnce(null);
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.get("[data-remote-status]").text()).toBe("已取消查询。");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("目标分支已包含合并提交");
+  mock.mockResolvedValueOnce(null);
+  await v.get("[data-tree-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).not.toContain("目标分支已包含合并提交");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("目标分支已包含合并提交");
+  await v.get("[data-pr-link]").setValue("");
+  expect(v.text()).not.toContain("目标分支已包含合并提交");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("remote_delivery", {
+    url: "",
+    ticket: "TEST-1",
+  });
+  mock.mockRejectedValueOnce("historical_delivery");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.get("[data-remote-status]").text()).toContain("只有历史交付");
+  expect(v.get("[data-remote-status]").text()).toContain("未查询 GitHub");
+  expect(v.text()).not.toContain("Hub 当前交付已匹配");
+  v.unmount();
+});
+it("requires a ticket for checkout parking and recovers offline without sending paths", async () => {
+  mock.mockImplementation(async (op, args) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "completed_tree") {
+      if ((args as { restore: boolean }).restore) return [2, 8];
+      throw "interrupted";
+    }
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  expect(v.get("[data-tree-hold]").attributes("disabled")).toBeDefined();
+  await v.get("[data-hub-key]").setValue("test-2");
+  await v.get("[data-tree-hold]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("completed_tree", {
+    restore: false,
+    ticket: "TEST-2",
+    url: "",
+  });
+  expect(v.text()).toContain("操作未确认");
+  await v.get("[data-tree-return]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("completed_tree", {
+    restore: true,
+    ticket: "",
+    url: "",
+  });
+  expect(v.text()).toContain("已恢复 2 个文件");
+  v.unmount();
+});
+it("reviews only user-selected backup counts and retains revoked and pending actions", async () => {
+  mock.mockImplementation(async (op) =>
+    op === "snapshot"
+      ? init
+      : op === "review_backups"
+        ? {
+            records: 3,
+            archived: 1,
+            pending: 2,
+            reasons: { revoked_event: 1, pending_ack: 1 },
+          }
+        : [],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-staging]").trigger("click");
+  await flushPromises();
+  await v.get("[data-backup-check]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("review_backups", { internal: false });
+  expect(v.text()).toContain("待核验 2 条");
+  expect(v.text()).toContain("保留撤销状态，不自动重发");
+  expect(v.text()).toContain("交付待确认，不重复发送");
+  v.unmount();
+});
+it("retains monitor filters only and requires a fresh opt-in after visiting Vault", async () => {
+  let id = 0;
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot")
+      return {
+        ...init,
+        batch: [
+          {
+            request: "a",
+            status: "running",
+            card: { request: "a", phase: "running" },
+          },
+        ],
+      };
+    if (op === "start_local") return ++id;
+    if (op === "read_local")
+      return [{generation:id,
+        device: "local",
+        source: "Win32",
+        at_ms: Date.now(),
+        ttl_ms: 6000,
+        cpu_percent: 48,
+        available_bytes: 1024,
+        total_bytes: 2048,
+        process_count: 234,
+      }];
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  const open = async () => {
+    await v.get("[data-monitor]").trigger("click");
+    await flushPromises();
+    expect(v.find("[data-sample-limit]").exists()).toBe(false);
+    await v.get("main header button").trigger("click");
+    await flushPromises();
+  };
+  await open();
+  await v.get("[data-metric=processes]").trigger("click");
+  await v.get("[data-sample-limit]").setValue("10");
+  await v.get("[data-active-requests]").setValue(true);
+  expect(v.text()).toContain("执行中 1");
+  await v.get("[data-monitor-vault]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("stop_local", { generation: 1 });
+  await open();
+  expect(v.get("[data-metric=processes]").attributes("aria-pressed")).toBe(
+    "true",
+  );
+  expect(
+    (v.get("[data-sample-limit]").element as HTMLSelectElement).value,
+  ).toBe("10");
+  expect(v.text()).not.toContain("执行中 1");
+  v.unmount();
+});
+it("keeps keyboard navigation scoped to the current panel and restores focus", async () => {
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockResolvedValueOnce([row, { ...row, path: "second.txt", entry: 2 }]);
+  const v = mount(App, { attachTo: document.body });
+  await flushPromises();
+  try {
+    const dialog = v.get('dialog[aria-labelledby="desk-title"]')
+      .element as HTMLDialogElement;
+    dialog.showModal = () => {
+      dialog.open = true;
+      dialog.querySelector("button")?.focus();
+    };
+    dialog.close = () => {
+      dialog.open = false;
+      dialog.dispatchEvent(new Event("close"));
+    };
+    const send = async (key: string, options: KeyboardEventInit = {}) => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key, cancelable: true, ...options }),
+      );
+      await flushPromises();
+    };
+    await send("f", { ctrlKey: true });
+    const input = v.get("[data-filter]");
+    expect(document.activeElement).toBe(input.element);
+    await input.setValue("demo");
+    for (const [key, mods, title] of [
+      ["F1", {}, "键盘快捷键"],
+      ["Home", { altKey: true }, "设备收件箱"],
+      ["E", { ctrlKey: true, shiftKey: true }, "执行与权限"],
+    ] as const) {
+      await send(key, mods);
+      expect(dialog.open).toBe(true);
+      expect(dialog.querySelector("h2")?.textContent).toBe(title);
+      await send("Escape");
+      expect(useInventory().filter).toBe("demo");
+      dialog.close();
+      expect(document.activeElement).toBe(input.element);
+    }
+    await send("Escape");
+    expect(useInventory().filter).toBe("");
+    const rows = v.findAll("td summary");
+    (rows[0].element as HTMLElement).focus();
+    await send("ArrowDown");
+    expect(document.activeElement).toBe(rows[1].element);
+    await rows[1].trigger("click");
+    await send("Escape");
+    expect(rows[1].element.closest("details")?.open).toBe(false);
+  } finally {
+    v.unmount();
+  }
+});
+it("separates diff-only evidence from build, tests and confirmed delivery", async () => {
+  const task = {
+    tool: "codex",
+    change: true,
+    cursor: [3],
+    ticket: "t",
+    request: "r",
+    project: "p",
+    started: 1,
+    pending: 1,
+    phase: "diff",
+    events: [["diff", 1, false]],
+    checks: {
+      diff: "Passed",
+      build: "NotRun",
+      unit: "NotRun",
+      integration: "NotRun",
+    },
+  };
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([
+      task,
+      {
+        ...task,
+        cursor: [4],
+        phase: "complete",
+        events: [["hub_confirmed", 2, true]],
+        checks: null,
+      },
+      { ...task, cursor: [5], phase: "proposed", change: false, checks: null },
+    ]);
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  await v.get('[aria-label="记录筛选"]').setValue("changes");
+  const rows = v.findAll("article");
+  expect(rows).toHaveLength(2);
+  expect(rows[0].text()).toContain("差异检查 · 通过");
+  for (const label of ["编译", "单元测试", "集成测试"])
+    expect(rows[0].text()).toContain(label + " · 未运行");
+  expect(rows[0].text()).toContain("待同步");
+  expect(rows[1].text()).toContain("回执不一致");
+  expect(rows[1].text()).not.toContain("Hub 已确认交付");
+  expect(rows[1].text()).not.toContain("本机完成");
+  await v.get('[aria-label="记录筛选"]').setValue("unknown");
+  expect(v.findAll("article")).toHaveLength(1);
+  v.unmount();
+});
+it("distinguishes an unavailable drive from a missing item and clears stale probes", async () => {
+  const hold = {
+    id: 3,
+    relative: "sample.tmp",
+    bytes: 5,
+    phase: "held",
+    at: 100,
+  };
+  let state = "online";
+  mock.mockImplementation(async (op) => {
+    if (op === "cleanup_probe") {
+      if (state === "offline") throw Error("unavailable");
+      return state === "online";
+    }
+    return {
+      snapshot: init,
+      scans: [summary],
+      results: [row],
+      cleanup_records: { holds: [hold], rules: [], audit: [] },
+    }[op as string];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    for (const [next, message] of [
+      ["online", "检查时隔离文件在位"],
+      ["offline", "无法确认位置"],
+      ["absent", "未找到隔离文件"],
+      ["online", "检查时隔离文件在位"],
+    ]) {
+      state = next;
+      await v.get("[data-probe]").trigger("click");
+      await flushPromises();
+      expect(v.text()).toContain(message);
+      expect(v.text().includes("检查时隔离文件在位")).toBe(next === "online");
+      expect(v.text()).toContain("sample.tmp");
+    }
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(v.text()).not.toContain("检查时隔离文件在位");
+    expect(v.text()).toContain("sample.tmp");
+  } finally {
+    v.unmount();
+    vi.useRealTimers();
+  }
+});
+it("looks up an operation without triggering another move", async () => {
+  const audit = {
+    id: 81,
+    object: "3-2",
+    action: "hold",
+    outcome: "verified",
+    at: 100,
+  };
+  mock.mockImplementation(
+    async (op) =>
+      ({
+        snapshot: init,
+        scans: [summary],
+        results: [row],
+        cleanup_records: { holds: [], rules: [], audit: [audit] },
+        cleanup_operation: { audit, hold: 3, phase: "restored" },
+      })[op as string],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  await v.get("[data-operation]").trigger("click");
+  await flushPromises();
+  expect(v.get("[data-operation-result]").text()).toContain("隔离 #3 · 已恢复");
+  expect(mock).toHaveBeenCalledWith("cleanup_operation", { id: 81 });
+  expect(
+    mock.mock.calls.some(
+      (c) => c[0] === "cleanup_hold" || c[0] === "cleanup_pick",
+    ),
+  ).toBe(false);
+  v.unmount();
+});
+it.each(["cancel", "confirmed", "unknown"])(
+  "disconnects only a confirmed execution (%s)",
+  async (mode) => {
+    const schedule = {
+      tool: "Codex",
+      origin: "https://example.invalid",
+      ticket: "test",
+      request: "bound",
+      execution: "exec",
+      device: "expected",
+      project: "proj",
+      paired_locally: true,
+    };
+    mock
+      .mockResolvedValueOnce({ ...init, schedule })
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    const v = mount(App);
+    await flushPromises();
+    await v.get("[data-tasks]").trigger("click");
+    await flushPromises();
+    if (mode === "unknown") mock.mockRejectedValueOnce("lost");
+    else mock.mockResolvedValueOnce(mode === "confirmed");
+    mock
+      .mockResolvedValueOnce({
+        ...init,
+        sequence: 2,
+        schedule:
+          mode === "confirmed"
+            ? null
+            : { ...schedule, paired_locally: mode === "cancel" },
+      })
+      .mockResolvedValueOnce([]);
+    await v.get("[data-disconnect]").trigger("click");
+    await flushPromises();
+    expect(mock).toHaveBeenCalledWith("disconnect_local", { request: "bound" });
+    expect(v.text()).toContain(
+      mode === "confirmed"
+        ? "Hub 已撤销"
+        : mode === "cancel"
+          ? "未执行断开"
+          : "未确认断开",
+    );
+    expect(v.find("[data-dispatch]").exists()).toBe(mode === "cancel");
+    expect(v.find("[data-restore-binding]").exists()).toBe(mode === "unknown");
+    v.unmount();
+  },
+);
+it("restores only the current native pairing and never dispatches on failure", async () => {
+  const schedule = {
+    tool: "Codex",
+    origin: "https://example.invalid",
+    ticket: "test",
+    request: "bound",
+    execution: "exec",
+    device: "expected",
+    project: "proj",
+    paired_locally: false,
+  };
+  mock
+    .mockResolvedValueOnce({ ...init, schedule })
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([]);
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  mock.mockRejectedValueOnce("重新认证");
+  await v.get("[data-restore-binding]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("pair_local", {
+    request: "bound",
+    restore: true,
+  });
+  expect(v.text()).toContain("重新认证");
+  expect(v.find("[data-dispatch]").exists()).toBe(false);
+  v.unmount();
+});
+it("tray scan requests fresh metadata-only consent once and never reuses a saved grant", async () => {
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce([]);
+  const app = mount(App);
+  await flushPromises();
+  mock.mockClear();
+  mock.mockResolvedValueOnce(false);
+  const fire = () => window.dispatchEvent(new Event("witchup-tray-scan"));
+  fire();
+  fire();
+  await flushPromises();
+  expect(mock.mock.calls).toEqual([
+    ["pick_scan", { hash: false, reconcile: false, excludePrivate: false }],
+  ]);
+  app.unmount();
+  fire();
+  await flushPromises();
+  expect(mock).toHaveBeenCalledTimes(1);
+});
+it("explains checkout protection without invoking any action", async () => {
+  const states = [
+    "main",
+    "locked",
+    "dirty",
+    "open",
+    "extra",
+    "detached",
+    "clean",
+  ];
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "checkout_status") return states.shift();
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  for (const reason of [
+    "这是主仓库",
+    "已被 Git 锁定",
+    "未提交修改",
+    "文件正在使用",
+    "未跟踪",
+    "游离 HEAD",
+    "文件内容一致",
+  ]) {
+    await v.get("[data-checkout-status]").trigger("click");
+    await flushPromises();
+    expect(v.text()).toContain(reason);
+  }
+  expect(
+    mock.mock.calls.filter(
+      ([op]) => op === "completed_tree" || op === "remote_delivery",
+    ),
+  ).toHaveLength(0);
+  v.unmount();
+});
+it("refreshes the inbox between groups without duplicate requests or stale quota", async () => {
+  let seq = 0;
+  const runs = [
+    ["review", "change_review", "running"],
+    ["review", "stopping"],
+    ["applying", "starting", "reconciling"],
+  ];
+  const free = [40, 30, null];
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") {
+      const cards = runs[seq].map((phase, i) => ({
+        card: { request: String(i + 1), phase },
+      }));
+      return { ...init, sequence: seq + 1, batch: [...cards, cards[0]] };
+    }
+    if (op === "selected_capacity") {
+      const n = free[seq];
+      if (n === null) throw new Error("offline");
+      return [
+        { drive: "C", total: String(100 * 2 ** 30), free: String(n * 2 ** 30) },
+      ];
+    }
+    return [];
+  });
+  const v = mount(App, { attachTo: document.body });
+  await flushPromises();
+  try {
+    const dialog = v.get('dialog[aria-labelledby="desk-title"]')
+      .element as HTMLDialogElement;
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+      dialog.dispatchEvent(new Event("close"));
+    };
+    for (seq = 0; seq < 3; seq++) {
+      await v.findAll("aside button")[1].trigger("click");
+      await useInventory().refresh();
+      await v.findAll("aside button")[0].trigger("click");
+      await v
+        .findAll("aside button")
+        .find((b) => b.text().includes("设备收件箱"))!
+        .trigger("click");
+      await flushPromises();
+      const panel = v.get('dialog[aria-labelledby="desk-title"]');
+      expect(panel.text()).toContain("待审批 " + (2 - seq));
+      expect(panel.text()).toContain("运行中 " + Number(seq === 0));
+      if (seq === 1) expect(panel.text()).toContain("停止中 1");
+      if (seq === 2)
+        for (const label of ["启动中 1", "写入中 1", "等待或核对中 1"])
+          expect(panel.text()).toContain(label);
+      expect(panel.find("progress").exists()).toBe(false);
+      await panel
+        .findAll("button")
+        .find((b) => b.text().includes("核对磁盘容量"))!
+        .trigger("click");
+      await flushPromises();
+      if (seq === 2) {
+        expect(panel.text()).toContain("容量不可用");
+        expect(panel.find("progress").exists()).toBe(false);
+      } else expect(panel.text()).toContain(free[seq] + ".00 GiB");
+      dialog.close();
+      await flushPromises();
+    }
+  } finally {
+    v.unmount();
+  }
+});
+it("keeps the dependency plan read-only and separates unknown from included", async () => {
+  let included: boolean | null = null;
+  mock.mockImplementation(async (op, args) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "completed_dependencies") {
+      expect(args).toEqual({ tool: "uv", restore: false, preview: true });
+      return { included, files: 1, bytes: 8, shared: 0 };
+    }
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  for (const [value, text] of [
+    [null, "本地提交关系未知"],
+    [false, "尚未包含工作树提交"],
+    [true, "已包含工作树提交"],
+  ] as const) {
+    included = value;
+    await v.get("[data-dep-preview]").trigger("click");
+    await flushPromises();
+    expect(v.text()).toContain(text);
+    expect(v.text()).toContain("本次未移动文件");
+  }
+  expect(
+    mock.mock.calls.filter(([op]) => op === "completed_dependencies"),
+  ).toHaveLength(3);
+  await v.get("[data-dep-tool]").setValue("pnpm");
+  expect(v.text()).not.toContain("本次未移动文件");
+  v.unmount();
+});
+
+it("reopens a historical range read-only and returns to current files", async () => {
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([
+      { ...summary, id: 2, available: true },
+      { ...summary, ranges: ["C盘", "D盘"], available: true },
+    ])
+    .mockResolvedValueOnce([row]);
+  const view = mount(App);
+  await flushPromises();
+  await view.findAll("aside button")[1].trigger("click");
+  expect(view.text()).toContain("C盘、D盘");
+  mock.mockResolvedValueOnce([{ ...row, path: "previous.txt" }]);
+  await view
+    .findAll("button")
+    .filter((b) => b.text() === "查看明细")[1]
+    .trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("previous.txt");
+  expect(view.text()).toContain("历史快照");
+  mock.mockResolvedValueOnce([row]);
+  await view
+    .findAll("button")
+    .find((b) => b.text() === "返回最新结果")!
+    .trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("demo.txt");
+  expect(view.text()).not.toContain("previous.txt");
+  view.unmount();
 });
