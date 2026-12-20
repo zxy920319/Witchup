@@ -1256,7 +1256,7 @@ fn main() {
         .skip(1)
         .eq(["--desktop-schedule-client"])
         || std::env::args_os().skip(1).eq(["--recover-task"]);
-    if info || task_host || attach.is_some() || !cfg!(debug_assertions) {
+    if info || task_host || attach.is_some() || !cfg!(debug_assertions) || cfg!(feature = "smoke") {
         use witchup_core::distribution;
         let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
         let status = distribution::inspect(PIN);
