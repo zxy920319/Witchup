@@ -18,6 +18,17 @@ impl Scope {
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Codex {
+        id: u64,
+        prompt: String,
+    },
+    LatestCodex,
+    Install {
+        id: u64,
+    },
+    RemoveTree {
+        id: u64,
+    },
     ReviewStale,
     Begin {
         task: bool,
@@ -79,6 +90,55 @@ fn evaluate(
         return Err("授权已结束".to_owned());
     }
     match request {
+        Request::LatestCodex => {
+            let message =
+                TaskTree::latest_codex(&d.dir).unwrap_or_else(|_| "没有可读取的工作树回答".into());
+            if !live() {
+                return Err("窗口已关闭".into());
+            }
+            Ok(Reply {
+                id: epoch,
+                message,
+                ended: true,
+            })
+        }
+        Request::Install { id } | Request::RemoveTree { id } | Request::Codex { id, .. } => {
+            let active = || live() && d.job.lock().is_ok_and(|j| !j.delegated());
+            if id != epoch || !active() || slot.as_ref().is_none_or(|(key, _, _)| *key != id) {
+                return Err("任务已变化或仍在使用".into());
+            }
+            let (key, task, tree) = slot.take().ok_or("任务已结束")?;
+            if matches!(request, Request::RemoveTree { .. }) {
+                let removed = tree
+                    .remove(&d.dir, confirm, active)
+                    .map_err(|_| "请核对工作树是否占用或已变化")?;
+                let message = if removed {
+                    "已移除独立工作树，分支保留"
+                } else {
+                    "已取消，工作树和分支保留"
+                };
+                return Ok(Reply {
+                    id,
+                    message: message.into(),
+                    ended: true,
+                });
+            }
+            let message = if let Request::Codex { prompt, .. } = request {
+                tree.codex(&d.dir, &prompt, confirm, active)
+                    .map_err(|_| "调用未确认，请核对本机工作树")?
+            } else {
+                tree.install(confirm, active)
+                    .map_err(|_| "依赖安装未确认")?
+            };
+            if task && active() {
+                *slot = Some((key, task, tree))
+            }
+            Ok(Reply {
+                id,
+                message,
+                ended: !task,
+            })
+        }
         Request::ReviewStale => {
             if slot.is_some() {
                 return Err("请先结束上一次任务".into());
@@ -123,7 +183,7 @@ fn evaluate(
                 "仅允许一次文件操作"
             };
             if !confirm(&format!(
-                "允许检查可信本机仓库和建立独立工作树？\n{}\n{}\n{policy}。仅限此窗口和新树。每次写入另行确认，不启动模型。",
+                "允许检查可信本机仓库和建立独立工作树？\n{}\n{}\n{policy}。仅限此窗口和新树。模型调用、安装和手动编辑另行确认。",
                 repo.display(),
                 parent.display()
             )) {

@@ -1,5 +1,6 @@
 //! Explicit local task scope. Never inherits authority from a model or a Hub text request.
 use super::*;
+mod actions;
 pub mod stale;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -399,6 +400,28 @@ fn task_tree_roundtrip() -> Result<()> {
     assert_eq!(fs::read_dir(&parent)?.count(), 0);
     let mut t = TaskTree::prepare(&state, &repo, &parent, |_| true, || true)?;
     let path = t.root.join("src/demo.rs");
+    if std::env::var("WITCHUP_TEST_CHECKOUT").as_deref() == Ok("disposable-edit") {
+        let model = TaskTree::prepare(&state, &repo, &parent, |_| true, || true)?;
+        let result = model.codex(
+            &state,
+            "Create only a new file receipt.md containing exactly LOCAL_OK followed by a newline. Return a short acknowledgement.",
+            |message|message.starts_with("允许 Codex") || (message.contains("receipt.md")&&message.ends_with("LOCAL_OK\n")),
+            ||true
+        )?;
+        assert_eq!(TaskTree::latest_codex(&state)?, result);
+        println!(
+            "native={} reviewed={}",
+            result.contains("工作树当前状态"),
+            result.contains("桌面写入了")
+        );
+        assert_eq!(
+            fs::read_to_string(model.path().join("receipt.md"))?.trim(),
+            "LOCAL_OK"
+        );
+        assert!(!repo.join("receipt.md").exists());
+        println!("verified checkout, session, receipt and original");
+        return Ok(());
+    }
     for bad in [
         "../demo.rs",
         ".git/config",
@@ -456,6 +479,49 @@ fn task_tree_roundtrip() -> Result<()> {
         1
     );
     assert!(private(".witchup-held-test"));
+    let another = || TaskTree::prepare(&state, &repo, &parent, |_| true, || true);
+    let clean = another()?;
+    let root = clean.root.clone();
+    assert!(clean.remove(&state, |_| true, || true)?);
+    assert!(!root.exists());
+    let dirty = another()?;
+    let root = dirty.root.clone();
+    fs::write(root.join("extra.md"), "keep")?;
+    assert!(!dirty.remove(&state, |m| !m.contains("永久丢失"), || true)?);
+    assert!(root.join("extra.md").exists());
+    let busy = another()?;
+    let held = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(busy.root.join("src/demo.rs"))?;
+    assert!(busy.remove(&state, |_| panic!(), || true).is_err());
+    drop(held);
+    let force = another()?;
+    fs::write(force.root.join("extra.md"), "test")?;
+    assert!(force.remove(&state, |_| true, || true)?);
+    let deps = another()?;
+    assert!(deps.install(|_| panic!(), || true)?.contains("手动"));
+    fs::write(deps.root.join("package-lock.json"), "{}")?;
+    let response = deps.install(|_| false, || true)?;
+    assert!(response.contains("取消") || response.contains("缺少"));
+    if std::env::var_os("WITCHUP_TEST_OFFLINE_INSTALL").is_some() {
+        fs::write(
+            deps.root.join("package.json"),
+            r#"{"name":"fixture","version":"1.0.0"}"#,
+        )?;
+        fs::write(
+            deps.root.join("package-lock.json"),
+            r#"{"name":"fixture","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.0.0"}}}"#,
+        )?;
+        let result = deps.install(|_| true, || true)?;
+        println!("{result}");
+        assert!(result.ends_with("退出码 0"));
+        let py = another()?;
+        fs::write(py.root.join("requirements.txt"), "# no packages")?;
+        let result = py.install(|_| true, || true)?;
+        println!("{result}");
+        assert!(result.ends_with("退出码 0"));
+    }
     t.until = Instant::now();
     assert!(
         t.edit(&state, "src/demo.rs", "remove", "", |_| panic!(), || true)

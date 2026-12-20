@@ -4,6 +4,50 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
 import LocalTask from "../src/LocalTask.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+it("runs a task without accepting a working directory from the webview and restores the result", async () => {
+  const v = mount(LocalTask);
+  const call = vi
+    .mocked(invoke)
+    .mockResolvedValue(undefined)
+    .mockResolvedValueOnce({ id: 9, message: "tree", ended: false });
+  await v.get("[data-begin]").trigger("click");
+  await flushPromises();
+  await v.get("[data-codex-task]").setValue("edit");
+  call.mockResolvedValueOnce({ id: 9, message: "Session 123", ended: true });
+  await v.get("[data-run-codex]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith("local_task", {
+    request: { kind: "codex", id: 9, prompt: "edit" },
+  });
+  call.mockResolvedValueOnce({ id: 0, message: "saved session", ended: true });
+  await v.get("[data-latest-codex]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("saved session");
+  v.unmount();
+});
+it("keeps install and removal scoped to the current native tree without accepting commands", async () => {
+  const call = vi.mocked(invoke).mockResolvedValue(undefined);
+  const v = mount(LocalTask);
+  await v.get("select").setValue("true");
+  call.mockResolvedValueOnce({ id: 9, message: "tree", ended: false });
+  await v.get("[data-begin]").trigger("click");
+  await flushPromises();
+  call.mockResolvedValueOnce({ id: 9, message: "退出码 0", ended: false });
+  await v.get("[data-install-deps]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("local_task", {
+    request: { kind: "install", id: 9 },
+  });
+  expect(v.text()).toContain("退出码 0");
+  call.mockResolvedValueOnce({ id: 9, message: "分支保留", ended: true });
+  await v.get("[data-remove-tree]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith("local_task", {
+    request: { kind: "remove_tree", id: 9 },
+  });
+  expect(v.find("[data-remove-tree]").exists()).toBe(false);
+  v.unmount();
+});
 it("keeps a pending, changed or late answer out of the editor", async () => {
   const row = {
     tool: "DSH",
@@ -31,7 +75,7 @@ it("keeps a pending, changed or late answer out of the editor", async () => {
     });
     await v.get("[data-source]").setValue("R");
     await flushPromises();
-    expect(v.get("textarea").element.value).toBe("");
+    expect(v.get("textarea[aria-label]").element.value).toBe("");
   }
   let resolve!: (x: unknown) => void;
   call.mockResolvedValue(undefined);
@@ -71,7 +115,7 @@ it("imports a delivered answer only as text and keeps path and action local", as
     cursor: row.cursor,
   });
   expect(v.get("input").element.value).toBe("");
-  expect(v.get("textarea").element.value).toBe(answer);
+  expect(v.get("textarea[aria-label]").element.value).toBe(answer);
   await v.get("input").setValue("notes.md");
   call.mockResolvedValueOnce({ id: 42, message: "saved", ended: true });
   await v.get("[data-apply]").trigger("click");
@@ -111,7 +155,7 @@ it("ends one-shot approval and ignores late replies after stop", async () => {
     request: { kind: "begin", task: false },
   });
   await v.get("input").setValue("src/test.ts");
-  await v.get("textarea").setValue("foo");
+  await v.get("textarea[aria-label]").setValue("foo");
   call.mockResolvedValueOnce({ id: 1, message: "saved", ended: true });
   await v.get("[data-apply]").trigger("click");
   await flushPromises();

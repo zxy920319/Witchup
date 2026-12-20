@@ -10,6 +10,8 @@ type Answer = {
 };
 const props = defineProps<{ answers?: Answer[] }>();
 const source = ref<Answer>();
+const prompt = ref("");
+const promptLength = () => new TextEncoder().encode(prompt.value).length;
 async function fill(request: string) {
   const row = props.answers?.find((a) => a.request === request);
   if (
@@ -65,6 +67,7 @@ function end(note = "授权已结束。工作树与分支保留。") {
   clearTimeout(timer);
   busy.value = false;
   id.value = undefined;
+  prompt.value = "";
   source.value = undefined;
   name.value = text.value = location.value = "";
   task.value = false;
@@ -83,24 +86,34 @@ onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", hide);
   end();
 });
-async function run(review = false) {
+async function run(
+  review = false,
+  operation?: "install" | "remove_tree" | "codex" | "latest_codex",
+) {
   if (busy.value || document.hidden) return;
   const token = ++seq,
     starting = id.value === undefined;
   busy.value = true;
   status.value = "";
-  const request = review
-    ? { kind: "review_stale" }
-    : starting
-      ? { kind: "begin", task: task.value }
-      : {
-          kind: "edit",
-          ...(source.value ? { source: source.value.cursor } : {}),
-          id: id.value,
-          name: name.value,
-          action: action.value,
-          text: action.value === "remove" ? "" : text.value,
-        };
+  const request =
+    operation === "latest_codex"
+      ? { kind: operation }
+      : operation === "codex"
+        ? { kind: operation, id: id.value, prompt: prompt.value }
+        : operation
+          ? { kind: operation, id: id.value }
+          : review
+            ? { kind: "review_stale" }
+            : starting
+              ? { kind: "begin", task: task.value }
+              : {
+                  kind: "edit",
+                  ...(source.value ? { source: source.value.cursor } : {}),
+                  id: id.value,
+                  name: name.value,
+                  action: action.value,
+                  text: action.value === "remove" ? "" : text.value,
+                };
   try {
     const result = await invoke<{
       id: number;
@@ -108,8 +121,17 @@ async function run(review = false) {
       ended: boolean;
     }>("local_task", { request });
     if (token !== seq) return;
+    if (operation === "latest_codex") {
+      status.value = result.message;
+      return;
+    }
     if (result.ended) {
-      end(result.message + "。单次授权已结束。");
+      end(
+        result.message +
+          (operation === "remove_tree"
+            ? "。授权已结束。"
+            : "。单次授权已结束。"),
+      );
       return;
     }
     if (starting) {
@@ -121,6 +143,7 @@ async function run(review = false) {
       );
     } else {
       status.value = result.message;
+      if (operation) return;
       text.value = name.value = "";
       source.value = undefined;
       action.value = "add";
@@ -137,7 +160,8 @@ async function run(review = false) {
   <details @toggle="!($event.target as HTMLDetailsElement).open && end()">
     <summary>本机任务工作树</summary>
     <p>
-      从可信仓库的当前提交创建独立分支。仅供本机手动操作，不会派发给模型或提交到远端。
+      从可信仓库的当前提交创建独立分支。可手动编辑，或另行授权 Codex
+      在新工作树中执行一次任务。
     </p>
     <fieldset :disabled="busy">
       <template v-if="id === undefined">
@@ -149,12 +173,38 @@ async function run(review = false) {
           </select></label
         >
         <button data-begin @click="run()">选择仓库与存放目录…</button>
+        <button data-latest-codex @click="run(false, 'latest_codex')">
+          查看上次工作树回答
+        </button>
         <button data-stale @click="run(true)">
           逐条核对超过七天的缺失工作树登记…
         </button>
       </template>
       <template v-else>
         <p>{{ location }}</p>
+        <label
+          >交给 Codex 的任务<textarea
+            data-codex-task
+            v-model="prompt"
+            rows="3"
+            maxlength="1500"
+            placeholder="描述要修改的内容和验收要求"
+          />
+        </label>
+        <small>{{ promptLength() }} / 1500 字节</small>
+        <button
+          data-run-codex
+          :disabled="!prompt.trim() || promptLength() > 1500"
+          @click="run(false, 'codex')"
+        >
+          核对任务并运行 Codex…
+        </button>
+        <button data-install-deps @click="run(false, 'install')">
+          根据锁文件安装依赖…
+        </button>
+        <button data-remove-tree @click="run(false, 'remove_tree')">
+          移除本次工作树，保留分支…
+        </button>
         <p>只支持现有目录内的小型文本文件。覆盖或撤下时原件保留在工作树外。</p>
         <select
           aria-label="文件操作"
@@ -211,7 +261,9 @@ async function run(review = false) {
     <button v-if="busy || id !== undefined" data-end @click="end()">
       取消并结束授权
     </button>
-    <p role="status">{{ busy ? "等待本机核对…" : status }}</p>
+    <p role="status" style="white-space: pre-wrap">
+      {{ busy ? "正在核对或执行，可取消…" : status }}
+    </p>
   </details>
 </template>
 <style scoped>
