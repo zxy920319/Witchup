@@ -125,19 +125,52 @@ impl TaskTree {
         confirm: impl FnOnce(&str) -> bool,
         live: impl Fn() -> bool,
     ) -> Result<Self> {
+        Self::prepare_inner(state, repo, parent, confirm, live, false)
+    }
+    /// Only create and record the location. This grants no editing or deletion rights.
+    pub fn prepare_delegated(
+        state: &Path,
+        repo: &Path,
+        confirm: impl FnOnce(&str) -> bool,
+        live: impl Fn() -> bool,
+    ) -> Result<PathBuf> {
+        let parent = repo.join(".witchup").join("worktrees");
+        let tree = Self::prepare_inner(state, repo, &parent, confirm, live, true)?;
+        crate::review::CheckoutRemoval::created(state, &tree.root, repo, tree.identity)?;
+        Ok(tree.root)
+    }
+    fn prepare_inner(
+        state: &Path,
+        repo: &Path,
+        parent: &Path,
+        confirm: impl FnOnce(&str) -> bool,
+        live: impl Fn() -> bool,
+        nested: bool,
+    ) -> Result<Self> {
         if !cfg!(any(debug_assertions, feature = "local-rc"))
             || !live()
             || repo.starts_with(parent)
-            || parent.starts_with(repo)
+            || (!nested && parent.starts_with(repo))
             || cleanup::blocked(repo)
-            || cleanup::blocked(parent)
+            || (!nested && cleanup::blocked(parent))
         {
             return Err("invalid scope".into());
         }
         let mut pins = local_directory(repo)?;
         pins.extend(local_directory(parent)?);
         Ledger::require_idle(state, &pins)?;
-        for p in [repo, parent] {
+        if nested {
+            let location = parent.canonicalize()?;
+            if location != repo.canonicalize()?.join(".witchup").join("worktrees")
+                || state.canonicalize()?.starts_with(&location)
+                || cleanup::exclusions(state)?
+                    .iter()
+                    .any(|e| e.starts_with(&location) || location.starts_with(e))
+            {
+                return Err("protected parent".into());
+            }
+        }
+        for p in [repo, parent].into_iter().take(if nested { 1 } else { 2 }) {
             let g = Grant::local(p, &[state.to_owned()], false)?;
             allowed(state, &g, p)?;
         }

@@ -970,8 +970,18 @@ fn run_checked(
                 return Err("withdrawn before write".into());
             }
             ledger.register_checkout(&req, tree.baseline, after, live)?;
+            let location = (tree.checkout.clone(), tree.main.clone());
             let digest = tree.write(live)?;
             ledger.record(&intent, crate::coordinator::Event::Applied, digest, live)?;
+            drop(tree);
+            // Optional locator failure must never suppress the verified-change receipt.
+            let _ = crate::review::CheckoutRemoval::register(
+                dir,
+                plan.target.execution,
+                &location.0,
+                &location.1,
+                &uuid(plan.target.ticket),
+            );
             client.flush(&desk, &ledger, &req)?;
         }
         ledger.outcome(&req)

@@ -10,7 +10,7 @@ mod local_git;
 #[path = "tree_hold.rs"]
 mod tree_hold;
 pub use local_git::LocalDelivery;
-pub use tree_hold::TreeHold;
+pub use tree_hold::{CheckoutRemoval, TreeHold};
 #[path = "compact_hold.rs"]
 mod compact_hold;
 #[path = "shared_store.rs"]

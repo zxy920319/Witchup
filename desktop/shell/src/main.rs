@@ -1391,6 +1391,7 @@ fn main() {
             }));
             if crate::product_enabled() && std::env::args_os().len() == 1 {
                 proposal::finish_timer(app.handle().clone());
+                cleanup::removal::timer(app.handle().clone());
                 reports::timer(app.state::<Arc<Desktop>>().inner().clone());
             }
             if crate::product_enabled() && std::env::args_os().skip(1).eq(["--local-service"]) {
@@ -1606,6 +1607,7 @@ fn main() {
             cleanup::completed_estimate,
             cleanup::completed_dependencies,
             cleanup::checkout_status,
+            cleanup::removal::checkout_removal,
             cleanup::local_delivery,
             cleanup::completed_tree,
             cleanup::remote_delivery,

@@ -43,7 +43,7 @@ fn usn(record: &[u8]) -> Option<i64> {
     let n = i64::from_le_bytes(record.get(24..32)?.try_into().ok()?);
     (n > 0).then_some(n)
 }
-fn stamp(f: &File) -> Option<Stamp> {
+pub(crate) fn stamp(f: &File) -> Option<Stamp> {
     let h = f.as_raw_handle();
     let mut id = FILE_ID_INFO::default();
     let mut basic = FILE_BASIC_INFO::default();

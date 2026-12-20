@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from "vue";
 import AutoFinish, { type Choice } from "./AutoFinish.vue";
+import CheckoutRemoval from "./CheckoutRemoval.vue";
 import InstallCheck from "./InstallCheck.vue";
 import Batch from "./Batch.vue";
 import ExternalIndex from "./ExternalIndex.vue";
@@ -239,7 +240,7 @@ onMounted(refresh);
             <p v-if="t.checkout">
               {{
                 t.checkout === "released"
-                  ? "已释放受托占用，保留工作树和分支"
+                  ? "已释放受托占用。没有可核验的清理登记时保留工作树"
                   : "工作树已登记，待核对回执与租约，禁止回收"
               }}
             </p>
@@ -254,6 +255,10 @@ onMounted(refresh);
               </li>
             </ol>
           </details>
+          <CheckoutRemoval
+            v-if="t.checkout === 'released'"
+            :cursor="t.cursor"
+          />
         </div>
         <button
           v-if="t.text"

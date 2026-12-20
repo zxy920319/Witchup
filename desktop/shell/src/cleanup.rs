@@ -1,3 +1,5 @@
+#[path = "checkout_removal.rs"]
+pub mod removal;
 use super::*;
 use witchup_core::cleanup::{self as api, Candidate, Preview};
 #[derive(Default)]

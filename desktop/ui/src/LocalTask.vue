@@ -172,6 +172,11 @@ async function run(
             <option :value="true">本次任务期间允许，最长 15 分钟</option>
           </select></label
         >
+        <p>
+          选择主仓库下已有的
+          <code>.witchup/worktrees</code>
+          目录可建立受托工作树。此操作仅建树，不授权删除。
+        </p>
         <button data-begin @click="run()">选择仓库与存放目录…</button>
         <button data-latest-codex @click="run(false, 'latest_codex')">
           查看上次工作树回答
