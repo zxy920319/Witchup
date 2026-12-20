@@ -22,6 +22,7 @@ export interface Scan {
   excluded: number;
   links: number;
   offline: number;
+  journal_directories?: number;
   usn_checked?: number;
   reused?: number;
   errors: number;

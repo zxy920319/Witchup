@@ -6,6 +6,8 @@ use std::path::Path;
 #[derive(Default, Serialize, Clone, Debug)]
 pub struct Summary {
     pub quick: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal_directories: Option<usize>,
     pub id: i64,
     pub status: String,
     pub files: u64,
@@ -75,7 +77,7 @@ pub(crate) fn difference(
     };
     // Missing hashes (including protected and hard-linked files) cannot
     // establish content equality. Never reread a file to fill the gap.
-    let (resized, same_size) = tx.query_row(
+    let (resized, same_size, matched): (u64, SameSize, u64) = tx.query_row(
         "WITH pairs AS (
            SELECT a.bytes=b.bytes AS equal_size,
              typeof(a.digest)='blob' AND length(a.digest)=32 AND
@@ -85,7 +87,7 @@ pub(crate) fn difference(
            WHERE a.run=?1 AND b.run=?2)
          SELECT count(*) FILTER(WHERE NOT equal_size),
                 count(*) FILTER(WHERE equal_size AND comparable AND different),
-                count(*) FILTER(WHERE equal_size AND NOT comparable)
+                count(*) FILTER(WHERE equal_size AND NOT comparable), count(*)
          FROM pairs",
         params![previous, now],
         |r| {
@@ -95,20 +97,18 @@ pub(crate) fn difference(
                     changed: r.get(1)?,
                     unverified: r.get(2)?,
                 },
+                r.get(3)?,
             ))
         },
     )?;
-    let unique = |a, b| {
-        tx.query_row(
-            "SELECT count(*) FROM entries e WHERE e.run=?1 AND NOT EXISTS
- (SELECT 1 FROM entries o WHERE o.run=?2 AND o.path=e.path)",
-            params![a, b],
-            |r| r.get(0),
-        )
-    };
+    // (run,path) is unique. Each matched pair consumes one row on each
+    // side, so neither side needs another anti-join to find its remainder.
+    let current: u64 = tx.query_row("SELECT count(*) FROM entries WHERE run=?", [now], |r| {
+        r.get(0)
+    })?;
     Ok(Some(Change {
-        added: unique(now, previous)?,
-        removed: unique(previous, now)?,
+        added: current - matched,
+        removed: files - matched,
         resized,
         same_size: Some(same_size),
         delta: bytes,
@@ -152,7 +152,9 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
  END;
  CREATE INDEX IF NOT EXISTS by_size ON entries(run,bytes DESC,path);
  CREATE INDEX IF NOT EXISTS by_digest ON entries(run,digest);
+ CREATE TABLE IF NOT EXISTS quick_journal(run INTEGER PRIMARY KEY,data BLOB NOT NULL,digest BLOB NOT NULL,listed INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS checkpoint(run INTEGER PRIMARY KEY,files INTEGER,bytes INTEGER);
+ CREATE TRIGGER IF NOT EXISTS forget_journal AFTER DELETE ON checkpoint BEGIN DELETE FROM quick_journal WHERE run=OLD.run; END;
  -- Publish the checkpoint last. A later edit invalidates the affected
  -- snapshot even when its row count and total size stay unchanged.
  CREATE TRIGGER IF NOT EXISTS invalidate_insert AFTER INSERT ON entries BEGIN
@@ -178,6 +180,13 @@ pub fn history(dir: &Path) -> Result<Vec<Summary>> {
     Ok(stmt
         .query_map([], |r| {
             Ok(Summary {
+                journal_directories: idx
+                    .query_row(
+                        "SELECT listed FROM quick_journal JOIN checkpoint USING(run) WHERE run=?",
+                        [r.get::<_, i64>(0)?],
+                        |row| row.get(0),
+                    )
+                    .optional()?,
                 id: r.get(0)?,
                 status: r.get(1)?,
                 files: r.get(2)?,

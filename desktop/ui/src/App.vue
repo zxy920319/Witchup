@@ -730,6 +730,9 @@ onUnmounted(() => {
         :started="store.last.started"
         :status="store.last.status"
       />
+      <p class="meta" v-if="store.last.journal_directories != null">
+        NTFS 变更日志 · 本次枚举 {{ store.last.journal_directories }} 个目录
+      </p>
       <p class="meta" v-if="store.last.usn_checked">
         已核对 {{ store.last.usn_checked }} 个文件的 USN，复用
         {{ store.last.reused }} 个哈希
