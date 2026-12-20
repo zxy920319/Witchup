@@ -62,6 +62,7 @@ struct Job {
     card: Option<proposal::Card>,
     startup_check: Option<Observation>,
     grant: Option<Grant>,
+    scan_generation: u64,
     saved_root: Option<[u8; 16]>,
     pending_roots: Vec<[u8; 16]>,
     model_lists: Vec<([u8; 16], witchup_core::saved::ModelList)>,
@@ -72,11 +73,16 @@ struct Job {
     failure: bool,
 }
 struct Desktop {
+    tree_query: Mutex<()>,
+    model_query: Mutex<()>,
+    rebuilding: std::sync::atomic::AtomicBool,
+    cleanup: Mutex<cleanup::Session>,
+    monitor: Mutex<Local>,
+    revoked: Mutex<Option<tauri::ipc::Channel<u64>>>,
+    background: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     observer: observe::Panel,
     editor: edits::Editor,
     local_task: local_task::Scope,
-    cleanup: Mutex<cleanup::Session>,
-    monitor: Mutex<Local>,
     processes: processes::Session,
     resident: resident::Session,
     docker: docker::Session,
@@ -87,32 +93,217 @@ struct Desktop {
     dir: PathBuf,
     job: Mutex<Job>,
 }
-#[tauri::command]
-fn start_local(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) -> Option<u64> {
-    if window.label() != "main" || !window.is_visible().ok()? {
-        return None;
+impl Job {
+    fn admit_scan(&mut self, grant: Grant) -> Result<(), String> {
+        if self.quitting || self.paused || self.grant.is_some() || self.copy_stop.is_some() {
+            return Err("当前无法开始新扫描".into());
+        }
+        self.sequence += 1;
+        self.scan_generation = self.sequence;
+        self.grant = Some(grant);
+        self.last = None;
+        self.failure = false;
+        Ok(())
     }
-    Some(state.monitor.lock().ok()?.start())
+
+    fn active_scan(&self) -> Option<u64> {
+        self.grant
+            .as_ref()?
+            .active()
+            .then_some(self.scan_generation)
+    }
+
+    fn cancel_scan(&mut self, generation: u64) -> bool {
+        if self.active_scan() != Some(generation) {
+            return false;
+        }
+        self.grant.as_ref().unwrap().revoke();
+        self.sequence += 1;
+        true
+    }
+
+    fn pending_work(&self) -> bool {
+        self.grant.is_some() || self.copy_stop.is_some() || self.delegated()
+    }
+
+    fn exit_notice(&self) -> Option<&'static str> {
+        use witchup_core::tools::proposal::Phase;
+        match self.card.as_ref().map(|card| card.phase) {
+            Some(Phase::Unknown) => Some(
+                "受托任务结果尚未核实，无法确认进程是否已退出。退出会取消当前扫描并保留本机记录，不会停止外部工具。",
+            ),
+            Some(Phase::StoppedPending) => Some(
+                "受托进程已退出，Hub 停止回执仍待同步。退出会取消当前扫描并保留本机记录，不会停止外部工具。",
+            ),
+            _ if self.pending_work() => Some(
+                "退出会请求停止本次受托任务、复制和扫描，并保留本机记录。独立启动的外部工具不受影响。",
+            ),
+            _ => None,
+        }
+    }
 }
 #[tauri::command]
-fn read_local(
+fn start_local(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
+    revoked: tauri::ipc::Channel<u64>,
+    scope: witchup_core::monitor::Scope,
+) -> Option<u64> {
+    if window.label() != "main" || !window.is_visible().ok()? || state.job.lock().ok()?.quitting {
+        return None;
+    }
+    // Only an explicit opt-in starts a new generation. Restoring the window
+    // reads the original one, so a late stop cannot revoke a newer opt-in.
+    let mut local = state.monitor.lock().ok()?;
+    let mut channel = state.revoked.lock().ok()?;
+    let id = local.reserve(scope)?;
+    *channel = Some(revoked);
+    Some(id)
+}
+#[tauri::command]
+async fn local_residents(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
     generation: u64,
-) -> Option<Reading> {
+) -> Result<witchup_core::monitor::ollama::Resident, &'static str> {
+    let desktop = app.state::<Arc<Desktop>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move ||{
+        let _one=desktop.model_query.try_lock().map_err(|_|"busy")?;
+        let active=||window.label()=="main" && window.is_visible().unwrap_or(false)
+            && desktop.monitor.lock().ok().and_then(|m|m.active())==Some(generation);
+        if !active() || rfd::MessageDialog::new().set_title("本机模型状态")
+            .set_description("仅本次读取 http://127.0.0.1:11434/api/ps，显示驻留模型名称。不会发送文件、问题或凭据。")
+            .set_buttons(rfd::MessageButtons::OkCancel).show()!=rfd::MessageDialogResult::Ok{return Err("denied")}
+        witchup_core::monitor::ollama::read(active).ok_or("offline")
+    }).await.map_err(|_|"offline")?
+}
+#[tauri::command]
+async fn read_local(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    generation: u64,
+) -> Option<Vec<Reading>> {
+    if window.label() != "main" {
+        return None;
+    }
+    if !window.is_visible().ok()? {
+        return Some(Vec::new());
+    }
+    let desktop = app.state::<Arc<Desktop>>().inner().clone();
+    if !desktop.monitor.lock().ok()?.confirm_read(generation) {
+        return None;
+    }
+    let worker = desktop.clone();
+    let history = tauri::async_runtime::spawn_blocking(move || {
+        Local::sample_shared(&worker.monitor, generation)
+    })
+    .await
+    .ok()??;
+    if !window.is_visible().ok()? {
+        return Some(Vec::new());
+    }
+    (desktop.monitor.lock().ok()?.active() == Some(generation)).then_some(history)
+}
+#[derive(Serialize)]
+struct TreeReading {
+    device: &'static str,
+    source: &'static str,
+    generation: u64,
+    #[serde(flatten)]
+    snapshot: witchup_core::monitor::tree::Snapshot,
+}
+
+#[tauri::command]
+async fn desktop_tree(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    generation: u64,
+) -> Option<TreeReading> {
     if window.label() != "main" || !window.is_visible().ok()? {
         return None;
     }
-    state.monitor.lock().ok()?.read(generation)
+    let desktop = app.state::<Arc<Desktop>>().inner().clone();
+    let response = tauri::async_runtime::spawn_blocking(move || {
+        let _one = desktop.tree_query.try_lock().ok()?;
+        if desktop.monitor.lock().ok()?.active() != Some(generation) {
+            return None;
+        }
+        // Never hold the grant lock during a system call.
+        let result = witchup_core::monitor::tree::snapshot()?;
+        if desktop.monitor.lock().ok()?.active() != Some(generation) {
+            return None;
+        }
+        Some(result)
+    })
+    .await
+    .ok()??;
+    window.is_visible().ok()?.then_some(TreeReading {
+        device: "local",
+        source: "Windows Tool Help",
+        generation,
+        snapshot: response,
+    })
+}
+// A hidden window cannot drive timers reliably. Dropping the only sender
+// wakes the sampler immediately. A stale generation cannot restart a grant.
+fn sample_hidden(state: &Arc<Desktop>) {
+    let Ok(mut slot) = state.background.lock() else {
+        return;
+    };
+    if slot.is_some() {
+        return;
+    }
+    let Some(id) = state.monitor.lock().ok().and_then(|local| local.active()) else {
+        return;
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let weak = Arc::downgrade(state);
+    if std::thread::Builder::new()
+        .name("monitor-hidden".into())
+        .spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                rx.recv_timeout(std::time::Duration::from_secs(10))
+            {
+                let Some(desktop) = weak.upgrade() else { break };
+                if Local::sample_shared(&desktop.monitor, id).is_none() {
+                    break;
+                }
+            }
+        })
+        .is_ok()
+    {
+        *slot = Some(tx);
+    }
 }
 #[tauri::command]
-fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
-    if let Ok(mut local) = state.monitor.lock() {
-        local.end(generation)
+fn stop_local(state: State<Arc<Desktop>>, generation: u64) -> Result<(), ()> {
+    revoke_local(&state, Some(generation))
+}
+// Match sample_hidden's lock order. Release all locks before notifying the view.
+fn revoke_local(state: &Desktop, expected: Option<u64>) -> Result<(), ()> {
+    let (id, channel) = {
+        let mut slot = state.background.lock().map_err(|_| ())?;
+        let mut local = state.monitor.lock().map_err(|_| ())?;
+        let Some(id) = local.cancellable() else {
+            return Ok(());
+        };
+        if expected.is_some_and(|generation| generation != id) {
+            return Ok(());
+        }
+        slot.take();
+        local.stop();
+        (id, state.revoked.lock().map_err(|_| ())?.take())
+    };
+    if expected.is_none()
+        && let Some(channel) = channel
+    {
+        let _ = channel.send(id);
     }
+    Ok(())
 }
 #[derive(Serialize)]
 struct View {
+    scan_generation: Option<u64>,
     capacity_notice: Option<String>,
     remaining_roots: usize,
     model_batch: Option<u64>,
@@ -138,10 +329,14 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
     let job = state.job.lock().unwrap();
     #[cfg(feature = "smoke")]
     if job.startup_check != Some(Observation::Checking) {
+        if let Some(s) = &job.last {
+            smoke::LIVE_ID.store(s.id, std::sync::atomic::Ordering::Release);
+        }
         smoke::READY.store(true, std::sync::atomic::Ordering::Release);
     }
     let (batch, sequence) = proposal::batch::snapshot(&job);
     View {
+        scan_generation: job.active_scan(),
         remaining_roots: job.pending_roots.len(),
         model_batch: (job.grant.is_none() && job.model_lists.len() > 1).then_some(job.scan_job.id),
         capacity_notice: job.patrol.notice.clone(),
@@ -166,10 +361,32 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
 async fn scans(state: State<'_, Arc<Desktop>>) -> Result<Vec<Summary>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        history(&dir).map_err(|_| "无法读取本机历史".into())
+        let rows = history(&dir).map_err(|_| "无法读取本机历史".to_owned())?;
+        #[cfg(feature = "smoke")]
+        if let Some(s) = rows.first().filter(|s| s.status == "interrupted") {
+            smoke::INTERRUPTED_ID.store(s.id, std::sync::atomic::Ordering::Release);
+        }
+        Ok(rows)
     })
     .await
     .map_err(|_| "历史读取中断")?
+}
+#[tauri::command]
+async fn space_map(
+    state: State<'_, Arc<Desktop>>,
+    id: i64,
+    prefix: String,
+    filter: String,
+    models_only: bool,
+    offset: u32,
+) -> Result<Vec<witchup_core::SpaceEntry>, String> {
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::space_page(&dir, id, &prefix, &filter, models_only, offset)
+            .map_err(|_| "空间索引不可用，请检查盘点记录".to_owned())
+    })
+    .await
+    .map_err(|_| "空间统计中断")?
 }
 #[tauri::command]
 async fn results(
@@ -182,8 +399,13 @@ async fn results(
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::history_page(&dir, id, &filter, offset, models, duplicate_min)
-            .map_err(|_| "索引不可用，请重新扫描".into())
+        let rows = witchup_core::history_page(&dir, id, &filter, offset, models, duplicate_min)
+            .map_err(|_| "索引不可用，请重新扫描".to_owned())?;
+        #[cfg(feature = "smoke")]
+        if !rows.is_empty() {
+            smoke::RESULT_ID.store(id, std::sync::atomic::Ordering::Release);
+        }
+        Ok(rows)
     })
     .await
     .map_err(|_| "结果读取中断")?
@@ -239,25 +461,40 @@ fn begin_scan(
 fn begin_selected(
     state: Arc<Desktop>,
     image: Image,
+    grant: Grant,
+    reconcile: bool,
+    choice: Option<[u8; 16]>,
+    remaining: Vec<([u8; 16], Grant)>,
+) -> Result<bool, String> {
+    run_selected(state, image, grant, reconcile, choice, remaining, |_| {})
+}
+#[cfg(feature = "smoke")]
+fn monitor_begin_scan(
+    state: Arc<Desktop>,
+    image: Image,
+    grant: Grant,
+    reconcile: bool,
+    observed: impl FnMut(&Summary) + Send + 'static,
+) -> Result<bool, String> {
+    run_selected(state, image, grant, reconcile, None, Vec::new(), observed)
+}
+fn run_selected(
+    state: Arc<Desktop>,
+    image: Image,
     mut grant: Grant,
     reconcile: bool,
     choice: Option<[u8; 16]>,
     mut remaining: Vec<([u8; 16], Grant)>,
+    mut observed: impl FnMut(&Summary) + Send + 'static,
 ) -> Result<bool, String> {
     remaining.reverse();
     {
         let mut j = state.job.lock().unwrap();
-        if j.quitting || j.paused || j.grant.is_some() || j.copy_stop.is_some() {
-            return Err("当前无法开始新扫描".into());
-        }
+        j.admit_scan(grant.clone())?;
         j.scan_job.begin();
         j.model_lists.clear();
-        j.grant = Some(grant.clone());
         j.saved_root = choice;
         j.pending_roots = remaining.iter().map(|(id, _)| *id).collect();
-        j.sequence += 1;
-        j.last = None;
-        j.failure = false;
     }
     let desktop = state;
     tauri::async_runtime::spawn_blocking(move || {
@@ -268,7 +505,9 @@ fn begin_selected(
                 let mut j = desktop.job.lock().unwrap();
                 if grant.active() {
                     j.last = Some(s.clone());
-                    j.sequence += 1
+                    j.sequence += 1;
+                    drop(j);
+                    observed(s);
                 }
             };
             let res = if reconcile {
@@ -328,26 +567,67 @@ fn begin_selected(
 }
 fn stop(d: &Desktop) {
     let mut j = d.job.lock().unwrap();
-    if let Some(g) = &j.grant {
-        g.revoke();
-        j.sequence += 1;
+    if let Some(generation) = j.active_scan() {
+        j.cancel_scan(generation);
     }
 }
 #[tauri::command]
-fn cancel(state: State<Arc<Desktop>>) {
-    stop(&state)
+fn cancel(state: State<Arc<Desktop>>, generation: u64) -> bool {
+    state.job.lock().unwrap().cancel_scan(generation)
+}
+
+#[cfg(all(test, feature = "smoke"))]
+#[test]
+fn delayed_cancel_cannot_revoke_the_next_scan() {
+    let root = tempfile::tempdir().unwrap();
+    let grant = || Grant::local(root.path(), &[], false).unwrap();
+    let mut job = Job::default();
+    job.admit_scan(grant()).unwrap();
+    let old = job.active_scan().unwrap();
+    job.sequence += 1;
+    assert!(job.cancel_scan(old));
+    let stopped = job.sequence;
+    assert!(!job.cancel_scan(old));
+    assert_eq!(job.sequence, stopped);
+    job.grant = None;
+    job.admit_scan(grant()).unwrap();
+    assert!(!job.cancel_scan(old));
+    let current = job.active_scan().unwrap();
+    assert!(job.cancel_scan(current));
 }
 fn show(app: &AppHandle) {
+    use std::sync::atomic::Ordering;
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
+        if w.show().is_ok()
+            && let Some(state) = app.try_state::<Arc<Desktop>>()
+            && let Ok(mut slot) = state.background.lock()
+        {
+            slot.take();
+        }
         let _ = w.unminimize();
         let _ = w.set_focus();
-    }
-}
-#[tauri::command]
-fn quit_desktop(window: tauri::WebviewWindow) {
-    if window.label() == "main" && window.is_visible().unwrap_or(false) {
-        tray_action(window.app_handle(), "exit");
+    } else if let Some(state) = app.try_state::<Arc<Desktop>>()
+        && !state.job.lock().unwrap().quitting
+        && !state.rebuilding.swap(true, Ordering::AcqRel)
+    {
+        // WebView2 creation must not block a Windows menu callback.
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<Arc<Desktop>>();
+            if !state.job.lock().unwrap().quitting
+                && app.get_webview_window("main").is_none()
+                && let Some(config) = app.config().app.windows.iter().find(|c| c.label == "main")
+                && tauri::WebviewWindowBuilder::from_config(&app, config)
+                    .and_then(|b| b.build())
+                    .is_err()
+            {
+                rfd::MessageDialog::new()
+                    .set_title("Witchup")
+                    .set_description("主窗口未能恢复，可从托盘重试。")
+                    .show();
+            }
+            state.rebuilding.store(false, Ordering::Release);
+        });
     }
 }
 fn tray_action(app: &AppHandle, action: &str) {
@@ -361,9 +641,15 @@ fn tray_action(app: &AppHandle, action: &str) {
             }
         }
         "cancel" => stop(&d),
+        "stop_monitor" => {
+            let _ = revoke_local(&d, None);
+        }
         "stop_turn" => d.job.lock().unwrap().stop_proposal(),
         "pause" => {
             let mut j = d.job.lock().unwrap();
+            if j.quitting {
+                return;
+            }
             j.paused = !j.paused;
             if j.paused {
                 d.local_task.stop();
@@ -374,14 +660,17 @@ fn tray_action(app: &AppHandle, action: &str) {
             j.sequence += 1;
         }
         "exit" => {
-            let busy = {
+            let notice = {
                 let j = d.job.lock().unwrap();
-                j.grant.is_some() || j.delegated() || j.copy_stop.is_some()
+                if j.quitting {
+                    return;
+                }
+                j.exit_notice()
             };
-            if busy
+            if let Some(message) = notice
                 && rfd::MessageDialog::new()
                     .set_title("退出 Witchup")
-                    .set_description("退出将停止本次受托任务、扫描和暂存，并保留本机记录。")
+                    .set_description(message)
                     .set_buttons(rfd::MessageButtons::OkCancel)
                     .show()
                     != rfd::MessageDialogResult::Ok
@@ -390,26 +679,56 @@ fn tray_action(app: &AppHandle, action: &str) {
             }
             {
                 let mut j = d.job.lock().unwrap();
+                if j.quitting {
+                    return;
+                }
                 j.quitting = true;
                 if let Some(stop) = &j.copy_stop {
                     stop.store(true, std::sync::atomic::Ordering::Release)
                 }
+                j.paused = true;
+                j.sequence += 1;
                 j.stop_proposal();
             }
+            let _ = revoke_local(&d, None);
             stop(&d);
             let app = app.clone();
             std::thread::spawn(move || {
                 let d = app.state::<Arc<Desktop>>();
-                while {
-                    let j = d.job.lock().unwrap();
-                    j.grant.is_some() || j.delegated() || j.copy_stop.is_some()
-                } {
+                while d.job.lock().unwrap().pending_work() {
                     std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                // The outcome can change during cancellation. Keep the
+                // pending receipt or unconfirmed process visible at exit.
+                let outcome = d.job.lock().unwrap().exit_notice();
+                if let Some(message) = outcome
+                    && outcome != notice
+                {
+                    rfd::MessageDialog::new()
+                        .set_title("Witchup 退出前的任务状态")
+                        .set_description(message)
+                        .show();
+                }
+                #[cfg(feature = "smoke")]
+                if smoke::TRAY_TEST.load(std::sync::atomic::Ordering::Acquire) {
+                    // A distinct code prevents a second-instance forwarding exit
+                    // from passing the independent-tool lifetime test.
+                    let background_stopped = d.background.lock().unwrap().is_none();
+                    let stopped =
+                        background_stopped && d.monitor.lock().unwrap().active().is_none();
+                    app.exit(if stopped { smoke::TRAY_OK } else { 115 });
+                    return;
                 }
                 app.exit(0);
             });
         }
         _ => (),
+    }
+}
+#[tauri::command]
+fn quit_desktop(window: tauri::WebviewWindow) {
+    if window.label() == "main" && window.is_visible().unwrap_or(false) {
+        tray_action(window.app_handle(), "exit");
     }
 }
 fn startup_guidance(version: Option<&str>) -> &'static str {
@@ -459,6 +778,21 @@ fn main() {
         }
         std::process::exit(2)
     }
+    let context = tauri::generate_context!();
+    #[cfg(feature = "smoke")]
+    let context = {
+        // A disposable test must never restore a user's interactive preview
+        // or a different worktree's test while checking hidden sampling.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut path = DefaultHasher::new();
+        env!("CARGO_MANIFEST_DIR").hash(&mut path);
+        let mut context = context;
+        context
+            .config_mut()
+            .identifier
+            .push_str(&format!(".smoke-{:x}", path.finish()));
+        context
+    };
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .setup(move |app| {
@@ -471,10 +805,15 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
+                tree_query: Mutex::default(),
+                model_query: Mutex::default(),
+                rebuilding: Default::default(),
+                monitor: Mutex::default(),
+                revoked: Mutex::default(),
+                background: Mutex::default(),
                 observer: Default::default(),
                 editor: Default::default(),
                 local_task: Default::default(),
-                monitor: Mutex::default(),
                 processes: Default::default(),
                 resident: Default::default(),
                 docker: Default::default(),
@@ -541,10 +880,19 @@ fn main() {
             let pause = item("pause", "暂停或恢复新任务")?;
             let stop_turn = item("stop_turn", "停止本次受托任务")?;
             let cancel = item("cancel", "取消当前扫描")?;
+            let stop_monitor = item("stop_monitor", "停止本机监控并清空趋势")?;
             let quit = item("exit", "退出 Witchup")?;
             let menu = Menu::with_items(
                 app,
-                &[&open, &scan_folder, &pause, &cancel, &stop_turn, &quit],
+                &[
+                    &open,
+                    &scan_folder,
+                    &stop_monitor,
+                    &pause,
+                    &cancel,
+                    &stop_turn,
+                    &quit,
+                ],
             )?;
             TrayIconBuilder::with_id("witchup")
                 .tooltip("Witchup")
@@ -569,16 +917,31 @@ fn main() {
             smoke::start(app.handle().clone(), tmp);
             Ok(())
         })
+        .on_page_load(|view, payload| {
+            // A navigation can discard the old renderer before pagehide IPC.
+            // Never let a replacement document inherit a monitoring grant.
+            if view.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+                && let Some(state) = view.try_state::<Arc<Desktop>>()
+            {
+                let _ = revoke_local(&state, None);
+            }
+        })
         .on_window_event(|w, event| {
+            if w.label() != "main" {
+                return;
+            }
+            if matches!(event, tauri::WindowEvent::Destroyed)
+                && let Some(state) = w.try_state::<Arc<Desktop>>()
+            {
+                let _ = revoke_local(&state, None);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 if let Some(state) = w.try_state::<Arc<Desktop>>() {
                     state.local_task.stop();
                 }
-                if let Some(state) = w.try_state::<Arc<Desktop>>()
-                    && let Ok(mut local) = state.monitor.lock()
-                {
-                    local.stop();
+                if let Some(state) = w.try_state::<Arc<Desktop>>() {
                     state.processes.clear();
                     state.resident.clear();
                     state.docker.clear();
@@ -587,7 +950,11 @@ fn main() {
                     state.editor.clear();
                     state.observer.stop();
                 }
-                let _ = w.hide();
+                if w.hide().is_ok()
+                    && let Some(state) = w.try_state::<Arc<Desktop>>()
+                {
+                    sample_hidden(&state)
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -631,6 +998,7 @@ fn main() {
             proposal::latest_answer,
             scans,
             results,
+            space_map,
             cleanup::cleanup_discard,
             cleanup::cleanup_operation,
             cleanup::cleanup_records,
@@ -673,10 +1041,23 @@ fn main() {
             applications::app_settings,
             start_local,
             read_local,
+            local_residents,
+            desktop_tree,
             stop_local
         ])
-        .run(tauri::generate_context!());
-    if result.is_err() {
+        .build(context);
+    if let Ok(app) = result {
+        app.run(|_, event| {
+            // Losing the last window leaves the tray and existing jobs alive.
+            // Explicit app.exit(code) still exits, including smoke failures.
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = event
+            {
+                api.prevent_exit();
+            }
+        });
+    } else {
         rfd::MessageDialog::new()
             .set_title("Witchup 无法启动")
             .set_description(startup_guidance(tauri::webview_version().ok().as_deref()))

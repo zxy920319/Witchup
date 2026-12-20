@@ -9,6 +9,7 @@ local-rc = []
 native-pair-test = []
 
 [dependencies]
+url = "2"
 regex = "1"
 witchup-file-worker = { path = "../file-worker", features = ["runtime-probe"] }
 rusqlite = { version = "0.37", features = ["bundled","backup"] }
@@ -17,7 +18,13 @@ serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 windows-sys = { version = "0.61", features = [
- "Win32_Networking_WinHttp","Win32_Networking_WinSock","Win32_System_RestartManager","Win32_System_Environment",
+ "Win32_Networking_WinHttp",
+ "Win32_Networking_WinSock","Win32_System_Environment",
+ "Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis",
+ "Win32_System_Services",
+ "Win32_System_Performance",
+ "Win32_System_Diagnostics_ToolHelp",
+ "Win32_System_RestartManager",
  "Win32_Foundation","Win32_Storage_FileSystem","Win32_System_IO","Win32_System_Ioctl","Win32_System_SystemServices",
  "Win32_Security_Cryptography_Catalog","Win32_Security_Cryptography_Sip",
  "Win32_Security_Cryptography","Win32_System_WindowsProgramming","Win32_System_SystemInformation",

@@ -34,8 +34,9 @@ import {
 } from "@lucide/vue";
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
+import SpaceMap from "./SpaceMap.vue";
 import type { Metric } from "./monitor";
-const metric = ref<Metric>("cpu");
+const metric = ref<Metric | "gpu" | "receive" | "send" | "read" | "write">("cpu");
 const historyLimit = ref(30);
 import SavedAnswer from "./SavedAnswer.vue";
 import Proposal from "./Proposal.vue";
@@ -60,6 +61,64 @@ type Section =
   | "processes";
 const section = ref<Section>("files");
 const folders = ref(false);
+const monitoring = computed(() => section.value === "monitor");
+const monitorActive = ref(false);
+const stopStatus = ref("");
+const retryStop = ref(false);
+function updateStop(status: string, retry: boolean) {
+  stopStatus.value = status;
+  retryStop.value = retry;
+}
+const monitor = ref<InstanceType<typeof LocalMonitor>>();
+const historyPoint = ref<{ id: number; top: number }>();
+function openResult(id: number) {
+  if (store.last?.id !== id) return;
+  historyPoint.value = { id, top: window.scrollY };
+  section.value = "files";
+  nextTick(() =>
+    document.querySelector<HTMLElement>("[data-back-history]")?.focus(),
+  );
+}
+function backToHistory() {
+  const saved = historyPoint.value;
+  historyPoint.value = undefined;
+  section.value = "history";
+  nextTick(() => {
+    if (!saved) return;
+    document
+      .querySelector<HTMLElement>("[data-scan-row='" + saved.id + "']")
+      ?.focus({ preventScroll: true });
+    window.scrollTo(0, saved.top);
+  });
+}
+let returnPoint: { top: number; focus: HTMLElement | null } | null = null;
+function openInventory(history: boolean, modelsOnly = false) {
+  folders.value = false;
+  historyPoint.value = undefined;
+  returnPoint = {
+    top: window.scrollY,
+    focus: document.activeElement as HTMLElement | null,
+  };
+
+  section.value = history ? "history" : "files";
+  if (!history) void store.showModels(modelsOnly);
+  nextTick(() => {
+    window.scrollTo(0, 0);
+    document.querySelector<HTMLElement>("[data-return]")?.focus();
+  });
+}
+function openMonitor() {
+
+  historyPoint.value = undefined;
+  section.value = "monitor";
+  const saved = returnPoint;
+  returnPoint = null;
+  if (saved)
+    nextTick(() => {
+      saved.focus?.focus({ preventScroll: true });
+      window.scrollTo(0, saved.top);
+    });
+}
 const startupChecks = {
   checking: "正在通过 Client 核对 Hub 执行记录…",
   matched: "启动时已核对 Hub 执行记录。此结果仅供查看。",
@@ -107,7 +166,7 @@ let timer = 0,
   debounce = 0,
   active = true;
 async function tick() {
-  await store.refresh();
+  await store.refresh(true);
   if (active)
     timer = window.setTimeout(
       tick,
@@ -121,6 +180,7 @@ async function tick() {
             (store.state.proposal &&
               ![
                 "proposed",
+                "applied",
                 "unknown",
                 "declined",
                 "withdrawn",
@@ -137,7 +197,7 @@ watch(
     debounce = window.setTimeout(() => store.load(), 180);
   },
 );
-watch([() => store.models, () => store.minimum], () => {
+watch([() => store.modelsOnly, () => store.minimum], () => {
   clearTimeout(debounce);
   void store.load();
 });
@@ -223,15 +283,21 @@ function keys(e: KeyboardEvent) {
     list[index + (e.key === "ArrowUp" ? -1 : 1)]?.focus();
   }
 }
+function visibilityChanged() {
+  store.invalidateSnapshot();
+  if (!document.hidden) void store.refresh(true);
+}
 function trayScan() {
   if (!document.querySelector("dialog[open]")) void store.start(false, false);
 }
 onMounted(() => {
+  document.addEventListener("visibilitychange", visibilityChanged);
   window.addEventListener("witchup-tray-scan", trayScan);
   void tick();
   window.addEventListener("keydown", keys);
 });
 onUnmounted(() => {
+  document.removeEventListener("visibilitychange", visibilityChanged);
   active = false;
   clearTimeout(timer);
   clearTimeout(debounce);
@@ -272,10 +338,22 @@ onUnmounted(() => {
     <button
       data-monitor
       :class="{ selected: section === 'monitor' }"
-      @click="section = 'monitor'"
+      @click="openMonitor()"
     >
       <Activity />本机监控
     </button>
+    <button
+      v-if="monitorActive && !monitoring"
+      :disabled="!!stopStatus && !retryStop"
+      @click="monitor?.stop()"
+    >
+      <Square />{{
+        retryStop ? "重试停止监控" : stopStatus || "停止监控并清空"
+      }}
+    </button>
+    <small v-if="stopStatus && !monitoring" role="alert">{{
+      stopStatus
+    }}</small>
     <button
       data-staging
       :class="{ selected: section === 'staging' }"
@@ -352,9 +430,25 @@ onUnmounted(() => {
   </aside>
   <Proposal
     v-if="store.state.proposal"
+    :key="store.state.proposal.request"
+    :stale="store.stale"
     :card="store.state.proposal"
     :paused="store.state.paused"
     @refresh="store.refresh"
+  />
+  <LocalMonitor
+    v-if="monitoring || monitorActive"
+    v-show="monitoring"
+    ref="monitor" v-model:metric="metric" v-model:limit="historyLimit"
+    :visible="monitoring"
+    @active="monitorActive = $event"
+    @stopping="updateStop"
+    @inventory="openInventory"
+    :busy="!store.stale && store.state.busy"
+    :files="store.state.progress?.files"
+    :phase="store.stale ? undefined : store.state.proposal?.phase"
+    :native="store.state.proposal?.native"
+    :last="store.last"
   />
   <Observer v-if="section === 'observe'" /><LocalEdits
     v-else-if="section === 'edits'"
@@ -374,13 +468,20 @@ onUnmounted(() => {
   <Cleanup v-else-if="section === 'cleanup'" />
   <Staging v-else-if="section === 'staging'" />
   <TaskHistory v-else-if="section === 'tasks'" @open="saved?.select($event)" />
-  <LocalMonitor
-    v-else-if="section === 'monitor'"
-    v-model:metric="metric"
-    v-model:limit="historyLimit"
-    @vault="section = 'files'"
-  />
-  <main v-else>
+  <main v-else-if="!monitoring">
+    <button v-if="historyPoint" data-back-history @click="backToHistory">
+      <ChevronLeft />返回扫描历史
+    </button>
+    <p
+      v-if="historyPoint && historyPoint.id !== store.last?.id"
+      role="status"
+      class="notice"
+    >
+      所选记录的明细已被更新，以下显示最近可查的盘点。
+    </p>
+    <button v-if="returnPoint" data-return @click="openMonitor">
+      <ChevronLeft />返回本机监控
+    </button>
     <header>
       <div>
         <h1>{{ historyView ? "扫描历史" : "文件盘点" }}</h1>
@@ -388,12 +489,17 @@ onUnmounted(() => {
           historyView
             ? "最近 50 次扫描记录"
             : store.last
-              ? "扫描开始于 " + date(store.last.started)
+              ? "盘点开始于 " + date(store.last.started)
               : "扫描本地磁盘，或单独选择文件夹。"
         }}</span>
       </div>
-      <button v-if="store.state.busy" class="outline" @click="store.cancel">
-        <Square />取消扫描
+      <button
+        v-if="store.state.busy"
+        class="outline"
+        :disabled="!store.state.scan_generation"
+        @click="store.cancel"
+      >
+        <Square />{{ store.state.scan_generation ? "取消扫描" : "正在取消" }}
       </button>
       <button
         v-else
@@ -430,7 +536,10 @@ onUnmounted(() => {
             : "文件组件未验证，扫描暂不可用。")
       }}
     </div>
-    <div class="notice" v-if="store.state.busy" role="status">
+    <div class="notice" v-if="store.stale" role="status">
+      本机任务状态未知，等待重新核对。历史记录仍可查看。
+    </div>
+    <div class="notice" v-else-if="store.state.busy" role="status">
       <progress />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
       {{ size(store.state.progress?.bytes || 0) }}
     </div>
@@ -465,7 +574,7 @@ onUnmounted(() => {
       卷离线，本次未更新盘点。恢复后请重新选择目录。
     </p>
     <p role="status" v-if="!historyView && store.last?.status === 'partial'">
-      部分项目离线或读取失败，当前仅显示可读取的项目。本次不更新完整基线，也不统计增减。
+      部分项目离线或读取失败，当前仅显示可读取的项目。本次不更新完整基线，也不统计增减。<span v-if="store.history.some(row => row.status === 'complete')">已保留上次完整基线</span>
     </p>
     <template v-if="historyView">
       <section v-if="store.history.length">
@@ -482,12 +591,15 @@ onUnmounted(() => {
           </thead>
           <tbody>
             <tr v-for="row in store.history" :key="row.id">
-              <td>{{ date(row.started) }}</td>
+              <td>
+                <span v-if="row.id === store.last?.id">{{ date(row.started) }} · </span><button v-if="row.id === store.last?.id" :data-scan-row="row.id" @click="openResult(row.id)">查看明细</button>
+                <span v-else tabindex="-1" :data-scan-row="row.id">{{ date(row.started) }}</span>
+              </td>
               <td style="white-space: normal; overflow-wrap: anywhere">
                 {{ row.quick ? "快速 · " : ""
                 }}{{ row.ranges?.join("、") || "未记录范围" }}
                 <button
-                  v-if="row.available"
+                  v-if="row.available && row.id !== store.last?.id"
                   @click="
                     folders = false;
                     section = 'files';
@@ -586,6 +698,15 @@ onUnmounted(() => {
       />
       <section v-else style="overflow-x: auto">
         <div class="tools">
+          <h2>{{ store.modelsOnly ? "模型候选" : "文件明细" }}</h2>
+          <button
+            class="outline"
+            data-model-filter
+            :aria-pressed="store.modelsOnly"
+            @click="store.showModels(!store.modelsOnly)"
+          >
+            {{ store.modelsOnly ? "显示全部文件" : "只看模型候选" }}
+          </button>
           <label
             ><input
               data-duplicates
@@ -600,7 +721,7 @@ onUnmounted(() => {
             ><input
               data-model-filter
               type="checkbox"
-              v-model="store.models"
+              v-model="store.modelsOnly"
             />模型候选</label
           >
           <div class="search">
@@ -613,18 +734,28 @@ onUnmounted(() => {
             />
           </div>
         </div>
+        <p v-if="store.modelsOnly" class="meta">
+          按相对路径、扩展名和大小筛选，包含下载片段、停用文件和缓存候选。精度来自文件名，未解析模型张量。模型驻留和推理活动未知。
+        </p>
+        <SpaceMap
+          :id="store.last.id"
+          :partial="store.last.status === 'partial'"
+          :filter="store.filter"
+          :models-only="store.modelsOnly"
+          :size="size"
+        />
         <p v-if="store.duplicates" class="meta">
           按本次扫描中已核对的相同内容筛选。未启用内容检测时没有匹配项。
         </p>
         <ModelReview
-          v-if="store.models && !store.archived"
+          v-if="store.modelsOnly && !store.archived"
           :key="
             [store.last.id, store.files.map((f) => f.entry).join(',')].join(':')
           "
           :id="store.last.id"
           :files="store.files"
         />
-        <p v-if="store.models" class="meta">
+        <p v-if="store.modelsOnly" class="meta">
           按当前扫描的相对路径、扩展名和大小筛选。精度来自文件名，未解析模型张量。
         </p>
         <table>
@@ -632,7 +763,7 @@ onUnmounted(() => {
             <tr>
               <th>相对路径</th>
               <th>分类</th>
-              <th v-if="store.models">标注精度</th>
+              <th v-if="store.modelsOnly">标注精度</th>
               <th>逻辑大小</th>
               <th>分配空间</th>
               <th>操作</th>
@@ -647,14 +778,14 @@ onUnmounted(() => {
               </td>
               <td>
                 {{
-                  file.duplicate && !store.models
+                  file.duplicate && !store.modelsOnly
                     ? file.group_id
                       ? "重复组 " + file.group_id
                       : "内容重复"
                     : labels[file.category]
                 }}
               </td>
-              <td v-if="store.models">{{ file.precision || "未知" }}</td>
+              <td v-if="store.modelsOnly">{{ file.precision || "未知" }}</td>
               <td>{{ size(file.bytes) }}</td>
               <td>{{ size(file.allocated) }}</td>
               <td>

@@ -2,26 +2,14 @@
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ShieldCheck, Square } from "@lucide/vue";
-const messages = {
-  checking: "核对本机组件与设备授权…",
-  waiting: "等待 Hub 发送受托任务",
-  review: "请核对本次请求",
-  starting: "正在复核授权并启动",
-  running: "正在运行",
-  change_review: "提案已核验，请确认是否写入",
-  applying: "正在复核工作树并应用修改",
-  applied: "已核对文件改动，尚待测试和验收",
-  stopping: "正在停止，等待确认进程退出",
-  reconciling: "正在核对 Hub 回执",
-  declined: "已拒绝本次任务",
-  withdrawn: "已停止等待，租约已撤回",
-  stopped_pending: "本机进程已退出，Hub 停止回执待同步。",
-  stopped: "已确认进程退出，停止回执已送达",
-  proposed: "单轮提案已送达，未应用更改",
-  unknown: "结果待核对。请保留本机记录，勿重复派发。",
-};
+import { taskMessage, taskStatus as messages } from "./taskStatus";
 export type Proposal = {
   codex?: boolean;
+  activity?: {
+    number: number;
+    at_ms: number | null;
+    phase: keyof typeof messages;
+  }[];
   native?: boolean;
   agy?: boolean;
   dsh_api?: boolean;
@@ -34,10 +22,12 @@ export type Proposal = {
   ticket: string;
   revision: number;
   request: string;
+  execution?: string;
 };
 const props = defineProps<{
   card: Proposal;
   paused: boolean;
+  stale?: boolean;
   batch?: boolean;
 }>();
 const name = computed(() => {
@@ -56,7 +46,13 @@ async function decide(
   action:
     "approve_proposal" | "apply_filter_change" | "stop_proposal" | "sync_stop",
 ) {
-  if (pending.value) return;
+  if (
+    pending.value ||
+    ((document.hidden || props.stale) && action !== "stop_proposal") ||
+    (props.paused &&
+      (action === "approve_proposal" || action === "apply_filter_change"))
+  )
+    return;
   pending.value = true;
   failed.value = false;
   try {
@@ -75,22 +71,35 @@ async function decide(
 }
 </script>
 <template>
-  <section class="proposal" aria-label="本次受托任务" :data-phase="card.phase">
+  <section
+    :id="batch ? undefined : 'current-task'"
+    tabindex="-1"
+    class="proposal"
+    aria-label="本次受托任务"
+    :data-phase="card.phase"
+  >
     <div class="summary">
       <ShieldCheck /><strong
         >受托任务 · {{ card.ticket ? name : "核对中" }}</strong
       ><span role="status">{{
-        card.native && card.phase === "proposed"
-          ? "已向 Hub 发送完成回执"
-          : messages[card.phase]
+        stale
+          ? "任务状态未知，等待重新核对。"
+          : card.phase === "running"
+            ? name + " 正在运行"
+            : taskMessage(card.phase, card.native)
       }}</span>
     </div>
-    <div v-if="card.ticket" class="binding">
+    <div v-if="card.ticket && !stale" class="binding">
       <span>项目 {{ card.project }}</span
       ><span>工单 {{ card.ticket }} · 版本 {{ card.revision }}</span
-      ><span>请求 {{ card.request }}</span>
+      ><span v-if="card.execution" data-execution
+        >执行号 {{ card.execution }}</span
+      >
+      <span v-if="!card.native || !card.linked"
+        >无可用原生会话引用 · 仅跟踪本轮，不支持续聊</span
+      >
     </div>
-    <p v-if="card.phase === 'review' && card.native">
+    <p v-if="!stale && card.phase === 'review' && card.native">
       <template v-if="card.dsh_api"
         >仅本次向 {{ name }} 传入本机 DEEPSEEK_API_KEY，使用官方
         api.deepseek.com。启动器只在内存中传递，Hub 不接收密钥。</template
@@ -105,24 +114,42 @@ async function decide(
       }}可能消耗额度。工具可能具有当前用户的文件和网络权限。此次不授权修改文件，Hub
       只接收状态。
     </p>
-    <p v-else-if="card.phase === 'review' && card.codex">
+    <p v-else-if="!stale && card.phase === 'review' && card.codex">
       使用本机 Codex 已有登录，向模型发送一次固定的 Rust
-      过滤条件编程题。只读运行，不发送项目文件。写入独立工作树前需再次确认。
+      过滤条件编程题。工具自行鉴权，可能拥有当前用户的文件与网络权限。写入独立工作树前需再次确认。
     </p>
-    <p v-else-if="card.phase === 'review'">
+    <p v-else-if="!stale && card.phase === 'review'">
       仅运行一次本机验证，使用临时目录、合成身份和本机模型。不会修改项目文件。Hub
       只接收执行状态与回执。
     </p>
-    <pre v-if="card.prompt && card.phase === 'review'" class="task-text">{{
-      card.prompt
-    }}</pre>
     <pre
-      v-if="(card.text_task || card.prompt) && card.phase === 'proposed'"
+      v-if="
+        !stale &&
+        card.execution &&
+        card.native &&
+        card.prompt &&
+        card.phase === 'review'
+      "
+      class="task-text"
+      >{{ card.prompt }}</pre>
+    <pre
+      v-if="
+        !stale &&
+        card.execution &&
+        card.native &&
+        card.text_task &&
+        card.phase === 'proposed'
+      "
       class="task-text"
       >{{ card.answer }}</pre>
     <p
-      v-else-if="
-        card.native && card.phase === 'proposed' && card.answer != null
+      v-if="
+        !stale &&
+        card.execution &&
+        !card.text_task &&
+        card.native &&
+        card.phase === 'proposed' &&
+        card.answer != null
       "
     >
       本次结果为 {{ card.answer }} ·
@@ -145,9 +172,9 @@ async function decide(
       class="actions"
     >
       <button
-        v-if="card.codex && card.phase === 'change_review'"
+        v-if="card.codex && !card.native && card.phase === 'change_review'"
         data-apply
-        :disabled="paused || pending"
+        :disabled="paused || pending || stale"
         @click="decide('apply_filter_change')"
       >
         应用这一处修改
@@ -156,17 +183,19 @@ async function decide(
         v-if="card.phase === 'review'"
         data-approve
         class="primary"
-        :disabled="paused || pending"
+        :disabled="paused || pending || stale"
         @click="decide('approve_proposal')"
       >
         {{
-          card.dsh_api
-            ? "授权本次 DSH API 调用"
-            : card.codex && !card.native
-              ? "允许本次只读运行"
-              : card.prompt
-                ? "发送本次任务"
-                : "允许本次验证"
+          stale
+            ? "等待核对"
+            : card.dsh_api
+              ? "授权本次 DSH API 调用"
+              : card.codex && !card.native
+                ? "允许本次只读运行"
+                : card.prompt
+                  ? "发送本次任务"
+                  : "允许本次验证"
         }}
       </button>
       <button
@@ -188,7 +217,7 @@ async function decide(
       v-if="card.phase === 'stopped_pending'"
       class="outline"
       data-sync
-      :disabled="pending"
+      :disabled="pending || stale"
       @click="decide('sync_stop')"
     >
       核对停止回执
@@ -196,9 +225,46 @@ async function decide(
     <p v-if="failed" role="alert">
       操作未确认，请核对最新状态。也可以从托盘停止任务。
     </p>
+    <details v-if="!stale && card.activity?.length">
+      <summary>本次任务活动 · {{ card.activity.length }} 条</summary>
+      <p v-if="card.activity[0].number > 1">仅显示最近 32 条状态变化。</p>
+      <ol :start="card.activity[0].number">
+        <li v-for="step in card.activity" :key="step.number">
+          <time
+            v-if="step.at_ms != null"
+            :datetime="new Date(step.at_ms).toISOString()"
+            >{{
+              new Date(step.at_ms).toLocaleTimeString("zh-CN", {
+                hour12: false,
+              })
+            }}</time
+          >
+          <span v-else>时间未知</span>
+          {{ taskMessage(step.phase, card.native) }}
+        </li>
+      </ol>
+    </details>
   </section>
 </template>
 <style scoped>
+details {
+  margin-top: 12px;
+}
+summary {
+  cursor: pointer;
+  color: #6142b8;
+}
+ol {
+  max-height: 210px;
+  overflow: auto;
+  line-height: 1.9;
+}
+li time,
+li span {
+  font-variant-numeric: tabular-nums;
+  margin-right: 12px;
+  color: #625a73;
+}
 .proposal {
   padding: 18px 22px;
   margin: 20px clamp(22px, 4vw, 62px) 0 calc(200px + clamp(22px, 4vw, 62px));

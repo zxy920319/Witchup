@@ -375,8 +375,9 @@ mod rehearsal {
         fn new() -> Result<Self> {
             let a = tempfile::tempdir()?;
             let b = tempfile::tempdir_in(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target")
+                std::env::var_os("WITCHUP_TEST_SECOND_VOLUME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
                     .canonicalize()?,
             )?;
             let volume = |path: &Path| -> Result<u64> {

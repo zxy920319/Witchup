@@ -11,6 +11,26 @@ const card = {
   request: "r",
   revision: 9,
 };
+it("shows only the current execution without exposing transport identifiers or promising resume", async () => {
+  const view = mount(Proposal, {
+    props: {
+      card: {
+        ...card,
+        execution: "run-7",
+        request: "transport-secret",
+        phase: "running",
+      },
+      paused: false,
+    },
+  });
+  expect(view.text()).toContain("执行号 run-7");
+  expect(view.text()).not.toContain("transport-secret");
+  expect(view.text()).toContain("不支持续聊");
+  await view.setProps({ stale: true });
+  expect(view.text()).not.toContain("run-7");
+  expect(view.find("[data-stop]").exists()).toBe(true);
+  view.unmount();
+});
 it("sends only the selected request, never starts without approval", async () => {
   const view = mount(Proposal, { props: { card, paused: true } });
   expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
@@ -38,6 +58,40 @@ it("reconciles an offline stop without a fresh approval", async () => {
   await flushPromises();
   expect(invoke).toHaveBeenLastCalledWith("sync_stop", { request: "r" });
 });
+it("blocks approval on stale state but retains the request-bound stop", async () => {
+  vi.mocked(invoke).mockClear();
+  const view = mount(Proposal, { props: { card, paused: false, stale: true } });
+  expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
+  await view.get("[data-approve]").trigger("click");
+  expect(invoke).not.toHaveBeenCalled();
+  await view.get("[data-stop]").trigger("click");
+  expect(invoke).toHaveBeenCalledWith("stop_proposal", { request: "r" });
+  view.unmount();
+});
+it("renders host activity without replaying decisions or exposing a control on a historical state", async () => {
+  vi.mocked(invoke).mockClear();
+  const view = mount(Proposal, {
+    props: {
+      card: {
+        ...card,
+        phase: "unknown",
+        activity: [
+          { number: 8, at_ms: null, phase: "review" },
+          { number: 9, at_ms: 1000, phase: "running" },
+          { number: 10, at_ms: 2000, phase: "unknown" },
+        ],
+      },
+      paused: false,
+    },
+  });
+  await view.get("summary").trigger("click");
+  expect(view.get("ol").attributes("start")).toBe("8");
+  expect(view.findAll("li")).toHaveLength(3);
+  expect(view.get("ol").text()).toContain("时间未知");
+  expect(view.find("button").exists()).toBe(false);
+  expect(invoke).not.toHaveBeenCalled();
+  view.unmount();
+});
 it("never labels an unconfirmed exit successful", () => {
   const view = mount(Proposal, {
     props: { card: { ...card, phase: "unknown" }, paused: false },
@@ -50,6 +104,12 @@ it("keeps Codex execution separate from a one-file write", async () => {
   const view = mount(Proposal, { props: { card: c, paused: false } });
   expect(view.text()).toContain("已有登录");
   expect(view.find("[data-apply]").exists()).toBe(false);
+  await view.setProps({ card: { ...c, phase: "running" } });
+  expect(view.text()).toContain("Codex 正在运行");
+  expect(view.text()).not.toContain("DSH");
+  await view.setProps({ card: { ...c, phase: "change_review" }, stale: true });
+  expect(view.get("[data-apply]").attributes("disabled")).toBeDefined();
+  await view.setProps({ stale: false });
   await view.setProps({ card: { ...c, phase: "change_review" }, paused: true });
   expect(view.find("[data-approve]").exists()).toBe(false);
   expect(view.text()).toContain("desktop/core/src/store.rs");
@@ -57,55 +117,114 @@ it("keeps Codex execution separate from a one-file write", async () => {
   await view.setProps({ paused: false });
   await view.get("[data-apply]").trigger("click");
   await flushPromises();
-  expect(invoke).toHaveBeenLastCalledWith("apply_filter_change", { request: "r" });
+  expect(invoke).toHaveBeenLastCalledWith("apply_filter_change", {
+    request: "r",
+  });
   await view.setProps({ card: { ...c, phase: "applied" } });
   expect(view.text()).toContain("尚待测试");
   expect(view.find("button").exists()).toBe(false);
 });
 it("explains native access and keeps the answer local without offering a write", async () => {
-  const request = { ...card, native: true, codex: true };
+  const request = { ...card, execution: "exec-9", native: true, codex: true };
   const view = mount(Proposal, { props: { card: request, paused: false } });
   expect(view.text()).toContain("原生受信");
   expect(view.text()).toContain("网络权限");
   expect(view.text()).not.toContain("合成身份");
   expect(view.find("[data-apply]").exists()).toBe(false);
-  await view.setProps({ card: { ...request, phase: "proposed", linked: true, answer: 42 } });
+  await view.setProps({
+    card: { ...request, phase: "proposed", linked: true, answer: 42 },
+  });
   expect(view.text()).toContain("本次结果为 42");
   expect(view.text()).toContain("已关联本次原生会话");
-  await view.setProps({ card: { ...request, phase: "proposed", linked: false, answer: 42 } });
+  expect(view.text()).not.toContain("无可用原生会话引用");
+  await view.setProps({ stale: true });
+  expect(view.text()).not.toContain("本次结果");
+  expect(view.text()).not.toContain("exec-9");
+  await view.setProps({
+    stale: false,
+    card: { ...request, phase: "change_review" },
+  });
+  expect(view.find("[data-apply]").exists()).toBe(false);
+  await view.setProps({
+    card: { ...request, phase: "proposed", linked: false, answer: 42 },
+  });
   expect(view.text()).toContain("不能续聊");
 });
-it.each([[true, "Antigravity CLI 1.5.26"], [false, "DSH 0.3.0-rc.2"]] as const)("names the reviewed native profile %s", (agy, name) => {
-  const view = mount(Proposal, { props: { card: { ...card, native: true, agy }, paused: false } });
+it.each([
+  [true, "Antigravity CLI 1.5.26"],
+  [false, "DSH 0.3.0-rc.2"],
+] as const)("names the reviewed native profile %s", (agy, name) => {
+  const view = mount(Proposal, {
+    props: { card: { ...card, native: true, agy }, paused: false },
+  });
   expect(view.text()).toContain(name);
   expect(view.text()).not.toContain("只读运行");
   expect(view.find("[data-apply]").exists()).toBe(false);
 });
 it("identifies the separate local-only DSH key decision", async () => {
-  const view = mount(Proposal, { props: { card: { ...card, native: true, dsh_api: true }, paused: false } });
+  const view = mount(Proposal, {
+    props: { card: { ...card, native: true, dsh_api: true }, paused: false },
+  });
   expect(view.text()).toContain("DEEPSEEK_API_KEY");
   expect(view.text()).toContain("api.deepseek.com");
   expect(view.get("[data-approve]").text()).toContain("授权本次 DSH API 调用");
   await view.setProps({ card: { ...card, native: true } });
   expect(view.text()).not.toContain("DEEPSEEK_API_KEY");
 });
-it("renders multiline tasks and results as text",async()=>{
- const c={...card,native:true,agy:true,prompt:"你好\n<script>test</script>"};
- const v=mount(Proposal,{props:{card:c,paused:false}});
- expect(v.get("pre").element.textContent).toBe(c.prompt);
- expect(v.find("script").exists()).toBe(false);
- expect(v.text()).not.toContain("算术");
- await v.setProps({card:{...c,phase:"proposed",answer:" a\n b "}});
- expect(v.get("pre").element.textContent).toBe(" a\n b ");
+it("renders multiline tasks and results as text", async () => {
+  const c = {
+    ...card,
+    execution: "run-9",
+    text_task: true,
+    native: true,
+    agy: true,
+    prompt: "你好\n<script>test</script>",
+  };
+  const v = mount(Proposal, { props: { card: c, paused: false } });
+  expect(v.get("pre").element.textContent).toBe(c.prompt);
+  expect(v.find("script").exists()).toBe(false);
+  expect(v.text()).not.toContain("算术");
+  await v.setProps({ card: { ...c, phase: "proposed", answer: " a\n b " } });
+  expect(v.get("pre").element.textContent).toBe(" a\n b ");
+  await v.setProps({ stale: true });
+  expect(v.find("pre").exists()).toBe(false);
 });
-it("only reopens a local answer on request and does not render HTML",async()=>{
- const Saved=(await import("../src/SavedAnswer.vue")).default;
- const v=mount(Saved);
- v.get("dialog").element.showModal=vi.fn();
- vi.mocked(invoke).mockResolvedValueOnce({answer:"line\n<img>",pending:true,older:true,cursor:[3]});
- await v.get("[data-saved]").trigger("click"); await flushPromises();
- expect(invoke).toHaveBeenLastCalledWith("latest_answer",{before:null});
- expect(v.text()).toContain("回执待同步");
- expect(v.get("pre").element.textContent).toBe("line\n<img>");
- expect(v.find("img").exists()).toBe(false);
+it("only reopens a local answer on request and does not render HTML", async () => {
+  const Saved = (await import("../src/SavedAnswer.vue")).default;
+  const v = mount(Saved);
+  v.get("dialog").element.showModal = vi.fn();
+  vi.mocked(invoke).mockResolvedValueOnce({
+    answer: "line\n<img>",
+    pending: true,
+    older: true,
+    cursor: [3],
+  });
+  await v.get("[data-saved]").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("latest_answer", { before: null });
+  expect(v.text()).toContain("回执待同步");
+  expect(v.get("pre").element.textContent).toBe("line\n<img>");
+  expect(v.find("img").exists()).toBe(false);
+  v.unmount();
+});
+it("discards a saved answer arriving after the window was hidden", async () => {
+  const Saved = (await import("../src/SavedAnswer.vue")).default;
+  const v = mount(Saved);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  try {
+    v.get("dialog").element.showModal = vi.fn();
+    let finish!: (r: unknown) => void;
+    vi.mocked(invoke).mockImplementationOnce(
+      () => new Promise((r) => (finish = r)),
+    );
+    await v.get("[data-saved]").trigger("click");
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    finish({ answer: "hidden marker" });
+    await flushPromises();
+    expect(v.find("pre").exists()).toBe(false);
+  } finally {
+    hidden.mockRestore();
+    v.unmount();
+  }
 });

@@ -12,6 +12,120 @@ fn image() -> Image {
     Image { path, digest }
 }
 #[test]
+fn space_map_uses_literal_directories_and_totals_before_pagination() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let dir = state.path();
+    recover(dir)?;
+    let nested = root.path().join(r"数据%_\模型");
+    fs::create_dir_all(&nested)?;
+    fs::write(nested.join("a.gguf"), b"12345")?;
+    fs::write(nested.join("b.txt"), b"123")?;
+    fs::create_dir(root.path().join("数据%_2"))?;
+    fs::write(root.path().join(r"数据%_2\a.gguf"), b"4")?;
+    for i in 0..53 {
+        fs::write(root.path().join(format!("{i}.txt")), b"x")?;
+    }
+    let grant = || Grant::local(root.path(), &[], false);
+    let first = scan(dir, &image(), &grant()?, |_| {})?;
+    let query = |prefix: &str, filter: &str, models: bool, offset| {
+        witchup_core::space_page(dir, first.id, prefix, filter, models, offset)
+    };
+    let top = query("", "", false, 0)?;
+    assert_eq!(top.len(), 51);
+    assert_eq!(top[0].name, "数据%_");
+    assert!(top[0].folder);
+    assert_eq!((top[0].bytes, top[0].files, top[0].total), (8, 2, 62));
+    let tail = query("", "", false, 50)?;
+    assert_eq!((tail.len(), tail[0].total), (5, 62));
+    let sub = query("数据%_", "", true, 0)?;
+    assert_eq!((sub.len(), sub[0].total), (1, 5));
+    let leaf = query(r"数据%_\模型", ".txt", false, 0)?;
+    assert!(!leaf[0].folder);
+    assert_eq!(leaf[0].name, "b.txt");
+    assert_eq!(leaf[0].total, 3);
+    for p in ["..", r"C:\Windows", r"数据%_\..", r"\root", "a\0b"] {
+        assert!(query(p, "", false, 0).is_err());
+    }
+    scan(dir, &image(), &grant()?, |_| {})?;
+    assert!(query("", "", false, 0).is_err());
+    Ok(())
+}
+#[test]
+fn model_list_and_space_map_count_identical_candidates() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let dir = state.path();
+    recover(dir)?;
+    let blobs = root.path().join("blobs");
+    fs::create_dir(&blobs)?;
+    fs::File::create(blobs.join("payload"))?.set_len(1024 * 1024 + 1)?;
+    for name in [
+        "file.part",
+        "demo.gguf.witchup-vault-disabled",
+        "name-q4_k_m.gguf",
+        "skip.txt",
+    ] {
+        fs::write(root.path().join(name), b"1")?;
+    }
+    let id = scan(
+        dir,
+        &image(),
+        &Grant::local(root.path(), &[], false)?,
+        |_| {},
+    )?
+    .id;
+    let items = witchup_core::model_page(dir, id, "", 0)?;
+    let groups = witchup_core::space_page(dir, id, "", "", true, 0)?;
+    assert_eq!((items.len(), groups.len()), (4, 4));
+    for kind in ["model", "model_blob", "model_disabled", "model_partial"] {
+        assert!(items.iter().any(|i| i.category == kind));
+    }
+    assert!(
+        items
+            .iter()
+            .any(|i| i.precision.as_deref() == Some("q4_k_m"))
+    );
+    assert_eq!(groups[0].total, items.iter().map(|i| i.bytes).sum::<u64>());
+    assert_eq!(
+        witchup_core::space_page(dir, id, "blobs", "", true, 0)?[0].name,
+        "payload"
+    );
+    Ok(())
+}
+#[test]
+fn models_are_scoped_and_filtered_before_paging() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let dir = state.path();
+    recover(dir)?;
+    for i in 0..55 {
+        fs::write(root.path().join(format!("larger-{i}.txt")), b"ordinary")?;
+    }
+    for i in 0..52 {
+        fs::write(root.path().join(format!("fixture-{i}.gguf")), b"m")?;
+    }
+    fs::write(root.path().join("not.gguf.txt"), b"ordinary")?;
+    let grant = || Grant::local(root.path(), &[], false);
+    let first = scan(dir, &image(), &grant()?, |_| {})?;
+    assert!(
+        page(dir, first.id, "", 0)?
+            .iter()
+            .all(|i| i.category != "model")
+    );
+    let models = witchup_core::model_page(dir, first.id, "", 0)?;
+    assert_eq!(models.len(), 51);
+    assert!(models.iter().all(|i| i.category == "model"));
+    assert_eq!(witchup_core::model_page(dir, first.id, "", 50)?.len(), 2);
+    assert_eq!(
+        witchup_core::model_page(dir, first.id, "fixture-21", 0)?.len(),
+        1
+    );
+    scan(dir, &image(), &grant()?, |_| {})?;
+    assert!(witchup_core::model_page(dir, first.id, "", 0).is_err());
+    Ok(())
+}
+#[test]
 fn same_size_changes_require_two_real_digests() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let sample = tempfile::tempdir()?;
@@ -186,6 +300,12 @@ fn offline_entry_does_not_replace_checkpoint() -> Result<()> {
     let h = history(state.path())?;
     assert_eq!((&*h[0].status, h[1].id), ("partial", baseline.id));
     assert_eq!(page(state.path(), partial.id, "", 0)?[0].path, "online");
+    let rows = witchup_core::space_page(state.path(), partial.id, "", "", false, 0)?;
+    assert_eq!(
+        (rows.len(), rows[0].name.as_str(), rows[0].total),
+        (1, "online", partial.bytes)
+    );
+    assert!(witchup_core::space_page(state.path(), baseline.id, "", "", false, 0).is_err());
     let delta = run()?.change.unwrap();
     assert_eq!((delta.added, delta.removed), (0, 0));
     Ok(())

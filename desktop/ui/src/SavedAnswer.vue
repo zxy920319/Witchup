@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 type Saved = {
   cursor: number[];
@@ -18,14 +18,21 @@ let generation = 0;
 const beforePrevious = ref(false);
 defineExpose({ select: (cursor: number[]) => open(null, cursor) });
 async function open(before: number[] | null = null, cursor?: number[]) {
+  if (document.hidden) return;
   const turn = ++generation;
   item.value = null;
   status.value = "正在核对本机回执…";
   if (!dialog.value?.open) dialog.value?.showModal();
+  let deadline = 0;
   try {
-    const saved = cursor
-      ? await invoke<Saved>("selected_answer", { cursor })
-      : await invoke<Saved | null>("latest_answer", { before });
+    const saved = await Promise.race([
+      cursor
+        ? invoke<Saved>("selected_answer", { cursor })
+        : invoke<Saved | null>("latest_answer", { before }),
+      new Promise<never>((_, reject) => {
+        deadline = window.setTimeout(reject, 6000);
+      }),
+    ]);
     if (turn !== generation) return;
     beforePrevious.value = before !== null || !!cursor;
     item.value = saved;
@@ -33,12 +40,25 @@ async function open(before: number[] | null = null, cursor?: number[]) {
   } catch {
     if (turn === generation)
       status.value = "无法核对本机结果，未重新调用模型。";
+  } finally {
+    clearTimeout(deadline);
   }
 }
 function clear() {
   generation++;
   item.value = null;
+  status.value = "";
 }
+function hide() {
+  if (!document.hidden) return;
+  clear();
+  if (dialog.value?.open) dialog.value.close();
+}
+onMounted(() => document.addEventListener("visibilitychange", hide));
+onUnmounted(() => {
+  clear();
+  document.removeEventListener("visibilitychange", hide);
+});
 </script>
 <template>
   <button data-saved @click="open()">上次文本结果</button>

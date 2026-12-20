@@ -393,6 +393,67 @@ fn snapshot<T>(
     read(&tx)
 }
 
+const MODEL_CATEGORIES: &str = "('model','model_partial','model_disabled','model_blob')";
+
+#[derive(Serialize, Debug)]
+pub struct SpaceEntry {
+    pub name: String,
+    pub folder: bool,
+    pub files: u64,
+    pub bytes: u64,
+    pub total: u64,
+}
+
+// Prefix is an exact index key, never a filesystem location or a LIKE pattern.
+pub fn space_page(
+    dir: &Path,
+    id: i64,
+    prefix: &str,
+    filter: &str,
+    models_only: bool,
+    offset: u32,
+) -> Result<Vec<SpaceEntry>> {
+    if prefix.len() > 131072
+        || prefix.contains(['\0', '/', ':'])
+        || (!prefix.is_empty() && prefix.split('\\').any(|p| matches!(p, "" | "." | "..")))
+    {
+        return Err("invalid index prefix".into());
+    }
+    let key = if prefix.is_empty() {
+        String::new()
+    } else {
+        format!("{prefix}\\")
+    };
+    if filter.len() > 512 || filter.contains('\0') {
+        return Err("invalid filter".into());
+    }
+    published(dir, id, |tx| {
+        let mut stmt = tx.prepare(&format!(
+            "WITH paths AS (
+                SELECT substr(path,length(?2)+1) AS tail,bytes FROM entries
+                WHERE run=?1 AND instr(path,?2)=1 AND instr(lower(path),lower(?3))>0
+                AND (?4=0 OR category IN {MODEL_CATEGORIES})
+            ), children AS (
+                SELECT CASE WHEN instr(tail,'\\')>0 THEN substr(tail,1,instr(tail,'\\')-1)
+                       ELSE tail END AS child, instr(tail,'\\')>0 AS folder,bytes FROM paths
+            )
+            SELECT child,folder,count(*),sum(bytes) AS amount,sum(sum(bytes)) OVER ()
+            FROM children GROUP BY child,folder ORDER BY amount DESC,child,folder LIMIT 51 OFFSET ?5"
+        ))?;
+        Ok(stmt
+            .query_map(params![id, key, filter, models_only, offset], |r| {
+                Ok(SpaceEntry {
+                    name: r.get(0)?,
+                    folder: r.get(1)?,
+                    files: r.get(2)?,
+                    bytes: r.get(3)?,
+                    total: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,6 +515,7 @@ INSERT INTO checkpoint VALUES(1,5,26);")?;
             assert_eq!(page(dir.path(), 1, "", 0)?.len(), 1);
             db.execute(edit, [])?;
             assert!(page(dir.path(), 1, "", 0).is_err());
+            assert!(space_page(dir.path(), 1, "", "", false, 0).is_err());
             assert!(difference(&db.unchecked_transaction()?, (1, 1, 5), 2)?.is_none());
             assert_eq!(
                 db.query_row("SELECT run FROM checkpoint", [], |r| r.get::<_, i64>(0))?,

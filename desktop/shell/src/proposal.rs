@@ -2,13 +2,34 @@ use super::*;
 pub mod batch;
 use std::io::Read;
 use witchup_core::delegation::Capability;
-use witchup_core::tools::proposal::{Controls, Phase};
+use witchup_core::tools::proposal::{Controls, Phase, Review};
 
+#[derive(Clone, Serialize)]
+struct Activity {
+    number: u64,
+    at_ms: Option<u64>,
+    phase: Phase,
+}
+impl Activity {
+    fn new(number: u64, phase: Phase) -> Self {
+        let at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| d.as_millis().try_into().ok());
+        Self {
+            number,
+            at_ms,
+            phase,
+        }
+    }
+}
 #[derive(Clone, Serialize)]
 pub struct Card {
     pub phase: Phase,
+    activity: std::collections::VecDeque<Activity>,
     project: String,
     ticket: String,
+    execution: String,
     request: String,
     revision: i64,
     codex: bool,
@@ -29,11 +50,31 @@ pub struct Card {
     plan: Option<Arc<[u8]>>,
 }
 impl Card {
+    #[cfg(feature = "smoke")]
+    pub(super) fn activity_fixture() -> Self {
+        let mut card = Self::new();
+        card.ticket = "DEMO-1".into();
+        card.request = "fixture".into();
+        card.execution = "demo-run".into();
+        for phase in [
+            Phase::Review,
+            Phase::Starting,
+            Phase::Running,
+            Phase::Running,
+            Phase::Stopping,
+            Phase::Unknown,
+        ] {
+            card.transition(phase);
+        }
+        card
+    }
     fn new() -> Self {
         Self {
             phase: Phase::Checking,
+            activity: std::collections::VecDeque::from([Activity::new(1, Phase::Checking)]),
             project: String::new(),
             ticket: String::new(),
+            execution: String::new(),
             request: String::new(),
             revision: 0,
             codex: false,
@@ -49,6 +90,22 @@ impl Card {
             cancelled: false,
             plan: None,
         }
+    }
+    // Keep an observation history on this card, independent of WebView polling.
+    // The durable execution ledger remains the authority for decisions.
+    fn transition(&mut self, phase: Phase) {
+        if self.phase == phase {
+            return;
+        }
+        self.phase = phase;
+        if phase != Phase::Review {
+            self.prompt = None;
+        }
+        let number = self.activity.back().map_or(1, |last| last.number + 1);
+        if self.activity.len() >= 32 {
+            self.activity.pop_front();
+        }
+        self.activity.push_back(Activity::new(number, phase));
     }
     #[cfg(feature = "smoke")]
     pub(super) fn native_fixture(&self) -> Option<(&'static str, bool)> {
@@ -72,6 +129,29 @@ impl Card {
                 }),
         ))
     }
+    fn attach_answer(
+        &mut self,
+        execution: &str,
+        request: &str,
+        linked: bool,
+        value: String,
+    ) -> bool {
+        if self.phase != Phase::Reconciling
+            || !self.native
+            || !self.approved
+            || self.cancelled
+            || execution.is_empty()
+            || request.is_empty()
+            || self.execution != execution
+            || self.request != request
+            || self.answer.is_some()
+        {
+            return false;
+        }
+        self.linked = linked;
+        self.answer = Some(value);
+        true
+    }
     fn approve(&mut self, request: &str) -> bool {
         if self.phase != Phase::Review
             || self.cancelled
@@ -81,9 +161,8 @@ impl Card {
         {
             return false;
         }
-        self.prompt = None;
         self.approved = true;
-        self.phase = Phase::Starting;
+        self.transition(Phase::Starting);
         true
     }
     fn approve_change(&mut self, request: &str) -> bool {
@@ -99,7 +178,7 @@ impl Card {
             return false;
         }
         self.change_approved = true;
-        self.phase = Phase::Applying;
+        self.transition(Phase::Applying);
         true
     }
     fn stop(&mut self) -> bool {
@@ -110,7 +189,7 @@ impl Card {
             return false;
         }
         self.cancelled = true;
-        self.phase = Phase::Stopping;
+        self.transition(Phase::Stopping);
         true
     }
 }
@@ -134,35 +213,26 @@ impl Controls for Desktop {
         let mut job = self.job.lock().unwrap();
         if let Some(c) = job.card.as_mut() {
             if !c.cancelled || phase.finished() || phase == Phase::Reconciling {
-                if phase != Phase::Review {
-                    c.prompt = None;
-                }
-                c.phase = phase
+                c.transition(phase)
             }
             job.sequence += 1
         }
     }
-    fn review(
-        &self,
-        project: String,
-        ticket: String,
-        request: String,
-        revision: i64,
-        capability: Capability,
-        prompt: Option<&str>,
-    ) {
+    fn review(&self, review: Review) {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
             && let Some(c) = j.card.as_mut()
             && !c.cancelled
         {
-            c.phase = Phase::Review;
-            c.project = project;
-            c.text_task = prompt.is_some();
-            c.prompt = prompt.map(str::to_owned);
-            c.ticket = ticket;
-            c.request = request;
-            c.revision = revision;
+            c.transition(Phase::Review);
+            c.project = review.project;
+            c.text_task = review.prompt.is_some();
+            c.prompt = review.prompt;
+            c.ticket = review.ticket;
+            c.execution = review.execution;
+            c.request = review.request;
+            c.revision = review.revision;
+            let capability = review.capability;
             c.codex = matches!(
                 capability,
                 Capability::CodexFilterChange
@@ -171,7 +241,7 @@ impl Controls for Desktop {
             );
             c.dsh_api = matches!(capability, Capability::DshApiCheck | Capability::DshApiText);
             c.agy = matches!(capability, Capability::AgyNativeCheck | Capability::AgyText);
-            c.native = prompt.is_some()
+            c.native = c.text_task
                 || matches!(
                     capability,
                     Capability::CodexNativeCheck
@@ -182,18 +252,12 @@ impl Controls for Desktop {
             j.sequence += 1
         }
     }
-    fn answer(&self, request: &str, linked: bool, value: String) {
+    fn answer(&self, execution: &str, request: &str, linked: bool, value: String) {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
             && let Some(c) = j.card.as_mut()
-            && c.request == request
-            && c.phase == Phase::Reconciling
-            && c.native
-            && c.approved
-            && !c.cancelled
+            && c.attach_answer(execution, request, linked, value)
         {
-            c.linked = linked;
-            c.answer = Some(value);
             j.sequence += 1;
         }
     }
@@ -530,9 +594,9 @@ pub fn selected_answer(
         .map_err(|_| "unavailable".to_owned())
 }
 #[tauri::command]
-pub fn latest_answer(
+pub async fn latest_answer(
     before: Option<[u8; 16]>,
-    state: State<Arc<Desktop>>,
+    state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
 ) -> Result<Option<witchup_core::tools::proposal::Saved>, String> {
     if window.label() != "main"
@@ -541,7 +605,17 @@ pub fn latest_answer(
     {
         return Err("unavailable".into());
     }
-    witchup_core::tools::proposal::latest(&state.dir, before).map_err(|_| "unavailable".to_owned())
+    let d = state.inner().clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::tools::proposal::latest(&d.dir, before)
+    })
+    .await
+    .map_err(|_| "unavailable")?
+    .map_err(|_| "unavailable")?;
+    if !window.is_visible().unwrap_or(false) || state.job.lock().unwrap().quitting {
+        return Err("unavailable".into());
+    }
+    Ok(saved)
 }
 #[tauri::command]
 pub fn sync_stop(
@@ -567,7 +641,7 @@ pub fn sync_stop(
         let Some(plan) = card.plan.clone() else {
             return false;
         };
-        card.phase = Phase::Reconciling;
+        card.transition(Phase::Reconciling);
         job.sequence += 1;
         plan
     };
@@ -624,6 +698,47 @@ pub fn stop_proposal(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, r
 mod tests {
     use super::*;
     #[test]
+    fn history_survives_snapshot_clones_and_deduplicates_phase_notifications() {
+        let mut card = Card::new();
+        card.request = "request".into();
+        card.transition(Phase::Review);
+        assert!(card.approve("request"));
+        card.transition(Phase::Starting);
+        card.transition(Phase::Running);
+        let snapshot = card.clone();
+        assert!(card.stop());
+        assert!(!card.stop());
+        card.transition(Phase::StoppedPending);
+        assert_eq!(snapshot.activity.len(), 4);
+        assert_eq!(card.activity.len(), 6);
+        assert_eq!(card.activity.back().unwrap().phase, Phase::StoppedPending);
+        for _ in 0..20 {
+            card.transition(Phase::Reconciling);
+            card.transition(Phase::StoppedPending);
+        }
+        assert_eq!(card.activity.len(), 32);
+        assert_eq!(card.activity.front().unwrap().number, 15);
+        assert_eq!(card.activity.back().unwrap().number, 46);
+        assert_eq!(Card::new().activity.len(), 1);
+    }
+    #[test]
+    fn exit_distinguishes_pending_receipt_from_unconfirmed_exit() {
+        let mut job = Job::default();
+        assert!(job.exit_notice().is_none());
+        job.card = Some(Card::new());
+        job.card.as_mut().unwrap().phase = Phase::Running;
+        assert!(job.pending_work());
+        job.stop_proposal();
+        assert!(job.pending_work());
+        job.card.as_mut().unwrap().phase = Phase::Unknown;
+        assert!(!job.pending_work());
+        assert!(job.exit_notice().unwrap().contains("无法确认"));
+        job.card.as_mut().unwrap().phase = Phase::StoppedPending;
+        assert!(job.exit_notice().unwrap().contains("待同步"));
+        job.card.as_mut().unwrap().phase = Phase::Stopped;
+        assert!(job.exit_notice().is_none());
+    }
+    #[test]
     fn write_requires_separate_matching_decision() {
         let mut c = Card::new();
         c.request = "id".into();
@@ -637,6 +752,25 @@ mod tests {
         assert!(!c.approve_change("stale"));
         assert!(c.approve_change("id"));
         assert!(!c.approve_change("id"));
+    }
+    #[test]
+    fn native_answer_is_bound_to_one_approved_execution_and_request() {
+        let mut c = Card::new();
+        c.execution = "exec".into();
+        c.request = "request".into();
+        c.native = true;
+        c.transition(Phase::Reconciling);
+        assert!(!c.attach_answer("exec", "request", true, "42".into()));
+        c.approved = true;
+        assert!(!c.attach_answer("other", "request", true, "42".into()));
+        assert!(!c.attach_answer("exec", "other", true, "42".into()));
+        c.cancelled = true;
+        assert!(!c.attach_answer("exec", "request", true, "42".into()));
+        c.cancelled = false;
+        assert!(c.attach_answer("exec", "request", false, "42".into()));
+        assert!(!c.attach_answer("exec", "request", true, "1".into()));
+        assert!(!c.linked);
+        assert_eq!(c.answer, Some("42".into()));
     }
     #[test]
     fn one_decision_and_no_stale_approval() {

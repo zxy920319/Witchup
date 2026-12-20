@@ -7,6 +7,7 @@ import { useInventory } from "../src/inventory";
 
 const mock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class {},
   invoke: (...args: unknown[]) =>
     args[0] === "list_disks" ? Promise.resolve([]) : mock(...args),
 }));
@@ -37,6 +38,116 @@ const row = {
   category: "other",
   duplicate: false,
 };
+it("retries failed history and results without a new job or sequence", async () => {
+  const store = useInventory();
+  mock
+    .mockResolvedValueOnce(init)
+    .mockRejectedValueOnce("history unavailable")
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockRejectedValueOnce("page unavailable")
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([row])
+    .mockResolvedValueOnce(init);
+  await store.refresh();
+  expect(store.error).toBe("history unavailable");
+  await store.refresh();
+  expect(store.error).toBe("page unavailable");
+  await store.refresh();
+  await store.refresh();
+  expect(store.files).toEqual([row]);
+  expect(store.error).toBe("");
+  expect(mock.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "snapshot",
+    "scans",
+    "snapshot",
+    "scans",
+    "results",
+    "snapshot",
+    "results",
+    "snapshot",
+  ]);
+});
+it("keeps the metric, range and file filter through a round trip, with one active grant", async () => {
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  const now = Date.now();
+  const readings = Array.from({ length: 12 }, (_, i) => ({
+    device: "local",
+    source: "Win32",
+    generation: 7,
+    at_ms: now - i * 2000,
+    ttl_ms: 6000,
+    cpu_percent: 35,
+    total_bytes: 2 ** 30,
+    available_bytes: 2 ** 29,
+    process_count: 312,
+    receive_bps: i === 1 ? null : 1024,
+    send_bps: null,
+    volume: { total: 2 ** 34, free: 2 ** 33, at_ms: now },
+  }));
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([summary])
+    .mockResolvedValueOnce([row])
+    .mockResolvedValueOnce(7)
+    .mockResolvedValueOnce(readings)
+    .mockResolvedValue(undefined);
+  const view = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    useInventory().filter = "demo";
+    await view.findAll("aside button")[2].trigger("click");
+    await view.get("header button").trigger("click");
+    await flushPromises();
+    await view.get('input[aria-label="筛选服务"]').setValue("搜索");
+    await view.get("select[aria-label=监控指标]").setValue("receive");
+    await view.get("select[aria-label=采样范围]").setValue("10");
+    expect(view.get("figure").findAll("circle")).toHaveLength(9);
+    expect(
+      view.get("figure svg path:nth-child(2)").attributes("d").match(/M/g),
+    ).toHaveLength(2);
+    expect(view.text()).toContain("8.0 / 16.0 GiB");
+    const jump = view.get("[data-inventory]");
+    (jump.element as HTMLButtonElement).focus();
+    await jump.trigger("click");
+    await flushPromises();
+    expect(
+      (view.get('input[aria-label="搜索文件"]').element as HTMLInputElement)
+        .value,
+    ).toBe("demo");
+    await view.get("[data-return]").trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(jump.element);
+    expect(
+      (view.get('input[aria-label="筛选服务"]').element as HTMLInputElement)
+        .value,
+    ).toBe("搜索");
+    expect(view.findAll("tbody tr")).toHaveLength(10);
+    expect((view.get("select").element as HTMLSelectElement).value).toBe(
+      "receive",
+    );
+    expect(
+      mock.mock.calls.filter(([cmd]) => cmd === "start_local"),
+    ).toHaveLength(1);
+    await jump.trigger("click");
+    mock.mockRejectedValueOnce(new Error("offline"));
+    await view.findAll("aside button")[3].trigger("click");
+    await flushPromises();
+    expect(view.get("aside [role=alert]").text()).toContain("停止未确认");
+    expect(view.find("figure").exists()).toBe(false);
+    await view.findAll("aside button")[3].trigger("click");
+    await flushPromises();
+    expect(view.find("aside [role=alert]").exists()).toBe(false);
+    expect(
+      mock.mock.calls.filter(([cmd]) => cmd === "stop_local"),
+    ).toHaveLength(2);
+    expect(mock).toHaveBeenCalledWith("stop_local", { generation: 7 });
+    expect(view.find("figure").exists()).toBe(false);
+  } finally {
+    view.unmount();
+    scroll.mockRestore();
+  }
+});
 beforeEach(() => {
   mock.mockReset();
   setActivePinia(createPinia());
@@ -54,6 +165,183 @@ it("refreshes after a scan and navigates to local history", async () => {
   expect(view.text()).toContain("已完成");
   view.unmount();
 });
+it("opens only the indexed history row, preserves search and restores focus after replacement", async () => {
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([
+      { ...summary, id: 3, status: "cancelled" },
+      { ...summary, id: 2 },
+      summary,
+    ])
+    .mockResolvedValueOnce([row]);
+  const view = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    useInventory().filter = "demo";
+    await view.findAll("aside button")[1].trigger("click");
+    expect(view.findAll("button[data-scan-row]")).toHaveLength(1);
+    await view.get('button[data-scan-row="2"]').trigger("click");
+    await flushPromises();
+    expect(view.text()).toContain("盘点开始于");
+    expect(document.activeElement).toBe(
+      view.get("[data-back-history]").element,
+    );
+    expect(
+      (view.get('input[aria-label="搜索文件"]').element as HTMLInputElement)
+        .value,
+    ).toBe("demo");
+    mock
+      .mockResolvedValueOnce({ ...init, sequence: 2 })
+      .mockResolvedValueOnce([
+        { ...summary, id: 4 },
+        { ...summary, id: 2 },
+        summary,
+      ])
+      .mockResolvedValueOnce([{ ...row, path: "demo-new.txt" }]);
+    await useInventory().refresh();
+    expect(view.text()).toContain("所选记录的明细已被更新");
+    expect(view.text()).toContain("demo-new.txt");
+    await view.get("[data-back-history]").trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(
+      view.get('span[data-scan-row="2"]').element,
+    );
+    expect(view.get("button[data-scan-row]").attributes("data-scan-row")).toBe(
+      "4",
+    );
+  } finally {
+    view.unmount();
+    scroll.mockRestore();
+  }
+});
+it.each(["review", "proposed"])(
+  "requires a fresh visible snapshot for private %s text",
+  async (phase) => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const snapshot = {
+      ...init,
+      proposal: {
+        phase,
+        project: "p",
+        ticket: "test",
+        revision: 1,
+        request: "r",
+        native: true,
+        text_task: true,
+        execution: "run",
+        prompt: "private prompt",
+        answer: "private answer",
+      },
+    };
+    let late!: (s: unknown) => void, fresh!: (s: unknown) => void;
+    mock
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(() => new Promise((resolve) => (late = resolve)))
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (fresh = resolve)),
+      );
+    const view = mount(App);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(view.text()).toContain("private");
+      const pending = useInventory().refresh();
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(4100);
+      expect(view.text()).not.toContain("private");
+      expect(useInventory().state.proposal?.answer).toBeNull();
+      if (phase === "review") {
+        expect(view.text()).not.toContain("算术题");
+        expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
+        expect(view.get("[data-stop]").attributes("disabled")).toBeUndefined();
+      }
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      late({ ...snapshot, sequence: 2 });
+      await pending;
+      expect(view.text()).not.toContain("private");
+      fresh(snapshot);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(view.text()).toContain("private");
+    } finally {
+      view.unmount();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+it("expires a stalled task snapshot, retains local stop and accepts a fresh same-sequence reply", async () => {
+  vi.useFakeTimers();
+  const snapshot = {
+    ...init,
+    proposal: {
+      phase: "running",
+      project: "p",
+      ticket: "test",
+      revision: 1,
+      request: "r",
+    },
+  };
+  mock
+    .mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce([])
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValueOnce(snapshot);
+  const view = mount(App);
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    expect(view.text()).toContain("DSH 正在运行");
+    // The last good reading expires at 6s. The next poll starts at 250ms
+    // and times out at 6250ms, before the successful retry at 6500ms.
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(view.text()).not.toContain("DSH 正在运行");
+    expect(view.text()).toContain("任务状态未知");
+    expect(view.get("[data-stop]").attributes("disabled")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(420);
+    expect(view.text()).toContain("DSH 正在运行");
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+it.each(["scans", "results"])(
+  "keeps polling during a stalled %s read and ignores late rows",
+  async (stalled) => {
+    vi.useFakeTimers();
+    let finish!: (rows: unknown[]) => void;
+    let attempts = 0;
+    let snapshots = 0;
+    mock.mockImplementation(async (name) => {
+      if (name === "snapshot") {
+        snapshots++;
+        return init;
+      }
+      if (name === stalled && ++attempts === 1)
+        return new Promise((resolve) => (finish = resolve));
+      return name === "scans" ? [summary] : [row];
+    });
+    const view = mount(App);
+    const store = useInventory();
+    try {
+      await vi.advanceTimersByTimeAsync(5300);
+      expect(snapshots).toBeGreaterThan(2);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(attempts).toBe(2);
+      finish([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.stale).toBe(false);
+      expect(store.files).toEqual([row]);
+      expect(store.error).toBe("");
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  },
+);
 it("keeps same-size changes separate from unknown content", async () => {
   const change = {
     added: 0,
@@ -96,6 +384,28 @@ it("keeps stale pages out when a filter changes", async () => {
   expect(store.more).toBe(false);
   expect(store.files[0].path).toBe("new.txt");
 });
+it("queries model files without implying residency and rejects late unfiltered results", async () => {
+  const store = useInventory();
+  store.history = [summary];
+  store.filter = "demo";
+  let done!: (rows: unknown[]) => void;
+  mock.mockImplementationOnce(() => new Promise((r) => (done = r)));
+  const earlier = store.load();
+  mock.mockResolvedValueOnce([
+    { ...row, path: "demo.gguf", category: "model" },
+  ]);
+  await store.showModels(true);
+  done([row]);
+  await earlier;
+  expect(mock).toHaveBeenLastCalledWith("results", {
+    id: 1,
+    filter: "demo",
+    offset: 0,
+    models: true,
+  });
+  expect(store.files.map((f) => f.path)).toEqual(["demo.gguf"]);
+  expect(store.filter).toBe("demo");
+});
 it("uses a sentinel row and never requests an empty next page", async () => {
   const store = useInventory();
   store.history = [summary];
@@ -120,19 +430,67 @@ it("passes no path or command from the webview and refuses paused starts", async
     reconcile: false,
   });
 });
+it("keeps the active partial index separate from the complete baseline and gates reconciliation", async () => {
+  const store = useInventory();
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([
+      { ...summary, id: 2, status: "partial", offline: 1 },
+      summary,
+    ])
+    .mockResolvedValueOnce([row]);
+  const view = mount(App);
+  await flushPromises();
+  expect(view.text()).toContain("已保留上次完整基线");
+  expect(mock).toHaveBeenLastCalledWith(
+    "results",
+    expect.objectContaining({ id: 2 }),
+  );
+  store.stale = true;
+  await store.start(true, true);
+  expect(mock).not.toHaveBeenCalledWith("pick_scan", expect.anything());
+  store.stale = false;
+  mock.mockResolvedValueOnce(false);
+  await store.start(true, true);
+  expect(mock).toHaveBeenLastCalledWith("pick_scan", {
+    hash: true,
+    reconcile: true,
+  });
+  view.unmount();
+});
 it("can cancel while a scan is already running", async () => {
-  mock.mockResolvedValueOnce({ ...init, busy: true }).mockResolvedValueOnce([]);
+  mock
+    .mockResolvedValueOnce({ ...init, busy: true, scan_generation: 1 })
+    .mockResolvedValueOnce([]);
   const view = mount(App);
   await flushPromises();
   mock
-    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(true)
     .mockResolvedValueOnce({ ...init, sequence: 2 })
     .mockResolvedValueOnce([{ ...summary, status: "cancelled" }]);
   await view.get("header button").trigger("click");
   await flushPromises();
-  expect(mock).toHaveBeenCalledWith("cancel");
+  expect(mock).toHaveBeenCalledWith("cancel", { generation: 1 });
   expect(view.text()).toContain("选择文件夹");
   view.unmount();
+});
+
+it("never retries a late cancellation against a replacement scan", async () => {
+  const store = useInventory();
+  store.state = { ...init, busy: true };
+  await store.cancel();
+  expect(mock).not.toHaveBeenCalled();
+  store.state.scan_generation = 1;
+  mock.mockResolvedValueOnce(false).mockResolvedValueOnce({
+    ...init,
+    busy: true,
+    scan_generation: 3,
+    sequence: 3,
+  });
+  await store.cancel();
+  expect(mock.mock.calls.map(([name]) => name)).toEqual(["cancel", "snapshot"]);
+  expect(store.state.scan_generation).toBe(3);
+  expect(store.error).toContain("未停止其他扫描");
 });
 
 it.each([
@@ -153,7 +511,7 @@ it.each([
 });
 it("filters model candidates before pagination and labels filename precision", async () => {
   const store = useInventory();
-  store.models = true;
+  store.modelsOnly = true;
   mock
     .mockResolvedValueOnce(init)
     .mockResolvedValueOnce([summary])
@@ -206,7 +564,7 @@ it("drills into a literal folder, returns and combines file filters", async () =
   mock.mockResolvedValue([]);
   await view.get("[data-duplicates]").setValue(true);
   await flushPromises();
-  useInventory().models = true;
+  await view.get("[data-model-filter]").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenLastCalledWith("results", {
     id: 1,
@@ -954,7 +1312,7 @@ it("retains monitor filters only and requires a fresh opt-in after visiting Vaul
       };
     if (op === "start_local") return ++id;
     if (op === "read_local")
-      return {
+      return [{generation:id,
         device: "local",
         source: "Win32",
         at_ms: Date.now(),
@@ -963,7 +1321,7 @@ it("retains monitor filters only and requires a fresh opt-in after visiting Vaul
         available_bytes: 1024,
         total_bytes: 2048,
         process_count: 234,
-      };
+      }];
     return [];
   });
   const v = mount(App);

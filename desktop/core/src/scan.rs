@@ -101,7 +101,6 @@ fn category(path: &Path) -> &'static str {
         .as_str()
     {
         "db" | "sqlite" | "sqlite3" | "vhdx" | "sys" => "protected",
-        "safetensors" | "gguf" | "onnx" | "ckpt" => "model",
         "log" | "dmp" | "tmp" => "temporary",
         _ => "other",
     }

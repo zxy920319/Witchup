@@ -34,7 +34,7 @@ fn main() {
         assert!(pin("WITCHUP_CLIENT_SHA256").is_some(), "missing Client pin");
     }
     let hash = build.or_else(|| {
-        fs::read(path)
+        fs::read(&path)
             .ok()
             .map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)))
     });
@@ -55,5 +55,17 @@ fn main() {
         format!("const GH_PIN: Option<[u8;32]> = {gh_hash:?};"),
     )
     .unwrap();
+    if env::var_os("CARGO_FEATURE_SMOKE").is_some() {
+        let fixture = path.with_file_name("examples").join("truncated_worker.exe");
+        println!("cargo:rerun-if-changed={}", fixture.display());
+        let hash = fs::read(fixture)
+            .ok()
+            .map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)));
+        fs::write(
+            out.join("fault.rs"),
+            format!("const FAULT_PIN: Option<[u8;32]> = {hash:?};"),
+        )
+        .unwrap();
+    }
     tauri_build::build()
 }

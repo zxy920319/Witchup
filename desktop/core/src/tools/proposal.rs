@@ -555,18 +555,19 @@ impl Phase {
         )
     }
 }
+pub struct Review {
+    pub project: String,
+    pub ticket: String,
+    pub execution: String,
+    pub request: String,
+    pub revision: i64,
+    pub capability: Capability,
+    pub prompt: Option<String>,
+}
 pub trait Controls {
     fn display(&self, state: Phase);
-    fn review(
-        &self,
-        project: String,
-        ticket: String,
-        request: String,
-        revision: i64,
-        capability: Capability,
-        prompt: Option<&str>,
-    );
-    fn answer(&self, request: &str, linked: bool, value: String);
+    fn review(&self, review: Review);
+    fn answer(&self, execution: &str, request: &str, linked: bool, value: String);
     fn change_approved(&self) -> bool;
     fn approved(&self) -> bool;
     fn cancelled(&self) -> bool;
@@ -727,14 +728,15 @@ fn run_checked(
             }
             break;
         }
-        ui.review(
-            uuid(plan.target.project),
-            uuid(plan.target.ticket),
-            uuid(plan.request),
-            plan.target.revision,
-            plan.capability,
-            prompt,
-        );
+        ui.review(Review {
+            project: uuid(plan.target.project),
+            ticket: uuid(plan.target.ticket),
+            execution: uuid(plan.target.execution),
+            request: uuid(plan.request),
+            revision: plan.target.revision,
+            capability: plan.capability,
+            prompt: prompt.map(str::to_owned),
+        });
         let poll =
             || permit.confirm_delivery(&req, client.exchange("poll", &g, || !ui.cancelled()));
         let mut when = Instant::now();
@@ -815,12 +817,22 @@ fn run_checked(
         }
         if trusted && returned && !ui.cancelled() && permit.valid() {
             if task.is_some() {
-                ui.answer(&uuid(plan.request), true, ledger.full_text(&req.intent()?)?);
+                ui.answer(
+                    &uuid(plan.target.execution),
+                    &uuid(plan.request),
+                    true,
+                    ledger.full_text(&req.intent()?)?,
+                );
             } else {
                 let (linked, value) = ledger
                     .answer(&req.intent()?)?
                     .ok_or("missing typed answer")?;
-                ui.answer(&uuid(plan.request), linked, value.to_string());
+                ui.answer(
+                    &uuid(plan.target.execution),
+                    &uuid(plan.request),
+                    linked,
+                    value.to_string(),
+                );
             }
         }
         if change && returned && ledger.outcome(&req)? == Phase::Proposed {

@@ -1,8 +1,36 @@
 # Witchup Desktop development preview
 
+## Read-only inventory and monitoring
+
+The model filter includes weights, incomplete downloads, disabled files and possible cache blobs. The list and the directory breakdown share the same category selection. Precision is a hint from a filename. The preview has no authorized runtime model feed. Service health, residency and inference each display 未知 until a permitted source can report them. A listening port, a busy GPU and a matching filename cannot establish any of these states.
+
+The Windows copy tests use disposable folders on two different volumes. If the checkout is under a protected directory such as .witchup, set WITCHUP_TEST_SECOND_VOLUME to an existing local scratch directory outside that tree on the second volume. Only the test fixtures use this variable. The production grant checks still apply to both paths.
+
+From 本机监控, open 文件盘点 or 查看已盘点的模型文件 and select 查看空间分布. The view groups matching paths by immediate child in the latest published index. Enter a directory to see its children. 返回上级 restores the previous page, keyboard focus and scroll position. Changing the search, category or scan resets the view to the inventory root. Each page shows up to 50 entries. Percentages use all matching logical bytes in the current directory, including entries on later pages. Hard links can contribute more than once. These numbers cannot predict space recovered by deleting files. The query accepts relative index keys and never opens a file from the displayed path.
+
+In 扫描历史, 查看明细 opens the indexed row with the current filters. 返回扫描历史 restores focus to that scan. If another scan replaces the index, the view identifies the change. A partial index includes only the readable files. The last complete comparison baseline is retained. The optional second pass requires explicit content hashing and uses the same folder grant. Cancelling either pass revokes that grant.
+
+The window sends cancellation for the displayed scan only. Tray cancellation targets the current scan. Slow inventory reads time out independently of task polling. When a monitor stop cannot be confirmed, the interface clears its local readings immediately and offers a retry for the same subscription. The tray can also stop sampling. A delegated task card keeps up to 32 phase changes in memory across window reconstruction. Opening this history cannot replay approvals.
+
 The Windows shell lets you choose a local folder, run a one-time inventory, cancel it, and inspect the latest results and local scan history. Content hashing is opt-in. Closing the window hides it. Use the tray to restore the window, pause new scans, cancel the current scan or quit. A second launch restores the first instance.
 
-Open 本机监控 and choose 开启本次监控 to read aggregate Windows CPU, physical memory and process counts. CPU needs two samples. The view requests data every two seconds, marks data stale after six seconds and keeps up to 30 readings in memory. Leaving the view or hiding the window stops monitoring. A monitor subscription cannot inspect sessions, control processes or query remote devices.
+Open 本机监控 and choose 开启本次监控 to read Windows CPU, physical memory, process count, system volume capacity and physical adapter byte rates. Windows PDH provides aggregate physical disk read/write rates and dedicated memory across GPU adapters. These counters expire after 15 seconds and cannot establish model residency or inference. CPU, disk and network rates need two continuous samples. Network changes and counter resets leave gaps. No network payloads or adapter names are displayed or stored. Capacity refreshes every 30 seconds. Remaining memory and system volume space below 10% trigger a local visual warning. Adjust the threshold for this subscription or set it to zero to disable warnings. Expired readings cannot trigger a warning. The view requests data every two seconds and marks data stale after six seconds. Closing to the tray samples every ten seconds. Reopening restores up to 30 readings from the same in-memory subscription. Switching to file inventory or scan history keeps the grant active with a sidebar stop action. Use 停止本机监控并清空趋势 in the tray even while the window is hidden. Stopping or discarding the page clears monitoring history. A monitor subscription cannot inspect sessions, control processes or query remote devices.
+
+The service list requests query-only status for EventLog, WSearch and wuauserv from the local Windows Service Control Manager. A separate bounded poll runs about every 15 seconds while monitoring. Unavailable status stays unknown. At the same cadence Windows IP Helper checks only whether TCP ports 11434 and 8188 have a local listener. No connection is opened and no addresses or process IDs are retained. If either address family is unavailable and no listener was observed, the result stays unknown. Neither service state nor a bound port establishes application identity, health or task activity. Switching device and connection generations is tested with synthetic sources only. No Home endpoint or command channel is enabled.
+
+The GPU trend shows the busiest engine across adapters. The sampler groups Windows GPU engine counters by adapter, physical GPU and engine, adds the contributions to each engine and keeps the largest percentage. Process identifiers and counter names are discarded before publishing. Missing or invalid counters leave a gap. Utilization alone cannot establish which application is working.
+
+Select a service to review its observations within the current in-memory history. Repeated polls of the same cached status appear once. Changing the device, source or grant clears the selection. Reconnecting requires a new generation. No extra service query is sent when opening details.
+
+The Desktop process tree is a separate one-shot view inside an active local subscription. Windows Tool Help enumerates process relationships in memory. The host checks creation times along its own branch and returns at most 64 process IDs, parent IDs and thread counts. Unrelated processes, command lines and names are excluded from the response. The view clears on navigation, revocation or after 15 seconds. A parent relationship grants no authority to control that process.
+
+Model files opens a read-only category filter on the latest completed directory inventory. It combines the current path search with extension-based classification before pagination. File sizes and counts in the header describe the whole scan. The filter neither reads weights nor queries a running model server.
+
+Before starting, uncheck either optional group to omit its native queries for this subscription. Basic monitoring keeps CPU, memory, process count, volume capacity and network rates. The service option controls SCM and local listeners. The performance option controls disk throughput, GPU usage and dedicated memory. Stop and start again to change scope. Device authorization and external tool access remain separate.
+
+Starting reserves a generation for six seconds. Sampling begins only when a visible window returns that generation on its first read. A lost start reply cannot enable tray sampling. Stopping cancels a reservation as well as an active subscription.
+
+Open 本次任务活动 on a delegated request to see up to 32 phase changes for that card. Each entry contains an ordinal, local timestamp and phase. A rebuilt view receives the same list. Repeated notifications of the same phase do not add an entry. Activity is memory-only and cannot approve or replay an action. A stalled status snapshot prevents new approvals until the host responds again.
 
 The [native session and result contract](HARNESS-DECISION.md) describes the local approval boundary and the current one-turn verification scope.
 
@@ -22,7 +50,23 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 Start the preview with `target/debug/witchup-desktop.exe`. Use a disposable folder first. Run the tests on an ordinary Windows account that can create a temporary AppContainer. A nested sandbox may reject this operation. The host refuses to fall back to an unrestricted process. The debug image pin verifies local build consistency. Distribution remains disabled pending trusted signing and installation checks.
 
-To run the optional desktop smoke test, close the preview first. Run `cargo run --locked -p witchup-desktop --features smoke`. This build opens a real webview, checks the IPC handshake and tray, hides the window, scans synthetic data, launches a second instance and exits. Rebuild without the smoke feature for interactive use.
+To run the optional desktop smoke test, close the preview first. Run `cargo run --locked -p witchup-desktop --features smoke`. This build opens a real webview, checks the IPC handshake and tray, hides the window, scans synthetic data, launches a second instance, revokes monitoring, destroys the main window and issues two restore requests. The rebuilt view must query the same completed scan without restarting monitoring or duplicating the window or history row. The smoke identifier is scoped to the build directory so tests in parallel worktrees do not wake each other. The restored WebView also starts monitoring, handles a tray revocation and stops a fresh grant from the page. Rebuild without the smoke feature for interactive use.
+
+### Interrupted scan during window reconstruction
+
+Build the regular Worker first. Then run the following in a debug checkout with a built UI.
+
+```powershell
+cargo build --locked -p witchup-core --example truncated_worker
+cargo run --locked -p witchup-desktop --features smoke -- --fault
+cargo build --locked -p witchup-desktop
+```
+
+The smoke build pins a separate test child that returns one complete response and exits partway through the next. The host destroys the window after the first file. It waits for the restored view to query the in-flight ID before continuing. Exit code zero requires one interruption for that ID, the original completed page, rejection of the partial page and exactly four host state transitions. Only the smoke build accepts this test mode. The production picker has no image parameter.
+
+### Independent process lifetime
+
+After building the regular Worker and UI, run `cargo test --locked -p witchup-desktop --features smoke --test lifetime -- --test-threads=1`. The test launches a separate fixture, checks that pausing blocks new scans while monitoring continues, then calls the same exit handler as the tray. The host checks that it released its hidden sampler. The fixture must answer a second request after Desktop exits. This checks process lifetime without accessing an installed AI tool or a real session. Rebuild the default desktop binary for interactive use.
 
 ### Signed Worker rehearsal
 

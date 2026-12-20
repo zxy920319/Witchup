@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface Scan {
@@ -38,6 +38,7 @@ interface FileItem {
   group_id?: number | null;
 }
 interface Snapshot {
+  scan_generation?: number | null;
   remaining_roots?: number;
   model_batch?: number | null;
   handoff_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
@@ -108,7 +109,7 @@ export const useInventory = defineStore("inventory", () => {
     selected.value = id;
     filter.value = "";
     duplicates.value = false;
-    models.value = false;
+    modelsOnly.value = false;
     large.value = false;
     await load();
   }
@@ -122,33 +123,97 @@ export const useInventory = defineStore("inventory", () => {
   const minimum = computed(() =>
     duplicates.value ? (large.value ? 16 * 1024 * 1024 : 0) : null,
   );
-  const models = ref(false);
   const filter = ref("");
+  const modelsOnly = ref(false);
+  async function showModels(value: boolean) {
+    if (modelsOnly.value === value) return;
+    modelsOnly.value = value;
+    await load();
+  }
   const pending = ref(false);
   const busy = computed(() => pending.value || state.value.busy);
   let generation = 0;
+  let retryPage = false;
+  let retryHistory = false;
+  let refreshError = "";
+  const stale = ref(false);
+  let freshness = 0,
+    issued = 0,
+    settled = 0;
+  onScopeDispose(() => clearTimeout(freshness));
+  function invalidateSnapshot() {
+    // Drop reads issued before the visibility change, including equal sequences.
+    settled = ++issued;
+    clearTimeout(freshness);
+    stale.value = true;
+    const card = state.value.proposal;
+    if (card)
+      state.value = {
+        ...state.value,
+        proposal: { ...card, prompt: null, answer: null },
+      };
+  }
+  async function read<T>(request: Promise<T>, label: string) {
+    let timer = 0;
+    try {
+      return await Promise.race([
+        request,
+        new Promise<never>((_, reject) => {
+          timer = window.setTimeout(
+            () => reject(new Error(label + "查询超时")),
+            6000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function snapshot() {
+    const serial = ++issued;
+    try {
+      const next = await read(invoke<Snapshot>("snapshot"), "本机状态");
+      if (serial < settled || next.sequence < state.value.sequence) return;
+      settled = serial;
+      stale.value = false;
+      clearTimeout(freshness);
+      freshness = window.setTimeout(() => {
+        stale.value = true;
+      }, 6000);
+      return { next, serial };
+    } catch (error) {
+      if (serial < settled) return;
+      settled = serial;
+      stale.value = true;
+      throw error;
+    }
+  }
   async function load(start = 0) {
     const current = ++generation,
-      onlyModels = models.value,
+      onlyModels = modelsOnly.value,
       onlyDuplicates = minimum.value,
       query = filter.value;
     const id = last.value?.id;
+    retryPage = false;
     files.value = [];
     more.value = false;
     offset.value = start;
     if (!id) return;
     try {
-      const result = await invoke<FileItem[]>("results", {
-        id,
-        filter: query,
-        models: onlyModels,
-        ...(onlyDuplicates !== null ? { duplicateMin: onlyDuplicates } : {}),
-        offset: start,
-      });
+      const result = await read(
+        invoke<FileItem[]>("results", {
+          id,
+          filter: query,
+          models: onlyModels,
+          ...(onlyDuplicates !== null ? { duplicateMin: onlyDuplicates } : {}),
+          offset: start,
+        }),
+        "文件列表",
+      );
       if (
         current === generation &&
         minimum.value === onlyDuplicates &&
-        models.value === onlyModels &&
+        modelsOnly.value === onlyModels &&
         filter.value === query &&
         last.value?.id === id
       ) {
@@ -160,41 +225,79 @@ export const useInventory = defineStore("inventory", () => {
       if (
         current === generation &&
         minimum.value === onlyDuplicates &&
-        models.value === onlyModels &&
-        filter.value === query
-      )
+        modelsOnly.value === onlyModels &&
+        filter.value === query &&
+        last.value?.id === id
+      ) {
+        retryPage = true;
         error.value = String(e);
+      }
     }
   }
   const lastSnapshotAt = ref(0);
-  async function refresh() {
+  let readingHistory = false;
+  async function refresh(background = false) {
+    if (document.hidden) return;
     try {
       const requestedAt = Date.now();
-      const next = await invoke<Snapshot>("snapshot");
-      if (next.sequence >= state.value.sequence)
-        lastSnapshotAt.value = Math.max(lastSnapshotAt.value, requestedAt);
+      const readback = await snapshot();
+      if (!readback || readback.serial !== settled || document.hidden) return;
+      const { next } = readback;
       const previous = state.value;
-      if (next.sequence <= previous.sequence) return;
-      state.value = next;
-      if (previous.sequence < 0 || !next.busy) {
-        const id = last.value?.id;
-        const rows = await invoke<Scan[]>("scans");
-        if (state.value.sequence !== next.sequence) return;
+      if (next.sequence < previous.sequence) return;
+      lastSnapshotAt.value = Math.max(lastSnapshotAt.value, requestedAt);
+      const changed = next.sequence > previous.sequence;
+      if (changed) {
         if (previous.busy && !next.busy) selected.value = null;
-        if (
-          rows.find((s) => s.status === "complete" || s.status === "partial")
-            ?.id !== latest.value?.id
-        )
-          selected.value = null;
-        history.value = rows;
-        if (id !== last.value?.id) await load();
+        state.value = next;
       }
+      else if (previous.proposal || next.proposal)
+        state.value.proposal = next.proposal;
+      const needsHistory = changed && (previous.sequence < 0 || !next.busy);
+      if (readingHistory) {
+        retryHistory ||= needsHistory;
+        return;
+      }
+      const update = refreshInventory(next, needsHistory);
+      if (!background) await update;
     } catch (e) {
-      error.value = String(e);
+      refreshError = String(e);
+      error.value = refreshError;
+    }
+  }
+  async function refreshInventory(next: Snapshot, needsHistory: boolean) {
+    const fetchHistory = retryHistory || needsHistory;
+    try {
+      if (fetchHistory) {
+        readingHistory = true;
+        retryHistory = false;
+        const id = last.value?.id;
+        const rows = await read(invoke<Scan[]>("scans"), "盘点历史");
+        if (state.value.sequence !== next.sequence) {
+          retryHistory = true;
+          return;
+        }
+        if (rows.find(s => s.status === "complete" || s.status === "partial")?.id !== latest.value?.id) selected.value = null;
+        history.value = rows;
+        if (id !== last.value?.id) {
+          await load();
+          return;
+        }
+      }
+      if (error.value === refreshError) error.value = "";
+      refreshError = "";
+      if (retryPage) await load(offset.value);
+    } catch (e) {
+      if (fetchHistory) retryHistory = true;
+      refreshError = String(e);
+      error.value = refreshError;
+    } finally {
+      if (fetchHistory) readingHistory = false;
     }
   }
   async function start(hash: boolean, reconcile = false) {
-    if (busy.value || state.value.paused || !state.value.ready) return;
+    if (stale.value || busy.value || state.value.paused || !state.value.ready)
+      return;
     pending.value = true;
     error.value = "";
     try {
@@ -213,16 +316,22 @@ export const useInventory = defineStore("inventory", () => {
     }
   }
   async function cancel() {
+    const generation = state.value.scan_generation;
+    if (!state.value.busy || !generation) return;
     try {
-      await invoke("cancel");
+      const accepted = await invoke<boolean>("cancel", { generation });
       await refresh();
+      if (!accepted && !stale.value)
+        error.value = "原扫描已结束或正在取消，未停止其他扫描。";
     } catch (e) {
       error.value = String(e);
     }
   }
   return {
+    invalidateSnapshot,
     lastSnapshotAt,
     state,
+    stale,
     history,
     archived,
     reopen,
@@ -232,7 +341,8 @@ export const useInventory = defineStore("inventory", () => {
     error,
     offset,
     filter,
-    models,
+    modelsOnly,
+    showModels,
     duplicates,
     large,
     minimum,
