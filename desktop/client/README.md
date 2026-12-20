@@ -11,6 +11,10 @@ in WITCHUP_DESKTOP_RPC_V1_SHA256 for a signed .local\bin\witchup.exe under
 the Windows profile implementing the desktop RPC contract. Leave it unset
 until a compatible Client ships. Never substitute a discovery or fixture pin.
 Debug builds use the adjacent witchup-client.exe and WITCHUP_CLIENT_SHA256.
+A local RC without the independent RPC pin retains the approved adjacent Client
+for the existing native task workflow. Its standalone submission interface
+reports unavailable. With an RPC pin, failure of independent Client validation
+never causes a fallback to the adjacent executable.
 The host reopens and pins the executable for use. The launcher supplies the
 canonical plan on stdin. Native approval remains with the Desktop user.
 

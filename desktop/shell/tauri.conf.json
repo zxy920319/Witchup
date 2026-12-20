@@ -1,6 +1,6 @@
 {
   "productName": "Witchup",
-  "version": "0.1.0",
+  "version": "0.1.9",
   "identifier": "app.witchup.desktop.preview",
   "build": { "frontendDist": "../ui/dist" },
   "app": {
