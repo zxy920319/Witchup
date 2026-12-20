@@ -214,6 +214,14 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(94);
     }
+    w.eval("document.querySelector('[data-environment]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('[data-env-review]')&&document.querySelector('[data-sync-skill]')&&document.querySelectorAll('main nav button').length===8)location.hash='environment-idle'");
+        w.url()
+            .is_ok_and(|s| s.fragment() == Some("environment-idle"))
+    }) {
+        return Ok(114);
+    }
     w.eval("document.querySelector('[data-staging]')?.click()")?;
     if !until(|| {
         let _=w.eval("if(document.querySelector('main')?.textContent.includes('选择源和目标'))location.hash='staging'");

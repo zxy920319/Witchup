@@ -1,0 +1,95 @@
+//! Fixed bundled Skill sync. No shell, device session or arbitrary arguments.
+use super::{
+    package::{Pins, profile},
+    process::{Diagnostic, Run, environment},
+};
+use crate::Result;
+use std::{path::Path, time::Duration};
+fn launch(home: &Path, live: impl Fn() -> bool) -> Result<&'static str> {
+    let image = profile()?.join(r".local\bin\witchup.exe");
+    let mut pins = Pins::default();
+    pins.file(
+        &image,
+        "3bee0bff973ec86a913893c09918433b0b36c3ef551cc7aefcb1a02073633902",
+    )?;
+    let cwd = tempfile::tempdir()?;
+    pins.dir(cwd.path())?;
+    pins.dir(home)?;
+    let mut env = environment(home)?;
+    env.insert(
+        "HOME".into(),
+        home.to_str().ok_or("invalid profile")?.to_owned(),
+    );
+    let output = Run {
+        single_process: true,
+        image: &image,
+        cwd: cwd.path(),
+        env,
+        args: &["skill", "sync"],
+        input: &[],
+        timeout: Duration::from_secs(25),
+    }
+    .execute(|_| Ok(()), live)?;
+    if output.code == 0
+        && output.diagnostics == 0
+        && output.stdout.ends_with(b"witchup sync complete\n")
+    {
+        return Ok("verified");
+    }
+    if output.diagnostic == Diagnostic::SkillConflict {
+        return Ok("conflict");
+    }
+    Err("unconfirmed sync".into())
+}
+pub fn apply(
+    dir: &Path,
+    confirm: impl FnOnce() -> bool,
+    live: impl Fn() -> bool,
+) -> Result<&'static str> {
+    if !live() || !confirm() || !live() {
+        return Ok("cancelled");
+    }
+    apply_to(dir, &profile()?, live)
+}
+fn apply_to(dir: &Path, home: &Path, live: impl Fn() -> bool) -> Result<&'static str> {
+    let db = crate::store::control(dir)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS skill_sync_runs(at INTEGER NOT NULL,status TEXT NOT NULL); INSERT INTO skill_sync_runs VALUES(unixepoch(),'unconfirmed')")?;
+    let id = db.last_insert_rowid();
+    let result = launch(home, live)?;
+    db.execute(
+        "UPDATE skill_sync_runs SET status=? WHERE rowid=?",
+        rusqlite::params![result, id],
+    )?;
+    Ok(result)
+}
+pub fn history(dir: &Path) -> Result<Vec<(i64, String)>> {
+    let db = crate::store::control(dir)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS skill_sync_runs(at INTEGER NOT NULL,status TEXT NOT NULL)",
+    )?;
+    Ok(db
+        .prepare("SELECT at,status FROM skill_sync_runs ORDER BY rowid DESC LIMIT 10")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+#[test]
+#[ignore = "explicit verified CLI with a disposable user profile only"]
+fn temporary_skill_sync() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir()?;
+    let dir = state.path();
+    let home = tmp.path();
+    assert_ne!(home, profile()?);
+    let file = home.join(r".agents\skills\witchup\SKILL.md");
+    assert_eq!(apply(dir, || false, || true)?, "cancelled");
+    assert!(history(dir)?.is_empty());
+    assert_eq!(apply_to(dir, home, || true)?, "verified");
+    let before = std::fs::read(&file)?;
+    assert_eq!(apply_to(dir, home, || true)?, "verified");
+    assert_eq!(std::fs::read(&file)?, before);
+    std::fs::write(&file, b"local edit")?;
+    assert_eq!(apply_to(dir, home, || true)?, "conflict");
+    assert_eq!(std::fs::read(&file)?, b"local edit");
+    assert_eq!(history(dir)?.len(), 3);
+    Ok(())
+}

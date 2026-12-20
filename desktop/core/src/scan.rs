@@ -49,6 +49,13 @@ pub(crate) fn private(name: &str) -> bool {
             | "sessions"
             | "archived_sessions"
             | "session_index.jsonl"
+            | "session_index.json"
+            | "sessions_index.json"
+            | "sessions_index.jsonl"
+            | "sessions-index.json"
+            | "sessions-index.jsonl"
+            | "session-index.json"
+            | "session-index.jsonl"
             | "history.jsonl"
             | "credentials.json"
             | "credentials.yml"
@@ -748,8 +755,8 @@ fn run_scan(
         let scope = grant.scope()?;
         let previous = c
             .query_row(
-                "SELECT id,files,bytes FROM scans JOIN baselines USING(id)
- WHERE status='complete' AND scope=? AND errors=0 AND offline=0 AND links=0
+                "SELECT id,files,bytes FROM scans JOIN baselines USING(id) JOIN scan_policy USING(id)
+ WHERE policy=3 AND status='complete' AND scope=? AND errors=0 AND offline=0 AND links=0
  ORDER BY id DESC LIMIT 1",
                 [&scope],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -821,6 +828,7 @@ fn run_scan(
         // Obtain the writer slot before the last grant check: a revoke may have
         // arrived while the control DB was busy. Roll back instead of publishing.
         let publication = c.unchecked_transaction()?;
+        publication.execute("INSERT INTO scan_policy(id,policy) VALUES(?,3)", [id])?;
         let ch = summary.change.as_ref();
         publication.execute(
             "INSERT INTO baselines VALUES(?,?,?,?,?,?)",

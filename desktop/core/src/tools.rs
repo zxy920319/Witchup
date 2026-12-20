@@ -1,11 +1,13 @@
 //! Local registry and closed Windows adapters. No caller-supplied commands.
 pub mod bridge;
 pub mod docker;
+pub mod environment;
 mod events;
 pub mod harness;
 pub mod package;
 mod process;
 pub mod proposal;
+pub mod skill_sync;
 use crate::{
     Result,
     scan::{local_directory, open, private},

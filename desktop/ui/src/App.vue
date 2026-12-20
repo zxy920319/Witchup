@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Environment from "./Environment.vue";
 import ExplainScan from "./ExplainScan.vue";
 import ModelReview from "./ModelReview.vue";
 import Processes from "./Processes.vue";
@@ -46,6 +47,7 @@ type Section =
   | "cleanup"
   | "apps"
   | "tasks"
+  | "environment"
   | "processes";
 const section = ref<Section>("files");
 const folders = ref(false);
@@ -279,6 +281,13 @@ onUnmounted(() => {
     >
       <Cpu />本机进程
     </button>
+    <button
+      data-environment
+      :class="{ selected: section === 'environment' }"
+      @click="section = 'environment'"
+    >
+      <Boxes />工具环境
+    </button>
     <p>Assistant</p>
     <button
       data-tasks
@@ -300,7 +309,12 @@ onUnmounted(() => {
     :paused="store.state.paused"
     @refresh="store.refresh"
   />
-  <Processes v-if="section === 'processes'" :size="size" />
+  <Environment
+    v-if="section === 'environment'"
+    :id="store.last?.id ?? null"
+    :key="store.last?.id"
+  />
+  <Processes v-else-if="section === 'processes'" :size="size" />
   <Applications v-else-if="section === 'apps'" :size="size" />
   <Cleanup v-else-if="section === 'cleanup'" />
   <Staging v-else-if="section === 'staging'" />

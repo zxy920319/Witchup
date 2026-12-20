@@ -197,6 +197,7 @@ pub(super) struct Output {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Diagnostic {
     None,
+    SkillConflict,
     PackageIdentity,
     Authentication,
     Permissions,
@@ -247,6 +248,9 @@ fn classify(bytes: &[u8]) -> Diagnostic {
     let s = String::from_utf8_lossy(bytes).to_ascii_lowercase();
     if s.is_empty() {
         Diagnostic::None
+    } else if s.contains("unmanaged or modified skill preserved") || s.contains("review preserved")
+    {
+        Diagnostic::SkillConflict
     } else if s.contains("no package identity") {
         Diagnostic::PackageIdentity
     } else if [

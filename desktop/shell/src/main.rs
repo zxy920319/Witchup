@@ -28,6 +28,7 @@ mod choices;
 mod cleanup;
 mod diagnostics;
 mod docker;
+mod environment;
 mod explain;
 mod model_review;
 mod processes;
@@ -465,6 +466,7 @@ fn main() {
             resident::close_models,
             model_review::model_review,
             model_review::model_publishers,
+            environment::environment_action,
             explain::explain_local,
             explain::close_explanation,
             activity::start_activity,
