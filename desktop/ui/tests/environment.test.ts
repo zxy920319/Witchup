@@ -13,9 +13,37 @@ it("separates the eight views and does not sync on review", async () => {
       run: 5,
       baseline: true,
       added: ["added"],
-      changed: [],
-      removed: [],
+      changed: ["kept"],
+      removed: ["removed"],
       items: [
+        {
+          kind: "agent",
+          name: "手动配置",
+          origin: "仅本次",
+          state: "运行状态未知",
+          flags: [],
+        },
+        {
+          kind: "skill",
+          name: "kept",
+          origin: "项目级",
+          state: "未知",
+          flags: [],
+        },
+        {
+          kind: "skill",
+          name: "added",
+          origin: "项目级",
+          state: "未知",
+          flags: [],
+        },
+        {
+          kind: "plugin",
+          name: "local",
+          origin: "手动配置",
+          state: "禁用",
+          flags: [],
+        },
         {
           kind: "mcp",
           name: "testing",
@@ -27,14 +55,49 @@ it("separates the eight views and does not sync on review", async () => {
     })
     .mockResolvedValueOnce("conflict")
     .mockResolvedValueOnce([[42, "conflict"]]);
-  await v.get("textarea").setValue("{}");
+  const config = JSON.stringify({
+    mcpServers: { testing: { enabled: true, disabled: true } },
+    plugins: { local: false },
+  });
+  await v.get("textarea").setValue(config);
   await v.get("[data-env-review]").trigger("click");
   await flushPromises();
   expect(v.get("textarea").element.value).toBe("");
-  expect(v.findAll("nav button")).toHaveLength(8);
+  expect(call).toHaveBeenCalledWith("environment_action", {
+    action: { kind: "review", id: 5, config },
+  });
+  expect(v.findAll("nav button").map((b) => b.text())).toEqual([
+    "Agent",
+    "项目",
+    "Skills",
+    "MCP",
+    "插件",
+    "安装明细",
+    "重复与风险",
+    "扫描说明",
+  ]);
   for (const button of v.findAll("nav button")) {
     await button.trigger("click");
-    if (button.text() === "项目") expect(v.text()).toContain("added");
+    if (button.text() === "项目") {
+      for (const change of [
+        "新增 1 · added",
+        "移除 1 · removed",
+        "内容变化 1 · kept",
+      ])
+        expect(v.text()).toContain(change);
+    }
+    const names = v.findAll("tbody tr").map((r) => r.findAll("td")[1].text());
+    if (button.text() === "Agent") expect(names).toEqual(["手动配置"]);
+    if (button.text() === "Skills") expect(names).toEqual(["kept", "added"]);
+    if (button.text() === "插件") {
+      expect(names).toEqual(["local"]);
+      expect(v.text()).toContain("禁用");
+    }
+    if (button.text() === "安装明细") expect(names).toHaveLength(5);
+    if (button.text() === "扫描说明")
+      expect(v.text()).toContain("不处理会话索引");
+    if (["重复与风险", "MCP"].includes(button.text()))
+      expect(names).toEqual(["testing"]);
     if (["重复与风险", "MCP", "安装明细"].includes(button.text()))
       expect(v.text()).toContain("开关冲突");
   }
@@ -47,4 +110,39 @@ it("separates the eight views and does not sync on review", async () => {
     action: { kind: "sync" },
   });
   v.unmount();
+});
+it("discards a late review and draft when the keyed scan changes", async () => {
+  const call = vi.mocked(invoke);
+  call.mockReset();
+  let resolve!: (value: unknown) => void;
+  call.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+  const host = mount(
+    {
+      components: { Environment },
+      props: ["id"],
+      template: '<Environment :id="id" :key="id" />',
+    },
+    { props: { id: 5 } },
+  );
+  await host.get("[data-env-review]").trigger("click");
+  await host.setProps({ id: 6 });
+  resolve({
+    run: 5,
+    items: [
+      {
+        kind: "skill",
+        name: "stale",
+        origin: "test",
+        flags: [],
+        state: "未知",
+      },
+    ],
+  });
+  await flushPromises();
+  expect(host.text()).not.toContain("stale");
+  await host.get("textarea").setValue("prior-draft");
+  await host.setProps({ id: 7 });
+  expect(host.get("textarea").element.value).toBe("");
+  expect(call).toHaveBeenCalledTimes(1);
+  host.unmount();
 });

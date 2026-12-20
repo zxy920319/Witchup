@@ -37,3 +37,44 @@ for status in (0, 0, 1):
         ok, _ = skill.sync_skill()
         assert ok == (status == 0) and mock.call_args.args[0][1:] == ["skill","sync"]
 print("legacy sync decisions (stub) accepted twice, modified conflict preserved")
+
+# Only manual project inputs. Never call discover() or consult a real session index.
+import json
+from witchup_vault import agent_ui
+
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp)
+    config = home / "fixture.json"
+    config.write_text(json.dumps({"mcpServers":{"testing":{"enabled":True,"disabled":True}},
+                                  "plugins":{"local":False}}))
+
+    def observe(project, names, rev):
+        root = home / project
+        for name in names:
+            folder = root / "skills" / name
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder/"SKILL.md").write_text(name + str(rev))
+        scan = inventory.Inventory(home)
+        scan.agents["fixture"] = home
+        scan.project(str(root), "fixture", "手动添加")
+        scan.projects[root]["available"] = True
+        scan.skills("fixture", root/"skills", "项目级", str(root))
+        scan.read("fixture", config, "用户级")
+        scan.compare()
+        tabs = {name:agent_ui.view(scan, name)[1] for name in agent_ui.TABS}
+        assert list(tabs) == ["Agent","项目","Skills","MCP","插件","安装明细","重复与风险","扫描说明"]
+        assert [len(tabs[k]) for k in agent_ui.TABS] == [2,1,2,1,1,4,1,5]
+        assert "开关冲突" in repr(tabs["重复与风险"])
+        assert "local" in repr(tabs["插件"]) and "testing" in repr(tabs["MCP"])
+        assert all(name in repr(tabs["Skills"]) for name in names)
+        return {r.name:r.digest for r in scan.items if r.kind=="Skill"}
+
+    first = observe("A", ["kept","removed"], 1)
+    other = observe("B", ["other","project"], 1)
+    (home/"A"/"skills"/"removed"/"SKILL.md").unlink()
+    current = observe("A", ["kept","added"], 2)
+    assert current.keys() - first.keys() == {"added"}
+    assert first.keys() - current.keys() == {"removed"}
+    assert current["kept"] != first["kept"]
+    assert other.keys().isdisjoint(current)
+    print("legacy A/B/A manual scope, eight views, added/removed/changed 1/1/1")
