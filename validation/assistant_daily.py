@@ -25,6 +25,9 @@ def check(repo, variant, rev):
         subprocess.run(["node", "--input-type=module", "-e", """
             import assert from 'node:assert/strict';
             import {pair} from './connect.ts';
+            import {doctor} from './runtime.ts';
+            assert.equal(doctor().available,false);
+            assert.equal(doctor().reason,'missing');
             assert.throws(()=>pair('https://example.invalid','11111111-1111-4111-8111-111111111111'),/install_required/);
         """], cwd=root, env=env, check=True)
         assert not (home / "assistant.dpapi").exists()

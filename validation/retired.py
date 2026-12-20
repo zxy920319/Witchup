@@ -49,8 +49,26 @@ for variant, repo in zip(("PUBLIC", "INTERNAL"), sys.argv[1:], strict=True):
         assert "退役" in run(["--legacy-assistant", "send", "canary"], 4)
         run(["--legacy-assistant", "unknown"], 2)
         run(["doctor", "canary"], 2)
+        # A separate synthetic owner is still responsive after retired control
+        # and read requests, even when given its exact PID.
+        with subprocess.Popen([sys.executable, "-I", "-B", "-c",
+                               "import sys;print('ready',flush=True);print(sys.stdin.readline().strip())"],
+                              env=env, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as peer:
+            try:
+                assert peer.stdout.readline().strip() == b"ready"
+                for cmd in ("end","stop","read","inspect"):
+                    assert "退役" in run([cmd,str(peer.pid)],4)
+                    assert peer.poll() is None
+                reply, error = peer.communicate(b"alive", timeout=5)
+                assert peer.returncode == 0 and reply.strip()==b"alive" and not error
+            finally:
+                if peer.poll() is None:
+                    peer.stdin.close()
+                    peer.wait(timeout=5)
+        print(variant, "synthetic peer unaffected by four retired requests")
         assert not list(Path(work).iterdir())
         if launches:
-            print(variant, "20 legacy and invalid invocations, zero descendants")
+            print(variant, "24 legacy and invalid invocations, zero descendants")
         assert "Worker=true" in run(["doctor"], 0)
         print(variant, rev, "18 retired, 2 invalid, doctor ready; no payload echo or legacy writes")

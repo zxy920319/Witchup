@@ -14,11 +14,12 @@ fn doctor() -> (i32, String) {
         std::io::copy(&mut limited, &mut hash).is_ok_and(|n| n <= 128 * 1024 * 1024)
             && <[u8; 32]>::from(hash.finalize()) == image.digest
     });
+    let client = witchup_core::tools::proposal::check_client().is_ok();
     let signed = super::WORKER_CERT.is_some();
     (
         if web && worker { 0 } else { 3 },
         format!(
-            "Witchup Desktop · WebView2={web} Worker={worker} signedPolicy={signed}。仅检查桌面运行时与 Worker 固定配置。请在执行与权限中单独核对工具与设备。"
+            "Witchup Desktop · WebView2={web} Worker={worker} signedPolicy={signed} Client={client}。Client 未通过时不能受托执行，本机盘点不依赖 Client。请在执行与权限中单独核对工具与设备。"
         ),
     )
 }

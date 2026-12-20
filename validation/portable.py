@@ -60,7 +60,20 @@ def run():
                    PATH=str(Path(os.environ["SystemRoot"])/"System32"))
         check = subprocess.run([exe,"doctor"], cwd=install, env=env, capture_output=True, timeout=15)
         assert check.returncode == 0 and b"Worker=true" in check.stdout
-        print("relocated doctor OK",flush=True)
+        assert b"Client=false" in check.stdout
+        print("relocated doctor OK without optional client",flush=True)
+        client = install / "witchup-client.exe"
+        with client.open("xb") as dest:
+            dest.write(b"not an executable")
+        check = subprocess.run([exe,"doctor"], cwd=install, env=env, capture_output=True, timeout=15)
+        assert check.returncode == 0 and b"Client=false" in check.stdout
+        print("invalid client rejected, local inventory still available", flush=True)
+        if os.environ.get("WITCHUP_CLIENT_SHA256"):
+            assert digest(build/client.name).hex() == os.environ["WITCHUP_CLIENT_SHA256"].lower()
+            shutil.copyfile(build/client.name, client)
+            check = subprocess.run([exe,"doctor"], cwd=install, env=env, capture_output=True, timeout=15)
+            assert check.returncode == 0 and b"Client=true" in check.stdout
+            print("pinned client verified without execution", flush=True)
         proc = subprocess.run([exe], cwd=install, env=env, creationflags=subprocess.CREATE_NO_WINDOW,
                               capture_output=True,timeout=60)
         assert proc.returncode == 0, ("relocated smoke",proc.returncode)

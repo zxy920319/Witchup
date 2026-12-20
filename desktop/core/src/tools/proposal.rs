@@ -386,17 +386,25 @@ struct Client {
     cwd: tempfile::TempDir,
     image: std::path::PathBuf,
 }
+/// Same checks as delegated execution. No spawn, profile or endpoint lookup.
+pub fn check_client() -> Result<()> {
+    pinned_client().map(|_| ())
+}
+fn pinned_client() -> Result<(Pins, std::path::PathBuf)> {
+    if !cfg!(debug_assertions) {
+        return Err("release signature pending".into());
+    }
+    let image = std::env::current_exe()?.with_file_name("witchup-client.exe");
+    let mut pins = Pins::default();
+    pins.file(
+        &image,
+        option_env!("WITCHUP_CLIENT_SHA256").ok_or("missing client pin")?,
+    )?;
+    Ok((pins, image))
+}
 impl Client {
     fn open(target: Target) -> Result<Self> {
-        if !cfg!(debug_assertions) {
-            return Err("release signature pending".into());
-        }
-        let image = std::env::current_exe()?.with_file_name("witchup-client.exe");
-        let mut pins = Pins::default();
-        pins.file(
-            &image,
-            option_env!("WITCHUP_CLIENT_SHA256").ok_or("missing client pin")?,
-        )?;
+        let (mut pins, image) = pinned_client()?;
         let cwd = tempfile::tempdir()?;
         pins.dir(cwd.path())?;
         Ok(Self {
