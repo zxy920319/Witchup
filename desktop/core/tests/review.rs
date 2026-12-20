@@ -754,6 +754,9 @@ fn cross_volume_linked_recovery() -> Result<()> {
     let dest = other.path().join("dest");
     let restore = temp.path().join("restore");
     git(temp.path(), &["init", "-b", "main", "repo"]);
+    fs::create_dir(repo.join("src"))?;
+    fs::write(repo.join("src/test.txt"), b"data")?;
+    fs::write(repo.join("src.md"), b"docs")?;
     fs::write(repo.join("doc"), b"original")?;
     fs::write(repo.join(".gitignore"), b"*.scratch\n.env\n")?;
     git(&repo, &["add", "."]);
@@ -834,7 +837,16 @@ fn cross_volume_linked_recovery() -> Result<()> {
             git(tree, &["rev-parse", "HEAD"]),
             git(&repo, &["rev-parse", "HEAD"])
         );
-        for file in ["doc", "ignored.scratch", "untracked", ".gitignore"] {
+        let checkout = git(tree, &["rev-parse", "--show-toplevel"]);
+        assert_eq!(fs::canonicalize(checkout.trim())?, fs::canonicalize(tree)?);
+        for file in [
+            "src/test.txt",
+            "src.md",
+            "doc",
+            "ignored.scratch",
+            "untracked",
+            ".gitignore",
+        ] {
             assert_eq!(fs::read(tree.join(file))?, fs::read(source.join(file))?);
         }
     }

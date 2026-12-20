@@ -51,11 +51,13 @@ impl History {
     fn record(&mut self, at: i64, value: Option<bool>, restart: bool) {
         let previous = self.recent.last().copied();
         let gap = previous.is_some_and(|(t, _)| restart || at < t || at.saturating_sub(t) > 8);
+        // A failed sample immediately after a restart is one blind interval.
+        // Consecutive unknown samples do not imply repeated disconnects.
+        let already_unknown = matches!(previous, Some((_, None)));
         if gap {
-            self.gaps += 1;
             self.recent.clear()
         }
-        if value.is_none() {
+        if (gap || value.is_none()) && !already_unknown {
             self.gaps += 1
         }
         if value == Some(true) {
@@ -189,10 +191,29 @@ mod tests {
             (Some(1), Some(8), 2, 0)
         );
         h.record(9, None, false);
+        assert_eq!(
+            (h.first, h.last, h.starts, h.gaps),
+            (Some(1), Some(8), 2, 1)
+        );
         h.record(10, Some(true), false);
         h.record(24, Some(true), false);
         h.record(25, Some(true), true);
         assert_eq!((h.last, h.starts, h.gaps), (Some(25), 2, 3));
+    }
+    #[test]
+    fn uninterrupted_unknown_period_counts_once() {
+        let mut h = History::default();
+        h.record(1, Some(true), false);
+        h.record(11, None, true);
+        h.record(13, None, false);
+        h.record(26, Some(true), true);
+        assert_eq!(
+            (h.first, h.last, h.starts, h.gaps),
+            (Some(1), Some(26), 1, 1)
+        );
+        h.record(28, Some(false), false);
+        h.record(30, Some(true), false);
+        assert_eq!((h.starts, h.gaps), (2, 1));
     }
     #[test]
     #[ignore = "explicit generated file and Windows resource observation"]

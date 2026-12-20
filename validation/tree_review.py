@@ -91,3 +91,34 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(projects, "run", isolate
     assert git(task, "rev-parse", "HEAD") == head
     assert (task/"src/test.txt").read_bytes() == b"data"
     print("legacy simulated 29/30/31 days, busy veto, no session reads or removal")
+
+    # No system Git config or personal projects. Fail after registration repair,
+    # verify the original is usable, then relocate a second time.
+    (base/"unreachable").rename(remote)
+    with tempfile.TemporaryDirectory(dir=Path("target").resolve()) as dst, \
+         patch.object(projects, "busy", return_value=False):
+        target = Path(dst)/"copy"
+        assert task.drive != target.drive
+        def fail_check(cwd, *args, **kwargs):
+            if Path(cwd) == target and args == ("rev-parse", "HEAD"):
+                raise OSError("after registration")
+            return git(cwd, *args, **kwargs)
+        with patch.object(projects, "git", fail_check):
+            try:
+                projects.migrate_tree(task, target)
+            except OSError as err:
+                assert str(err) == "after registration"
+            else:
+                raise AssertionError("fault missed")
+        assert git(task, "rev-parse", "HEAD") == head
+        assert git(task, "status", "--porcelain") == ""
+        assert Path(git(task, "rev-parse", "--show-toplevel")).samefile(task)
+        assert (task/"src/test.txt").read_bytes() == b"data"
+        final = Path(dst)/"verified"
+        projects.migrate_tree(task, final)
+        assert git(final, "rev-parse", "HEAD") == head
+        assert Path(git(final, "rev-parse", "--show-toplevel")).samefile(final)
+        assert (final/"src/test.txt").read_bytes() == b"data"
+        backup, = base.glob("task.witchup-vault-backup-*")
+        assert (backup/"src/test.txt").read_bytes() == b"data"
+        print("legacy cross-volume repair failure restored path/HEAD, retry kept backup")

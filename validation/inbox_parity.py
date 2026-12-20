@@ -35,3 +35,26 @@ for count,running,free in [(2,True,40),(1,False,30),(0,False,None)]:
         "容量不可用" if free is None else f"可用 {free} / 100 GiB")
 assert p.app.update_inbox.call_count==3
 print("legacy pending 2/1/0, running 1/0/0, free 40/30/offline; tray in sync")
+
+# T-V05. One offline drive must not hide another drive or retain stale usage.
+views = [(drive, Mock(), Mock(), Mock()) for drive in ("C:/", "D:/")]
+for _, meter, _, _ in views:
+    meter.winfo_width.return_value = 100
+for online in (True, False, True):
+    def usage(path):
+        if path == "C:/":
+            return (100 << 30, 60 << 30, 40 << 30)
+        if not online:
+            raise OSError("offline")
+        return (200 << 30, 185 << 30, 15 << 30)
+
+    with patch.object(workspace.shutil, "disk_usage", side_effect=usage):
+        workspace.Workspace.capacity(SimpleNamespace(usage_views=views))
+    for (_, meter, text, pct), available, percent in zip(views, (
+        "可用 40 / 100 GiB", "可用 15 / 200 GiB" if online else "容量不可用"
+    ), ("60%", "92%" if online else "")):
+        assert text.configure.call_args.kwargs["text"] == available
+        assert pct.configure.call_args.kwargs["text"] == percent
+        if not percent:
+            meter.delete.assert_called_with("all")
+print("legacy C 60/40, D 185/15 -> offline -> restored")

@@ -311,6 +311,15 @@ fn db(dir: &Path) -> Result<rusqlite::Connection> {
     Ok(db)
 }
 
+fn add_listeners(
+    ports: &mut BTreeMap<u32, BTreeSet<u16>>,
+    items: impl IntoIterator<Item = (u32, u16)>,
+) {
+    for (pid, port) in items {
+        ports.entry(pid).or_default().insert(port);
+    }
+}
+
 pub fn snapshot(dir: &Path, live: impl Fn() -> bool) -> Result<Snapshot> {
     if !live() {
         return Err("cancelled".into());
@@ -326,11 +335,7 @@ pub fn snapshot(dir: &Path, live: impl Fn() -> bool) -> Result<Snapshot> {
     let mut ports_complete = true;
     for family in [2, 23] {
         match listeners(family) {
-            Ok(items) => {
-                for (pid, port) in items {
-                    ports.entry(pid).or_default().insert(port);
-                }
-            }
+            Ok(items) => add_listeners(&mut ports, items),
             Err(_) => ports_complete = false,
         }
     }
@@ -371,7 +376,17 @@ pub fn snapshot(dir: &Path, live: impl Fn() -> bool) -> Result<Snapshot> {
             path,
         });
     }
-    for row in &mut rows {
+    reconcile_parents(&mut rows, &births);
+    rows.sort_by_key(|r| std::cmp::Reverse(r.memory));
+    Ok(Snapshot {
+        rows,
+        ports_complete,
+        created,
+    })
+}
+
+fn reconcile_parents(rows: &mut [Row], births: &BTreeMap<u32, u64>) {
+    for row in rows {
         row.parent = row.parent.filter(|parent| {
             *parent != row.pid
                 && births
@@ -380,10 +395,89 @@ pub fn snapshot(dir: &Path, live: impl Fn() -> bool) -> Result<Snapshot> {
                     .is_some_and(|(a, b)| a <= b)
         });
     }
-    rows.sort_by_key(|r| std::cmp::Reverse(r.memory));
-    Ok(Snapshot {
-        rows,
-        ports_complete,
-        created,
-    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn process_inventory_projection() {
+        let mut ports = BTreeMap::new();
+        add_listeners(&mut ports, [(17, 3031), (17, 3030)]);
+        add_listeners(&mut ports, [(17, 3031)]);
+        let mut rows: Vec<_> = [
+            (25, 0, 80),
+            (17, 25, 81),
+            (18, 99, 82),
+            (19, 17, 75),
+            (20, 0, 77),
+        ]
+        .into_iter()
+        .map(|(pid, parent, start)| Row {
+            pid,
+            parent: Some(parent),
+            birth: start.to_string(),
+            name: if pid == 20 {
+                "未知进程".into()
+            } else {
+                "sample.exe".into()
+            },
+            ports: ports.remove(&pid).unwrap_or_default().into_iter().collect(),
+            memory: None,
+            reason: (pid == 20).then_some("unknown"),
+            known: false,
+            path: (pid != 20).then(|| r"D:\private\sample.exe".into()),
+        })
+        .collect();
+        let births = rows
+            .iter()
+            .map(|r| (r.pid, r.birth.parse().unwrap()))
+            .collect();
+        reconcile_parents(&mut rows, &births);
+        assert_eq!(
+            rows.iter().map(|r| r.parent).collect::<Vec<_>>(),
+            [None, Some(25), None, None, None]
+        );
+        let snap = Snapshot {
+            rows,
+            ports_complete: true,
+            created: Instant::now(),
+        };
+        let value = serde_json::to_value(&snap).unwrap();
+        assert_eq!(value["rows"][1]["ports"], serde_json::json!([3030, 3031]));
+        assert_eq!(value["rows"][4]["reason"], "unknown");
+        for row in value["rows"].as_array().unwrap() {
+            assert_eq!(row.as_object().unwrap().len(), 8);
+            for field in [
+                "pid", "name", "birth", "parent", "ports", "memory", "reason", "known",
+            ] {
+                assert!(row.get(field).is_some());
+            }
+        }
+        assert!(!value.to_string().contains("private"));
+    }
+
+    #[test]
+    fn host_chain_and_system_path_are_ineligible() {
+        let pid = std::process::id();
+        let ancestor = if pid == 25 { 26 } else { 25 };
+        let guard = Guard::read(&[(pid, ancestor)].into_iter().collect()).unwrap();
+        let handle = handle(pid, false).unwrap();
+        assert_eq!(
+            guard.reason(handle.0, ancestor, r"D:\fixture\sample.exe"),
+            Some("host")
+        );
+        let system = guard.system.join("sample.exe");
+        assert_eq!(
+            guard.reason(handle.0, 0, system.to_str().unwrap()),
+            Some("protected")
+        );
+        let outside = (100..50000)
+            .find(|n| !guard.windows.contains(n) && !guard.ancestors.contains(n))
+            .unwrap();
+        assert_eq!(
+            guard.reason(handle.0, outside, system.to_str().unwrap()),
+            Some("protected")
+        );
+    }
 }

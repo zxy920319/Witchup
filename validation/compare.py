@@ -328,7 +328,7 @@ def legacy_cache_switch(package):
     module = ast.parse((package/"projects.py").read_bytes())
     module.body = [f for f in module.body if isinstance(f, ast.FunctionDef) and f.name == "cache_copy"]
     assert len(module.body) == 1
-    for failure in ("protected", "busy", "switch", None):
+    for failure in ("protected", "busy", "full", "switch", None):
         with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory(dir=Path("target").resolve()) as dst:
             base = Path(src)
             cache, target = base/"uv/cache", Path(dst)/"copy"
@@ -354,14 +354,22 @@ def legacy_cache_switch(package):
             scope = dict(Path=Path, L=base, H=base, o=ops, os=os, shutil=shutil, uuid=uuid,
                 safe=lambda p: not p.is_junction() and not p.is_symlink(),
                 sub=lambda p,q:p.is_relative_to(q),busy=lambda p:failure=="busy",PS=None,run=switch)
+            if failure == "full":
+                def no_space(source, dest):
+                    assert source == data and dest == target/"item"
+                    raise OSError(28, "fixture full")
+                scope["shutil"] = SimpleNamespace(copy2=no_space)
             exec(compile(module,"projects.py","exec"),scope)
             try:
                 scope["cache_copy"](cache,target)
             except ValueError:
                 assert failure in ("protected","busy") and not target.exists()
             except OSError as err:
-                assert failure=="switch" and str(err)=="injected switch failure"
-                assert (target/"item").read_bytes()==b"fixture"
+                if failure == "full":
+                    assert err.errno == 28 and not (target/"item").exists()
+                else:
+                    assert failure=="switch" and str(err)=="injected switch failure"
+                    assert (target/"item").read_bytes()==b"fixture"
             else:
                 assert failure is None and cache.is_junction() and cache.samefile(target)
                 backup, = cache.parent.glob("cache.witchup-vault-backup-*")
@@ -369,7 +377,7 @@ def legacy_cache_switch(package):
             assert data.read_bytes()==b"fixture"
             if failure:
                 assert not cache.is_junction() and data.stat().st_ino==initial
-    print("legacy V61 protected/busy veto, failed switch restored identity, junction + backup verified")
+    print("legacy V61 protected/busy/full veto, failed switch restored identity, junction + backup verified")
 
 
 def finished_estimate():

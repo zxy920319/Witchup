@@ -1,4 +1,4 @@
-"""Legacy operation ID and duplicate dispatch, no actual file movement or authorization."""
+"""Legacy operation ID and duplicate dispatch, synthetic person check and disposable files only."""
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -22,3 +22,31 @@ with patch.object(old.ops, "hold", return_value=8) as hold, \
     assert old.dispatch("operation", {"id": plan}) == expected
     hold.assert_called_once()
 print("legacy mock denied fake confirmations and moved once under repeated dispatch")
+
+import os
+import tempfile
+import time
+
+with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as state, \
+        patch.object(old.ops, "ROOT", Path(state)), patch.object(old.core, "DATA", Path(state)), \
+        patch.object(old, "verify_person", return_value=True) as confirm:
+    root = Path(work)
+    old.ops.rule(root, "白名单")
+    path = root / "sample.tmp"
+    path.write_bytes(b"known")
+    stamp = time.time() - 31 * 86400
+    os.utime(path, (stamp, stamp))
+    ticket = old.ops.ticket(path, "低风险")
+    args = {"ticket": ticket, "plan": old.digest(ticket)}
+    for action, expected_state in [("cleanup_apply", "held"), ("restore", "restored")]:
+        result = old.dispatch(action, args)
+        assert result["state"] == expected_state
+        assert path.exists() == (expected_state == "restored")
+        log = old.dispatch("log", {})["items"]
+        assert log and old.dispatch(action, args) == result
+        assert old.dispatch("operation", {"id": result["operation"]}) == result
+        assert old.dispatch("log", {})["items"] == log
+        args = {"id": result["id"]}
+    assert confirm.call_count == 2 and path.read_bytes() == b"known"
+    assert old.dispatch("operation", {"id": "missing"})["code"] == "not_found"
+print("legacy held/restored once each, persisted operation lookup, no duplicate audit")

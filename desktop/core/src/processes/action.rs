@@ -261,6 +261,7 @@ mod tests {
             .unwrap();
         assert_eq!(me.reason, Some("host"));
         assert!(me.ports.contains(&port));
+        let birth_of_host = me.birth.clone();
         let denied = Selection {
             pid: me.pid,
             birth: me.birth.clone(),
@@ -332,7 +333,19 @@ mod tests {
         assert!(child.try_wait()?.is_some());
         let after = snapshot(dir, || true)?;
         assert!(after.find(&key).is_err());
-        assert!(after.find(&descendant).is_ok());
+        let orphan = after.find(&descendant)?;
+        assert_eq!(orphan.parent, None);
+        assert!(!orphan.known);
+        assert!(orphan.ports.is_empty());
+        assert!(
+            after
+                .find(&Selection {
+                    pid: std::process::id(),
+                    birth: birth_of_host
+                })?
+                .ports
+                .contains(&port)
+        );
         drop(child.stdin.take());
         let deadline = Instant::now() + std::time::Duration::from_secs(8);
         while snapshot(dir, || true)?.find(&descendant).is_ok() {

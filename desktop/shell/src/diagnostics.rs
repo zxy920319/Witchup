@@ -150,23 +150,50 @@ fn inspect(
 #[derive(Serialize)]
 pub struct Capacity {
     drive: char,
-    total: String,
-    free: String,
+    total: Option<String>,
+    free: Option<String>,
 }
 
 fn capacities(paths: Vec<PathBuf>) -> Result<Vec<Capacity>, ()> {
+    grouped_capacity(paths, |path| {
+        Grant::local(path, &[], false).ok()?.capacity().ok()
+    })
+}
+
+fn grouped_capacity(
+    paths: Vec<PathBuf>,
+    read: impl Fn(&std::path::Path) -> Option<(char, u64, u64)>,
+) -> Result<Vec<Capacity>, ()> {
+    use std::path::{Component, Prefix};
     if paths.is_empty() || paths.len() > 16 {
         return Err(());
     }
     let mut volumes = std::collections::BTreeMap::new();
     for path in paths {
-        let grant = Grant::local(&path, &[], false).map_err(|_| ())?;
-        let (drive, total, free) = grant.capacity().map_err(|_| ())?;
-        volumes.entry(drive).or_insert(Capacity {
-            drive,
-            total: total.to_string(),
-            free: free.to_string(),
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return Err(());
+        };
+        let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+            return Err(());
+        };
+        if !path.is_absolute() || !letter.is_ascii_alphabetic() {
+            return Err(());
+        }
+        let drive = char::from(letter.to_ascii_uppercase());
+        // A failed selection invalidates the entire drive for this snapshot.
+        let sample = read(&path).filter(|(id, total, free)| {
+            id.to_ascii_uppercase() == drive && *total > 0 && free <= total
         });
+        if sample.is_none() || !volumes.contains_key(&drive) {
+            volumes.insert(
+                drive,
+                Capacity {
+                    drive,
+                    total: sample.map(|(_, total, _)| total.to_string()),
+                    free: sample.map(|(_, _, free)| free.to_string()),
+                },
+            );
+        }
     }
     Ok(volumes.into_values().collect())
 }
@@ -213,9 +240,44 @@ mod tests {
     fn quota_snapshot_fails_closed() {
         let dir = std::env::current_dir().unwrap();
         assert_eq!(capacities(vec![dir.clone(), dir.clone()]).unwrap().len(), 1);
-        assert!(capacities(vec![dir.clone(), dir.join("missing-capacity-fixture")]).is_err());
+        for paths in [
+            vec![dir.clone(), dir.join("missing-capacity-fixture")],
+            vec![dir.join("missing-capacity-fixture"), dir.clone()],
+        ] {
+            let rows = capacities(paths).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].total.is_none() && rows[0].free.is_none());
+        }
         assert!(capacities(vec![dir; 17]).is_err());
         assert!(capacities(vec![]).is_err());
+    }
+    #[test]
+    fn independent_drive_failures() {
+        for online in [true, false, true] {
+            let rows = grouped_capacity(
+                vec![
+                    PathBuf::from(r"D:\a"),
+                    PathBuf::from(r"C:\b"),
+                    PathBuf::from(r"C:\c"),
+                ],
+                |p| {
+                    if p.starts_with(r"C:\") {
+                        Some(('C', 100, 40))
+                    } else {
+                        online.then_some(('D', 200, 15))
+                    }
+                },
+            )
+            .unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!((rows[0].drive, rows[0].free.as_deref()), ('C', Some("40")));
+            assert_eq!(
+                (rows[1].drive, rows[1].free.as_deref()),
+                ('D', online.then_some("15"))
+            );
+            assert_eq!(rows[1].total.as_deref(), online.then_some("200"));
+        }
+        assert!(grouped_capacity(vec![PathBuf::from(r"\\host\share")], |_| panic!()).is_err());
     }
     #[test]
     #[ignore = "explicit local C and D comparison"]
@@ -223,7 +285,7 @@ mod tests {
         let volumes = capacities(vec![PathBuf::from(r"C:\"), PathBuf::from(r"D:\")]).unwrap();
         assert_eq!(volumes.len(), 2);
         for v in volumes {
-            println!("quota {} {} {}", v.drive, v.total, v.free);
+            println!("quota {} {} {}", v.drive, v.total.unwrap(), v.free.unwrap());
         }
     }
     #[test]

@@ -70,6 +70,29 @@ it("drops mismatched, cancelled and late results", async () => {
   expect(v.text()).not.toContain("已核验");
   v.unmount();
 });
+it("keeps the online volume and drops stale values on disconnect", async () => {
+  const v = mount(VolumeSnapshot);
+  for (const online of [true, false, true]) {
+    const bytes = (n: number) => String(n * 2 ** 30);
+    call.mockResolvedValueOnce([
+      { drive: "C", total: bytes(100), free: bytes(40) },
+      {
+        drive: "D",
+        total: online ? bytes(200) : null,
+        free: online ? bytes(15) : null,
+      },
+    ]);
+    await v.get("button").trigger("click");
+    await flushPromises();
+    expect(v.text()).toContain("已用 60.00 GiB");
+    expect(v.text()).toContain("可用 40.00 GiB");
+    expect(v.text().includes("已用 185.00 GiB")).toBe(online);
+    expect(v.text().includes("可用 15.00 GiB")).toBe(online);
+    expect(v.text().includes("容量不可用")).toBe(!online);
+    expect(v.findAll("progress")).toHaveLength(online ? 2 : 1);
+  }
+  v.unmount();
+});
 it("clears quota snapshots on timeout and on an unavailable volume", async () => {
   vi.useFakeTimers();
   const v = mount(VolumeSnapshot);

@@ -341,6 +341,16 @@ impl CopyPreview {
         {
             return Err(io::Error::last_os_error().into());
         }
+        self.stage_with_capacity(state, cancel, after, live, available)
+    }
+    fn stage_with_capacity(
+        self,
+        state: &Path,
+        cancel: &AtomicBool,
+        after: impl FnMut(usize),
+        live: impl Fn() -> bool,
+        available: u64,
+    ) -> Result<CopyReceipt> {
         self.require_capacity(available)?;
         let receipt = self.copy_items(state, cancel, after)?;
         self.switch_cache(state, cancel, true, live)?;
@@ -670,4 +680,42 @@ pub(super) fn verify_index(path: &Path, file: &File) -> Result<()> {
         return Err("invalid index".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    #[test]
+    fn insufficient_capacity_preserves_source_and_route() -> Result<()> {
+        let src = tempfile::tempdir()?;
+        let dst = tempfile::tempdir_in(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .unwrap()
+                .join("target"),
+        )?;
+        let state = tempfile::tempdir()?;
+        let item = src.path().join("item");
+        fs::write(&item, b"fixture")?;
+        let cancel = AtomicBool::new(false);
+        let inspect =
+            || CopyPreview::cache(CopyRoots::select(src.path(), dst.path(), &[])?, &cancel);
+        let dir = state.path();
+        assert!(!inspect()?.cache_on_target(dir)?);
+        let err = inspect()?
+            .stage_with_capacity(dir, &cancel, |_| panic!("unexpected copy"), || true, 6)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "insufficient space");
+        assert_eq!(fs::read(&item)?, b"fixture");
+        assert!(dst.path().read_dir()?.next().is_none());
+        assert!(!inspect()?.cache_on_target(dir)?);
+        let receipt = inspect()?.stage_cache(dir, &cancel, |_| {}, || true)?;
+        assert_eq!(receipt.copied, 1);
+        assert!(inspect()?.cache_on_target(dir)?);
+        assert_eq!(fs::read(&item)?, fs::read(dst.path().join("item"))?);
+        inspect()?.switch_cache(dir, &cancel, false, || true)?;
+        assert!(!inspect()?.cache_on_target(dir)?);
+        Ok(())
+    }
 }

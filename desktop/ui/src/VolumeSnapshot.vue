@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-type Volume = { drive: string; total: string; free: string };
+type Volume = { drive: string } & (
+  { total: string; free: string } | { total: null; free: null }
+);
 const rows = ref<Volume[]>([]),
   busy = ref(false),
   failed = ref(false);
@@ -37,12 +39,20 @@ async function inspect() {
     const result = await invoke<Volume[] | null>("selected_capacity");
     if (seq !== generation || !result) return;
     if (
+      result.length === 0 ||
+      result.length > 16 ||
+      new Set(result.map((v) => v.drive)).size !== result.length ||
       result.some(
         (v) =>
-          !/^\d+$/.test(v.total) ||
-          !/^\d+$/.test(v.free) ||
-          BigInt(v.total) <= 0n ||
-          BigInt(v.total) < BigInt(v.free),
+          !/^[A-Z]$/.test(v.drive) ||
+          (v.total === null
+            ? v.free !== null
+            : typeof v.free !== "string" ||
+              typeof v.total !== "string" ||
+              !/^\d+$/.test(v.total) ||
+              !/^\d+$/.test(v.free) ||
+              BigInt(v.total) <= 0n ||
+              BigInt(v.total) < BigInt(v.free)),
       )
     )
       throw Error();
@@ -65,14 +75,16 @@ async function inspect() {
   <div v-if="rows.length">
     <p>当前用户配额快照 · 15 秒后清除 · 未扫描目录</p>
     <div v-for="vol in rows" :key="vol.drive">
-      <strong>{{ vol.drive }} 盘</strong> · 已用
-      {{ size(BigInt(vol.total) - BigInt(vol.free)) }} · 可用
-      {{ size(BigInt(vol.free)) }} · 共 {{ size(BigInt(vol.total)) }}
-      <progress
-        :value="Number(BigInt(vol.total) - BigInt(vol.free))"
-        :max="Number(vol.total)"
-        :aria-label="vol.drive + ' 盘已用'"
-      />
+      <strong>{{ vol.drive }} 盘</strong> ·
+      <span v-if="vol.total === null">容量不可用</span
+      ><template v-else
+        >已用 {{ size(BigInt(vol.total) - BigInt(vol.free)) }} · 可用
+        {{ size(BigInt(vol.free)) }} · 共 {{ size(BigInt(vol.total)) }}
+        <progress
+          :value="Number(BigInt(vol.total) - BigInt(vol.free))"
+          :max="Number(vol.total)"
+          :aria-label="vol.drive + ' 盘已用'"
+      /></template>
     </div>
   </div>
 </template>
