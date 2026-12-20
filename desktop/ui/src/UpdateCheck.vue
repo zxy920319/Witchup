@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
 const reasons = {
@@ -29,6 +29,46 @@ type Report = {
   internal: boolean;
 };
 const report = ref<Report | null>(null);
+type Drain = {
+  draining: boolean;
+  activity: Record<keyof typeof activities, boolean>;
+};
+const drain = ref<Drain | null>(null);
+const waiting = ref(false);
+const lost = ref(false);
+let timer = 0;
+let closed = false;
+onUnmounted(() => {
+  closed = true;
+  clearTimeout(timer);
+});
+async function prepare(enable: boolean | null) {
+  if (waiting.value || closed) return;
+  clearTimeout(timer);
+  waiting.value = true;
+  try {
+    const result = await invoke<Drain>("update_drain", { enable });
+    if (
+      !result ||
+      typeof result.draining !== "boolean" ||
+      Object.keys(activities).some(
+        (key) =>
+          typeof result.activity?.[key as keyof typeof activities] !==
+          "boolean",
+      )
+    )
+      throw new Error();
+    drain.value = result;
+    lost.value = false;
+    if (result.draining && !closed)
+      timer = window.setTimeout(() => prepare(null), 2000);
+  } catch {
+    drain.value = null;
+    lost.value = true;
+  } finally {
+    waiting.value = false;
+  }
+}
 const busy = ref(false);
 const error = ref(false);
 const clients = {
@@ -165,6 +205,50 @@ async function compare() {
           仅显示与已核验文件匹配的版本。未测试登录和协议，也未授予调用权限。
         </p>
       </div>
+    </div>
+    <h2>更新准备</h2>
+    <p>
+      暂停接收新扫描、复制、隔离和受托任务，已有任务可继续。10
+      分钟后自动解除，不改变托盘暂停设置。
+    </p>
+    <div class="row">
+      <button
+        data-drain
+        class="outline"
+        type="button"
+        :disabled="waiting"
+        @click="prepare(true)"
+      >
+        暂停接收新任务
+      </button>
+      <button
+        class="outline"
+        type="button"
+        :disabled="waiting"
+        @click="prepare(null)"
+      >
+        查看进度
+      </button>
+      <button
+        data-resume
+        class="outline"
+        type="button"
+        :disabled="waiting"
+        @click="prepare(false)"
+      >
+        解除更新暂停
+      </button>
+    </div>
+    <p v-if="lost" role="alert">无法核对暂停状态，请重新查看进度。暂勿安装。</p>
+    <div v-else-if="drain" role="status">
+      <p v-if="!drain.draining">未启用更新暂停。</p>
+      <p v-else-if="Object.values(drain.activity).some(Boolean)">
+        正在等待以下工作结束或完成核对。
+      </p>
+      <p v-else>本次检查未发现待处理工作。尚未安装或切换版本。</p>
+      <template v-for="(label, name) in activities" :key="name">
+        <p v-if="drain.activity[name]">{{ label }}</p>
+      </template>
     </div>
   </section>
 </template>

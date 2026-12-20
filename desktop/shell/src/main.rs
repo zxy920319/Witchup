@@ -41,6 +41,7 @@ struct Job {
     last: Option<Summary>,
     sequence: u64,
     paused: bool,
+    update_until: Option<std::time::Instant>,
     quitting: bool,
     failure: bool,
 }
@@ -57,6 +58,10 @@ struct Desktop {
     job: Mutex<Job>,
 }
 impl Job {
+    fn draining(&self) -> bool {
+        self.update_until
+            .is_some_and(|until| std::time::Instant::now() < until)
+    }
     fn expire_pairing(&mut self) {
         if self.pairing.as_ref().is_some_and(|p| p.expired()) {
             self.invalidate_binding();
@@ -97,7 +102,12 @@ impl Job {
     }
 
     fn admit_scan(&mut self, grant: Grant) -> Result<(), String> {
-        if self.quitting || self.paused || self.grant.is_some() || self.copy_stop.is_some() {
+        if self.quitting
+            || self.paused
+            || self.draining()
+            || self.grant.is_some()
+            || self.copy_stop.is_some()
+        {
             return Err("当前无法开始新扫描".into());
         }
         self.sequence += 1;
@@ -399,14 +409,17 @@ async fn preview_update(
     })
     .await
     .map_err(|_| ())??;
-    let activity = &mut report.activity;
+    augment_activity(&state, &mut report.activity);
+    visible().then_some(Some(report)).ok_or(())
+}
+fn augment_activity(state: &Desktop, activity: &mut witchup_core::update::Activity) {
     activity.holds |= state.cleanup.try_lock().is_err();
     if let Ok(job) = state.job.try_lock() {
         use witchup_core::tools::proposal::Phase;
         activity.scans |= job.grant.is_some();
         activity.transfers |= job.copy_stop.is_some();
         activity.delegations |= job.batch.iter().any(|slot| slot.busy());
-        activity.unknown |= job.quitting || job.inspecting;
+        activity.unknown |= job.quitting || job.inspecting || job.pairing_busy;
         if let Some(card) = &job.card {
             match card.phase {
                 Phase::Unknown => activity.unknown = true,
@@ -419,7 +432,41 @@ async fn preview_update(
     } else {
         activity.unknown = true
     }
-    visible().then_some(Some(report)).ok_or(())
+}
+#[derive(Serialize)]
+struct DrainStatus {
+    draining: bool,
+    activity: witchup_core::update::Activity,
+}
+#[tauri::command]
+async fn update_drain(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<Desktop>>,
+    enable: Option<bool>,
+) -> Result<DrainStatus, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    {
+        let mut job = state.job.try_lock().map_err(|_| ())?;
+        if job.quitting {
+            return Err(());
+        }
+        if let Some(on) = enable {
+            // Separate from tray pause. Already-running copies must be allowed to finish.
+            job.update_until =
+                on.then(|| std::time::Instant::now() + std::time::Duration::from_secs(600));
+            job.sequence += 1;
+        }
+    }
+    let dir = state.dir.clone();
+    let mut activity =
+        tauri::async_runtime::spawn_blocking(move || witchup_core::update::activity(&dir))
+            .await
+            .map_err(|_| ())?;
+    augment_activity(&state, &mut activity);
+    let draining = state.job.try_lock().map_err(|_| ())?.draining();
+    Ok(DrainStatus { draining, activity })
 }
 #[tauri::command]
 async fn model_settings_read(
@@ -782,6 +829,26 @@ fn offline_invalidates_inflight_checks_without_stopping_local_work() {
     assert!(job.startup_check == Some(Observation::Mismatch));
 }
 
+#[cfg(all(test, feature = "smoke"))]
+#[test]
+fn update_pause_blocks_only_new_scans_and_preserves_tray_pause() {
+    let root = tempfile::tempdir().unwrap();
+    let grant = || Grant::local(root.path(), &[], false).unwrap();
+    let mut job = Job::default();
+    job.admit_scan(grant()).unwrap();
+    let generation = job.active_scan().unwrap();
+    job.update_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+    assert_eq!(job.active_scan(), Some(generation));
+    assert!(job.cancel_scan(generation));
+    job.grant = None;
+    assert!(job.admit_scan(grant()).is_err());
+    job.paused = true;
+    job.update_until = Some(std::time::Instant::now());
+    assert!(!job.draining());
+    assert!(job.admit_scan(grant()).is_err());
+    job.paused = false;
+    job.admit_scan(grant()).unwrap();
+}
 #[cfg(all(test, feature = "smoke"))]
 #[test]
 fn delayed_cancel_cannot_revoke_the_next_scan() {
@@ -1170,6 +1237,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             preview_update,
+            update_drain,
             optional_versions,
             access_status,
             model_settings_read,

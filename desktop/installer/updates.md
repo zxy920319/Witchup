@@ -65,11 +65,34 @@ The same driver accepts the built desktop binary as its first argument. It check
 
 ## Failure evidence
 
+### Stage a release without installing it
+
+Use PowerShell 7.2 or newer. Supply the approved version, package SHA-256 and publisher thumbprint independently of the download.
+
+```powershell
+./stage-update.ps1 -Version $version -Sha256 $digest -SignerThumbprint $publisher
+```
+
+The script requests the x64 MSI from the Witchup GitHub release tagged v followed by the version. It allows HTTPS redirects only to GitHub asset hosts. Add `-OfflineMsi $path` for a local copy. Internal self-signed samples also require `-InternalSigned`. The output identifies a unique per-user staging slot. A staged file does not authorize installation. Recheck the file and publisher before use. An interrupted attempt can leave pending.msi, which must never be treated as ready.
+
+### Check the selected version after switching
+
+Run the probe from a trusted copy of the installer scripts. Use the independently recorded inventory digest and the baseline from check-machine.ps1.
+
+```powershell
+./update-health.ps1 -Directory $dir -Version $version -ManifestSha256 $inventoryDigest -SignerThumbprint $publisher -Baseline $baseline
+```
+
+The installed mode checks registration and preserved settings before running the host self-check and the Worker version command with a restricted environment. For isolated payloads use `-PayloadOnly` instead of `-Baseline`. This explicitly reports registration as unverified. Add `-InternalSigned` for signed internal fixtures. On any failure preserve both payloads and the current data. Do not retry pending work or restore an older database.
+
+## Rehearsal results
+
 The Windows x64 rehearsal used WF01 with the signed 0.1.0 host from 8192514 and the disposable 0.1.1 fixture from 9df0a2f. No package was published.
 
 | Case | Expected and observed |
 |---|---|
 | Current and target versions | Each verified host and Worker reports its corresponding version |
+| Isolated two-slot fallback | Select 0.1.0, then 0.1.1. Remove the candidate executable from its temporary slot and observe Windows error 2. Verify and reselect 0.1.0. The checker still requires reconciliation for the newer database, uncertain operation and pending receipt |
 | Partial host or Worker transfer | Local 4096-byte copies rejected with 50. Retry with original complete bytes accepted for staging only |
 | Signed Worker from another version | Staged host exits 21 in either direction. A Worker-only change cannot reuse the old host |
 | Forged hash after editing signed bytes | Windows signature verification fails even with a recomputed manifest digest |
@@ -78,4 +101,6 @@ The Windows x64 rehearsal used WF01 with the signed 0.1.0 host from 8192514 and 
 | Registration mismatch, missing launch receipt and unknown file outcome | Retain pending events and inspect effects before retry. Do not infer success from a process ID |
 | Missing Client or differing Skill | Local checks stay available. Preserve existing files and show the difference |
 
-Remaining gates include independent release authorization, atomic work draining, UI and database compatibility, post-switch health, safe receipt reconciliation and rollback after new writes. Keep both versions and the current data when effects are unknown. Do not reinstall the old database, restore grants or retry a task to infer its outcome.
+The slot marker, registration evidence and SQLite history are fixtures. The signed host and Worker run their real self-checks without opening the test history. The drill verifies the database digest, newer schema, pending event and revoked grant after fallback. It does not establish that the older application can use the newer schema.
+
+Remaining gates include independent release authorization, atomic work draining, UI and database compatibility, post-switch health, safe receipt reconciliation and installed rollback after new writes. Keep both versions and the current data when effects are unknown. Do not reinstall the old database, restore grants or retry a task to infer its outcome.
