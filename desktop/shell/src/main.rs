@@ -27,6 +27,7 @@ mod choices;
 mod cleanup;
 mod diagnostics;
 mod docker;
+mod model_review;
 mod processes;
 mod proposal;
 mod resident;
@@ -454,6 +455,7 @@ fn main() {
             processes::close_processes,
             resident::read_models,
             resident::close_models,
+            model_review::model_review,
             docker::read_docker,
             docker::close_docker,
             docker::docker_action,

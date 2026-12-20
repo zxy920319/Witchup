@@ -275,6 +275,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     holds::add(&state.dir, &folder, "allow")?;
     let grant = Grant::local(&folder, std::slice::from_ref(&state.dir), true)?;
     let run = scan(&state.dir, &image, &grant, |_| {})?;
+    state.job.lock().unwrap().sequence += 1;
     let p = holds::Preview::inspect(&state.dir, &folder, run.id)?;
     let id = p.apply(&state.dir, &image, p.rows.first().ok_or("missing preview")?)?;
     w.eval("document.querySelector('[data-cleanup]')?.click()")?;
@@ -395,6 +396,29 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     witchup_core::saved::forget(&state.dir, saved)?;
     if witchup_core::saved::authorize(&state.dir, saved, false, |_| true).is_ok() {
         return Ok(109);
+    }
+    w.eval("document.querySelector('[data-model-filter]')?.click()")?;
+    if !until(|| {
+        let _=w.eval(r#"(() => {
+            const field=document.querySelector('textarea[aria-label="粘贴 JSON"]');
+            if(!field)return;
+            const panel=field.closest('details');
+            panel.open=true;
+            if(panel.innerText.includes('缺少模型')){location.hash='missing-model';return}
+            if(panel.querySelector('[role=status]')?.innerText.includes('未能确认'))location.hash='review-rejected';
+            if(panel.dataset.reviewed)return;
+            field.value=JSON.stringify({"1":{class_type:"Loader",inputs:{model:"missing.pt"}}});
+            field.dispatchEvent(new Event('input',{bubbles:true}));
+            queueMicrotask(()=>{panel.dataset.reviewed='yes';panel.querySelector('[data-analyze]').click()});
+        })()"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("missing-model"))
+    }) {
+        if w.url()
+            .is_ok_and(|s| s.fragment() == Some("review-rejected"))
+        {
+            return Ok(112);
+        }
+        return Ok(111);
     }
     w.eval("document.querySelector('[data-processes]')?.click()")?;
     if !until(|| {

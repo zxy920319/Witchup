@@ -4,7 +4,8 @@ use crate::Result;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-#[derive(Deserialize, Debug, PartialEq)]
+#[derive(Deserialize, Debug, PartialEq, Clone, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Suggestion {
     pub alternative: String,
     pub note: String,
@@ -38,6 +39,9 @@ fn valid_card(url: &str) -> bool {
         })
 }
 impl Catalog {
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
     /// Replace the in-memory view only after validating the entire batch.
     pub fn replace(&mut self, bytes: &[u8]) -> Result<()> {
         if bytes.len() > 2 * 1024 * 1024 {

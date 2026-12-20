@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod graph;
 pub mod publishers;
+pub mod review;
 use regex::Regex;
 use std::{path::Path, sync::LazyLock};
 const MIB: u64 = 1024 * 1024;

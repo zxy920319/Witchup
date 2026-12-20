@@ -1,6 +1,42 @@
 //! T-V37 parity probe. Generated samples only.
 use sha2::{Digest, Sha256};
+use witchup_core::models::review::*;
 use witchup_core::{Grant, Image, Result, model_page, scan};
+fn verify(dir: &std::path::Path, run: i64, write: bool) -> Result<()> {
+    let models = model_page(dir, run, "", 0)?;
+    let a = models
+        .iter()
+        .find(|r| r.path.ends_with("FP16.safetensors"))
+        .unwrap()
+        .entry;
+    let b = models
+        .iter()
+        .find(|r| r.path.ends_with("BF16.PT"))
+        .unwrap()
+        .entry;
+    let graph = r#"{"1":{"class_type":"Loader","inputs":{"model":"Alpha-v1.2-FP16.safetensors"}},"2":{"class_type":"Sampler","inputs":{"source":["1",0]}},"3":{"class_type":"Decoder","inputs":{"model":"missing.pt"}}}"#;
+    let links = analyze(dir, run, graph)?;
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0].matches.len(), 1);
+    assert_eq!(links[0].downstream, [2]);
+    assert!(links[1].matches.is_empty());
+    assert!(analyze(dir, run, "{").is_err());
+    if write {
+        let input = r#"{"Alpha-v1.2-FP16.safetensors":{"alternative":"Demo","note":"candidate","source":"https://huggingface.co/example/demo"}}"#;
+        assert!(!import(dir, input, |_| false)?);
+        assert!(import(dir, input, |n| n == 1)?);
+        assert!(import(dir, "{}", |_| panic!()).is_err());
+        assert!(benchmark(dir, run, a, "4 GiB / 3 s", |_| true)?);
+        assert!(benchmark(dir, run, b, "6 GiB / 5 s", |_| true)?);
+        assert!(!benchmark(dir, run, b, "", |_| false)?);
+    }
+    assert!(detail(dir, run, a)?.candidate.is_some());
+    assert!(detail(dir, run, b)?.candidate.is_none());
+    assert_eq!(detail(dir, run, a)?.note.as_deref(), Some("4 GiB / 3 s"));
+    assert_eq!(detail(dir, run, b)?.note.as_deref(), Some("6 GiB / 5 s"));
+    assert!(detail(dir, run + 1, a).is_err());
+    Ok(())
+}
 fn main() -> Result<()> {
     let root = std::env::current_dir()?;
     if !root
@@ -9,13 +45,27 @@ fn main() -> Result<()> {
     {
         return Err("fixture required".into());
     }
+    if let Some(state) = std::env::args_os().nth(1) {
+        let dir = std::path::Path::new(&state);
+        if !dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .starts_with("model-review-test-")
+        {
+            return Err("temporary state required".into());
+        }
+        return verify(dir, 1, false);
+    }
     let path = std::env::current_exe()?
         .parent()
         .and_then(|p| p.parent())
         .ok_or("worker")?
         .join("witchup-file-worker.exe");
     let digest = Sha256::digest(std::fs::read(&path)?).into();
-    let state = tempfile::tempdir()?;
+    let state = tempfile::Builder::new()
+        .prefix("model-review-test-")
+        .tempdir()?;
     let scan = scan(
         state.path(),
         &Image { path, digest },
@@ -25,6 +75,15 @@ fn main() -> Result<()> {
     if scan.files != 16 || scan.errors + scan.offline + scan.links != 0 {
         return Err("incomplete".into());
     }
+    verify(state.path(), scan.id, true)?;
+    assert!(
+        std::process::Command::new(std::env::current_exe()?)
+            .arg(state.path())
+            .env_clear()
+            .env("SystemRoot", std::env::var("SystemRoot")?)
+            .status()?
+            .success()
+    );
     let rows = model_page(state.path(), scan.id, "", 0)?
         .into_iter()
         .map(|r| {

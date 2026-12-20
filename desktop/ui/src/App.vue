@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ModelReview from "./ModelReview.vue";
 import Processes from "./Processes.vue";
 import Applications from "./Applications.vue";
 import ScanChoices from "./ScanChoices.vue";
@@ -482,7 +483,11 @@ onUnmounted(() => {
             ><input type="checkbox" v-model="store.large" />至少 16 MiB</label
           >
           <label
-            ><input type="checkbox" v-model="store.models" />模型候选</label
+            ><input
+              data-model-filter
+              type="checkbox"
+              v-model="store.models"
+            />模型候选</label
           >
           <div class="search">
             <Search /><input
@@ -497,6 +502,14 @@ onUnmounted(() => {
         <p v-if="store.duplicates" class="meta">
           按本次扫描中已核对的相同内容筛选。未启用内容检测时没有匹配项。
         </p>
+        <ModelReview
+          v-if="store.models"
+          :key="
+            [store.last.id, store.files.map((f) => f.entry).join(',')].join(':')
+          "
+          :id="store.last.id"
+          :files="store.files"
+        />
         <p v-if="store.models" class="meta">
           按当前扫描的相对路径、扩展名和大小筛选。精度来自文件名，未解析模型张量。
         </p>
