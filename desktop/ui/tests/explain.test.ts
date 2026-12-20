@@ -120,3 +120,25 @@ it("renders only the last three exchanges as text", async () => {
   expect(v.find("img").exists()).toBe(false);
   v.unmount();
 });
+it("invalidates old menus on failed refresh and never selects facts for a different endpoint", async () => {
+  call
+    .mockResolvedValueOnce(config)
+    .mockResolvedValueOnce({ generation: 2, names: ["old"] })
+    .mockRejectedValueOnce(new Error("not for display"));
+  const v = await open();
+  await v.get("[data-models]").trigger("click");
+  await flushPromises();
+  await v.findAll("select")[1].setValue("0");
+  await v.get("[data-models]").trigger("click");
+  await flushPromises();
+  expect(v.find("[data-save-provider]").exists()).toBe(false);
+  expect(v.text()).not.toContain("not for display");
+  await v.get("select").setValue("1");
+  expect(v.find("[data-select-facts]").exists()).toBe(false);
+  call.mockResolvedValueOnce({ generation: 4, names: ["replacement"] });
+  await v.get("[data-models]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("replacement");
+  expect(v.text()).not.toContain("old");
+  v.unmount();
+});

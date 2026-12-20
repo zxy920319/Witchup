@@ -6,13 +6,20 @@ use witchup_core::explanation::{
 };
 #[derive(Default)]
 pub(super) struct Panel {
+    rotation: Mutex<()>,
     generation: AtomicU64,
     context: Mutex<Option<Arc<Conversation>>>,
     menu: Mutex<Option<(Endpoint, Vec<Model>)>>,
 }
 impl Panel {
     pub(super) fn clear(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.rotate();
+    }
+    fn rotate(&self) -> u64 {
+        // The returned generation belongs to this request even when another
+        // panel invalidates it immediately. Never reload the next owner's ID.
+        let _guard = self.rotation.lock().unwrap_or_else(|e| e.into_inner());
+        let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         if let Ok(mut slot) = self.context.lock()
             && let Some(conversation) = slot.take()
         {
@@ -21,6 +28,7 @@ impl Panel {
         if let Ok(mut menu) = self.menu.lock() {
             *menu = None
         }
+        next
     }
     fn valid(&self, d: &Desktop, w: &tauri::WebviewWindow, generation: u64) -> bool {
         self.generation.load(Ordering::Acquire) == generation
@@ -92,10 +100,7 @@ pub async fn explain_local(
     let p = &d.explain;
     let generation = match &request {
         Request::Save { generation, .. } | Request::Ask { generation, .. } => *generation,
-        _ => {
-            p.clear();
-            p.generation.load(Ordering::Acquire)
-        }
+        _ => p.rotate(),
     };
     tauri::async_runtime::spawn_blocking(move || handle(d, window, generation, request))
         .await
@@ -128,8 +133,11 @@ fn handle(
             }
             let list = endpoint.models().map_err(|_| ())?;
             let names = list.iter().map(|m| m.name.clone()).collect();
-            let mut slot = p.menu.lock().map_err(|_| ())?;
             if !valid() {
+                return Err(());
+            }
+            let mut slot = p.menu.lock().map_err(|_| ())?;
+            if p.generation.load(Ordering::Acquire) != generation {
                 return Err(());
             }
             *slot = Some((endpoint, list));
@@ -155,15 +163,25 @@ fn handle(
                 model,
                 timeout,
             };
+            // Serialize publication with close and menu replacement. No
+            // network request or native confirmation runs under this lock.
+            let _guard = p.rotation.lock().map_err(|_| ())?;
+            if p.generation.load(Ordering::Acquire) != generation {
+                return Err(());
+            }
             config.save(&d.dir).map_err(|_| ())?;
-            p.clear();
+            p.generation.fetch_add(1, Ordering::AcqRel);
+            *p.menu.lock().map_err(|_| ())? = None;
             Ok(Response::Config(Some(config.into())))
         }
         Request::Select { id } => {
             let conversation = Conversation::start(&d.dir, id).map_err(|_| ())?;
             let facts = conversation.facts;
-            let mut slot = p.context.lock().map_err(|_| ())?;
             if !valid() {
+                return Err(());
+            }
+            let mut slot = p.context.lock().map_err(|_| ())?;
+            if p.generation.load(Ordering::Acquire) != generation {
                 return Err(());
             }
             *slot = Some(Arc::new(conversation));
@@ -220,8 +238,7 @@ pub async fn ticket_review(
     if window.label() != "main" || !cfg!(debug_assertions) {
         return Err("窗口不可用".into());
     }
-    d.explain.clear();
-    let generation = d.explain.generation.load(Ordering::Acquire);
+    let generation = d.explain.rotate();
     tauri::async_runtime::spawn_blocking(move || {
         use witchup_core::explanation::local::ticket;
         let valid = || d.explain.valid(&d, &window, generation);
@@ -257,4 +274,18 @@ pub async fn ticket_review(
     })
     .await
     .map_err(|_| "审核中断")?
+}
+#[test]
+fn refresh_and_review_cannot_share_a_generation() {
+    let p = Panel::default();
+    let mut ids = std::thread::scope(|s| {
+        let jobs: Vec<_> = (0..12).map(|_| s.spawn(|| p.rotate())).collect();
+        jobs.into_iter()
+            .map(|j| j.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    ids.sort_unstable();
+    assert_eq!(ids, (1..=12).collect::<Vec<_>>());
+    p.clear();
+    assert!(!ids.contains(&p.generation.load(Ordering::Acquire)));
 }

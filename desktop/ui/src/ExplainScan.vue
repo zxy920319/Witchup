@@ -74,6 +74,10 @@ function set(config: Config | null) {
 async function load(kind: string, id?: number, started?: number) {
   if (busy.value) return;
   const token = ++turn;
+  if (kind === "models") {
+    menu.value = undefined;
+    index.value = -1;
+  }
   const prompt = question.value.trim();
   busy.value = true;
   error.value = "";
@@ -132,6 +136,10 @@ async function load(kind: string, id?: number, started?: number) {
       question.value = "";
     }
   } catch {
+    if (token === turn && kind === "save") {
+      menu.value = undefined;
+      index.value = -1;
+    }
     if (token === turn)
       error.value =
         kind === "select"
@@ -237,7 +245,12 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <button
-        v-if="chosen && !menu"
+        v-if="
+          chosen &&
+          !menu &&
+          chosen.endpoint.port === endpoints[server]?.port &&
+          chosen.endpoint.protocol === endpoints[server]?.protocol
+        "
         data-select-facts
         :disabled="busy || status !== 'complete'"
         @click="load('select', id, started)"
