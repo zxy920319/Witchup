@@ -1,0 +1,23 @@
+// @vitest-environment jsdom
+import { it, expect, vi } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+import { invoke } from "@tauri-apps/api/core";
+import Login from "../src/LoginEntry.vue";
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+it("inspects first and never assumes a requested change succeeded", async () => {
+  const call = vi
+    .mocked(invoke)
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(false);
+  const v = mount(Login);
+  expect(call).not.toHaveBeenCalled();
+  await v.get("[data-login]").trigger("click");
+  await flushPromises();
+  await v.findAll("button")[1].trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("未登记");
+  expect(call.mock.calls.map((c) => c[1])).toEqual([
+    { enable: null },
+    { enable: true },
+  ]);
+});

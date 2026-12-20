@@ -37,6 +37,7 @@ mod reports;
 mod resident;
 #[cfg(feature = "smoke")]
 mod smoke;
+mod startup;
 mod vault;
 
 #[derive(Default)]
@@ -518,6 +519,7 @@ fn main() {
             proposal::selected_answer,
             pick_scan,
             reports::patrol,
+            startup::login_entry,
             choices::scan_choices,
             choices::scan_choice,
             cancel,
