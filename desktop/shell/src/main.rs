@@ -32,6 +32,7 @@ mod environment;
 mod explain;
 mod model_review;
 mod processes;
+mod projects;
 mod proposal;
 mod reports;
 mod resident;
@@ -529,6 +530,7 @@ fn main() {
             reports::patrol,
             startup::login_entry,
             service::local_status,
+            projects::project_index,
             choices::scan_choices,
             choices::scan_choice,
             cancel,

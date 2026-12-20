@@ -5,6 +5,7 @@ import ExplainScan from "./ExplainScan.vue";
 import ModelReview from "./ModelReview.vue";
 import Processes from "./Processes.vue";
 import Applications from "./Applications.vue";
+import Projects from "./Projects.vue";
 import ScanChoices from "./ScanChoices.vue";
 import DeskPanel from "./DeskPanel.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
@@ -410,6 +411,11 @@ onUnmounted(() => {
         >生成两次记录，无法确认未变化的文件会重新计算哈希</span
       >
     </label>
+    <Projects
+      v-if="!historyView"
+      :key="store.last?.id"
+      :scan="store.last?.id ?? null"
+    />
     <ScanChoices v-if="!historyView" :hash="hash" :reconcile="reconcile" />
     <p role="status" v-if="store.history[0]?.status === 'offline'">
       卷离线，本次未更新盘点。恢复后请重新选择目录。
