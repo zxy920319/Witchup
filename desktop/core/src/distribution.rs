@@ -76,3 +76,9 @@ fn matching_hash_and_both_signatures_are_required() -> crate::Result<()> {
     assert_eq!(check(&host, pin, |_, _| true), Status::Verified);
     Ok(())
 }
+
+#[test]
+fn missing_runtime_blocks_a_verified_host() {
+    assert_eq!(diagnose(Status::Verified, None, "0.1.9"), 20);
+    assert_eq!(diagnose(Status::Mismatch, Some("test"), "0.1.9"), 21);
+}
