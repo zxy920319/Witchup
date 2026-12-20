@@ -22,6 +22,7 @@ fn worker_image() -> witchup_core::Result<Image> {
         None => Err("unsigned build".into()),
     }
 }
+mod activity;
 mod applications;
 mod choices;
 mod cleanup;
@@ -60,6 +61,7 @@ struct Desktop {
     processes: processes::Session,
     resident: resident::Session,
     docker: docker::Session,
+    activity: activity::Tracker,
     app_generation: std::sync::atomic::AtomicU64,
     candidates: Mutex<witchup_core::tools::Registry>,
     dir: PathBuf,
@@ -302,6 +304,7 @@ fn main() {
                 processes: Default::default(),
                 resident: Default::default(),
                 docker: Default::default(),
+                activity: Default::default(),
                 candidates: Mutex::default(),
                 app_generation: Default::default(),
                 cleanup: Mutex::default(),
@@ -445,6 +448,7 @@ fn main() {
                     state.processes.clear();
                     state.resident.clear();
                     state.docker.clear();
+                    state.activity.stop();
                 }
                 let _ = w.hide();
             }
@@ -457,6 +461,10 @@ fn main() {
             resident::close_models,
             model_review::model_review,
             model_review::model_publishers,
+            activity::start_activity,
+            activity::stop_activity,
+            activity::sample_activity,
+            activity::activity_history,
             docker::read_docker,
             docker::close_docker,
             docker::docker_action,

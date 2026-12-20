@@ -1,4 +1,6 @@
 //! User-selected, content-verified moves and separately confirmed disposal.
+#[path = "activity.rs"]
+pub mod activity;
 #[path = "preference.rs"]
 mod preference;
 #[path = "purge.rs"]

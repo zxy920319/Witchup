@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Activity from "./Activity.vue";
 import Publishers from "./Publishers.vue";
 import WeightActions from "./WeightActions.vue";
 import { ref, onBeforeUnmount } from "vue";
@@ -104,11 +105,13 @@ onBeforeUnmount(() => {
     >
       <option value="workflow">核对工作流依赖</option>
       <option value="catalog">替换本机建议目录</option>
+      <option value="activity">文件占用历史</option>
       <option value="publishers">公开发布者目录</option>
       <option value="weight">独立模型管理</option>
       <option value="read">查看建议与记录实测</option>
     </select>
-    <Publishers v-if="kind === 'publishers'" />
+    <Activity v-if="kind === 'activity'" :files="files" :id="id" />
+    <Publishers v-else-if="kind === 'publishers'" />
     <WeightActions v-else-if="kind === 'weight'" :id="id" :files="files" />
     <template v-else-if="kind === 'read'">
       <select
