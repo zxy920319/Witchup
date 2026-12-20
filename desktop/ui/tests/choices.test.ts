@@ -77,3 +77,36 @@ it("submits only ordered selected identities and drops selection after a refresh
   expect(v.findAll("button")[2].attributes("disabled")).toBeDefined();
   v.unmount();
 });
+it("pages a batch without supplying paths and discards results on change", async () => {
+  const v = mount(ScanChoices, { props: { hash: false, reconcile: false } });
+  const store = useInventory();
+  store.state.model_batch = 9;
+  const id = Array(16).fill(8);
+  call
+    .mockResolvedValueOnce([{ id, label: "local" }])
+    .mockResolvedValueOnce(
+      Array.from({ length: 51 }, (_, i) => ({
+        path: "item-" + i,
+        bytes: 40,
+        precision: "fp16",
+      })),
+    )
+    .mockResolvedValueOnce([{ path: "last", bytes: 1, precision: null }]);
+  await v.findAll("button")[1].trigger("click");
+  await flushPromises();
+  await v.findAll(".choice button")[2].trigger("click");
+  await flushPromises();
+  expect(v.findAll("li")).toHaveLength(50);
+  await v.findAll("section button")[1].trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("batch_models", {
+    batch: 9,
+    id,
+    offset: 50,
+  });
+  expect(v.text()).toContain("last");
+  store.state.model_batch = null;
+  await flushPromises();
+  expect(v.find("section").exists()).toBe(false);
+  v.unmount();
+});

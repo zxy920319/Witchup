@@ -74,6 +74,13 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
             {
                 {
                     let mut j = d.job.lock().unwrap();
+                    if j.model_lists.iter().any(|(root, _)| *root == id) {
+                        j.model_lists.clear();
+                        if let Some(grant) = &j.grant {
+                            grant.revoke()
+                        }
+                        j.sequence += 1;
+                    }
                     if j.patrol.root == Some(id) {
                         j.patrol = Default::default();
                     }
@@ -165,4 +172,42 @@ fn start(
         Some(id),
         selected.collect(),
     )
+}
+#[tauri::command]
+pub async fn batch_models(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    batch: u64,
+    id: [u8; 16],
+    offset: u32,
+) -> Result<Vec<saved::ModelRow>, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let current = || {
+            if !visible(&window) {
+                return None;
+            }
+            let job = d.job.lock().ok()?;
+            if job.quitting
+                || job.paused
+                || job.scan_job.id != batch
+                || job.grant.is_some()
+                || job.model_lists.len() < 2
+            {
+                return None;
+            }
+            job.model_lists
+                .iter()
+                .find(|(root, _)| *root == id)
+                .map(|(_, list)| list.clone())
+        };
+        let page = current()
+            .ok_or("目录不在当前批次中")?
+            .page(&d.dir, offset)
+            .map_err(|_| "批次结果已失效")?;
+        current().ok_or("批次已更新")?;
+        Ok(page)
+    })
+    .await
+    .map_err(|_| "读取中断")?
 }

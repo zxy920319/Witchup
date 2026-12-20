@@ -62,6 +62,7 @@ struct Job {
     grant: Option<Grant>,
     saved_root: Option<[u8; 16]>,
     pending_roots: Vec<[u8; 16]>,
+    model_lists: Vec<([u8; 16], witchup_core::saved::ModelList)>,
     last: Option<Summary>,
     sequence: u64,
     paused: bool,
@@ -111,6 +112,7 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
 struct View {
     capacity_notice: Option<String>,
     remaining_roots: usize,
+    model_batch: Option<u64>,
     batch: Vec<proposal::batch::Row>,
     handoff_check: Option<Observation>,
     schedule: Option<witchup_core::tools::proposal::Schedule>,
@@ -137,6 +139,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
     let (batch, sequence) = proposal::batch::snapshot(&job);
     View {
         remaining_roots: job.pending_roots.len(),
+        model_batch: (job.grant.is_none() && job.model_lists.len() > 1).then_some(job.scan_job.id),
         capacity_notice: job.patrol.notice.clone(),
         batch,
         proposal: job.card.clone(),
@@ -240,6 +243,7 @@ fn begin_selected(
             return Err("当前无法开始新扫描".into());
         }
         j.scan_job.begin();
+        j.model_lists.clear();
         j.grant = Some(grant.clone());
         j.saved_root = choice;
         j.pending_roots = remaining.iter().map(|(id, _)| *id).collect();
@@ -249,6 +253,7 @@ fn begin_selected(
     }
     let desktop = state;
     tauri::async_runtime::spawn_blocking(move || {
+        let mut collecting = !remaining.is_empty();
         let mut partial = false;
         loop {
             let progress = |s: &Summary| {
@@ -263,7 +268,20 @@ fn begin_selected(
             } else {
                 scan(&desktop.dir, &image, &grant, progress)
             };
+            let model_list = if collecting {
+                res.as_ref().ok().and_then(|s| {
+                    witchup_core::saved::ModelList::capture(&desktop.dir, &grant, s).ok()
+                })
+            } else {
+                None
+            };
             let mut j = desktop.job.lock().unwrap();
+            if let (Some(id), Some(list)) = (j.saved_root, model_list) {
+                j.model_lists.push((id, list))
+            } else {
+                collecting = false;
+                j.model_lists.clear()
+            }
             j.last = None;
             j.sequence += 1;
             if let Ok(summary) = &res {
@@ -282,6 +300,9 @@ fn begin_selected(
             }
             let stopped = !remaining.is_empty() && (!grant.active() || j.quitting || j.paused);
             j.pending_roots.clear();
+            if stopped || !grant.active() || res.is_err() {
+                j.model_lists.clear()
+            }
             if stopped {
                 j.scan_job.cancelled()
             } else {
@@ -599,6 +620,7 @@ fn main() {
             service::local_status,
             projects::project_index,
             choices::scan_choices,
+            choices::batch_models,
             choices::scan_choice,
             cancel,
             diagnostics::inspect_install,

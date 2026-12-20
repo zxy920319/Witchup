@@ -2,7 +2,7 @@
 import Activity from "./Activity.vue";
 import Publishers from "./Publishers.vue";
 import WeightActions from "./WeightActions.vue";
-import { ref, onBeforeUnmount } from "vue";
+import { ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{
   id: number;
@@ -15,6 +15,7 @@ type Detail = {
   candidate: Card | null;
 };
 type Link = {
+  document?: number;
   graph: number;
   node: number;
   matches: string[];
@@ -39,6 +40,48 @@ function reset() {
   links.value = [];
   info.value = "";
 }
+watch(() => props.id, reset, { flush: "sync" });
+async function workflows(id: number) {
+  const inputs = content.value.split(/^[ \t]*---[ \t]*\r?$/m, 9);
+  if (
+    inputs.length > 8 ||
+    new TextEncoder().encode(content.value).length > 1048576
+  ) {
+    info.value = "最多 8 份工作流，总计不超过 1 MiB。";
+    return;
+  }
+  const combined: Link[] = [];
+  const failed: number[] = [];
+  const empty: number[] = [];
+  for (const [index, input] of inputs.entries()) {
+    if (turn !== id) return;
+    try {
+      if (!input.trim()) throw new Error();
+      const rows = await invoke<Link[]>("model_review", {
+        id: props.id,
+        request: { kind: "workflow", input: input.trim() },
+      });
+      if (turn !== id) return;
+      if (rows.length === 0) empty.push(index + 1);
+      if (combined.length + rows.length > 1024) {
+        info.value = "依赖超过 1024 条，请分批核对。";
+        return;
+      }
+      for (const row of rows) combined.push({ ...row, document: index + 1 });
+    } catch {
+      if (turn !== id) return;
+      failed.push(index + 1);
+    }
+  }
+  links.value = combined;
+  if (!failed.length) content.value = "";
+  info.value = [
+    failed.length
+      ? "未能核对第 " + failed.join("、") + " 份，请检查格式和扫描状态。"
+      : "",
+    empty.length ? "第 " + empty.join("、") + " 份未识别到模型依赖。" : "",
+  ].join("");
+}
 async function run(action: string) {
   if (busy.value) return;
   const id = ++turn;
@@ -56,7 +99,8 @@ async function run(action: string) {
     note.value = "";
   }
   try {
-    const result = await invoke<boolean | Detail | Link[]>("model_review", {
+    if (action === "workflow") return await workflows(id);
+    const result = await invoke<boolean | Detail>("model_review", {
       id: props.id,
       request,
     });
@@ -69,10 +113,6 @@ async function run(action: string) {
       info.value =
         action === "catalog" ? "建议目录已替换" : "本机实测记录已更新";
       content.value = "";
-    } else if (Array.isArray(result)) {
-      links.value = result;
-      content.value = "";
-      if (!result.length) info.value = "未识别到模型依赖";
     } else {
       detail.value = result;
       note.value = result.note ?? "";
@@ -154,7 +194,8 @@ onBeforeUnmount(() => {
     </template>
     <template v-else>
       <p v-if="kind === 'workflow'">
-        粘贴工作流 JSON，最多 1 MiB。只核对当前扫描候选，不会执行或保存工作流。
+        粘贴工作流 JSON，每两份之间用单独一行 --- 分隔。最多 8 份，共 1
+        MiB。只核对当前扫描候选，不会执行或保存工作流。
       </p>
       <p v-else>
         粘贴 JSON，最多 120000 字节。以文件名为键，每条填写 alternative、note 和
@@ -179,7 +220,7 @@ onBeforeUnmount(() => {
     <p role="status" v-if="busy || info">{{ busy ? "正在核对…" : info }}</p>
     <ul v-if="links.length">
       <li v-for="(row, i) in links" :key="i">
-        图 {{ row.graph }} · 节点 {{ row.node }} ·
+        第 {{ row.document }} 份 · 图 {{ row.graph }} · 节点 {{ row.node }} ·
         {{
           row.matches.length > 1
             ? "同名多路径，待确认"

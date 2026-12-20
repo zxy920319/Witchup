@@ -180,6 +180,63 @@ pub fn batch(
     Ok(selected)
 }
 
+/// Read-only model listings for the current batch. This capability is never
+/// serialized and has no path or action handle that can be supplied by a caller.
+#[derive(Clone)]
+pub struct ModelList {
+    run: i64,
+    files: u64,
+    bytes: u64,
+    scope: Vec<u8>,
+}
+#[derive(serde::Serialize)]
+pub struct ModelRow {
+    pub path: String,
+    pub bytes: u64,
+    pub precision: Option<String>,
+}
+impl ModelList {
+    pub fn capture(dir: &Path, grant: &Grant, summary: &Summary) -> Result<Self> {
+        grant.check_root()?;
+        let scope = grant.scope()?;
+        if !control(dir)?.query_row("SELECT EXISTS(SELECT 1 FROM scans JOIN baselines USING(id) JOIN scan_policy USING(id) WHERE id=? AND scope=? AND policy=3 AND status IN ('complete','partial') AND files=? AND bytes=?)",params![summary.id,scope,summary.files,summary.bytes],|r|r.get::<_,bool>(0))?{
+           return Err("unavailable inventory".into())
+        }
+        Ok(Self {
+            run: summary.id,
+            files: summary.files,
+            bytes: summary.bytes,
+            scope,
+        })
+    }
+    pub fn page(&self, dir: &Path, offset: u32) -> Result<Vec<ModelRow>> {
+        let mut db = inventory(dir)?;
+        let tx = db.transaction()?;
+        if !control(dir)?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM baselines WHERE id=? AND scope=?)",
+            params![self.run, self.scope],
+            |r| r.get::<_, bool>(0),
+        )? || !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=? AND files=? AND bytes=?)",
+            params![self.run, self.files, self.bytes],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err("expired inventory".into());
+        }
+        let mut query=tx.prepare("SELECT path,bytes,category FROM entries WHERE run=? AND category IN ('model','model_partial','model_disabled','model_blob') ORDER BY bytes DESC,path LIMIT 51 OFFSET ?")?;
+        Ok(query
+            .query_map(params![self.run, offset], |r| {
+                let path: String = r.get(0)?;
+                Ok(ModelRow {
+                    precision: crate::models::precision(&path, &r.get::<_, String>(2)?),
+                    path,
+                    bytes: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

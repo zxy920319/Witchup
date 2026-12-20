@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onBeforeUnmount } from "vue";
+import { ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
@@ -14,9 +14,40 @@ function select(id: number[], event: Event) {
   if ((event.target as HTMLInputElement).checked) others.push(id);
   selected.value = others;
 }
+type ModelRow = { path: string; bytes: number; precision: string | null };
+const preview = ref<{ root: Choice; offset: number; items: ModelRow[] }>();
+watch(
+  () => inventory.state.model_batch,
+  () => {
+    preview.value = undefined;
+  },
+);
+async function models(root: Choice, offset = 0) {
+  const batch = inventory.state.model_batch;
+  if (!batch || busy.value) return;
+  const seq = ++version;
+  busy.value = true;
+  error.value = "";
+  preview.value = undefined;
+  try {
+    const items = await invoke<ModelRow[]>("batch_models", {
+      batch,
+      id: root.id,
+      offset,
+    });
+    if (seq === version && batch === inventory.state.model_batch)
+      preview.value = { root, offset, items };
+  } catch {
+    if (seq === version && batch === inventory.state.model_batch)
+      error.value = "目录不在当前批次内或结果已失效。";
+  } finally {
+    busy.value = false;
+  }
+}
 let version = 0;
 function reset() {
   ++version;
+  preview.value = undefined;
   selected.value = [];
   rows.value = [];
   error.value = "";
@@ -27,6 +58,7 @@ async function run(
   additional?: number[][],
 ) {
   if (busy.value) return;
+  preview.value = undefined;
   const seq = ++version;
   busy.value = true;
   error.value = "";
@@ -128,7 +160,36 @@ onBeforeUnmount(() => {
         扫描此目录
       </button>
       <button :disabled="busy" @click="run('remove', row.id)">移除</button>
+      <button
+        v-if="inventory.state.model_batch && row.label"
+        :disabled="busy"
+        @click="models(row)"
+      >
+        本批模型
+      </button>
     </div>
+    <section v-if="preview">
+      <h3>{{ preview.root.label }} · 本批模型（只读）</h3>
+      <p v-if="!preview.items.length">此目录未发现模型候选</p>
+      <ul>
+        <li v-for="item in preview.items.slice(0, 50)" :key="item.path">
+          {{ item.path }} · {{ item.precision ?? "未知" }} ·
+          {{ item.bytes.toLocaleString() }} 字节
+        </li>
+      </ul>
+      <button
+        :disabled="preview.offset === 0"
+        @click="models(preview.root, preview.offset - 50)"
+      >
+        上一页
+      </button>
+      <button
+        :disabled="preview.items.length <= 50"
+        @click="models(preview.root, preview.offset + 50)"
+      >
+        下一页
+      </button>
+    </section>
   </details>
 </template>
 <style scoped>
@@ -148,6 +209,7 @@ summary {
   align-items: center;
   border-bottom: 1px solid #eeeaf5;
 }
+section,
 label {
   overflow-wrap: anywhere;
 }

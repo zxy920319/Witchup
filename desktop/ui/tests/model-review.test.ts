@@ -70,3 +70,51 @@ it("keys measurements by snapshot and entry, never by display name", async () =>
   expect(v.get("textarea").element.value).toBe("6 GiB");
   v.unmount();
 });
+it("keeps valid workflows and reports damaged and empty documents by number", async () => {
+  const v = open();
+  call
+    .mockResolvedValueOnce([
+      {
+        graph: 0,
+        node: 1,
+        matches: ["a/demo.gguf", "b/demo.gguf"],
+        downstream: [2],
+      },
+      { graph: 0, node: 3, matches: [], downstream: [] },
+    ])
+    .mockRejectedValueOnce(new Error("secret"))
+    .mockResolvedValueOnce([]);
+  await v.get("textarea").setValue("{}\r\n---\r\n{\n---\n{}");
+  await v.get("[data-analyze]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(v.text()).toContain("第 1 份");
+  expect(v.text()).toContain("同名多路径");
+  expect(v.text()).toContain("未能核对第 2 份");
+  expect(v.text()).toContain("第 3 份未识别到模型依赖");
+  expect(v.text()).not.toContain("secret");
+  await v.get("textarea").setValue(Array(9).fill("{}").join("\n---\n"));
+  await v.get("[data-analyze]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(v.findAll("li")).toHaveLength(0);
+  v.unmount();
+});
+it("abandons remaining inputs when the scan changes", async () => {
+  const v = open();
+  let finish!: (value: unknown) => void;
+  call.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await v.get("textarea").setValue("{}\n---\n{}");
+  await v.get("[data-analyze]").trigger("click");
+  await v.setProps({ id: 9 });
+  finish([{ graph: 0, node: 3, matches: [], downstream: [] }]);
+  await flushPromises();
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(v.find("li").exists()).toBe(false);
+  v.unmount();
+});

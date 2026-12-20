@@ -35,6 +35,7 @@ interface FileItem {
 }
 interface Snapshot {
   remaining_roots?: number;
+  model_batch?: number | null;
   handoff_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
   batch?: {
     request: string;

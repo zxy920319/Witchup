@@ -2,7 +2,7 @@ use super::*;
 use witchup_core::service::{Reply, serve};
 #[derive(Default, Serialize, Clone)]
 pub(super) struct Ticket {
-    id: u64,
+    pub(super) id: u64,
     state: &'static str,
     scan: Option<i64>,
 }

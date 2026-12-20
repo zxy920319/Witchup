@@ -559,6 +559,9 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     {
         return Ok(127);
     }
+    if state.job.lock().unwrap().model_lists.len() != 2 {
+        return Ok(130);
+    }
     let mut reversed = witchup_core::saved::batch(&state.dir, &[ids[1], ids[0]], true, |_| true)?;
     let prior = history(&state.dir)?[0].id;
     begin_selected(
@@ -572,6 +575,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     stop(state.inner());
     if !until(|| state.job.lock().unwrap().grant.is_none())
         || !state.job.lock().unwrap().pending_roots.is_empty()
+        || !state.job.lock().unwrap().model_lists.is_empty()
         || history(&state.dir)?
             .iter()
             .any(|row| row.id > prior && (row.status == "complete" || row.status == "partial"))

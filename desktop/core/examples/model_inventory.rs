@@ -52,6 +52,9 @@ fn main() -> Result<()> {
     {
         return Err("fixture required".into());
     }
+    if std::env::args().nth(1).as_deref() == Some("--pair") {
+        return pair(&root);
+    }
     if let Some(state) = std::env::args_os().nth(1) {
         let dir = std::path::Path::new(&state);
         if !dir
@@ -102,5 +105,65 @@ fn main() -> Result<()> {
         })
         .collect::<Vec<_>>();
     println!("{}", serde_json::to_string(&rows)?);
+    Ok(())
+}
+fn pair(first: &std::path::Path) -> Result<()> {
+    use witchup_core::saved;
+    let second = std::env::args_os()
+        .nth(2)
+        .map(std::path::PathBuf::from)
+        .ok_or("second")?;
+    if !second
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .starts_with("v37-new-")
+        || first.components().next() == second.components().next()
+    {
+        return Err("two temporary drives required".into());
+    }
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let ids = [saved::remember(dir, first)?, saved::remember(dir, &second)?];
+    let child = saved::remember(dir, &first.join("weights"))?;
+    assert!(saved::batch(dir, &[ids[0], child], false, |_| true).is_err());
+    assert!(saved::batch(dir, &[ids[0], ids[0]], false, |_| true).is_err());
+    let path = std::env::current_exe()?
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("witchup-file-worker.exe");
+    let digest = Sha256::digest(std::fs::read(&path)?).into();
+    let image = Image { path, digest };
+    let mut scans = Vec::new();
+    for grant in saved::batch(dir, &ids, false, |_| true)? {
+        let run = scan(dir, &image, &grant, |_| {})?;
+        assert_eq!(run.status, "complete");
+        scans.push(saved::ModelList::capture(dir, &grant, &run)?);
+        let id = run.id;
+        let graph = r#"{"1":{"class_type":"Loader","inputs":{"model":"a/demo.gguf"}},"2":{"class_type":"Sampler","inputs":{"source":["1",0]}},"3":{"class_type":"Decoder","inputs":{"model":"missing.pt"}}}"#;
+        let links = analyze(dir, id, graph)?;
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].matches.len(), 2);
+        assert_eq!(links[0].node, 1);
+        assert_eq!(links[0].downstream, [2]);
+        assert_eq!(links[1].node, 3);
+        assert!(links[1].matches.is_empty());
+        assert!(analyze(dir, id, "{").is_err());
+    }
+    assert!(model_page(dir, 1, "", 0).is_err());
+    let mut combined = Vec::new();
+    for (index, list) in scans.into_iter().enumerate() {
+        for row in list.page(dir, 0)? {
+            combined.push((
+                index,
+                row.path,
+                row.bytes,
+                row.precision.unwrap_or_else(|| "未知".into()),
+            ));
+        }
+    }
+    println!("{}", serde_json::to_string(&combined)?);
     Ok(())
 }
