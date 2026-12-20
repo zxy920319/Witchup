@@ -75,6 +75,16 @@ Use PowerShell 7.2 or newer. Supply the approved version, package SHA-256 and pu
 
 The script requests the x64 MSI from the Witchup GitHub release tagged v followed by the version. It allows HTTPS redirects only to GitHub asset hosts. Add `-OfflineMsi $path` for a local copy. Internal self-signed samples also require `-InternalSigned`. The output identifies a unique per-user staging slot. A staged file does not authorize installation. Recheck the file and publisher before use. An interrupted attempt can leave pending.msi, which must never be treated as ready.
 
+### Check the selected version after switching
+
+Run the probe from a trusted copy of the installer scripts. Use the independently recorded inventory digest and the baseline from check-machine.ps1.
+
+```powershell
+./update-health.ps1 -Directory $dir -Version $version -ManifestSha256 $inventoryDigest -SignerThumbprint $publisher -Baseline $baseline
+```
+
+The installed mode checks registration and preserved settings before running the host self-check and the Worker version command with a restricted environment. For isolated payloads use `-PayloadOnly` instead of `-Baseline`. This explicitly reports registration as unverified. Add `-InternalSigned` for signed internal fixtures. On any failure preserve both payloads and the current data. Do not retry pending work or restore an older database.
+
 ## Rehearsal results
 
 The Windows x64 rehearsal used WF01 with the signed 0.1.0 host from 8192514 and the disposable 0.1.1 fixture from 9df0a2f. No package was published.
