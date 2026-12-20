@@ -1054,6 +1054,7 @@ fn tray_action(app: &AppHandle, action: &str) {
             }
             j.paused = !j.paused;
             if j.paused {
+                let _=witchup_core::tools::proposal::completion::pause(&d.dir);
                 d.local_task.stop();
             }
             for slot in &j.batch {
@@ -1238,6 +1239,9 @@ fn main() {
     if std::env::args_os().skip(1).eq(["--migration-preflight"]) {
         std::process::exit(witchup_core::migration::preflight::run());
     }
+    if std::env::args_os().skip(1).eq(["--task-evidence"]) {
+        std::process::exit(proposal::submit_evidence());
+    }
     let info = std::env::args_os().skip(1).eq(["--local-client-info"]);
     let attach = match std::env::args_os()
         .nth(1)
@@ -1386,6 +1390,7 @@ fn main() {
                 job: Mutex::default(),
             }));
             if crate::product_enabled() && std::env::args_os().len() == 1 {
+                proposal::finish_timer(app.handle().clone());
                 reports::timer(app.state::<Arc<Desktop>>().inner().clone());
             }
             if crate::product_enabled() && std::env::args_os().skip(1).eq(["--local-service"]) {
@@ -1613,6 +1618,7 @@ fn main() {
             vault::cancel_copy,
             folders,
             proposal::recent_tasks,
+            proposal::auto_finish,
             proposal::selected_answer,
             pick_scan,
             reports::patrol,

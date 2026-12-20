@@ -2,7 +2,7 @@
 # One invocation per action. No prompts, API keys or raw control handles in argv.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory,Position=0)][ValidateSet('submit','status','cancel','recover','history')][string]$Action,
+    [Parameter(Mandatory,Position=0)][ValidateSet('submit','status','cancel','recover','history','evidence')][string]$Action,
     [Parameter(Mandatory)][guid]$OperationId,
     [Parameter(Mandatory)][string]$Desktop,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$DesktopSha256,
@@ -78,7 +78,7 @@ public static extern bool SetHandleInformation(IntPtr handle, uint mask, uint fl
         $process.StandardInput.BaseStream.Write($Body,0,$Body.Length)
         $process.StandardInput.Close()
         $line=$process.StandardOutput.ReadLineAsync()
-        $timeout=if ($Arguments[0] -in '--recover-task','--attach-recovery') { 180000 } else { 15000 }
+        $timeout=if ($Arguments[0] -in '--recover-task','--attach-recovery','--task-evidence') { 180000 } else { 15000 }
         if (!$line.Wait($timeout) -or !$line.Result -or $line.Result.Length -gt 1536) {
             throw 'Desktop did not confirm the operation. Do not retry with another plan.'
         }
@@ -128,6 +128,30 @@ function Read-Plan {
 $pin=[IO.File]::Open($exe,'Open','Read','Read')
 try {
     if ((Get-FileHash -InputStream $pin).Hash -ne $DesktopSha256) { throw 'Desktop binary changed' }
+    if ($Action -eq 'evidence') {
+        # The original reporting session supplies only the reviewed acceptance packet.
+        $source=[Console]::OpenStandardInput()
+        $buffer=[byte[]]::new(65537)
+        $size=0
+        while ($size -lt $buffer.Length) {
+            $count=$source.Read($buffer,$size,$buffer.Length-$size)
+            if (!$count) { break }
+            $size+=$count
+        }
+        if (!$size -or $size -ge $buffer.Length) { throw 'Missing or oversized evidence packet' }
+        [Array]::Resize([ref]$buffer,$size)
+        $packet=[Text.Encoding]::UTF8.GetString($buffer) | ConvertFrom-Json
+        if ([Convert]::ToHexString([byte[]]$packet.execution) -ne $OperationId.ToString('N')) {
+            throw 'Unexpected execution'
+        }
+        $outcome=Start-Endpoint @('--task-evidence') $buffer
+        if ($outcome -notin 'off','paused','verify','review','limit','done','stopped','waiting','offline','recovering') {
+            throw 'Completion not confirmed. Reconcile the original request.'
+        }
+        [ordered]@{operationId=$id;completion=$outcome} | ConvertTo-Json -Compress
+        if ($outcome -ne 'done') { exit 47 }
+        return
+    }
     if ($Action -eq 'recover' -or ($Action -eq 'submit' -and !(Test-Path -LiteralPath $receipt))) {
         $info=Start-Endpoint @('--local-client-info') ([byte[]]::new(0)) | ConvertFrom-Json
         if ($info.protocol -ne 1 -or $info.actions -notcontains $Action -or $info.ready -isnot [bool] -or !$info.ready) {

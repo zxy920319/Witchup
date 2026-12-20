@@ -1011,3 +1011,99 @@ mod tests {
         assert!(!c.approve("one"));
     }
 }
+
+use witchup_core::tools::proposal::completion;
+
+#[tauri::command]
+pub fn auto_finish(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    cursor: [u8; 16],
+    generation: i64,
+    enabled: Option<bool>,
+) -> Result<completion::Choice, String> {
+    let d = state.inner();
+    let visible = || {
+        window.label() == "main" && window.is_visible().unwrap_or(false) && crate::product_enabled()
+    };
+    if !visible() {
+        return Err("窗口不可用".into());
+    }
+    let Some(enable) = enabled else {
+        return completion::read(&d.dir, cursor).map_err(|_| "无法读取本次委托".into());
+    };
+    let allowed = || {
+        let j = d.job.lock().unwrap();
+        visible() && !j.paused && !j.quitting
+    };
+    completion::select(&d.dir, cursor, generation, enable, |text| {
+        allowed()
+            && crate::cleanup::confirm_action(
+                &window,
+                text,
+                windows_sys::w!("确认自动完成本次委托"),
+            )
+            && allowed()
+    })
+    .map_err(|_| "委托已变化，请刷新后核对".into())
+}
+pub fn finish_timer(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            let d = app.state::<Arc<Desktop>>();
+            if d.job.lock().unwrap().quitting {
+                break;
+            }
+            let live = || {
+                let j = d.job.lock().unwrap();
+                !j.paused && !j.quitting && !j.delegated()
+            };
+            if live() {
+                let _ = completion::recover_pending(&d.dir, live);
+            }
+        }
+    });
+}
+pub fn submit_evidence() -> i32 {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    if !crate::product_enabled()
+        || cfg!(feature = "smoke")
+        || (!cfg!(debug_assertions)
+            && witchup_core::distribution::inspect(PIN)
+                != witchup_core::distribution::Status::Verified)
+    {
+        return 45;
+    }
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return 45;
+    };
+    let dir = std::path::PathBuf::from(local).join("app.witchup.desktop.preview");
+    let Ok(_lock) = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .share_mode(3)
+        .open(dir.join("update.lock"))
+    else {
+        return 45;
+    };
+    if dir.join("update.pending").try_exists().unwrap_or(true) {
+        return 45;
+    }
+    let mut bytes = Vec::new();
+    if std::io::stdin()
+        .take(65537)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return 2;
+    }
+    let Ok(out) = completion::submit(&dir, &bytes) else {
+        return 46;
+    };
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{}", out.state);
+    let _ = stdout.flush();
+    if out.state == "done" { 0 } else { 47 }
+}

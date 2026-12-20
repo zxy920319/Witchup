@@ -4,7 +4,7 @@ use super::*;
 use crate::review::RemoteEvidence;
 use serde_json::{Value, json};
 
-fn uuid_text(s: &str) -> bool {
+pub(super) fn uuid_text(s: &str) -> bool {
     s.len() == 36
         && s.bytes().enumerate().all(|(i, b)| {
             if [8, 13, 18, 23].contains(&i) {

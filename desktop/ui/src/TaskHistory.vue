@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from "vue";
+import AutoFinish, { type Choice } from "./AutoFinish.vue";
 import InstallCheck from "./InstallCheck.vue";
 import Batch from "./Batch.vue";
 import ExternalIndex from "./ExternalIndex.vue";
@@ -19,6 +20,7 @@ const checkNames = {
   integration: "集成测试",
 };
 type Task = {
+  completion?: Choice;
   change?: boolean;
   checks?: Record<keyof typeof checkNames, "NotRun" | "Passed"> | null;
   cursor: number[];
@@ -211,6 +213,12 @@ onMounted(refresh);
                   : "回执已送达"
             }}</span
           >
+          <AutoFinish
+            v-if="t.completion"
+            :cursor="t.cursor"
+            :initial="t.completion"
+            :phase="t.phase"
+          />
           <div class="checks" v-if="t.change && t.checks" aria-label="本机验证">
             <span
               v-for="(label, id) in checkNames"
