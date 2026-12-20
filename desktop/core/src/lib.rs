@@ -7,6 +7,7 @@ mod listing;
 pub mod migration;
 pub mod models;
 pub mod monitor;
+pub mod processes;
 mod refresh;
 pub mod review;
 mod scan;

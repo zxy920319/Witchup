@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import Processes from "./Processes.vue";
 import Applications from "./Applications.vue";
 import ScanChoices from "./ScanChoices.vue";
 import DeskPanel from "./DeskPanel.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
   Activity,
+  Cpu,
   Boxes,
   FolderSync,
   ListChecks,
@@ -35,7 +37,14 @@ import FileReview from "./FileReview.vue";
 import Staging from "./Staging.vue";
 import Cleanup from "./Cleanup.vue";
 type Section =
-  "files" | "history" | "monitor" | "staging" | "cleanup" | "apps" | "tasks";
+  | "files"
+  | "history"
+  | "monitor"
+  | "staging"
+  | "cleanup"
+  | "apps"
+  | "tasks"
+  | "processes";
 const section = ref<Section>("files");
 const folders = ref(false);
 const startupChecks = {
@@ -261,6 +270,13 @@ onUnmounted(() => {
     >
       <Boxes />安装清单
     </button>
+    <button
+      data-processes
+      :class="{ selected: section === 'processes' }"
+      @click="section = 'processes'"
+    >
+      <Cpu />本机进程
+    </button>
     <p>Assistant</p>
     <button
       data-tasks
@@ -282,7 +298,8 @@ onUnmounted(() => {
     :paused="store.state.paused"
     @refresh="store.refresh"
   />
-  <Applications v-if="section === 'apps'" :size="size" />
+  <Processes v-if="section === 'processes'" :size="size" />
+  <Applications v-else-if="section === 'apps'" :size="size" />
   <Cleanup v-else-if="section === 'cleanup'" />
   <Staging v-else-if="section === 'staging'" />
   <TaskHistory v-else-if="section === 'tasks'" @open="saved?.select($event)" />

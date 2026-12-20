@@ -26,6 +26,7 @@ mod applications;
 mod choices;
 mod cleanup;
 mod diagnostics;
+mod processes;
 mod proposal;
 #[cfg(feature = "smoke")]
 mod smoke;
@@ -53,6 +54,7 @@ struct Job {
 struct Desktop {
     cleanup: Mutex<cleanup::Session>,
     monitor: Mutex<Local>,
+    processes: processes::Session,
     app_generation: std::sync::atomic::AtomicU64,
     candidates: Mutex<witchup_core::tools::Registry>,
     dir: PathBuf,
@@ -292,6 +294,7 @@ fn main() {
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
                 monitor: Mutex::default(),
+                processes: Default::default(),
                 candidates: Mutex::default(),
                 app_generation: Default::default(),
                 cleanup: Mutex::default(),
@@ -431,12 +434,16 @@ fn main() {
                 if let Some(state) = w.try_state::<Arc<Desktop>>()
                     && let Ok(mut local) = state.monitor.lock()
                 {
-                    local.stop()
+                    local.stop();
+                    state.processes.clear();
                 }
                 let _ = w.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![
+            processes::read_processes,
+            processes::process_action,
+            processes::close_processes,
             snapshot,
             proposal::batch::batch_action,
             proposal::batch::batch_start,
