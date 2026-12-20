@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onUnmounted } from "vue";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 const reasons = {
   no_update: "两个版本相同，无需更新。",
@@ -35,6 +35,22 @@ type Drain = {
 };
 const drain = ref<Drain | null>(null);
 const waiting = ref(false);
+const installing = ref(false);
+const progress = ref("");
+async function install(offline: boolean) {
+  installing.value = true;
+  progress.value = offline ? "选择清单与安装包，准备离线更新…" : "选择发布清单，确认后下载并检查安装包…";
+  try {
+    const channel = new Channel<string>();
+    channel.onmessage = (message) => { progress.value = message; };
+    progress.value = await invoke<string>("install_update", { offline, progress: channel });
+  } catch (error) {
+    progress.value = String(error);
+    await prepare(null);
+  } finally {
+    installing.value = false;
+  }
+}
 const lost = ref(false);
 let timer = 0;
 let closed = false;
@@ -207,6 +223,12 @@ async function compare() {
       </div>
     </div>
     <h2>更新准备</h2>
+    <p>选择已批准的 .release.json 清单。安装前会再次确认，失败时检查 Windows Installer 是否恢复了原版本。</p>
+    <div class="row">
+      <button type="button" :disabled="installing" @click="install(false)">下载并安装更新</button>
+      <button type="button" class="outline" :disabled="installing" @click="install(true)">使用离线安装包</button>
+    </div>
+    <p role="status">{{ progress }}</p>
     <p>
       暂停接收新扫描、复制、隔离和受托任务，已有任务可继续。10
       分钟后自动解除，不改变托盘暂停设置。
