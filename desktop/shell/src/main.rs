@@ -655,6 +655,8 @@ fn main() {
             service::local_status,
             projects::project_index,
             choices::scan_choices,
+            choices::list_disks,
+            choices::scan_disks,
             choices::batch_models,
             choices::scan_choice,
             cancel,

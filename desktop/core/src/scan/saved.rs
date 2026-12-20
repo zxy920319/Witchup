@@ -1,5 +1,6 @@
 //! Remember a selection, never an authorization. No path is touched on list.
 use super::*;
+pub mod disks;
 use crate::coordinator::local_data;
 use rusqlite::Connection;
 

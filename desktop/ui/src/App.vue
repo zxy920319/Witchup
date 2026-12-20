@@ -10,6 +10,7 @@ import Observer from "./Observer.vue";
 import LocalEdits from "./LocalEdits.vue";
 import Projects from "./Projects.vue";
 import ScanChoices from "./ScanChoices.vue";
+import DiskScan from "./DiskScan.vue";
 import DeskPanel from "./DeskPanel.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
@@ -384,7 +385,7 @@ onUnmounted(() => {
             ? "最近 50 次扫描记录"
             : store.last
               ? "扫描开始于 " + date(store.last.started)
-              : "选择一个本地文件夹，查看空间占用。"
+              : "扫描本地磁盘，或单独选择文件夹。"
         }}</span>
       </div>
       <button v-if="store.state.busy" class="outline" @click="store.cancel">
@@ -392,7 +393,7 @@ onUnmounted(() => {
       </button>
       <button
         v-else
-        class="primary"
+        :class="historyView ? 'primary' : 'outline'"
         :disabled="store.busy || store.state.paused || !store.state.ready"
         @click="store.start(hash, hash && reconcile)"
       >
@@ -429,6 +430,7 @@ onUnmounted(() => {
       <progress />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
       {{ size(store.state.progress?.bytes || 0) }}
     </div>
+    <DiskScan v-if="!historyView" :hash="hash" :reconcile="reconcile" :size="size" />
     <label v-if="!historyView"
       ><input
         type="checkbox"

@@ -1,6 +1,43 @@
 use super::*;
 use witchup_core::saved::{self, Choice};
 
+#[tauri::command]
+pub async fn list_disks(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Vec<saved::disks::Disk>, String> {
+    if !visible(&window) {
+        return Err("窗口不可用".into());
+    }
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || saved::disks::list(&d.dir))
+        .await
+        .map_err(|_| "无法读取磁盘容量".into())
+}
+
+#[tauri::command]
+pub async fn scan_disks(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    selection: Vec<(char, String)>,
+    hash: bool,
+    reconcile: bool,
+) -> Result<bool, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let _guard=d.candidates.try_lock().map_err(|_|"请先完成当前本机确认")?;
+        if !visible(&window)||reconcile&&!hash{return Err("扫描设置不可用".into())}
+        let image=worker_image().map_err(|_|"文件组件未验证")?;
+        let grants=saved::disks::selected(&d.dir,&selection,hash).map_err(|_|"磁盘已断开或发生变化，请刷新后重选")?;
+        let names=selection.iter().map(|(letter,_)|format!("{letter} 盘")).collect::<Vec<_>>().join("、");
+        let mode=if reconcile{"读取文件内容查重并增量复核一次"}else if hash{"读取文件内容查重"}else{"仅统计文件信息，不读取文件内容"};
+        if !cleanup::confirm_action(&window,&format!("本次依次扫描 {names}？\n{mode}。跳过受保护位置和链接，各盘分别保存结果。不会修改文件。"),windows_sys::w!("确认磁盘扫描"))||!visible(&window){return Ok(false)}
+        let mut batch=grants.into_iter();
+        let (id,first)=batch.next().ok_or("请先选择磁盘")?;
+        begin_selected(d.clone(),image,first,reconcile,Some(id),batch.collect())
+    }).await.map_err(|_|"扫描准备中断")?
+}
+
 fn visible(window: &tauri::WebviewWindow) -> bool {
     crate::product_enabled() && window.label() == "main" && window.is_visible().unwrap_or(false)
 }

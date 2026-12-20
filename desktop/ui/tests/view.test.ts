@@ -2,12 +2,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { invoke } from "@tauri-apps/api/core";
 import App from "../src/App.vue";
 import { useInventory } from "../src/inventory";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-const mock = vi.mocked(invoke);
+const mock = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) =>
+    args[0] === "list_disks" ? Promise.resolve([]) : mock(...args),
+}));
 const init = {
   ready: true,
   sequence: 1,
