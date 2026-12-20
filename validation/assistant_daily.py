@@ -29,6 +29,10 @@ def check(repo, variant, rev):
         """], cwd=root, env=env, check=True)
         assert not (home / "assistant.dpapi").exists()
         print(variant, rev, "missing runtime refused without binding", flush=True)
+        for script in ("assistant_boundaries.mjs", "followup.mjs"):
+            subprocess.run(["node", "--input-type=module", "-e",
+                            Path(__file__).with_name(script).read_text(encoding="utf8")],
+                           cwd=root, env={**env, "FIXTURE_VARIANT": variant}, check=True, timeout=30)
         for suite in ("hub", "dispatch", "schedule", "ledger", "development", "recovery",
                       "delivery", "analysis", "observe", "providers", "local", "worker"):
             result = subprocess.run(["node", "--test", "--test-reporter=tap", suite+".test.ts"],

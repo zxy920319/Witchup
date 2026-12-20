@@ -376,6 +376,18 @@ mod tests {
         let b=Binding::parse(&serde_json::to_vec(&json!({"device_id":id,"project_id":id,"session_id":id,"ticket_id":id,"execution_id":id,"snapshot_id":id,"row_version":7})).unwrap()).unwrap();
         let reply = json!({"codex_device":true,"device_id":id,"session_id":id,"ticket_id":id,"snapshot_id":id,"assigned_to_caller":true,"state":"todo","row_version":8,"context":{"ticket":{"project_id":id,"id":id}}});
         assert!(b.received(&reply));
+        let input = serde_json::to_vec(&json!({"sender":id,"binding":{
+            "device_id":id,"project_id":id,"session_id":id,"ticket_id":id,
+            "execution_id":id,"snapshot_id":id,"row_version":7
+        }}))
+        .unwrap();
+        assert!(matches!(observe_handoff(&input), Observation::Mismatch));
+        assert_eq!(
+            b.transfer(id, id, &Dependencies::new())
+                .unwrap_err()
+                .to_string(),
+            "invalid transfer"
+        );
         for (k, v) in [
             ("session_id", json!("other")),
             ("snapshot_id", json!("changed")),
