@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, watch } from "vue";
 import InstallCheck from "./InstallCheck.vue";
 import Batch from "./Batch.vue";
+import TicketReview from "./TicketReview.vue";
 import Schedule from "./Schedule.vue";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
@@ -138,6 +139,7 @@ onMounted(refresh);
     </header>
     <InstallCheck />
     <Batch v-if="inventory.state.batch?.length" /><Schedule v-else />
+    <TicketReview />
     <section>
       <div class="tools">
         <div class="search">

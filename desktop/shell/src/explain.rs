@@ -210,3 +210,51 @@ fn handle(
         }
     }
 }
+#[tauri::command]
+pub async fn ticket_review(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    input: Option<String>,
+) -> Result<Vec<witchup_core::explanation::local::ticket::Record>, String> {
+    let d = state.inner().clone();
+    if window.label() != "main" || !cfg!(debug_assertions) {
+        return Err("窗口不可用".into());
+    }
+    d.explain.clear();
+    let generation = d.explain.generation.load(Ordering::Acquire);
+    tauri::async_runtime::spawn_blocking(move || {
+        use witchup_core::explanation::local::ticket;
+        let valid = || d.explain.valid(&d, &window, generation);
+        if !valid() {
+            return Err("已停止".to_owned());
+        }
+        let _guard = d.candidates.try_lock().map_err(|_| "请稍后再试")?;
+        let rows = if let Some(source) = input {
+            vec![
+                ticket::review(
+                    &d.dir,
+                    &source,
+                    |note| {
+                        valid()
+                            && cleanup::confirm_action(
+                                &window,
+                                note,
+                                windows_sys::w!("单次本机工单审核"),
+                            )
+                            && valid()
+                    },
+                    valid,
+                )
+                .map_err(|_| "未生成可核验报告。请检查输入、模型和历史，已有请求不会重复执行。")?,
+            ]
+        } else {
+            ticket::history(&d.dir).map_err(|_| "历史不可用")?
+        };
+        if !valid() {
+            return Err("已停止".to_owned());
+        }
+        Ok(rows)
+    })
+    .await
+    .map_err(|_| "审核中断")?
+}

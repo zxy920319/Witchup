@@ -1,5 +1,6 @@
 //! Purpose-bound, anonymous local explanation. No task or harness credentials.
 use super::*;
+pub mod ticket;
 use crate::{resident::request, store};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -148,10 +149,6 @@ impl Settings {
         input: Input<'_>,
         valid: impl Fn() -> bool,
     ) -> Result<Assessment> {
-        if !valid() || !self.endpoint.list(addr)?.contains(&self.model) || !valid() {
-            return Err("missing model".into());
-        }
-        let native = self.endpoint.protocol == Protocol::Ollama;
         let mut messages = vec![
             json!({"role":"system","content":"仅解释这一次磁盘盘点的统计。用中文回答，只输出 JSON 对象，四个非空字符串各最多 500 字符，decision 是否需要处理，evidence 数据依据，limits 未知与限制，next 下一步。不可执行操作、声称已操作、推断未提供的路径或文件内容。"}),
             json!({"role":"user","content":serde_json::to_string(&input.facts)?}),
@@ -162,6 +159,22 @@ impl Settings {
                 .push(json!({"role":"assistant","content":serde_json::to_string(&item.answer)?}));
         }
         messages.push(json!({"role":"user","content":input.question}));
+        let reply: Assessment = serde_json::from_str(&self.chat(addr, messages, valid)?)?;
+        if !reply.valid() {
+            return Err("invalid fields".into());
+        }
+        Ok(reply)
+    }
+    fn chat(
+        &self,
+        addr: SocketAddr,
+        messages: Vec<Value>,
+        valid: impl Fn() -> bool,
+    ) -> Result<String> {
+        if !valid() || !self.endpoint.list(addr)?.contains(&self.model) || !valid() {
+            return Err("missing model".into());
+        }
+        let native = self.endpoint.protocol == Protocol::Ollama;
         let mut body = json!({"model":self.model.name,"stream":false,"messages":messages});
         let route = if native {
             body["format"] = json!("json");
@@ -208,12 +221,9 @@ impl Settings {
         {
             return Err("invalid response".into());
         }
-        let reply: Assessment =
-            serde_json::from_str(message["content"].as_str().ok_or("missing text")?)?;
-        if !reply.valid() {
-            return Err("invalid fields".into());
-        }
-        Ok(reply)
+        let content = message["content"].as_str().ok_or("missing text")?;
+        crate::unique::check(content.as_bytes()).map_err(|_| "ambiguous answer")?;
+        Ok(content.to_owned())
     }
 }
 fn tag(bytes: &[u8]) -> Id {

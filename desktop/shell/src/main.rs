@@ -491,6 +491,7 @@ fn main() {
             edits::local_edits,
             edits::close_editor,
             environment::environment_action,
+            explain::ticket_review,
             explain::explain_local,
             explain::close_explanation,
             activity::start_activity,
