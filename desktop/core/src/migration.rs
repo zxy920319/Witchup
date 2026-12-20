@@ -13,6 +13,8 @@ use std::{path::PathBuf, sync::Arc};
 use windows_sys::Win32::Storage::FileSystem::*;
 type PhysicalId = (u64, [u8; 16]);
 mod preimage;
+mod reconcile;
+pub use reconcile::{Review, review_backups};
 struct Frozen {
     origin: [u8; 16],
     db: Connection,

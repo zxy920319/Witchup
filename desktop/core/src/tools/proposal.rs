@@ -1,5 +1,6 @@
 //! Native Desktop connector. The WebView never selects an executable, profile,
 //! request, tool input or transport endpoint.
+pub(crate) mod evidence;
 pub use super::process::dsh_env::{LocalInput, desktop_startup};
 use super::{
     Registry, Tool,
@@ -12,6 +13,7 @@ use crate::{
     coordinator::Ledger,
     delegation::{Capability, Desktop, Grant, Receipt, Request, Target},
 };
+pub use evidence::evidence_project;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     cell::Cell,
@@ -114,6 +116,9 @@ pub struct TaskRow {
     request: String,
     tool: &'static str,
     phase: String,
+    checkout: Option<&'static str>,
+    change: bool,
+    checks: Option<crate::coordinator::Checks>,
     started: i64,
     pending: usize,
     events: Vec<(String, i64, bool)>,
@@ -176,8 +181,13 @@ pub fn recent(dir: &Path) -> Result<Vec<TaskRow>> {
             {
                 return Err("unrecognized receipts".into());
             }
+            let change = cap == Capability::CodexFilterChange;
+            let checks = if change { db.checks(&k).ok() } else { None };
             Ok(TaskRow {
+                change,
+                checks,
                 cursor,
+                checkout: db.checkout_state(cursor)?,
                 project: uuid(target.project),
                 ticket: uuid(target.ticket),
                 request: uuid(k.request),
@@ -219,7 +229,8 @@ impl Plan {
         let (frame, text) = split(bytes)?;
         let p: Self = canonical(frame)?;
         let (_, expected) = route(p.capability, text)?;
-        if p.request == [0; 16]
+        if !p.target.valid()
+            || p.request == [0; 16]
             || p.approval == [0; 16]
             || p.worktree == [0; 32]
             || p.baseline == [0; 32]
@@ -240,7 +251,7 @@ fn canonical<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T> {
     }
     Ok(parsed)
 }
-fn uuid(id: [u8; 16]) -> String {
+pub(crate) fn uuid(id: [u8; 16]) -> String {
     let h = format!("{:032x}", u128::from_be_bytes(id));
     format!(
         "{}-{}-{}-{}-{}",
@@ -262,6 +273,7 @@ pub struct Schedule {
     pub request: String,
     pub origin: Option<String>,
     pub paired_locally: bool,
+    pub device: String,
     pub tool: &'static str,
     #[serde(skip)]
     target: Target,
@@ -313,20 +325,58 @@ impl Schedule {
             request: uuid(plan.request),
             origin,
             paired_locally: false,
+            device: uuid(target.device),
             tool,
             target,
             bytes: bytes.into(),
         })
     }
-    pub fn initialize(&self) -> Result<String> {
+    pub fn pair(
+        &self,
+        restore: bool,
+        confirm: impl FnOnce() -> bool,
+        live: impl Fn() -> bool,
+    ) -> Result<Option<String>> {
+        if self.ready() || !live() || !confirm() || !live() {
+            return Ok(None);
+        }
+        let op = if restore { "check-binding" } else { "init" };
         let origin = self.origin.as_deref().ok_or("existing binding only")?;
         let client = Client::open(self.target)?;
         let digest: [u8; 32] = canonical(&client.invoke(
-            &["desktop", "init", &self.project, &self.execution, origin],
+            &["desktop", op, &self.project, &self.execution, origin],
             b"",
-            || true,
+            &live,
         )?)?;
-        Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+        if !live() {
+            return Err("recheck pairing".into());
+        }
+        Ok(Some(digest.iter().map(|b| format!("{b:02x}")).collect()))
+    }
+    fn disconnect_frame(bytes: &[u8]) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&Plan::parse(bytes)?)?)
+    }
+    pub fn disconnect(&self, live: impl Fn() -> bool) -> Result<()> {
+        self.binding_exchange("disconnect", live)
+    }
+    pub fn probe(&self, live: impl Fn() -> bool) -> Result<()> {
+        self.binding_exchange("probe", live)
+    }
+    fn binding_exchange(&self, op: &str, live: impl Fn() -> bool) -> Result<()> {
+        let origin = self.origin.as_deref().ok_or("missing origin")?;
+        if !self.paired_locally || !live() {
+            return Err("unavailable binding".into());
+        }
+        let frame = Self::disconnect_frame(&self.bytes)?;
+        let ack = Client::open(self.target)?.invoke(
+            &["desktop", op, &self.project, &self.execution, origin],
+            &frame,
+            live,
+        )?;
+        if ack != b"true" {
+            return Err("unconfirmed binding response".into());
+        }
+        Ok(())
     }
     pub fn ready(&self) -> bool {
         self.origin.is_none() || self.paired_locally
@@ -344,17 +394,25 @@ struct Client {
     cwd: tempfile::TempDir,
     image: std::path::PathBuf,
 }
+/// Same checks as delegated execution. No spawn, profile or endpoint lookup.
+pub fn check_client() -> Result<()> {
+    pinned_client().map(|_| ())
+}
+fn pinned_client() -> Result<(Pins, std::path::PathBuf)> {
+    if !cfg!(any(debug_assertions, feature = "local-rc")) {
+        return Err("release signature pending".into());
+    }
+    let image = std::env::current_exe()?.with_file_name("witchup-client.exe");
+    let mut pins = Pins::default();
+    pins.file(
+        &image,
+        option_env!("WITCHUP_CLIENT_SHA256").ok_or("missing client pin")?,
+    )?;
+    Ok((pins, image))
+}
 impl Client {
     fn open(target: Target) -> Result<Self> {
-        if !cfg!(debug_assertions) {
-            return Err("release signature pending".into());
-        }
-        let image = std::env::current_exe()?.with_file_name("witchup-client.exe");
-        let mut pins = Pins::default();
-        pins.file(
-            &image,
-            option_env!("WITCHUP_CLIENT_SHA256").ok_or("missing client pin")?,
-        )?;
+        let (mut pins, image) = pinned_client()?;
         let cwd = tempfile::tempdir()?;
         pins.dir(cwd.path())?;
         Ok(Self {
@@ -426,13 +484,13 @@ impl Client {
         }
         Ok(())
     }
-    fn withdraw(&self, desk: &mut Desktop, g: Grant) -> Result<()> {
+    fn withdraw(&self, desk: &mut Desktop, g: Grant) -> Result<Status> {
         desk.disconnect()?;
         let s: Status = canonical(&self.exchange("withdraw", &g, || true)?)?;
         if s.available || s.epoch != g.epoch {
             return Err("unconfirmed withdrawal".into());
         }
-        Ok(())
+        Ok(s)
     }
     fn reserve_change(
         &self,
@@ -596,13 +654,27 @@ pub trait Controls {
     fn approved(&self) -> bool;
     fn cancelled(&self) -> bool;
 }
+fn release_confirmed(ledger: &Ledger, req: &Request, status: &Status) -> Result<()> {
+    if status.phase != "verified_change"
+        || status.available
+        || status.cancel_requested
+        || status.sequence <= 0
+        || status.epoch < req.grant.epoch
+    {
+        return Err("unconfirmed change withdrawal".into());
+    }
+    ledger.release_checkout(req, status.sequence)
+}
 fn reconcile(client: &Client, desk: &mut Desktop, ledger: &Ledger, r: &Request) -> Result<Phase> {
     let offer = desk.reconcile_offer(r)?;
     let g: Grant = canonical(&client.exchange("offer", &offer, || true)?)?;
     desk.accept(g)?;
     let result = client.flush(desk, ledger, r);
-    client.withdraw(desk, g)?;
+    let status = client.withdraw(desk, g)?;
     result?;
+    if ledger.checkout_state(r.intent()?.execution)? == Some("reserved") {
+        release_confirmed(ledger, r, &status)?;
+    }
     ledger.outcome(r)
 }
 /// Explicit stop reconciliation cannot admit a request, even if the ledger
@@ -865,6 +937,7 @@ fn run_checked(
             if !poll() || !live() {
                 return Err("withdrawn before write".into());
             }
+            ledger.register_checkout(&req, tree.baseline, after, live)?;
             let digest = tree.write(live)?;
             ledger.record(&intent, crate::coordinator::Event::Applied, digest, live)?;
             client.flush(&desk, &ledger, &req)?;
@@ -898,7 +971,10 @@ fn run_checked(
             );
         }
     }
-    withdrawal?;
+    let status = withdrawal?;
+    if change && work.is_ok() && ledger.existing(&req.intent()?)?.as_deref() == Some("applied") {
+        release_confirmed(&ledger, &req, &status)?;
+    }
     work
 }
 
@@ -1068,10 +1144,71 @@ mod tests {
             serde_json::to_string(&sample())?
         );
         let plan = Schedule::parse(input.as_bytes())?;
-        let fingerprint = plan.initialize()?;
+        assert!(plan.pair(false, || false, || true)?.is_none());
+        let active = std::cell::Cell::new(true);
+        assert!(
+            plan.pair(
+                false,
+                || {
+                    active.set(false);
+                    true
+                },
+                || active.get()
+            )?
+            .is_none()
+        );
+        assert!(root.read_dir()?.next().is_none());
+        let fingerprint = plan.pair(false, || true, || true)?.unwrap();
         assert_eq!(fingerprint.len(), 64);
-        assert!(plan.initialize().is_err());
+        assert!(plan.pair(false, || true, || true).is_err());
+        assert_eq!(plan.pair(true, || true, || true)?.unwrap(), fingerprint);
+        let mut wrong = plan.clone();
+        wrong.origin = Some("https://other.invalid".into());
+        assert!(wrong.pair(true, || true, || true).is_err());
+        assert_eq!(plan.pair(true, || true, || true)?.unwrap(), fingerprint);
         assert!(!serde_json::to_string(&plan)?.contains(&fingerprint));
+        Ok(())
+    }
+    #[test]
+    fn reconnect_rejects_changed_project_device_capability_and_prior_lease() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let target = sample().target;
+        let mut desk = Desktop::open(dir.path(), target)?;
+        let offer = desk.offer(Capability::Snapshot)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64;
+        let grant = Grant {
+            offer,
+            epoch: 1,
+            lease: [22; 16],
+            issued: now,
+            expires: now + 60,
+        };
+        let permit = desk.accept(grant)?;
+        assert!(permit.valid());
+        desk.disconnect()?;
+        assert!(!permit.valid());
+        let next = desk.offer(Capability::Snapshot)?;
+        let renewal = Grant {
+            offer: next,
+            epoch: 2,
+            lease: [23; 16],
+            ..grant
+        };
+        assert!(desk.accept(grant).is_err());
+        let mut wrong = renewal;
+        wrong.offer.target.device = [42; 16];
+        assert!(desk.accept(wrong).is_err());
+        wrong = renewal;
+        wrong.offer.target.project = [42; 16];
+        assert!(desk.accept(wrong).is_err());
+        wrong = renewal;
+        wrong.offer.capability = Capability::CodexText;
+        assert!(desk.accept(wrong).is_err());
+        let current = desk.accept(renewal)?;
+        assert!(current.valid() && !permit.valid());
+        assert_eq!(desk.snapshot(renewal)?, target);
         Ok(())
     }
     #[test]
@@ -1096,6 +1233,127 @@ mod tests {
         p.capability = Capability::DshApiCheck;
         p.input = native::commitment(Tool::Dsh, true)?;
         assert!(Schedule::parse(format!("-\n{}", serde_json::to_string(&p)?).as_bytes()).is_err());
+        Ok(())
+    }
+    #[test]
+    fn checkout_registration_and_confirmed_release() -> Result<()> {
+        use crate::{
+            coordinator::{Baseline, Event},
+            delegation::Offer,
+        };
+        let checkout = tempfile::tempdir()?;
+        let nested = checkout.path().join("nested");
+        std::fs::create_dir(&nested)?;
+        let parents = crate::scan::local_directory(&nested)?;
+        let base = Baseline {
+            workspace: crate::review::checkout_identity(&crate::scan::open(
+                checkout.path(),
+                true,
+            )?)?,
+            branch: [22; 32],
+            remote: [23; 32],
+            head: [24; 32],
+            file: [25; 32],
+            contents: [26; 32],
+        };
+        let dir = tempfile::tempdir()?;
+        let mut ledger = Ledger::open(dir.path())?;
+        let db = crate::store::control(dir.path())?;
+        let after = [27; 32];
+        let mut requests = vec![];
+        for id in [31, 32] {
+            let mut p = sample();
+            p.target.execution = [id; 16];
+            p.request = [id; 16];
+            p.worktree = [id; 32];
+            p.capability = Capability::CodexFilterChange;
+            p.baseline = base.fingerprint();
+            let req = p.request(Grant {
+                offer: Offer {
+                    version: 1,
+                    target: p.target,
+                    challenge: [8; 16],
+                    capability: p.capability,
+                },
+                lease: [9; 16],
+                epoch: 1,
+                issued: 1,
+                expires: i64::MAX,
+            });
+            let k = req.intent()?;
+            ledger.admit_bound(&k, true, || true, Some(&serde_json::to_vec(&req)?))?;
+            let bound = Baseline {
+                workspace: req.worktree,
+                ..base
+            };
+            ledger.record(&k, Event::Approved, bound.fingerprint(), || true)?;
+            db.execute(
+                "UPDATE turns SET phase='started' WHERE execution=?",
+                [k.execution],
+            )?;
+            ledger.record(&k, Event::Result, after, || true)?;
+            ledger.record(&k, Event::Exited, [1; 32], || true)?;
+            ledger.prepare_change(&k, bound, bound, after, || true)?;
+            assert!(
+                ledger
+                    .register_checkout(&req, base, after, || true)
+                    .is_err()
+            );
+            for (seq, _) in ledger.pending(&k)? {
+                ledger.acknowledge(&k, seq)?
+            }
+            assert!(
+                ledger
+                    .register_checkout(&req, base, after, || false)
+                    .is_err()
+            );
+            assert!(
+                ledger
+                    .register_checkout(
+                        &req,
+                        Baseline {
+                            workspace: [1; 32],
+                            ..base
+                        },
+                        after,
+                        || true
+                    )
+                    .is_err()
+            );
+            assert_eq!(
+                ledger.register_checkout(&req, base, after, || true).is_ok(),
+                id == 31
+            );
+            requests.push(req);
+        }
+        let req = &requests[0];
+        let k = req.intent()?;
+        drop(ledger);
+        let mut ledger = Ledger::open(dir.path())?;
+        assert_eq!(ledger.checkout_state(k.execution)?, Some("reserved"));
+        assert!(Ledger::require_idle(dir.path(), &parents).is_err());
+        ledger.record(&k, Event::Applied, after, || true)?;
+        let seq = ledger.pending(&k)?[0].0;
+        let mut status = Status {
+            phase: "verified_change".into(),
+            epoch: 1,
+            available: false,
+            cancel_requested: false,
+            sequence: seq,
+        };
+        assert!(release_confirmed(&ledger, req, &status).is_err());
+        ledger.acknowledge(&k, seq)?;
+        status.sequence += 1;
+        assert!(release_confirmed(&ledger, req, &status).is_err());
+        status.sequence = seq;
+        status.available = true;
+        assert!(release_confirmed(&ledger, req, &status).is_err());
+        status.available = false;
+        release_confirmed(&ledger, req, &status)?;
+        assert_eq!(ledger.checkout_state(k.execution)?, Some("released"));
+        Ledger::require_idle(dir.path(), &parents)?;
+        assert!(release_confirmed(&ledger, req, &status).is_err());
+        ledger.register_checkout(&requests[1], base, after, || true)?;
         Ok(())
     }
     #[test]
@@ -1135,8 +1393,9 @@ mod tests {
         let mut buf = serde_json::to_vec(&p)?;
         assert!(Plan::parse(&buf).is_err());
         buf.extend_from_slice(b"\nline\nsecond");
-        Plan::parse(&buf)?;
+        assert_eq!(Schedule::disconnect_frame(&buf)?, serde_json::to_vec(&p)?);
         buf.push(b'!');
+        assert!(Schedule::disconnect_frame(&buf).is_err());
         assert!(Plan::parse(&buf).is_err());
         p.capability = Capability::DshApiText;
         let mut buf = serde_json::to_vec(&p)?;
@@ -1201,6 +1460,19 @@ mod tests {
         ] {
             assert!(Plan::parse(&serde_json::to_vec(&bad)?).is_err());
         }
+        for capability in [
+            Capability::Snapshot,
+            Capability::Reconcile { original: [1; 32] },
+            Capability::CodexProposal,
+        ] {
+            let bad = Plan { capability, ..p };
+            assert!(
+                matches!(Plan::parse(&serde_json::to_vec(&bad)?),Err(e) if e.to_string()=="unsupported capability")
+            );
+        }
+        let mut changed = p;
+        changed.target.device = [0; 16];
+        assert!(Plan::parse(&serde_json::to_vec(&changed)?).is_err());
         let mut v = serde_json::to_value(p)?;
         v["command"] = true.into();
         assert!(Plan::parse(&serde_json::to_vec(&v)?).is_err());

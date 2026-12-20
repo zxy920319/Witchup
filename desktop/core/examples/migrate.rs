@@ -91,7 +91,19 @@ fn main() -> Result<()> {
         }
         assert_eq!((stage.count()?, stage.pending()?), (47, 21));
         let manifest = stage.manifest()?;
+        let report = stage.reconcile(&manifest, || true)?;
+        assert_eq!(
+            (report.records, report.archived, report.pending),
+            (47, 26, 21)
+        );
+        assert_eq!(report.reasons["pending_ack"], 2);
+        assert_eq!(report.reasons["unknown_review"], 2);
+        assert_eq!(report.reasons["unknown_execution"], 2);
+        assert_eq!(report.reasons["revoked_event"], 1);
+        assert_eq!(report.reasons.len(), 13);
+        assert!(stage.reconcile(&manifest, || false).is_err());
         if pass == 0 {
+            println!("pending review by reason {:?}", report.reasons);
             println!(
                 "verified archive by domain (archived, pending) {:?}",
                 manifest.counts
@@ -102,6 +114,7 @@ fn main() -> Result<()> {
         }
         stage = stage.rehearse_reopen(witness.as_ref().unwrap(), || true)?;
         assert_eq!(stage.manifest()?, *witness.as_ref().unwrap());
+        assert_eq!(stage.reconcile(witness.as_ref().unwrap(), || true)?, report);
         println!("disk backup closed, reopened read-only, restored and compared");
         println!("stage pass {pass}: 47 rows, 21 unresolved, switch disabled");
     }

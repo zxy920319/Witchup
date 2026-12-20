@@ -77,6 +77,9 @@ pub fn load(d: Arc<Desktop>) {
         j.schedule_error = tasks.is_none();
         for task in tasks.unwrap_or_default() {
             let host = Arc::new(Desktop {
+                observer: Default::default(),
+                editor: Default::default(),
+                local_task: Default::default(),
                 dir: d.dir.clone(),
                 job: Mutex::default(),
                 monitor: Mutex::default(),
@@ -86,6 +89,13 @@ pub fn load(d: Arc<Desktop>) {
                 rebuilding: Default::default(),
                 revoked: Mutex::default(),
                 background: Mutex::default(),
+                processes: Default::default(),
+                resident: Default::default(),
+                docker: Default::default(),
+                activity: Default::default(),
+                explain: Default::default(),
+                candidates: Mutex::default(),
+                app_generation: Default::default(),
                 cleanup: Mutex::default(),
             });
             j.batch.push(Slot {
@@ -116,7 +126,19 @@ fn perform(d: &Desktop, index: usize) {
         slot.host.job.lock().unwrap().card = Some(card);
         (slot.host.clone(), slot.task.clone())
     };
-    let phase = task.execute(&d.dir, &*host).unwrap_or(Phase::Unknown);
+    let Some(phase) = task.execute(&d.dir, &*host).unwrap_or(Some(Phase::Unknown)) else {
+        let mut j = d.job.lock().unwrap();
+        let slot = &mut j.batch[index];
+        slot.status = if host.cancelled() {
+            "cancelled"
+        } else {
+            "blocked"
+        };
+        slot.count = None;
+        host.job.lock().unwrap().card = None;
+        j.sequence += 1;
+        return;
+    };
     host.display(phase);
     let mut j = d.job.lock().unwrap();
     j.batch[index].status = "finished";
@@ -131,7 +153,7 @@ fn perform(d: &Desktop, index: usize) {
     j.sequence += 1;
 }
 fn visible(w: &tauri::WebviewWindow) -> bool {
-    cfg!(debug_assertions) && w.label() == "main" && w.is_visible().unwrap_or(false)
+    crate::product_enabled() && w.label() == "main" && w.is_visible().unwrap_or(false)
 }
 #[tauri::command]
 pub fn batch_start(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, limit: usize) -> bool {

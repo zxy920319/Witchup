@@ -87,10 +87,16 @@ fn stamp(f: &File) -> Option<Stamp> {
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Verified {
+    pub digest: [u8; 32],
+    pub logical: u64,
+    pub allocated: Option<u64>,
+}
 pub(crate) struct Refresh {
     start: Instant,
     watches: HashMap<PathBuf, Watch>,
-    files: HashMap<PathBuf, (Stamp, [u8; 32])>,
+    files: HashMap<PathBuf, (Stamp, Verified)>,
     reviewing: bool,
 }
 impl Refresh {
@@ -101,6 +107,9 @@ impl Refresh {
             files: HashMap::new(),
             reviewing: false,
         }
+    }
+    pub fn reviewing(&self) -> bool {
+        self.reviewing
     }
     pub fn review(&mut self) {
         self.reviewing = true
@@ -128,7 +137,32 @@ impl Refresh {
             self.watches.insert(parent.to_owned(), Watch(h));
         }
     }
-    pub fn observe(&mut self, path: &Path, f: &File) -> (Option<Stamp>, Option<[u8; 32]>) {
+    pub fn guard(&mut self, path: &Path) -> std::io::Result<()> {
+        if !self.watches.contains_key(path) {
+            self.watch(path);
+        }
+        if !self.watches.contains_key(path) {
+            return Err(std::io::Error::other("change signal unavailable"));
+        }
+        Ok(())
+    }
+    // Directory notification handles conflict with an exclusive rename.
+    // Verify their signals before releasing just the selected subtree.
+    pub fn release_tree(&mut self, src: &Path) -> std::io::Result<()> {
+        if !self.unchanged() {
+            return Err(std::io::Error::other("tree changed"));
+        }
+        self.watches.retain(|p, _| !p.starts_with(src));
+        Ok(())
+    }
+    pub fn unchanged(&self) -> bool {
+        !self.watches.is_empty()
+            && self
+                .watches
+                .values()
+                .all(|w| unsafe { WaitForSingleObject(w.0, 0) } == WAIT_TIMEOUT)
+    }
+    pub fn observe(&mut self, path: &Path, f: &File) -> (Option<Stamp>, Option<Verified>) {
         let Some(current) = stamp(f) else {
             return (None, None);
         };
@@ -147,7 +181,7 @@ impl Refresh {
         };
         (Some(current), digest)
     }
-    pub fn remember(&mut self, path: PathBuf, key: Stamp, value: [u8; 32]) {
+    pub fn remember(&mut self, path: PathBuf, key: Stamp, value: Verified) {
         if !self.reviewing && self.files.len() < 32768 && path.as_os_str().len() <= 1024 {
             self.files.insert(path, (key, value));
         }
@@ -177,7 +211,15 @@ fn dirty_missing_or_expired_watch_requires_rehash() -> crate::Result<()> {
             refresh.watch(root.path());
         }
         let saved = stamp(&file).ok_or("NTFS journal required for this fixture")?;
-        refresh.remember(path.clone(), saved, [7; 32]);
+        refresh.remember(
+            path.clone(),
+            saved,
+            Verified {
+                digest: [7; 32],
+                logical: 6,
+                allocated: None,
+            },
+        );
         refresh.review();
         match reason {
             "expired" => refresh.start -= Duration::from_secs(61),

@@ -1,0 +1,327 @@
+use super::*;
+use crate::{
+    coordinator::{Baseline, Event},
+    delegation::{Capability, Grant, Offer, Request as Job, Target},
+    review::github_delivery::HubBinding,
+};
+use std::process::Command;
+fn git(root: &Path, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(k);
+        }
+    }
+    let out = cmd
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "NUL")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "-c",
+            "core.hooksPath=NUL",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if args.contains(&"--dry-run") {
+        assert!(out.stderr.is_empty(), "unexpected Git prune diagnostic");
+    }
+    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+}
+
+#[test]
+fn reversible_checkout() -> Result<()> {
+    let path = std::env::current_exe()?
+        .ancestors()
+        .find(|p| p.ends_with("debug") || p.ends_with("release"))
+        .unwrap()
+        .join("witchup-file-worker.exe");
+    use sha2::{Digest, Sha256};
+    let image = Image {
+        digest: Sha256::digest(fs::read(&path)?).into(),
+        path,
+    };
+
+    let temp = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("task");
+    let held = temp.path().join("task.witchup-parked");
+    git(temp.path(), &["init", "-b", "main", "repo"]);
+    fs::create_dir(repo.join("src"))?;
+    fs::write(repo.join("src/test.txt"), b"data")?;
+    fs::write(repo.join("src.md"), b"docs")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "fixture"]);
+    git(
+        &repo,
+        &["worktree", "add", "-b", "task", tree.to_str().unwrap()],
+    );
+    let head = git(&tree, &["rev-parse", "HEAD"]);
+    let status = |root: &Path| {
+        Selection::finished(root, true)?.checkout_status(
+            &Selection::finished(&repo, true)?,
+            dir,
+            &image,
+            || true,
+        )
+    };
+    assert_eq!(status(&repo)?, "main");
+    assert_eq!(status(&tree)?, "clean");
+    let target = Target {
+        workspace: [1; 16],
+        project: [2; 16],
+        device: [3; 16],
+        operator: [4; 16],
+        ticket: [5; 16],
+        execution: [6; 16],
+        snapshot: [7; 16],
+        revision: 1,
+    };
+    let mut remote = RemoteEvidence {
+        ticket: None,
+        hub_ticket: Some("TEST-1".into()),
+        binding: Some(HubBinding {
+            project: uuid(target.project),
+            ticket: uuid(target.ticket),
+            snapshot: uuid(target.snapshot),
+            execution: uuid(target.execution),
+            digest: "f".repeat(64),
+        }),
+        repo_id: 1,
+        source_id: 1,
+        source: "task".into(),
+        target: "main".into(),
+        state: "merged",
+        head: head.clone(),
+        merge: Some(head.clone()),
+        included: Some(true),
+        checks: Some(0),
+    };
+    let live = || true;
+    let prepare = |p: &Path, e: Option<&RemoteEvidence>| {
+        TreeHold::prepare(
+            Selection::finished(p, true)?,
+            Selection::finished(&repo, true)?,
+            dir,
+            &image,
+            e,
+            &live,
+        )
+    };
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    let mut ledger = Ledger::open(dir)?;
+    let counts = || -> Result<(i64, i64)> {
+        Ok(control(dir)?.query_row(
+            "SELECT (SELECT count(*) FROM checkout_assignments), (SELECT count(*) FROM tree_holds)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    };
+    for days in [29, 30, 31] {
+        let age = std::time::Duration::from_secs(days * 86400);
+        for name in [".git", "src.md", "src/test.txt"] {
+            fs::File::options()
+                .write(true)
+                .open(tree.join(name))?
+                .set_modified(std::time::SystemTime::now() - age)?;
+        }
+        assert!(prepare(&tree, Some(&remote)).is_err());
+        assert_eq!(counts()?, (0, 0));
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+        assert!(tree.is_dir() && !held.exists());
+    }
+    let base = Baseline {
+        workspace: checkout_identity(&open(&tree, true)?)?,
+        branch: [1; 32],
+        remote: [2; 32],
+        head: [3; 32],
+        file: [4; 32],
+        contents: [5; 32],
+    };
+    let req = Job {
+        grant: Grant {
+            offer: Offer {
+                version: 1,
+                target,
+                challenge: [8; 16],
+                capability: Capability::CodexFilterChange,
+            },
+            lease: [9; 16],
+            epoch: 1,
+            issued: 1,
+            expires: i64::MAX,
+        },
+        request: [10; 16],
+        approval: [11; 16],
+        worktree: [12; 32],
+        baseline: base.fingerprint(),
+        input: [13; 32],
+    };
+    let k = req.intent()?;
+    ledger.admit_bound(&k, true, live, Some(&serde_json::to_vec(&req)?))?;
+    let bound = Baseline {
+        workspace: req.worktree,
+        ..base
+    };
+    ledger.record(&k, Event::Approved, bound.fingerprint(), live)?;
+    let db = control(dir)?;
+    db.execute(
+        "UPDATE turns SET phase='started' WHERE execution=?",
+        [k.execution],
+    )?;
+    let after = [14; 32];
+    ledger.record(&k, Event::Result, after, live)?;
+    ledger.record(&k, Event::Exited, [1; 32], live)?;
+    ledger.prepare_change(&k, bound, bound, after, live)?;
+    for (seq, _) in ledger.pending(&k)? {
+        ledger.acknowledge(&k, seq)?
+    }
+    ledger.register_checkout(&req, base, after, live)?;
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    ledger.record(&k, Event::Applied, after, live)?;
+    let seq = ledger.pending(&k)?[0].0;
+    ledger.acknowledge(&k, seq)?;
+    ledger.release_checkout(&req, seq)?;
+    remote.binding.as_mut().unwrap().snapshot = uuid([15; 16]);
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    remote.binding.as_mut().unwrap().snapshot = uuid(target.snapshot);
+
+    assert_eq!(counts()?, (1, 0));
+    remote.checks = None;
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    remote.checks = Some(0);
+    remote.included = None;
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    remote.included = Some(true);
+    git(&repo, &["worktree", "lock", tree.to_str().unwrap()]);
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    assert_eq!(status(&tree)?, "locked");
+    git(&repo, &["worktree", "unlock", tree.to_str().unwrap()]);
+    git(&tree, &["switch", "--detach"]);
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(status(&tree)?, "detached");
+    git(&tree, &["switch", "task"]);
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _busy = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(tree.join("src.md"))?;
+        assert_eq!(status(&tree)?, "open");
+        assert!(prepare(&tree, Some(&remote)).is_err());
+    }
+    assert_eq!(counts()?, (1, 0));
+    assert!(tree.is_dir() && !held.exists());
+    let stale = prepare(&tree, Some(&remote))?;
+    git(&tree, &["switch", "-c", "different"]);
+    git(&tree, &["commit", "--allow-empty", "-m", "after review"]);
+    assert_ne!(git(&tree, &["rev-parse", "HEAD"]), head);
+    assert!(stale.apply(&live).is_err());
+    assert_eq!(counts()?, (1, 0));
+    assert!(!held.exists());
+    git(&tree, &["switch", "task"]);
+    let busy_plan = prepare(&tree, Some(&remote))?;
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _busy = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(tree.join("src.md"))?;
+        assert!(busy_plan.apply(&live).is_err());
+    }
+    assert_eq!(counts()?, (1, 0));
+    assert!(tree.is_dir() && !held.exists());
+    let plan = prepare(&tree, Some(&remote))?;
+    assert_eq!(counts()?, (1, 0));
+    assert_eq!(plan.totals(), (2, 8));
+    fs::write(repo.join(".git/info/exclude"), ".env\n")?;
+    fs::write(tree.join(".env"), "secret fixture")?;
+    assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+    assert!(plan.apply(&live).is_err());
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    assert_eq!(status(&tree)?, "extra");
+    assert_eq!(fs::read(tree.join(".env"))?, b"secret fixture");
+    fs::remove_file(tree.join(".env"))?;
+    fs::write(tree.join("src/test.txt"), b"changed")?;
+    assert_eq!(status(&tree)?, "dirty");
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    git(&tree, &["add", "."]);
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    git(
+        &tree,
+        &["restore", "--staged", "--worktree", "src/test.txt"],
+    );
+    git(&repo, &["repack", "-ad"]);
+
+    let plan = prepare(&tree, Some(&remote))?;
+    assert!(plan.apply(&|| false).is_err());
+
+    prepare(&tree, Some(&remote))?.apply(&live)?;
+    assert!(held.is_dir() && !tree.exists());
+    // A parked checkout must survive even the most aggressive Git dry run.
+    assert_eq!(
+        git(
+            &repo,
+            &[
+                "worktree",
+                "prune",
+                "--dry-run",
+                "--verbose",
+                "--expire=now"
+            ]
+        ),
+        ""
+    );
+    assert!(Ledger::require_idle(dir, &local_directory(&held.join("src"))?).is_err());
+    let marker = repo.join(".git/worktrees/task/locked");
+    let swapped = marker.with_file_name("original-lock");
+    fs::rename(&marker, &swapped)?;
+    fs::copy(&swapped, &marker)?;
+    assert!(prepare(&held, None).is_err());
+    fs::remove_file(&marker)?;
+    fs::rename(&swapped, &marker)?;
+    assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains("locked Witchup"));
+    fs::create_dir(&tree)?;
+    assert!(prepare(&held, None).is_err());
+    fs::remove_dir(&tree)?;
+    git(&repo, &["commit", "--allow-empty", "-m", "next"]);
+
+    prepare(&held, None)?.apply(&live)?;
+    assert!(!held.exists());
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+    assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains("locked"));
+    assert_eq!(fs::read(tree.join("src/test.txt"))?, b"data");
+    for point in 1..=4 {
+        let start = prepare(&tree, Some(&remote))?;
+        STOP.set(point);
+        if point <= 2 {
+            assert!(start.apply(&live).is_err());
+        } else {
+            start.apply(&live)?;
+            assert!(prepare(&held, None)?.apply(&live).is_err());
+        }
+        assert_eq!(STOP.get(), 0);
+        let source = if held.is_dir() { &held } else { &tree };
+        prepare(source, None)?.apply(&live)?;
+        assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+        assert!(!held.exists());
+        assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains("locked"));
+    }
+    Ok(())
+}

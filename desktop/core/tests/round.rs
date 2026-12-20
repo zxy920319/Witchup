@@ -24,7 +24,7 @@ fn intent() -> Intent {
         execution: [3; 16],
         snapshot: [4; 16],
         workspace: [5; 32],
-        digest: [6; 32],
+        digest: Sha256::digest(br#"["C:/fixture","chat","proposal"]"#).into(),
         lease: 1,
         expires: 4_102_444_800,
     }
@@ -109,6 +109,27 @@ fn run(dir: &Path, case: &str) -> Result<()> {
     }
     let mut proc = proc?;
     assert!(l.owns(&k, proc.launch)?);
+    let mut retry = Ledger::open(dir)?;
+    let receipt = retry.pending(&k)?;
+    assert_eq!(
+        retry.admit(&k, true, allow)?,
+        Admission::Existing("started".into())
+    );
+    assert!(retry.owns(&k, proc.launch)?);
+    for changed in [
+        r#"["C:/fixture","terminal","proposal"]"#,
+        r#"["C:/fixture","chat","different"]"#,
+        r#"["C:/other","chat","proposal"]"#,
+    ] {
+        let conflict = Intent {
+            digest: Sha256::digest(changed.as_bytes()).into(),
+            ..k
+        };
+        assert!(retry.admit(&conflict, true, allow).is_err());
+        assert!(!retry.owns(&conflict, proc.launch)?);
+    }
+    assert_eq!(retry.pending(&k)?, receipt);
+    drop(retry);
     assert!(!l.owns(
         &k,
         Launch {
@@ -309,6 +330,11 @@ fn main() -> Result<()> {
             Admission::Existing(phase.into())
         );
         let events = l.pending(&k)?;
+        if phase == "unknown" {
+            assert!(l.record(&k, Cancelled, proof(Cancelled), || true).is_err());
+            assert!(l.record(&k, Confirmed, proof(Confirmed), || true).is_err());
+            assert_eq!(l.pending(&k)?, events);
+        }
         assert_eq!(events, Ledger::open(dir)?.pending(&k)?);
         assert_eq!(
             events.iter().filter(|(_, name)| name == "launch").count(),
