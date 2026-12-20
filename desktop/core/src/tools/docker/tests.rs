@@ -3,9 +3,74 @@ use std::cell::Cell;
 #[test]
 #[ignore = "explicit read-only local Docker inventory, aggregate counts only"]
 fn local_pipe() -> Result<()> {
-    let state = inventory(|| true)?;
-    println!("rows={} groups={}", state.rows.len(), state.totals.len());
-    Ok(())
+    cli(&|| true, |q| {
+        let state = inspect(q)?;
+        // Compare the old JSON projection against the actual tabular inventory.
+        // Never log a name, ID, state, size or raw command response on mismatch.
+        let mut baseline = Vec::new();
+        for (kind, args) in [
+            (
+                "container",
+                &["ps", "-a", "--no-trunc", "-s", "--format", "{{json .}}"][..],
+            ),
+            (
+                "image",
+                &["image", "ls", "--no-trunc", "--format", "{{json .}}"][..],
+            ),
+            ("volume", &["volume", "ls", "--format", "{{json .}}"][..]),
+        ] {
+            for line in q(args)?.lines() {
+                let v: serde_json::Value = serde_json::from_str(line)?;
+                let field = |key: &str| v[key].as_str().unwrap_or("");
+                let row = match kind {
+                    "container" => [field("ID"), field("Names"), field("Size"), field("State")]
+                        .map(str::to_owned),
+                    "image" => [
+                        field("ID").to_owned(),
+                        format!("{}:{}", field("Repository"), field("Tag")),
+                        field("Size").to_owned(),
+                        "-".into(),
+                    ],
+                    _ => [field("Name"), field("Name"), "-", field("Driver")].map(str::to_owned),
+                };
+                baseline.push((kind, row));
+            }
+        }
+        let mut current = state
+            .rows
+            .iter()
+            .map(|r| {
+                (
+                    r.kind,
+                    [
+                        r.id.clone(),
+                        r.name.clone(),
+                        r.size.clone(),
+                        r.state.clone(),
+                    ],
+                )
+            })
+            .collect::<Vec<_>>();
+        baseline.sort();
+        current.sort();
+        assert!(baseline == current, "local inventory differs across reads");
+        let mut totals = Vec::new();
+        for line in q(&["system", "df", "--format", "{{json .}}"])?.lines() {
+            let v: serde_json::Value = serde_json::from_str(line)?;
+            totals.push(["Type", "TotalCount", "Size", "Reclaimable"].map(|k| {
+                v[k].as_str()
+                    .map_or_else(|| v[k].to_string(), str::to_owned)
+            }));
+        }
+        assert!(state.totals == totals, "local totals differ across reads");
+        assert!(state.engine == engine(q)?);
+        println!(
+            "matched rows={} groups={}",
+            state.rows.len(),
+            state.totals.len()
+        );
+        Ok(())
+    })
 }
 
 #[test]
