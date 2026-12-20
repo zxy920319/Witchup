@@ -536,6 +536,7 @@ fn main() {
             pick_scan,
             reports::patrol,
             startup::login_entry,
+            startup::uri_entry,
             service::local_status,
             projects::project_index,
             choices::scan_choices,

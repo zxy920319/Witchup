@@ -5,13 +5,43 @@ use super::{
 };
 use crate::Result;
 use std::{path::Path, time::Duration};
+const CLI: &str = "3bee0bff973ec86a913893c09918433b0b36c3ef551cc7aefcb1a02073633902";
+pub fn uri_handler(
+    status: impl Fn(&str) -> Result<&'static str>,
+    register: bool,
+    confirm: impl FnOnce(&str) -> bool,
+    live: impl Fn() -> bool,
+) -> Result<&'static str> {
+    let home = profile()?;
+    let image = home.join(r".local\bin\witchup.exe");
+    let mut pins = Pins::default();
+    let _pin = pins.file(&image, CLI)?;
+    let path = image.to_str().ok_or("invalid path")?;
+    let before = status(path)?;
+    if before != "missing" || !register || !live() || !confirm(path) || !live() {
+        return Ok(before);
+    }
+    let cwd = tempfile::tempdir()?;
+    pins.dir(cwd.path())?;
+    let result = Run {
+        single_process: true,
+        image: &image,
+        cwd: cwd.path(),
+        env: environment(&home)?,
+        args: &["register-uri"],
+        input: &[],
+        timeout: Duration::from_secs(8),
+    }
+    .execute(|_| Ok(()), live)?;
+    if result.code != 0 || result.diagnostics != 0 {
+        return Err("registration unconfirmed".into());
+    }
+    status(path)
+}
 fn launch(home: &Path, live: impl Fn() -> bool) -> Result<&'static str> {
     let image = profile()?.join(r".local\bin\witchup.exe");
     let mut pins = Pins::default();
-    pins.file(
-        &image,
-        "3bee0bff973ec86a913893c09918433b0b36c3ef551cc7aefcb1a02073633902",
-    )?;
+    pins.file(&image, CLI)?;
     let cwd = tempfile::tempdir()?;
     pins.dir(cwd.path())?;
     pins.dir(home)?;

@@ -21,3 +21,12 @@ it("inspects first and never assumes a requested change succeeded", async () => 
     { enable: true },
   ]);
 });
+it("preserves stale handlers and never registers on a check", async () => {
+  const call = vi.mocked(invoke).mockClear().mockResolvedValueOnce("conflict");
+  const v = mount(Login);
+  await v.get("[data-uri]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("已保留原项");
+  expect(call.mock.calls).toEqual([["uri_entry", { register: false }]]);
+  expect(v.find("[data-register]").exists()).toBe(false);
+});

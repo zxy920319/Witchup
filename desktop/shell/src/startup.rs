@@ -157,3 +157,87 @@ mod tests {
         Ok(())
     }
 }
+fn handler(root: &RegKey, path: &str, image: &str) -> io::Result<&'static str> {
+    let k = match root.open_subkey(path) {
+        Ok(k) => k,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("missing"),
+        Err(e) => return Err(e),
+    };
+    let exact = || -> io::Result<bool> {
+        let shell = k.open_subkey("shell")?;
+        let verb = shell.open_subkey("open")?;
+        let command = verb.open_subkey("command")?;
+        let expected = format!(r#""{image}" open-uri "%1""#);
+        let empty = |key: &RegKey, name: &str| {
+            key.get_raw_value(name)
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        };
+        Ok(present(&k, "URL Protocol", "")?
+            && present(&command, "", &expected)?
+            && empty(&command, "DelegateExecute")
+            && empty(&verb, "ExplorerCommandHandler")
+            && empty(&shell, "")
+            && verb
+                .open_subkey("ddeexec")
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
+    };
+    Ok(if exact().unwrap_or(false) {
+        "verified"
+    } else {
+        "conflict"
+    })
+}
+fn current_handler(image: &str) -> witchup_core::Result<&'static str> {
+    let local = handler(HKCU, r"Software\Classes\witchup-core", image)?;
+    let effective = handler(winreg::HKCR, "witchup-core", image)?;
+    Ok(if local == effective {
+        local
+    } else {
+        "conflict"
+    })
+}
+#[tauri::command]
+pub async fn uri_entry(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<Desktop>>,
+    register: bool,
+) -> Result<&'static str, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||{
+ let live=||window.label()=="main"&&window.is_visible().unwrap_or(false)&&cfg!(debug_assertions)&&!cfg!(feature="smoke");
+ if !live(){return Err("窗口不可用".to_owned())}
+ let _guard=d.candidates.try_lock().map_err(|_|"请稍后再试")?;
+ witchup_core::tools::skill_sync::uri_handler(current_handler,register,|p|cleanup::confirm_action(&window,&format!("允许此 CLI 为当前 Windows 用户注册 witchup-core 链接？今后浏览器可请求启动 CLI。本次不打开链接。\n{p}"),windows_sys::w!("确认注册启动器")),live).map_err(|_|"无法核验 CLI 或注册结果，请重新检查。".to_owned())
+ }).await.map_err(|_|"操作中断")?
+}
+#[test]
+#[ignore = "reads only the registered handler and verifies pinned CLI, no activation"]
+fn installed_handler_readonly() -> witchup_core::Result<()> {
+    let state = witchup_core::tools::skill_sync::uri_handler(
+        current_handler,
+        false,
+        |_| panic!(),
+        || true,
+    )?;
+    println!("handler={state}");
+    Ok(())
+}
+#[test]
+#[ignore = "isolated transaction without shell registration"]
+fn handler_fixture() -> io::Result<()> {
+    let tx = Transaction::new()?;
+    let path = format!(r"Software\WitchupURI{}", std::process::id());
+    let (base, _) = HKCU.create_subkey_transacted(path, &tx)?;
+    let image = r"C:\Example Folder\witchup.exe";
+    assert_eq!(handler(&base, "fixture", image)?, "missing");
+    let (k, _) = base.create_subkey("fixture")?;
+    k.set_value("URL Protocol", &"")?;
+    let (cmd, _) = k.create_subkey(r"shell\open\command")?;
+    cmd.set_value("", &r#""C:\old\witchup.exe" open-uri "%1""#)?;
+    assert_eq!(handler(&base, "fixture", image)?, "conflict");
+    cmd.set_value("", &format!(r#""{image}" open-uri "%1""#))?;
+    assert_eq!(handler(&base, "fixture", image)?, "verified");
+    cmd.set_value("DelegateExecute", &"other")?;
+    assert_eq!(handler(&base, "fixture", image)?, "conflict");
+    tx.rollback()
+}
