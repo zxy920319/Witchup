@@ -207,6 +207,64 @@ fn recovery_grant_cannot_relaunch_or_ack_a_different_request() -> Result<()> {
     Ok(())
 }
 #[test]
+fn lost_and_reordered_ack_survive_reopen_without_relaunch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut ledger = Ledger::open(root)?;
+    let mut desk = Desktop::open(root, target())?;
+    let g = issue(desk.offer(Capability::DshProposal)?, 1);
+    desk.accept(g)?;
+    let req = request(g);
+    let Accepted::New { permit, intent } = desk.admit(&mut ledger, &req, true, |_| true)? else {
+        panic!()
+    };
+    ledger.record(&intent, Event::Approved, [71; 32], || permit.matches(&req))?;
+    let sent = desk.pending(&ledger, &req)?;
+    assert_eq!(sent.len(), 2);
+    drop(desk);
+    drop(ledger);
+    assert!(!permit.valid());
+    let mut ledger = Ledger::open(root)?;
+    let mut desk = Desktop::open(root, target())?;
+    let reconcile = issue(desk.reconcile_offer(&req)?, 2);
+    desk.accept(reconcile)?;
+    assert!(
+        desk.admit(&mut ledger, &req, true, |_| panic!("reapproval"))
+            .is_err()
+    );
+    let replay = desk.pending(&ledger, &req)?;
+    assert_eq!(replay.len(), sent.len());
+    for (past, next) in sent.iter().zip(&replay) {
+        assert_eq!(
+            (
+                past.request,
+                past.seq,
+                &past.event,
+                past.source_epoch,
+                past.source_lease
+            ),
+            (
+                next.request,
+                next.seq,
+                &next.event,
+                next.source_epoch,
+                next.source_lease
+            )
+        );
+        assert_ne!(past.lease, next.lease);
+        assert!(desk.acknowledge(&ledger, &req, past).is_err());
+    }
+    assert!(desk.acknowledge(&ledger, &req, &replay[1]).is_err());
+    assert_eq!(desk.pending(&ledger, &req)?, replay);
+    for ack in replay {
+        desk.acknowledge(&ledger, &req, &ack)?;
+        assert!(desk.acknowledge(&ledger, &req, &ack).is_err());
+    }
+    assert!(desk.pending(&ledger, &req)?.is_empty());
+    assert!(desk.admit(&mut ledger, &req, true, |_| true).is_err());
+    Ok(())
+}
+#[test]
 fn recovery_requires_an_atomic_matching_local_record() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut ledger = Ledger::open(d.path())?;
@@ -281,6 +339,54 @@ fn fresh_poll_is_mandatory_and_failure_is_sticky() -> Result<()> {
     Ok(())
 }
 #[test]
+fn pending_and_accepted_revocation_across_capabilities() -> Result<()> {
+    for capability in [
+        Capability::Snapshot,
+        Capability::CodexProposal,
+        Capability::CodexFilterChange,
+        Capability::CodexNativeCheck,
+        Capability::DshNativeCheck,
+        Capability::DshApiCheck,
+        Capability::AgyNativeCheck,
+        Capability::CodexText,
+        Capability::DshApiText,
+        Capability::AgyText,
+        Capability::DshProposal,
+    ] {
+        let d = tempfile::tempdir()?;
+        let mut desk = Desktop::open(d.path(), target())?;
+        let pending = issue(desk.offer(capability)?, 1);
+        desk.disconnect()?;
+        assert!(desk.accept(pending).is_err());
+        let next = issue(desk.offer(capability)?, 2);
+        assert!(desk.accept(pending).is_err());
+        for lifetime in [0, 300, 900] {
+            let bad = Grant {
+                expires: next.issued + lifetime,
+                ..next
+            };
+            assert!(desk.accept(bad).is_err());
+        }
+        let mut altered = next;
+        altered.offer.target.operator = [33; 16];
+        assert!(desk.accept(altered).is_err());
+        let permit = desk.accept(next)?;
+        assert!(desk.revoke(pending).is_err());
+        assert!(permit.valid());
+        desk.revoke(next)?;
+        assert!(!permit.valid());
+        assert!(desk.accept(next).is_err());
+        assert!(desk.revoke(next).is_err());
+        let renewal = issue(desk.offer(capability)?, 3);
+        let mut changed = renewal;
+        changed.offer.target.execution = [44; 16];
+        assert!(desk.accept(changed).is_err());
+        assert!(desk.accept(renewal)?.valid());
+        assert!(!permit.valid());
+    }
+    Ok(())
+}
+#[test]
 fn routes_reject_operation_smuggling() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut desk = Desktop::open(d.path(), target())?;
@@ -288,6 +394,7 @@ fn routes_reject_operation_smuggling() -> Result<()> {
     let mut v = serde_json::to_value(req)?;
     assert_eq!(Request::parse(&serde_json::to_vec(&v)?)?, req);
     for name in [
+        "read",
         "write",
         "command",
         "push",

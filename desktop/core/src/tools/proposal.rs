@@ -323,8 +323,27 @@ impl Schedule {
             bytes: bytes.into(),
         })
     }
-    pub fn initialize(&self) -> Result<String> {
-        self.binding("init")
+    pub fn pair(
+        &self,
+        restore: bool,
+        confirm: impl FnOnce() -> bool,
+        live: impl Fn() -> bool,
+    ) -> Result<Option<String>> {
+        if self.ready() || !live() || !confirm() || !live() {
+            return Ok(None);
+        }
+        let op = if restore { "check-binding" } else { "init" };
+        let origin = self.origin.as_deref().ok_or("existing binding only")?;
+        let client = Client::open(self.target)?;
+        let digest: [u8; 32] = canonical(&client.invoke(
+            &["desktop", op, &self.project, &self.execution, origin],
+            b"",
+            &live,
+        )?)?;
+        if !live() {
+            return Err("recheck pairing".into());
+        }
+        Ok(Some(digest.iter().map(|b| format!("{b:02x}")).collect()))
     }
     fn disconnect_frame(bytes: &[u8]) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&Plan::parse(bytes)?)?)
@@ -350,19 +369,6 @@ impl Schedule {
             return Err("unconfirmed disconnect".into());
         }
         Ok(())
-    }
-    pub fn check_binding(&self) -> Result<String> {
-        self.binding("check-binding")
-    }
-    fn binding(&self, op: &str) -> Result<String> {
-        let origin = self.origin.as_deref().ok_or("existing binding only")?;
-        let client = Client::open(self.target)?;
-        let digest: [u8; 32] = canonical(&client.invoke(
-            &["desktop", op, &self.project, &self.execution, origin],
-            b"",
-            || true,
-        )?)?;
-        Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
     }
     pub fn ready(&self) -> bool {
         self.origin.is_none() || self.paired_locally
@@ -921,14 +927,28 @@ mod tests {
             serde_json::to_string(&sample())?
         );
         let plan = Schedule::parse(input.as_bytes())?;
-        let fingerprint = plan.initialize()?;
+        assert!(plan.pair(false, || false, || true)?.is_none());
+        let active = std::cell::Cell::new(true);
+        assert!(
+            plan.pair(
+                false,
+                || {
+                    active.set(false);
+                    true
+                },
+                || active.get()
+            )?
+            .is_none()
+        );
+        assert!(root.read_dir()?.next().is_none());
+        let fingerprint = plan.pair(false, || true, || true)?.unwrap();
         assert_eq!(fingerprint.len(), 64);
-        assert!(plan.initialize().is_err());
-        assert_eq!(plan.check_binding()?, fingerprint);
+        assert!(plan.pair(false, || true, || true).is_err());
+        assert_eq!(plan.pair(true, || true, || true)?.unwrap(), fingerprint);
         let mut wrong = plan.clone();
         wrong.origin = Some("https://other.invalid".into());
-        assert!(wrong.check_binding().is_err());
-        assert_eq!(plan.check_binding()?, fingerprint);
+        assert!(wrong.pair(true, || true, || true).is_err());
+        assert_eq!(plan.pair(true, || true, || true)?.unwrap(), fingerprint);
         assert!(!serde_json::to_string(&plan)?.contains(&fingerprint));
         Ok(())
     }

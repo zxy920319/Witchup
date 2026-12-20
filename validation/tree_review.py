@@ -72,6 +72,35 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(projects, "run", isolate
     assert len(ops.pref("armed", {})) == 1
     projects.forget(task)
     assert not ops.pref("armed", {})
+    # T-V83. Legacy handler and real local bare origin with an audited Git allowlist.
+    import ast
+    from unittest.mock import Mock
+    from witchup_vault import lifecycle
+    git(repo, "remote", "add", "origin", str(remote))
+    module = ast.parse((Path(sys.argv[1])/"witchup_vault/maintenance.py").read_bytes())
+    handler, = [f for f in ast.walk(module) if isinstance(f, ast.FunctionDef) and f.name == "git_action"]
+    box = Mock()
+    scope = dict(pj=projects, lifecycle=lifecycle, messagebox=box)
+    exec(compile(ast.Module([handler], []), "git_action", "exec"), scope)
+    ui = Mock(statuses={})
+    ui.selected.return_value = (None, None, None, task)
+    ui.task.side_effect = lambda name, check, done, path: done(check())
+    calls = []
+    def fetch_evidence(path, *args):
+        assert args[0] in ("rev-parse", "ls-remote", "merge-base")
+        calls.append(args[0])
+        return git(path, *args)
+    with patch.object(projects, "git", fetch_evidence):
+        box.askokcancel.return_value = False
+        scope["git_action"](ui, "核验远端")
+        assert not calls
+        box.askokcancel.return_value = True
+        scope["git_action"](ui, "核验远端")
+        assert calls == ["rev-parse", "ls-remote", "merge-base"]
+        assert ui.statuses[str(task)].startswith("已合并")
+    assert git(task, "rev-parse", "HEAD") == head
+    assert git(task, "status", "--porcelain") == ""
+    print("legacy cancelled zero calls, confirmed one ls-remote, HEAD and status unchanged")
     remote.rename(base/"unreachable")
     result = projects.report_tree(task)
     assert result.startswith("保留") and "已包含" not in result

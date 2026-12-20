@@ -498,6 +498,61 @@ pub async fn completed_dependencies(
 }
 
 include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
+fn confirmed_read<T>(
+    live: impl Fn() -> bool,
+    consent: impl FnOnce() -> bool,
+    read: impl FnOnce() -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    if !live() || !consent() || !live() {
+        return Ok(None);
+    }
+    let result = read()?;
+    if !live() {
+        return Err("revoked".into());
+    }
+    Ok(Some(result))
+}
+
+#[test]
+fn remote_reads_require_current_consent() {
+    use std::cell::Cell;
+    let active = Cell::new(true);
+    let count = Cell::new(0);
+    let read = || {
+        count.set(count.get() + 1);
+        Ok("observed")
+    };
+    let live = || active.get();
+    assert_eq!(confirmed_read(live, || false, read), Ok(None));
+    assert_eq!(
+        confirmed_read(
+            live,
+            || {
+                active.set(false);
+                true
+            },
+            read
+        ),
+        Ok(None)
+    );
+    assert_eq!(confirmed_read(live, || panic!("inactive"), read), Ok(None));
+    assert_eq!(count.get(), 0);
+    active.set(true);
+    assert_eq!(confirmed_read(live, || true, read), Ok(Some("observed")));
+    assert_eq!(count.get(), 1);
+    assert_eq!(
+        confirmed_read(
+            live,
+            || true,
+            || {
+                active.set(false);
+                read()
+            }
+        ),
+        Err("revoked".into())
+    );
+}
+
 #[tauri::command]
 pub async fn remote_delivery(
     state: State<'_, Arc<Desktop>>,
@@ -517,8 +572,9 @@ pub async fn remote_delivery(
         let url=if url.is_empty(){
             let key=ticket.as_deref().ok_or("invalid")?;
             let project=witchup_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
-            if !live()||!confirm(format!("只读查询项目 {project} 的工单 {key}，查找当前交付对应的唯一 PR？访问 GitHub 前将再次确认。")){return Ok(None)}
-            PullRequest::current_pull(key,live).map_err(|_|"no_unique_pull")?.ok_or("historical_delivery")?
+            let Some(found)=confirmed_read(live,||confirm(format!("只读查询项目 {project} 的工单 {key}，查找当前交付对应的唯一 PR？访问 GitHub 前将再次确认。")),
+                || PullRequest::current_pull(key,live).map_err(|_|"no_unique_pull".to_owned()))? else{return Ok(None)};
+            found.ok_or("historical_delivery")?
         }else{url};
         let request=PullRequest::parse(&url).map_err(|_|"invalid")?;
         let prompt=format!("允许本次使用已安装的 GitHub CLI 联网只读查询以下 PR 及其目标分支的提交关系？\n{url}\n同时比对本机工单交付回执，不改变工单状态。不发送本地路径、分支、文件或提交编号。");
@@ -526,13 +582,10 @@ pub async fn remote_delivery(
             let project=witchup_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
             format!("允许使用本机 Witchup Client 只读查询项目 {project} 的工单 {key} 交付记录，并联网核对 GitHub PR {url}？只显示匹配状态，不上传文件或提交完成。")
         }else{prompt};
-        if !live()||!confirm(prompt){return Ok(None)}
-        let evidence=match ticket{
+        confirmed_read(live,||confirm(prompt),||match ticket{
             Some(key)=>request.hub_delivery(pin,&key,live),
             None=>request.delivery(pin,&d.dir,live)
-        }.map_err(|_|"unknown")?;
-        if !live(){return Err("revoked".to_string())}
-        Ok(Some(evidence))
+        }.map_err(|_|"unknown".to_string()))
     }).await.map_err(|_|"interrupted")?
 }
 

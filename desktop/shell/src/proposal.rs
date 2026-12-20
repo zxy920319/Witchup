@@ -334,37 +334,45 @@ pub async fn pair_local(
             schedule.device,
             schedule.execution
         );
-        if rfd::MessageDialog::new()
-            .set_title("核对本机配对")
-            .set_description(message)
-            .set_buttons(rfd::MessageButtons::OkCancel)
-            .show()
-            != rfd::MessageDialogResult::Ok
-            || !window.is_visible().unwrap_or(false)
-        {
-            return Ok(false);
-        }
-        {
-            let j = d.job.lock().unwrap();
-            if j.quitting || j.paused {
-                return Ok(false);
+        let live = || {
+            if !window.is_visible().unwrap_or(false) {
+                return false;
             }
-        }
-        let fingerprint = if restore {
-            schedule.check_binding()
-        } else {
-            schedule.initialize()
-        }
-        .map_err(|_| {
-            "无法核对配对，请检查 Client、来源与当前 Windows 用户，必要时重新认证。".to_owned()
-        })?;
+            let job = d.job.lock().unwrap();
+            job.pairing
+                && !job.quitting
+                && !job.paused
+                && job
+                    .schedule
+                    .as_ref()
+                    .is_some_and(|s| s.request == schedule.request)
+        };
+        let Some(fingerprint) = schedule
+            .pair(
+                restore,
+                || {
+                    rfd::MessageDialog::new()
+                        .set_title("核对本机配对")
+                        .set_description(message)
+                        .set_buttons(rfd::MessageButtons::OkCancel)
+                        .show()
+                        == rfd::MessageDialogResult::Ok
+                },
+                live,
+            )
+            .map_err(|_| {
+                "无法核对配对，请检查 Client、来源与当前 Windows 用户，必要时重新认证。".to_owned()
+            })?
+        else {
+            return Ok(false);
+        };
         rfd::MessageDialog::new()
             .set_title("等待所有者确认")
             .set_description(format!(
                 "请在 Hub 独立核对本次配对指纹，确认后再请求调度。\n{fingerprint}"
             ))
             .show();
-        Ok(true)
+        Ok(live())
     })
     .await
     .unwrap_or_else(|_| Err("配对中断".into()));
