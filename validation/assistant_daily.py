@@ -36,7 +36,15 @@ def check(repo, variant, rev):
                                 "import {git} from './development.ts'", "import {witch} from './dispatch.ts'"]
         (root / "delivery_fixture.ts").write_text(
             "const {execFileSync,git,witch} = globalThis.fixture\n" + "\n".join(delivery[3:]), encoding="utf-8")
-        for script in ("assistant_boundaries.mjs", "followup.mjs", "delivery_parity.mjs"):
+        # Redirect only legacy worktree storage and ls-remote transport.
+        development = (root / "development.ts").read_text(encoding="utf-8")
+        mount = "'F:/codex/worktrees'"
+        remote = "'ls-remote','--exit-code','origin'"
+        assert development.count(mount) == int(variant == "internal") and development.count(remote) == 1
+        (root / "development_fixture.ts").write_text(
+            development.replace(mount, "realpathSync.native(process.cwd()),'worktrees'")
+                       .replace(remote, "'ls-remote','--exit-code','.'"), encoding="utf-8")
+        for script in ("development_parity.mjs", "assistant_boundaries.mjs", "followup.mjs", "delivery_parity.mjs"):
             subprocess.run(["node", "--input-type=module", "-e",
                             Path(__file__).with_name(script).read_text(encoding="utf8")],
                            cwd=root, env={**env, "FIXTURE_VARIANT": variant}, check=True, timeout=30)
