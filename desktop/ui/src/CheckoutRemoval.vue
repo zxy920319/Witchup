@@ -74,7 +74,7 @@ onUnmounted(() => {
         已删除工作树和 Git 登记，分支已保留。
       </p>
       <p v-else-if="job.phase === 'protected'">
-        目录位于主仓库内或受保护范围，已保留。
+        无法核实建树记录或目录受保护，已保留。
       </p>
       <p v-else>删除中断或尚未核实。请检查目录与 Git 登记，不会自动重试。</p>
     </template>

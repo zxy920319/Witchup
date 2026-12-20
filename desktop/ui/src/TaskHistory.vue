@@ -232,7 +232,7 @@ onMounted(refresh);
             <p v-if="t.checkout">
               {{
                 t.checkout === "released"
-                  ? "已释放受托占用，删除状态单独核对"
+                  ? "已释放受托占用。没有可核验的清理登记时保留工作树"
                   : "工作树已登记，待核对回执与租约，禁止回收"
               }}
             </p>
@@ -247,7 +247,10 @@ onMounted(refresh);
               </li>
             </ol>
           </details>
-          <CheckoutRemoval v-if="t.checkout === 'released'" :cursor="t.cursor" />
+          <CheckoutRemoval
+            v-if="t.checkout === 'released'"
+            :cursor="t.cursor"
+          />
         </div>
         <button
           v-if="t.text"

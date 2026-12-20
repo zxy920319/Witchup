@@ -87,7 +87,9 @@ impl Entry {
 fn database(state: &Path) -> Result<rusqlite::Connection> {
     let db = control(state)?;
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS checkout_removal(
+        "CREATE TABLE IF NOT EXISTS created_checkout(
+        root BLOB PRIMARY KEY NOT NULL, locator BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS checkout_removal(
         execution BLOB PRIMARY KEY NOT NULL, root BLOB UNIQUE NOT NULL, scope BLOB NOT NULL,
         automatic INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0,
         phase TEXT NOT NULL DEFAULT 'ready');",
@@ -106,9 +108,76 @@ struct Scope {
     admin_id: [u8; 32],
     ticket: String,
 }
+// This constructor stays private to permanent removal. Generic selections,
+// staging and directory scans still reject the private .witchup ancestor.
+fn selection(tree: &Path, main: &Path) -> Result<Selection> {
+    let parent = main.join(".witchup").join("worktrees");
+    if tree.parent() != Some(parent.as_path()) {
+        return Selection::finished(tree, true);
+    }
+    let name = tree
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("invalid task")?;
+    let suffix = name.strip_prefix("task-").ok_or("unknown creator")?;
+    if suffix.len() != 32
+        || !suffix.bytes().all(|c| c.is_ascii_hexdigit())
+        || cleanup::blocked(main)
+    {
+        return Err("unsupported task".into());
+    }
+    let pins = local_directory(tree)?;
+    let root = tree.canonicalize()?;
+    if root
+        != main
+            .canonicalize()?
+            .join(".witchup")
+            .join("worktrees")
+            .join(name)
+    {
+        return Err("redirected task".into());
+    }
+    Ok(Selection {
+        root,
+        _pins: pins,
+        store: None,
+    })
+}
+
+fn creation_key(root: [u8; 32]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"checkout-creation-v1")
+        .chain_update(root)
+        .finalize()
+        .into()
+}
 impl Scope {
+    fn verify_origin(&self, state: &Path, root: [u8; 32]) -> Result<()> {
+        if !self.tree.starts_with(&self.main) {
+            return Ok(());
+        }
+        let bytes: Vec<u8> = database(state)?.query_row(
+            "SELECT locator FROM created_checkout WHERE root=?",
+            [root],
+            |r| r.get(0),
+        )?;
+        let mut created: Scope = serde_json::from_slice(&crate::coordinator::local_data(
+            creation_key(root),
+            &bytes,
+            false,
+        )?)?;
+        if !created.ticket.is_empty() {
+            return Err("invalid creation".into());
+        }
+        created.ticket.clone_from(&self.ticket);
+        if &created != self {
+            return Err("creation mismatch".into());
+        }
+        Ok(())
+    }
+
     fn inspect(tree: &Path, main: &Path, ticket: String) -> Result<Self> {
-        let a = Selection::finished(tree, true)?;
+        let a = selection(tree, main)?;
         let b = Selection::finished(main, true)?;
         let tree = a.root;
         let main = b.root;
@@ -148,6 +217,25 @@ pub struct CheckoutRemoval {
     phase: String,
 }
 impl CheckoutRemoval {
+    // Called only after TaskTree created a fresh random branch and verified Git.
+    pub(crate) fn created(state: &Path, tree: &Path, main: &Path, root: [u8; 32]) -> Result<()> {
+        let scope = Scope::inspect(tree, main, String::new())?;
+        let name = tree.file_name().and_then(|n| n.to_str()).ok_or("task")?;
+        if scope.tree.parent() != Some(scope.main.join(".witchup").join("worktrees").as_path())
+            || scope.branch != format!("codex/{name}")
+            || checkout_identity(&open(tree, true)?)? != root
+        {
+            return Err("unbound creation".into());
+        }
+        let bytes =
+            crate::coordinator::local_data(creation_key(root), &serde_json::to_vec(&scope)?, true)?;
+        database(state)?.execute(
+            "INSERT INTO created_checkout(root,locator) VALUES(?,?)",
+            params![root, bytes],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn register(
         state: &Path,
         execution: [u8; 16],
@@ -157,6 +245,7 @@ impl CheckoutRemoval {
     ) -> Result<()> {
         let scope = Scope::inspect(tree, main, ticket.into())?;
         let root = checkout_identity(&open(&scope.tree, true)?)?;
+        scope.verify_origin(state, root)?;
         let db = database(state)?;
         let data = crate::coordinator::local_data(root, &serde_json::to_vec(&scope)?, true)?;
         if db.execute("INSERT INTO checkout_removal(execution,root,scope)
@@ -206,6 +295,9 @@ impl CheckoutRemoval {
             job.record_removed(state)?;
             job.phase = "removed".into();
         }
+        if job.phase == "ready" && job.scope.verify_origin(state, root).is_err() {
+            job.phase = "protected".into();
+        }
         Ok(job)
     }
     pub fn automatic(&self) -> bool {
@@ -247,6 +339,7 @@ impl CheckoutRemoval {
         }
         if enable {
             let scope = &self.scope;
+            scope.verify_origin(state, self.root)?;
             if Scope::inspect(&scope.tree, &scope.main, scope.ticket.clone())? != *scope
                 || checkout_identity(&open(&scope.tree, true)?)? != self.root
                 || Ledger::open(state)?.released_owner(self.root)?.execution != self.execution
@@ -263,7 +356,8 @@ impl CheckoutRemoval {
     }
     pub fn status(&self) -> &str {
         if self.phase == "ready"
-            && (self.scope.tree.starts_with(&self.scope.main) || cleanup::blocked(&self.scope.tree))
+            && !self.scope.tree.starts_with(&self.scope.main)
+            && cleanup::blocked(&self.scope.tree)
         {
             return "protected";
         }
@@ -313,13 +407,15 @@ impl CheckoutRemoval {
             if Scope::inspect(&s.tree, &s.main, s.ticket.clone())? != *s {
                 return Err("target changed".into());
             }
-            let plan = TreeHold::prepare(
-                Selection::finished(&s.tree, true)?,
+            s.verify_origin(state, self.root)?;
+            let plan = TreeHold::prepare_inner(
+                selection(&s.tree, &s.main)?,
                 Selection::finished(&s.main, true)?,
                 state,
                 image,
                 Some(&remote),
                 live,
+                s.tree.starts_with(&s.main),
             )?;
             if plan.recovery || plan.execution != self.execution || plan.root != self.root {
                 return Err("assignment changed".into());
@@ -359,6 +455,7 @@ impl CheckoutRemoval {
         if !live() || !remote.same_delivery(&query()?) || !live() {
             return Err("completion changed".into());
         }
+        s.verify_origin(state, self.root)?;
         let mut db = database(state)?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !fence.unchanged() || tx.execute(

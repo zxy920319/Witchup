@@ -63,12 +63,39 @@ impl Tree {
             .ancestors()
             .nth(2)
             .ok_or("build root")?;
-        Self::inspect(repo, base, option_env!("WITCHUP_CODEX_SOURCE"), write)
+        Self::inspect_task(
+            repo,
+            base,
+            option_env!("WITCHUP_CODEX_SOURCE"),
+            write,
+            option_env!("WITCHUP_CODEX_TASK"),
+        )
     }
-    fn inspect(repo: &Path, base: &str, expected: Option<&str>, write: bool) -> Result<Self> {
-        let root = repo.join(TREE);
+    fn inspect_task(
+        repo: &Path,
+        base: &str,
+        expected: Option<&str>,
+        write: bool,
+        task: Option<&str>,
+    ) -> Result<Self> {
+        // Only a build-pinned task name can select a newly prepared checkout.
+        // Never take a directory or a ref from an IPC request.
+        let (root, reference, name) = match task {
+            None => (repo.join(TREE), REF.to_owned(), "056-codex"),
+            Some(name) => {
+                let id = name.strip_prefix("task-").ok_or("bad task")?;
+                if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return Err("bad task".into());
+                }
+                (
+                    repo.join(".witchup/worktrees").join(name),
+                    format!("refs/heads/codex/{name}"),
+                    name,
+                )
+            }
+        };
         let git = repo.join(".git");
-        let admin = git.join("worktrees/056-codex");
+        let admin = git.join("worktrees").join(name);
         let path = root.join(FILE);
         let mut pins = Pins::default();
         for dir in [
@@ -85,8 +112,8 @@ impl Tree {
             (root.join(".git"), format!("gitdir: {}", normal(&admin))),
             (admin.join("gitdir"), normal(&root.join(".git"))),
             (admin.join("commondir"), "../..".into()),
-            (admin.join("HEAD"), format!("ref: {REF}")),
-            (git.join(REF), base.to_owned()),
+            (admin.join("HEAD"), format!("ref: {reference}")),
+            (git.join(&reference), base.to_owned()),
         ] {
             let f = open(&file, false)?;
             if links(&f)? != 1 || read(&f)?.trim_ascii_end() != value.as_bytes() {
@@ -136,7 +163,7 @@ impl Tree {
         let dir = identity(&open(&root, true)?)?;
         let baseline = Baseline {
             workspace: dir,
-            branch: hash(REF),
+            branch: hash(&reference),
             remote: hash(REMOTE),
             head: hash(base),
             file: hash([dir, identity(&source)?].concat()),
@@ -237,7 +264,21 @@ mod tests {
         let digest = format!("{:x}", sha2::Sha256::digest(OLD));
         let canonical =
             std::path::PathBuf::from(git(&["rev-parse", "--show-toplevel"])?.replace('/', "\\"));
-        let check = || Tree::inspect(&canonical, &base, Some(&digest), true);
+        let state = tempfile::tempdir()?;
+        let path = crate::edits::task::TaskTree::prepare_delegated(
+            state.path(),
+            &canonical,
+            |_| true,
+            || true,
+        )?;
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let scoped = Tree::inspect_task(&canonical, &base, Some(&digest), false, Some(name))?;
+        assert_eq!(scoped.checkout, path);
+        drop(scoped);
+        assert!(
+            Tree::inspect_task(&canonical, &base, Some(&digest), false, Some("../other")).is_err()
+        );
+        let check = || Tree::inspect_task(&canonical, &base, Some(&digest), true, None);
         let reviewed = check()?.baseline;
         let parked = repo.join("parked");
         std::fs::rename(&checkout, &parked)?;

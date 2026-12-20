@@ -32,6 +32,7 @@ pub struct TreeHold<'a> {
     before: Observation,
 }
 struct Inspect<'a> {
+    nested: bool,
     original: &'a Path,
     repo: &'a Path,
     state: &'a Path,
@@ -61,6 +62,7 @@ impl Selection {
             return Ok("detached");
         }
         let inspect = Inspect {
+            nested: false,
             original: &self.root,
             repo: &main.root,
             state,
@@ -231,7 +233,14 @@ impl Inspect<'_> {
         if !fence.unchanged() {
             return Err("tip changed".into());
         }
-        let expected = local_git::clean(main, &admin, &head, live)?;
+        let nested = self.nested;
+        if nested {
+            // A linked checkout must not also be payload of the main index.
+            // Match that index to HEAD too, so staged removal cannot hide overlap.
+            local_git::clean(main, &common, &target, live, true)?;
+            pins.push(open(&common.join("index"), false)?);
+        }
+        let expected = local_git::clean(main, &admin, &head, live, nested)?;
         let mut probe = Probe {
             expected: None,
             worker: Worker::spawn(&self.image.path, self.image.digest, |_| Ok(()))?,
@@ -265,7 +274,9 @@ impl Inspect<'_> {
             if name == ".git" {
                 continue;
             }
-            if cleanup::blocked(Path::new(&name)) {
+            if cleanup::blocked(Path::new(&name))
+                && !(nested && (name == "desktop" || name == ".witchup"))
+            {
                 return Err("protected".into());
             }
             probe.walk(&e.path(), Path::new(&name), false, true)?;
@@ -309,6 +320,17 @@ impl<'a> TreeHold<'a> {
         evidence: Option<&RemoteEvidence>,
         live: &dyn Fn() -> bool,
     ) -> Result<Self> {
+        Self::prepare_inner(selected, repo, state, image, evidence, live, false)
+    }
+    fn prepare_inner(
+        selected: Selection,
+        repo: Selection,
+        state: &'a Path,
+        image: &'a Image,
+        evidence: Option<&RemoteEvidence>,
+        live: &dyn Fn() -> bool,
+        nested: bool,
+    ) -> Result<Self> {
         let path = &selected.root;
         let name = path.file_name().and_then(|n| n.to_str()).ok_or("root")?;
         let original = path.with_file_name(name.strip_suffix(SUFFIX).unwrap_or(name));
@@ -320,11 +342,15 @@ impl<'a> TreeHold<'a> {
                 .ok_or("root")?
         ));
         if !live()
-            || cleanup::blocked(path)
-            || cleanup::blocked(&original)
+            || (!nested && (cleanup::blocked(path) || cleanup::blocked(&original)))
+            || (nested
+                && (path != &original
+                    || evidence.is_none()
+                    || path.parent()
+                        != Some(repo.root.join(".witchup").join("worktrees").as_path())))
             || path == &repo.root
             || repo.root.starts_with(path)
-            || path.starts_with(&repo.root)
+            || (!nested && path.starts_with(&repo.root))
             || original.parent() != path.parent()
             || !absent(if path == &original {
                 &parked
@@ -346,6 +372,7 @@ impl<'a> TreeHold<'a> {
             )
             .optional()?;
         let inspect = Inspect {
+            nested,
             original: &original,
             repo: &repo.root,
             state,
@@ -438,6 +465,7 @@ impl<'a> TreeHold<'a> {
     }
     fn execute(mut self, live: &dyn Fn() -> bool) -> Result<()> {
         let inspect = Inspect {
+            nested: false,
             original: &self.original,
             repo: &self.repo.root,
             state: self.state,

@@ -30,6 +30,7 @@ pub(in crate::review::dependencies) fn clean(
     admin: &Path,
     head: &str,
     live: &dyn Fn() -> bool,
+    nested: bool,
 ) -> Result<Expected> {
     let mut packs = None;
     let commit = object(repo, head, "commit", &mut packs)?;
@@ -51,9 +52,10 @@ pub(in crate::review::dependencies) fn clean(
         if !live()
             || name.len() > 4096
             || name.split('/').count() > 64
-            || name
-                .split('/')
-                .any(|p| private(p) || p.eq_ignore_ascii_case(".gitmodules"))
+            || !(nested && name == ".witchup/project.yaml")
+                && name
+                    .split('/')
+                    .any(|p| private(p) || p.eq_ignore_ascii_case(".gitmodules"))
         {
             return Err("protected or cancelled".into());
         }

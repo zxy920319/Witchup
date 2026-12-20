@@ -174,9 +174,27 @@ fn evaluate(
                 .pick_folder()
                 .ok_or("已取消")?;
             let parent = rfd::FileDialog::new()
-                .set_title("选择独立工作树的存放目录")
+                .set_title("选择存放目录。仓内仅支持 .witchup/worktrees，专用于委托建树")
                 .pick_folder()
                 .ok_or("已取消")?;
+            if parent == repo.join(".witchup").join("worktrees") {
+                if !confirm(&format!(
+                    "仅在以下仓内目录创建独立受托工作树并记录归属？本次不授权编辑或删除。\n{}",
+                    parent.display()
+                )) {
+                    return Err("已取消".into());
+                }
+                let path = TaskTree::prepare_delegated(&d.dir, &repo, confirm, live)
+                    .map_err(|_| "建树或归属核验未完成，已保留现有目录和分支")?;
+                return Ok(Reply {
+                    id: epoch,
+                    message: format!(
+                        "已创建 {}。仅在后续委托和交付均核实后才可清理",
+                        path.display()
+                    ),
+                    ended: true,
+                });
+            }
             let policy = if task {
                 "本次任务期间允许，最长 15 分钟"
             } else {
