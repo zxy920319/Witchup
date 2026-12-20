@@ -43,6 +43,29 @@ fn git(root: &Path, args: &[&str]) -> String {
 
 #[test]
 fn reversible_checkout() -> Result<()> {
+    exercise(0, false)
+}
+#[test]
+fn removal_interrupted_before_unlink() -> Result<()> {
+    exercise(7, false)
+}
+#[test]
+fn removal_interrupted_after_unlink() -> Result<()> {
+    exercise(8, false)
+}
+#[test]
+fn manual_removal_without_automation() -> Result<()> {
+    exercise(1, false)
+}
+#[test]
+fn nested_owned_checkout() -> Result<()> {
+    exercise(0, true)
+}
+#[test]
+fn nested_manual_removal() -> Result<()> {
+    exercise(1, true)
+}
+fn exercise(interruption: u8, nested: bool) -> Result<()> {
     let path = std::env::current_exe()?
         .ancestors()
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
@@ -58,18 +81,30 @@ fn reversible_checkout() -> Result<()> {
     let state = tempfile::tempdir()?;
     let dir = state.path();
     let repo = temp.path().join("repo");
-    let tree = temp.path().join("task");
+    let mut tree = temp.path().join("task");
     let held = temp.path().join("task.witchup-parked");
     git(temp.path(), &["init", "-b", "main", "repo"]);
     fs::create_dir(repo.join("src"))?;
     fs::write(repo.join("src/test.txt"), b"data")?;
     fs::write(repo.join("src.md"), b"docs")?;
+    if nested {
+        fs::create_dir_all(repo.join(".witchup/worktrees"))?;
+        fs::write(repo.join(".witchup/project.yaml"), "project_slug: demo")?;
+        fs::create_dir(repo.join("desktop"))?;
+        fs::write(repo.join("desktop/example.txt"), "tracked")?;
+    }
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "fixture"]);
-    git(
-        &repo,
-        &["worktree", "add", "-b", "task", tree.to_str().unwrap()],
-    );
+    if nested {
+        tree = crate::edits::task::TaskTree::prepare_delegated(dir, &repo, |_| true, || true)?;
+        assert!(Selection::finished(&tree, true).is_err());
+    } else {
+        git(
+            &repo,
+            &["worktree", "add", "-b", "task", tree.to_str().unwrap()],
+        );
+    }
+    let source = git(&tree, &["branch", "--show-current"]);
     let head = git(&tree, &["rev-parse", "HEAD"]);
     let status = |root: &Path| {
         Selection::finished(root, true)?.checkout_status(
@@ -80,7 +115,9 @@ fn reversible_checkout() -> Result<()> {
         )
     };
     assert_eq!(status(&repo)?, "main");
-    assert_eq!(status(&tree)?, "clean");
+    if !nested {
+        assert_eq!(status(&tree)?, "clean");
+    }
     let target = Target {
         workspace: [1; 16],
         project: [2; 16],
@@ -103,7 +140,7 @@ fn reversible_checkout() -> Result<()> {
         }),
         repo_id: 1,
         source_id: 1,
-        source: "task".into(),
+        source: source.clone(),
         target: "main".into(),
         state: "merged",
         head: head.clone(),
@@ -191,137 +228,343 @@ fn reversible_checkout() -> Result<()> {
         ledger.acknowledge(&k, seq)?
     }
     ledger.register_checkout(&req, base, after, live)?;
+    if nested {
+        // A matching active assignment and Git path alone cannot establish creation.
+        let saved: Vec<u8> = db.query_row(
+            "SELECT locator FROM created_checkout WHERE root=?",
+            [base.workspace],
+            |r| r.get(0),
+        )?;
+        db.execute(
+            "DELETE FROM created_checkout WHERE root=?",
+            [base.workspace],
+        )?;
+        assert!(CheckoutRemoval::register(dir, target.execution, &tree, &repo, "TEST-1").is_err());
+        db.execute(
+            "INSERT INTO created_checkout(root,locator) VALUES(?,?)",
+            params![base.workspace, saved],
+        )?;
+    }
+    CheckoutRemoval::register(dir, target.execution, &tree, &repo, "TEST-1")?;
     assert!(prepare(&tree, Some(&remote)).is_err());
     ledger.record(&k, Event::Applied, after, live)?;
     let seq = ledger.pending(&k)?[0].0;
     ledger.acknowledge(&k, seq)?;
     ledger.release_checkout(&req, seq)?;
-    remote.binding.as_mut().unwrap().snapshot = uuid([15; 16]);
-    assert!(prepare(&tree, Some(&remote)).is_err());
-    remote.binding.as_mut().unwrap().snapshot = uuid(target.snapshot);
-
-    assert_eq!(counts()?, (1, 0));
-    remote.checks = None;
-    assert!(prepare(&tree, Some(&remote)).is_err());
-    remote.checks = Some(0);
-    remote.included = None;
-    assert!(prepare(&tree, Some(&remote)).is_err());
-    remote.included = Some(true);
-    git(&repo, &["worktree", "lock", tree.to_str().unwrap()]);
-    assert!(prepare(&tree, Some(&remote)).is_err());
-    assert_eq!(status(&tree)?, "locked");
-    git(&repo, &["worktree", "unlock", tree.to_str().unwrap()]);
-    git(&tree, &["switch", "--detach"]);
-    assert!(prepare(&tree, Some(&remote)).is_err());
-    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
-    assert_eq!(status(&tree)?, "detached");
-    git(&tree, &["switch", "task"]);
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        let _busy = fs::File::options()
-            .read(true)
-            .share_mode(0)
-            .open(tree.join("src.md"))?;
-        assert_eq!(status(&tree)?, "open");
+    if !nested {
+        remote.binding.as_mut().unwrap().snapshot = uuid([15; 16]);
         assert!(prepare(&tree, Some(&remote)).is_err());
-    }
-    assert_eq!(counts()?, (1, 0));
-    assert!(tree.is_dir() && !held.exists());
-    let stale = prepare(&tree, Some(&remote))?;
-    git(&tree, &["switch", "-c", "different"]);
-    git(&tree, &["commit", "--allow-empty", "-m", "after review"]);
-    assert_ne!(git(&tree, &["rev-parse", "HEAD"]), head);
-    assert!(stale.apply(&live).is_err());
-    assert_eq!(counts()?, (1, 0));
-    assert!(!held.exists());
-    git(&tree, &["switch", "task"]);
-    let busy_plan = prepare(&tree, Some(&remote))?;
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        let _busy = fs::File::options()
-            .read(true)
-            .share_mode(0)
-            .open(tree.join("src.md"))?;
-        assert!(busy_plan.apply(&live).is_err());
-    }
-    assert_eq!(counts()?, (1, 0));
-    assert!(tree.is_dir() && !held.exists());
-    let plan = prepare(&tree, Some(&remote))?;
-    assert_eq!(counts()?, (1, 0));
-    assert_eq!(plan.totals(), (2, 8));
-    fs::write(repo.join(".git/info/exclude"), ".env\n")?;
-    fs::write(tree.join(".env"), "secret fixture")?;
-    assert_eq!(git(&tree, &["status", "--porcelain"]), "");
-    assert!(plan.apply(&live).is_err());
-    assert!(prepare(&tree, Some(&remote)).is_err());
-    assert_eq!(status(&tree)?, "extra");
-    assert_eq!(fs::read(tree.join(".env"))?, b"secret fixture");
-    fs::remove_file(tree.join(".env"))?;
-    fs::write(tree.join("src/test.txt"), b"changed")?;
-    assert_eq!(status(&tree)?, "dirty");
-    assert!(prepare(&tree, Some(&remote)).is_err());
-    git(&tree, &["add", "."]);
-    assert!(prepare(&tree, Some(&remote)).is_err());
-    git(
-        &tree,
-        &["restore", "--staged", "--worktree", "src/test.txt"],
-    );
-    git(&repo, &["repack", "-ad"]);
+        remote.binding.as_mut().unwrap().snapshot = uuid(target.snapshot);
 
-    let plan = prepare(&tree, Some(&remote))?;
-    assert!(plan.apply(&|| false).is_err());
-
-    prepare(&tree, Some(&remote))?.apply(&live)?;
-    assert!(held.is_dir() && !tree.exists());
-    // A parked checkout must survive even the most aggressive Git dry run.
-    assert_eq!(
-        git(
-            &repo,
-            &[
-                "worktree",
-                "prune",
-                "--dry-run",
-                "--verbose",
-                "--expire=now"
-            ]
-        ),
-        ""
-    );
-    assert!(Ledger::require_idle(dir, &local_directory(&held.join("src"))?).is_err());
-    let marker = repo.join(".git/worktrees/task/locked");
-    let swapped = marker.with_file_name("original-lock");
-    fs::rename(&marker, &swapped)?;
-    fs::copy(&swapped, &marker)?;
-    assert!(prepare(&held, None).is_err());
-    fs::remove_file(&marker)?;
-    fs::rename(&swapped, &marker)?;
-    assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains("locked Witchup"));
-    fs::create_dir(&tree)?;
-    assert!(prepare(&held, None).is_err());
-    fs::remove_dir(&tree)?;
-    git(&repo, &["commit", "--allow-empty", "-m", "next"]);
-
-    prepare(&held, None)?.apply(&live)?;
-    assert!(!held.exists());
-    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
-    assert_eq!(git(&tree, &["status", "--porcelain"]), "");
-    assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains("locked"));
-    assert_eq!(fs::read(tree.join("src/test.txt"))?, b"data");
-    for point in 1..=4 {
-        let start = prepare(&tree, Some(&remote))?;
-        STOP.set(point);
-        if point <= 2 {
-            assert!(start.apply(&live).is_err());
-        } else {
-            start.apply(&live)?;
-            assert!(prepare(&held, None)?.apply(&live).is_err());
+        assert_eq!(counts()?, (1, 0));
+        remote.checks = None;
+        assert!(prepare(&tree, Some(&remote)).is_err());
+        remote.checks = Some(0);
+        remote.included = None;
+        assert!(prepare(&tree, Some(&remote)).is_err());
+        remote.included = Some(true);
+        git(&repo, &["worktree", "lock", tree.to_str().unwrap()]);
+        assert!(prepare(&tree, Some(&remote)).is_err());
+        assert_eq!(status(&tree)?, "locked");
+        git(&repo, &["worktree", "unlock", tree.to_str().unwrap()]);
+        git(&tree, &["switch", "--detach"]);
+        assert!(prepare(&tree, Some(&remote)).is_err());
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+        assert_eq!(status(&tree)?, "detached");
+        git(&tree, &["switch", "task"]);
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _busy = fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(tree.join("src.md"))?;
+            assert_eq!(status(&tree)?, "open");
+            assert!(prepare(&tree, Some(&remote)).is_err());
         }
-        assert_eq!(STOP.get(), 0);
-        let source = if held.is_dir() { &held } else { &tree };
-        prepare(source, None)?.apply(&live)?;
-        assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+        assert_eq!(counts()?, (1, 0));
+        assert!(tree.is_dir() && !held.exists());
+        let stale = prepare(&tree, Some(&remote))?;
+        git(&tree, &["switch", "-c", "different"]);
+        git(&tree, &["commit", "--allow-empty", "-m", "after review"]);
+        assert_ne!(git(&tree, &["rev-parse", "HEAD"]), head);
+        assert!(stale.apply(&live).is_err());
+        assert_eq!(counts()?, (1, 0));
         assert!(!held.exists());
+        git(&tree, &["switch", "task"]);
+        let busy_plan = prepare(&tree, Some(&remote))?;
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _busy = fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(tree.join("src.md"))?;
+            assert!(busy_plan.apply(&live).is_err());
+        }
+        assert_eq!(counts()?, (1, 0));
+        assert!(tree.is_dir() && !held.exists());
+        let plan = prepare(&tree, Some(&remote))?;
+        assert_eq!(counts()?, (1, 0));
+        assert_eq!(plan.totals(), (2, 8));
+        fs::write(repo.join(".git/info/exclude"), ".env\n")?;
+        fs::write(tree.join(".env"), "secret fixture")?;
+        assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+        assert!(plan.apply(&live).is_err());
+        assert!(prepare(&tree, Some(&remote)).is_err());
+        assert_eq!(status(&tree)?, "extra");
+        assert_eq!(fs::read(tree.join(".env"))?, b"secret fixture");
+        fs::remove_file(tree.join(".env"))?;
+        fs::write(tree.join("src/test.txt"), b"changed")?;
+        assert_eq!(status(&tree)?, "dirty");
+        assert!(prepare(&tree, Some(&remote)).is_err());
+        git(&tree, &["add", "."]);
+        assert!(prepare(&tree, Some(&remote)).is_err());
+        git(
+            &tree,
+            &["restore", "--staged", "--worktree", "src/test.txt"],
+        );
+        git(&repo, &["repack", "-ad"]);
+
+        let plan = prepare(&tree, Some(&remote))?;
+        assert!(plan.apply(&|| false).is_err());
+
+        prepare(&tree, Some(&remote))?.apply(&live)?;
+        assert!(held.is_dir() && !tree.exists());
+        // A parked checkout must survive even the most aggressive Git dry run.
+        assert_eq!(
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "prune",
+                    "--dry-run",
+                    "--verbose",
+                    "--expire=now"
+                ]
+            ),
+            ""
+        );
+        assert!(Ledger::require_idle(dir, &local_directory(&held.join("src"))?).is_err());
+        let marker = repo.join(".git/worktrees/task/locked");
+        let swapped = marker.with_file_name("original-lock");
+        fs::rename(&marker, &swapped)?;
+        fs::copy(&swapped, &marker)?;
+        assert!(prepare(&held, None).is_err());
+        fs::remove_file(&marker)?;
+        fs::rename(&swapped, &marker)?;
+        assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains("locked Witchup"));
+        fs::create_dir(&tree)?;
+        assert!(prepare(&held, None).is_err());
+        fs::remove_dir(&tree)?;
+        git(&repo, &["commit", "--allow-empty", "-m", "next"]);
+
+        prepare(&held, None)?.apply(&live)?;
+        assert!(!held.exists());
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&tree, &["status", "--porcelain"]), "");
         assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains("locked"));
+        assert_eq!(fs::read(tree.join("src/test.txt"))?, b"data");
+        for point in 1..=4 {
+            let start = prepare(&tree, Some(&remote))?;
+            STOP.set(point);
+            if point <= 2 {
+                assert!(start.apply(&live).is_err());
+            } else {
+                start.apply(&live)?;
+                assert!(prepare(&held, None)?.apply(&live).is_err());
+            }
+            assert_eq!(STOP.get(), 0);
+            let source = if held.is_dir() { &held } else { &tree };
+            prepare(source, None)?.apply(&live)?;
+            assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+            assert!(!held.exists());
+            assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains("locked"));
+        }
     }
+    let load = || CheckoutRemoval::load(dir, target.execution);
+    let query = || {
+        Ok(RemoteEvidence {
+            ticket: None,
+            hub_ticket: remote.hub_ticket.clone(),
+            binding: remote.binding.clone(),
+            repo_id: 1,
+            source_id: 1,
+            source: remote.source.clone(),
+            target: remote.target.clone(),
+            state: "merged",
+            head: head.clone(),
+            merge: Some(head.clone()),
+            included: Some(true),
+            checks: Some(0),
+        })
+    };
+    if nested {
+        let c = control(dir)?;
+        let saved: Vec<u8> =
+            c.query_row("SELECT locator FROM created_checkout", [], |r| r.get(0))?;
+        c.execute("UPDATE created_checkout SET locator=randomblob(32)", [])?;
+        assert_eq!(load()?.status(), "protected");
+        assert!(!load()?.verify_and_remove(dir, &image, true, &live, query, |_| panic!())?);
+        c.execute("UPDATE created_checkout SET locator=?", [saved])?;
+        let before = tree.with_file_name("original");
+        fs::rename(&tree, &before)?;
+        fs::create_dir(&tree)?;
+        fs::write(tree.join("replacement"), "unrelated")?;
+        assert!(
+            load()?
+                .verify_and_remove(dir, &image, true, &live, query, |_| panic!())
+                .is_err()
+        );
+        assert_eq!(fs::read(tree.join("replacement"))?, b"unrelated");
+        fs::rename(&tree, tree.with_file_name("replacement"))?;
+        fs::rename(&before, &tree)?;
+        let sibling = repo.join(".witchup/worktrees/sibling");
+        fs::create_dir(&sibling)?;
+        fs::write(sibling.join("keep"), "keep")?;
+        let relative = tree.strip_prefix(&repo)?.to_str().unwrap();
+        git(&repo, &["add", "-f", "--", relative]);
+        assert!(
+            load()?
+                .verify_and_remove(dir, &image, true, &live, query, |_| panic!())
+                .is_err()
+        );
+        git(&repo, &["restore", "--staged", "--", relative]);
+        let extra = tree.join(".witchup/private");
+        fs::write(&extra, "keep")?;
+        assert!(
+            load()?
+                .verify_and_remove(dir, &image, true, &live, query, |_| true)
+                .is_err()
+        );
+        fs::remove_file(extra)?;
+        if interruption == 1 {
+            assert!(load()?.verify_and_remove(dir, &image, true, &live, query, |_| true)?);
+        } else {
+            assert!(load()?.choose(dir, true, |_| true)?);
+            assert!(load()?.verify_and_remove(dir, &image, false, &live, query, |_| panic!())?);
+        }
+        assert_eq!(load()?.status(), "removed");
+        assert_eq!(git(&repo, &["rev-parse", &source]), head);
+        assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains(&source));
+        assert!(sibling.join("keep").exists() && repo.join(".witchup/project.yaml").exists());
+        return Ok(());
+    }
+    assert!(!load()?.automatic());
+    assert!(!load()?.verify_and_remove(dir, &image, false, &live, query, |_| panic!())?);
+    assert!(!load()?.verify_and_remove(dir, &image, true, &live, query, |_| false)?);
+    assert!(load()?.choose(dir, true, |_| true)?);
+    let old = load()?;
+    assert!(old.automatic());
+    assert_eq!(CheckoutRemoval::pending(dir)?, vec![target.execution]);
+    load()?.choose(dir, false, |_| panic!())?;
+    assert!(
+        old.verify_and_remove(dir, &image, false, &live, query, |_| panic!())
+            .is_err()
+    );
+    assert!(tree.exists());
+    load()?.choose(dir, true, |_| true)?;
+    // Reopen between the two authenticated reads. Neither a saved completion
+    // nor a successful manual confirmation should survive the second read.
+    let reads = std::cell::Cell::new(0);
+    assert!(
+        load()?
+            .verify_and_remove(
+                dir,
+                &image,
+                true,
+                &live,
+                || {
+                    reads.set(reads.get() + 1);
+                    if reads.get() == 1 {
+                        query()
+                    } else {
+                        Err("completion changed".into())
+                    }
+                },
+                |_| true
+            )
+            .is_err()
+    );
+    assert_eq!(reads.get(), 2);
+    let cancel = load()?;
+    reads.set(0);
+    assert!(
+        cancel
+            .verify_and_remove(
+                dir,
+                &image,
+                false,
+                &live,
+                || {
+                    reads.set(reads.get() + 1);
+                    if reads.get() == 2 {
+                        load()?.choose(dir, false, |_| panic!())?;
+                    }
+                    query()
+                },
+                |_| panic!()
+            )
+            .is_err()
+    );
+    assert!(!load()?.automatic());
+    assert!(tree.join("src/test.txt").exists());
+    assert!(!load()?.choose(dir, true, |_| false)?);
+    assert!(!load()?.automatic());
+    load()?.choose(dir, true, |_| true)?;
+    let job = load()?;
+    assert!(
+        job.verify_and_remove(
+            dir,
+            &image,
+            false,
+            &live,
+            || Err("offline".into()),
+            |_| panic!()
+        )
+        .is_err()
+    );
+    assert!(
+        job.verify_and_remove(dir, &image, true, &live, query, |_| {
+            fs::write(tree.join("late"), b"keep").unwrap();
+            true
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(tree.join("late"))?, b"keep");
+    fs::remove_file(tree.join("late"))?;
+    if interruption == 1 {
+        job.choose(dir, false, |_| panic!())?;
+        assert!(
+            load()?.verify_and_remove(dir, &image, true, &live, query, |description| {
+                description.contains("task") && description.contains("main")
+            })?
+        );
+    } else if interruption == 0 {
+        assert!(job.verify_and_remove(dir, &image, false, &live, query, |_| panic!())?);
+    } else {
+        STOP.set(interruption);
+        assert!(
+            job.verify_and_remove(dir, &image, true, &live, query, |_| true)
+                .is_err()
+        );
+        assert_eq!(STOP.get(), 0);
+        if interruption == 7 {
+            assert_eq!(load()?.status(), "deleting");
+            assert!(!load()?.verify_and_remove(dir, &image, true, &live, query, |_| true)?);
+            assert!(tree.join("src/test.txt").exists());
+            return Ok(());
+        }
+    }
+    assert_eq!(load()?.status(), "removed");
+    assert!(CheckoutRemoval::pending(dir)?.is_empty());
+    assert!(!tree.exists());
+    assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains("refs/heads/task"));
+    assert_eq!(git(&repo, &["rev-parse", "task"]), head);
+    fs::create_dir(&tree)?;
+    fs::write(tree.join("new"), b"keep")?;
+    assert!(
+        !old.verify_and_remove(dir, &image, true, &live, query, |_| true)
+            .unwrap_or(false)
+    );
+    assert!(tree.join("new").exists());
     Ok(())
 }

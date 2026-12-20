@@ -58,6 +58,7 @@ pub struct PullRequest {
     number: u64,
 }
 #[derive(PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct HubBinding {
     pub project: String,
     pub ticket: String,
@@ -706,6 +707,14 @@ mod tests {
         let pin = Sha256::digest(fs::read(GH)?).into();
         let e = p.hub_delivery(pin, &key, || true)?;
         assert_eq!(e.hub_ticket.as_deref(), Some(key.as_str()));
+        let b = e.binding.as_ref().ok_or("missing binding")?;
+        crate::tools::proposal::evidence::require_done(
+            &b.ticket,
+            (&b.ticket, &b.execution, &b.snapshot, &b.digest),
+            &e.source,
+            &e.target,
+            &|| true,
+        )?;
         let (repo, mut trace) = crate::tools::proposal::evidence::trace(&key, || true)?;
         for path in [
             "/Deliveries/0/Git/BindingRevision",
