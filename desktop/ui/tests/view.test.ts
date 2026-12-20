@@ -1368,3 +1368,36 @@ it("refreshes the inbox between groups without duplicate requests or stale quota
     v.unmount();
   }
 });
+it("keeps the dependency plan read-only and separates unknown from included", async () => {
+  let included: boolean | null = null;
+  mock.mockImplementation(async (op, args) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "completed_dependencies") {
+      expect(args).toEqual({ tool: "uv", restore: false, preview: true });
+      return { included, files: 1, bytes: 8, shared: 0 };
+    }
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  for (const [value, text] of [
+    [null, "本地提交关系未知"],
+    [false, "尚未包含工作树提交"],
+    [true, "已包含工作树提交"],
+  ] as const) {
+    included = value;
+    await v.get("[data-dep-preview]").trigger("click");
+    await flushPromises();
+    expect(v.text()).toContain(text);
+    expect(v.text()).toContain("本次未移动文件");
+  }
+  expect(
+    mock.mock.calls.filter(([op]) => op === "completed_dependencies"),
+  ).toHaveLength(3);
+  await v.get("[data-dep-tool]").setValue("pnpm");
+  expect(v.text()).not.toContain("本次未移动文件");
+  v.unmount();
+});

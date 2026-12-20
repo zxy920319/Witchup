@@ -193,6 +193,9 @@ fn run(
                 && visible()
             {
                 let shown = reports::export(&d.dir, &folder, period, scan, |file| {
+                    if !visible() {
+                        return Err("window no longer available".into());
+                    }
                     vault::reveal(&file.canonicalize()?)
                 })
                 .map_err(|_| "导出失败，请刷新或重新选择本地目录")?;
@@ -213,4 +216,22 @@ fn run(
         rows: reports::rows(&d.dir, period).map_err(|_| "读取报告失败")?,
         result,
     })
+}
+#[cfg(all(test, feature = "smoke"))]
+#[test]
+#[ignore = "interactive Explorer selection of one generated report"]
+fn interactive_report_selection() -> witchup_core::Result<()> {
+    if std::env::var("WITCHUP_SHELL_FIXTURE").as_deref() != Ok("temporary-report-and-settings") {
+        return Err("explicit selection required".into());
+    }
+    let temp = tempfile::Builder::new()
+        .prefix("witchup-report-")
+        .tempdir()?;
+    let file = temp.path().join("本地 月报.md");
+    std::fs::write(&file, b"# fixture")?;
+    let path = file.canonicalize()?;
+    vault::reveal(&path)?;
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(std::fs::read(path)?, b"# fixture");
+    Ok(())
 }

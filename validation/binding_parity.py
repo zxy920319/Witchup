@@ -9,7 +9,7 @@ import uuid
 import win32crypt
 
 sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
-from witchup_vault import consent, connector
+from witchup_vault import consent, connector, read_scope
 
 if not __debug__:
     raise RuntimeError("fixture requires checks")
@@ -55,6 +55,19 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"APPDATA": tm
     service.exchange.assert_not_called()
     assert service.attach("hub_attach", args)["ok"]
     service.exchange.assert_called_once()
+    selected = root / "selected"
+    selected.mkdir()
+    scope = read_scope.describe(service.device, service.project, selected, session)
+    request = Mock(file="selected/note.md", action="read", prompt="fixture")
+    with patch.object(read_scope.edits, "target", return_value=selected/"note.md") as resolve:
+        assert not read_scope.matches(scope, service.device, service.project, request, wrong)
+        request.validate.assert_not_called()
+        assert read_scope.matches(scope, service.device, service.project, request, session)
+        selected.rename(root/"old")
+        selected.mkdir()
+        assert not read_scope.matches(scope, service.device, service.project, request, session)
+        resolve.assert_called_once()
+    print("legacy scoped read: wrong session and replaced directory refused before path resolution")
     root.rename(Path(tmp)/"previous")
     (root/".git").mkdir(parents=True)
     assert not service.attach("hub_attach", args)["ok"]

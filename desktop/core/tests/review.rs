@@ -328,7 +328,18 @@ fn reversible_dependencies() -> Result<()> {
         drop(reader);
         let first = plan(false)?;
         assert_eq!(first.totals(), (1, 8));
+        if root == &tree {
+            assert_eq!(first.preview_delivery(&|| true)?, Some(true));
+            assert!(!held.exists());
+            assert_eq!(fs::read(dep.join("lib"))?, b"original");
+            assert!(first.preview_delivery(&|| false).is_err());
+            let _busy = File::open(dep.join("lib"))?;
+            assert!(first.preview_delivery(&|| true).is_err());
+        } else {
+            assert!(first.preview_delivery(&|| true).is_err());
+        }
         fs::write(root.join("late"), "after preview")?;
+        assert!(first.preview_delivery(&|| true).is_err());
         assert!(first.apply(&|| true).is_err());
         assert!(dep.exists() && !held.exists());
         fs::write(root.join(".env"), "synthetic")?;
@@ -341,7 +352,12 @@ fn reversible_dependencies() -> Result<()> {
         }
         let prior = plan(false)?;
         git(root, &["commit", "--allow-empty", "-m", "advance"]);
+        assert!(prior.preview_delivery(&|| true).is_err());
         assert!(prior.apply(&|| true).is_err());
+        if root == &tree {
+            assert_eq!(plan(false)?.preview_delivery(&|| true)?, Some(false));
+            assert_eq!(fs::read(dep.join("lib"))?, b"original");
+        }
         assert!(dep.exists() && !held.exists());
         let p = plan(false)?;
         assert!(p.apply(&|| false).is_err());

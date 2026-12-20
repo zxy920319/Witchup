@@ -172,6 +172,7 @@ fn disposal_requires_current_manifest_and_explicit_selection() -> Result<()> {
         "selected.tmp",
         "keep.tmp",
         "old.log",
+        "expired.tmp",
         "stream.tmp",
         "changed.tmp",
         "late.tmp",
@@ -261,6 +262,31 @@ fn disposal_requires_current_manifest_and_explicit_selection() -> Result<()> {
     );
     drop(lock);
     review(log, Mode::Expired)?.confirmed(&image, || true)?;
+    let expired = hold("expired.tmp")?;
+    c.execute(
+        "UPDATE local_holds SET at=unixepoch()-31*86400 WHERE id=?",
+        [expired],
+    )?;
+    let file = held_path(expired)?;
+    let modified = file.metadata()?.modified()?;
+    review(expired, Mode::Expired)?.cancel()?;
+    assert_eq!(fs::read(&file)?, b"fixture");
+    let ticket = review(expired, Mode::Expired)?;
+    let replace = |value: &[u8]| -> Result<()> {
+        fs::write(&file, value)?;
+        fs::File::options()
+            .write(true)
+            .open(&file)?
+            .set_modified(modified)?;
+        Ok(())
+    };
+    replace(b"changed")?;
+    assert!(ticket.confirmed(&image, || true).is_err());
+    assert_eq!(fs::read(&file)?, b"changed");
+    replace(b"fixture")?;
+    review(expired, Mode::Expired)?.confirmed(&image, || true)?;
+    assert!(!file.exists());
+    assert_eq!(fs::read(root.join("keep.tmp"))?, b"fixture");
     let stream = hold("stream.tmp")?;
     let file = held_path(stream)?;
     fs::write(format!("{}:extra", file.display()), b"retained")?;

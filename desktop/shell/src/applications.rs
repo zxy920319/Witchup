@@ -352,9 +352,13 @@ pub fn app_settings(
     {
         return Ok(false);
     }
+    open_installed_apps(window.hwnd().map_err(|_| ())?.0)
+}
+
+fn open_installed_apps(owner: windows_sys::Win32::Foundation::HWND) -> Result<bool, ()> {
     let result = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
-            window.hwnd().map_err(|_| ())?.0,
+            owner,
             windows_sys::w!("open"),
             windows_sys::w!("ms-settings:appsfeatures"),
             null(),
@@ -440,4 +444,14 @@ mod tests {
             data.partial
         );
     }
+}
+#[cfg(all(test, feature = "smoke"))]
+#[test]
+#[ignore = "interactive Windows shell launch, fixed installed apps page only"]
+fn interactive_installed_apps() {
+    assert_eq!(
+        std::env::var("WITCHUP_SHELL_FIXTURE").as_deref(),
+        Ok("temporary-report-and-settings")
+    );
+    assert_eq!(open_installed_apps(null_mut()), Ok(true));
 }

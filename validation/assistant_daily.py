@@ -60,6 +60,28 @@ def check(repo, variant, rev):
             subprocess.run(["node", "--input-type=module", "-e",
                             Path(__file__).with_name(script).read_text(encoding="utf8")],
                            cwd=root, env={**env, "FIXTURE_VARIANT": variant}, check=True, timeout=30)
+        # Old analysis runs its own model selection before observation. Only a
+        # removed model is requested so neither a live observer nor inference runs.
+        missing = subprocess.run(["node", "--input-type=module", "-e", """
+            import assert from 'node:assert/strict';
+            import {models,analyze} from './analysis.ts';
+            import {configure} from './providers.ts';
+            const task=await configure('settings',()=>{throw Error('unexpected key access')});
+            assert.equal(task.model,'demo');
+            let calls=0;
+            globalThis.fetch=async (url,options)=>{
+              assert.equal(url,'http://127.0.0.1:8080/v1/models');
+              assert.equal(options.method,'GET');
+              assert.equal(options.redirect,'error');
+              return Response.json({data:[{id:++calls===1?'review-only':'removed'}]});
+            };
+            assert.deepEqual((await models()).models,['review-only']);
+            process.on('exit',()=>{if(calls!==2)process.exitCode=20});
+            await analyze('home.cpu','review-only');
+        """], cwd=root, env=env, input=b'{"question":"fixture"}\\n',
+            capture_output=True, timeout=15)
+        assert missing.returncode == 1 and missing.stdout.strip()==b'{"error":"missing"}', (variant,missing.returncode)
+        print(variant, "analysis model separate from task model; removed before observation",flush=True)
         for suite in ("hub", "dispatch", "schedule", "ledger", "development", "recovery",
                       "delivery", "analysis", "observe", "providers", "local", "worker"):
             result = subprocess.run(["node", "--test", "--test-reporter=tap", suite+".test.ts"],

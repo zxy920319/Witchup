@@ -424,6 +424,22 @@ mod tests {
         }
     }
     #[test]
+    fn foreign_session_cannot_claim_current_scope() -> Result<()> {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let other = "22222222-2222-4222-8222-222222222222";
+        let mut input = json!({"device_id":id,"project_id":id,"session_id":id,"ticket_id":id,"execution_id":id,"snapshot_id":id,"row_version":7});
+        let status = json!({"codex_device":true,"device_id":id,"session_id":id,"context":{"project_id":id,"access_pending":false,"unified_device":true,"project_scopes":{"read":true,"execution:report":true},"expires_at":"9999-12-31T00:00:00Z"}});
+        let current = json!({"codex_device":true,"device_id":id,"session_id":id,"ticket_id":id,"execution_id":id,"snapshot_id":id,"assigned_to_caller":true,"state":"in_progress","row_version":7,"context":{"ready":true,"charter_changed_since_start":false,"ticket":{"project_id":id,"id":id}}});
+        let original = Binding::parse(&serde_json::to_vec(&input)?)?;
+        assert!(original.status(&status) && original.current(&current));
+        input["session_id"] = json!(other);
+        let forged = Binding::parse(&serde_json::to_vec(&input)?)?;
+        assert!(!forged.status(&status) && !forged.current(&current));
+        input["directory"] = json!("selected");
+        assert!(Binding::parse(&serde_json::to_vec(&input)?).is_err());
+        Ok(())
+    }
+    #[test]
     fn rejects_injected_or_empty_identity() {
         assert!(!valid("--project"));
         assert!(!valid("00000000-0000-0000-0000-000000000000"));

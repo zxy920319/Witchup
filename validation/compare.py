@@ -285,6 +285,47 @@ def cleanup():
         print("legacy V33-35 expiry=29 retained,30 removed,31 changed skipped then retried; selected=1 other retained")
 
 
+def legacy_dependency_preview(package):
+    """Run the pinned preview with fixture Git metadata, busy and delivery responses."""
+    import ast
+    from types import SimpleNamespace
+    source = ast.parse((package/"lifecycle.py").read_bytes())
+    source.body = [f for f in source.body if isinstance(f, ast.FunctionDef)
+                   and f.name in ("dependency_plan","preview")]
+    assert len(source.body) == 2
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
+        root = Path(tmp)
+        dep = root / "node_modules"
+        dep.mkdir()
+        (dep/"lib").write_bytes(b"original")
+        (root/"package.json").write_text("{}")
+        (root/"pnpm-lock.yaml").write_text("lock")
+        def delivery(_, head):
+            if not included:
+                raise ValueError("unconfirmed")
+            return head
+        pj = SimpleNamespace(local_tree=lambda p,manual:dict(ignored=["node_modules"], head="a"*40),
+                             git=lambda *a:True,busy=lambda p:occupied)
+        env = dict(safe=lambda p:p.is_file(),pj=pj,delivery=delivery,subprocess=subprocess,
+                   json=json,os=os,Path=Path)
+        exec(compile(source,"lifecycle.py","exec"),env)
+        for complete in (False,True):
+            if complete:
+                for path in (root/"package-lock.json",dep/".package-lock.json"):
+                    path.write_text(json.dumps({"packages":{"node_modules/lib":{}}}))
+            before={p:p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            for included,occupied in [(True,False),(False,False),(True,True)]:
+                try:
+                    state, proof = env["preview"](root,False)
+                except ValueError as exc:
+                    assert ("无法证实" if not included else "正在使用") in str(exc)
+                    assert not included or occupied
+                else:
+                    assert included and not occupied and state["rebuild"]==complete and proof=="a"*40
+                assert before=={p:p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        print("legacy V62 preview missing/complete npm lock, delivery/busy gates, six unchanged")
+
+
 def legacy_dependency_plan(package):
     """Run only the old planning function. Simulate tool availability and store location."""
     import ast
@@ -565,6 +606,7 @@ def main(repo):
             parity_hold_lifecycle()
             cleanup()
             legacy_dependency_plan(package)
+            legacy_dependency_preview(package)
             legacy_cache_switch(package)
             finished_estimate()
             return

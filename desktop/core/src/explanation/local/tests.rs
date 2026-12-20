@@ -174,3 +174,86 @@ fn bound_summary_and_revocation() -> Result<()> {
     assert!(Conversation::start(dir, 1).is_err());
     Ok(())
 }
+#[test]
+fn removed_or_replaced_explanation_model_cannot_receive_a_prompt() -> Result<()> {
+    for native in [true, false] {
+        for replaced in [true, false] {
+            let chosen = Settings {
+                endpoint: Endpoint {
+                    protocol: if native {
+                        Protocol::Ollama
+                    } else {
+                        Protocol::Compatible
+                    },
+                    port: if native { 11434 } else { 1234 },
+                },
+                model: Model {
+                    name: "review-only".into(),
+                    identity: if native { "abc" } else { "42" }.into(),
+                },
+                timeout: 5,
+            };
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            let requesting = std::thread::spawn(move || {
+                chosen
+                    .chat(
+                        addr,
+                        vec![json!({"role":"user","content":"not sent"})],
+                        || true,
+                    )
+                    .err()
+                    .map(|e| e.to_string())
+            });
+            listener.set_nonblocking(true)?;
+            let start = Instant::now();
+            let (mut client, _) = loop {
+                match listener.accept() {
+                    Ok(pair) => break pair,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && start.elapsed() < Duration::from_secs(5)
+                            && !requesting.is_finished() =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            client.set_nonblocking(false)?;
+            client.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut reader = BufReader::new(&mut client);
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            assert_eq!(
+                line,
+                if native {
+                    "GET /api/tags HTTP/1.0\r\n"
+                } else {
+                    "GET /v1/models HTTP/1.0\r\n"
+                }
+            );
+            for header in reader.lines() {
+                let header = header?;
+                if header.is_empty() {
+                    break;
+                }
+                assert!(!header.to_ascii_lowercase().contains("authorization"));
+            }
+            let name = if replaced { "review-only" } else { "removed" };
+            let data = if native {
+                json!({"models":[{"name":name,"digest":"different"}]})
+            } else {
+                json!({"data":[{"id":name,"created":43}]})
+            };
+            write!(client, "HTTP/1.0 200 OK\r\n\r\n{data}")?;
+            drop(client);
+            assert_eq!(requesting.join().unwrap().as_deref(), Some("missing model"));
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+    Ok(())
+}

@@ -324,6 +324,26 @@ impl Selection {
     }
 }
 impl DependencyPlan<'_> {
+    /// A preview grants no permission to mutate. Check the same checkout again
+    /// after traversing the target history and reject changed dependency state.
+    pub fn preview_delivery(&self, live: &dyn Fn() -> bool) -> Result<Option<bool>> {
+        if self.restore || self.root.root == self.main.root || !live() {
+            return Err("select linked tree".into());
+        }
+        let before = self.root.local_delivery(self.main, self.dir, live)?;
+        if self.snapshot(false, live, None)? != self.before {
+            return Err("changed".into());
+        }
+        let after = self.root.local_delivery(self.main, self.dir, live)?;
+        if !live()
+            || before.head != after.head
+            || before.target != after.target
+            || before.included != after.included
+        {
+            return Err("delivery changed".into());
+        }
+        Ok(after.included)
+    }
     pub fn shared(&self) -> u64 {
         self.before.shared
     }

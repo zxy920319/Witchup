@@ -436,6 +436,12 @@ pub async fn local_delivery(
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum DependencyResult {
+    Preview {
+        included: Option<bool>,
+        files: u64,
+        bytes: u64,
+        shared: u64,
+    },
     Bytes(u64),
     Space(witchup_core::review::SpaceChange),
 }
@@ -447,6 +453,7 @@ pub async fn completed_dependencies(
     restore: bool,
     shared: Option<bool>,
     compress: Option<bool>,
+    preview: Option<bool>,
 ) -> Result<Option<DependencyResult>, String> {
     let d = state.inner().clone();
     let folder = match tool.as_str() {
@@ -454,7 +461,8 @@ pub async fn completed_dependencies(
         "uv" => ".venv",
         _ => return Err("unknown".into()),
     };
-    if !check(&window, &d) || (compress.is_some() && !restore) {
+    let preview = preview.unwrap_or(false);
+    if !check(&window, &d) || (compress.is_some() && !restore) || (preview && restore) {
         return Err("busy".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -464,7 +472,7 @@ pub async fn completed_dependencies(
         if !live(){return Err("busy".to_owned())}
         let Some(root)=rfd::FileDialog::new().set_title("选择已完工的工作树根目录").pick_folder() else{return Ok(None)};
         let action=match compress{
-            Some(true)=>"压缩", Some(false)=>"解压",None if restore=>"恢复",None=>"暂存"
+            Some(true)=>"压缩", Some(false)=>"解压",None if preview=>"本地提交关系与依赖可恢复条件（仅限附加工作树，不作任何修改）",None if restore=>"恢复",None=>"暂存"
         };
         let held=format!(".witchup-held-{tool}/payload");
         let (src,dst)=if restore{(held.as_str(),folder)}else{(folder,held.as_str())};
@@ -483,6 +491,11 @@ pub async fn completed_dependencies(
         }
         let image=image()?;
         let plan=scope.dependencies(&repo,&d.dir,&image,&tool,restore,&live).map_err(|_|"unavailable")?;
+        if preview {
+            let included=plan.preview_delivery(&live).map_err(|_|"unconfirmed")?;
+            let (files,bytes)=plan.totals();
+            return Ok(Some(DependencyResult::Preview{included,files,bytes,shared:plan.shared()}))
+        }
         if let Some(mode)=compress{
             let (key,bytes)=plan.compression_candidate(mode).ok_or("no_candidate")?;
             let file=root.join(&held).join(key.strip_prefix(folder).map_err(|_|"path")?);

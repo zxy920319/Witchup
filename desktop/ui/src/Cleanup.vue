@@ -241,6 +241,46 @@ async function checkDelivery() {
     busy.value = false;
   }
 }
+async function previewDependencies() {
+  if (busy.value || inventory.busy || document.hidden) return;
+  busy.value = true;
+  discard();
+  clearEstimate();
+  const version = estimateVersion;
+  dependencyMessage.value = "";
+  delivery.value = "";
+  try {
+    const report = await invoke<{
+      included: boolean | null;
+      files: number;
+      bytes: number;
+      shared: number;
+    } | null>("completed_dependencies", {
+      tool: dependencyTool.value,
+      restore: false,
+      preview: true,
+      ...(useStore.value ? { shared: true } : {}),
+    });
+    if (!active || document.hidden || version !== estimateVersion) return;
+    if (!report) {
+      dependencyMessage.value = "已取消。";
+      return;
+    }
+    const relation =
+      report.included === true
+        ? "本地目标已包含工作树提交"
+        : report.included === false
+          ? "本地目标尚未包含工作树提交，请保留依赖"
+          : "本地提交关系未知，请保留依赖";
+    dependencyMessage.value = `${relation}。核对时未发现占用冲突，清单和锁文件存在。依赖 ${report.files} 个文件，共 ${report.bytes.toLocaleString()} 字节，其中 ${report.shared} 个共享文件。仅可按原件暂存恢复，未验证重新安装或远端交付。本次未移动文件。`;
+  } catch {
+    if (active && !document.hidden && version === estimateVersion)
+      dependencyMessage.value =
+        "无法确认提交、占用或恢复条件，请保留原目录。仅支持已完工的附加工作树。";
+  } finally {
+    busy.value = false;
+  }
+}
 async function moveDependencies(restore: boolean, compress?: boolean) {
   delivery.value = "";
   if (busy.value || inventory.busy) return;
@@ -282,7 +322,10 @@ function clearEstimate() {
   estimate.value = null;
 }
 function hideEstimate() {
-  if (document.hidden) clearEstimate();
+  if (document.hidden) {
+    clearEstimate();
+    dependencyMessage.value = "";
+  }
 }
 onMounted(() => document.addEventListener("visibilitychange", hideEstimate));
 onUnmounted(() => {
@@ -873,6 +916,7 @@ async function act(action: string, id = 0) {
             type="checkbox"
             data-dep-store
             v-model="useStore"
+            @change="dependencyMessage = ''"
             :disabled="busy"
           />另选包缓存核对双硬链接</label
         >
@@ -880,11 +924,19 @@ async function act(action: string, id = 0) {
           data-dep-tool
           aria-label="依赖目录"
           v-model="dependencyTool"
+          @change="dependencyMessage = ''"
           :disabled="busy"
         >
           <option value="uv">uv · .venv</option>
           <option value="pnpm">pnpm · node_modules</option>
         </select>
+        <button
+          data-dep-preview
+          :disabled="busy || inventory.busy"
+          @click="previewDependencies"
+        >
+          只读核对提交与恢复条件…
+        </button>
         <button
           data-dep-stage
           :disabled="busy || inventory.busy"
