@@ -486,6 +486,13 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(117);
     }
+    w.eval("document.querySelector('[data-editor]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('[data-inspect]')&&document.querySelector('[data-journals]')&&!document.querySelector('[data-apply]')&&!document.querySelector('main textarea'))location.hash='editor-empty'");
+        w.url().is_ok_and(|s| s.fragment() == Some("editor-empty"))
+    }) {
+        return Ok(122);
+    }
     let long = tmp.path().join("long-job");
     std::fs::create_dir(&long)?;
     for i in 0..256 {

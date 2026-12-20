@@ -5,6 +5,7 @@ import ExplainScan from "./ExplainScan.vue";
 import ModelReview from "./ModelReview.vue";
 import Processes from "./Processes.vue";
 import Applications from "./Applications.vue";
+import LocalEdits from "./LocalEdits.vue";
 import Projects from "./Projects.vue";
 import ScanChoices from "./ScanChoices.vue";
 import DeskPanel from "./DeskPanel.vue";
@@ -49,6 +50,7 @@ type Section =
   | "cleanup"
   | "apps"
   | "tasks"
+  | "edits"
   | "report"
   | "environment"
   | "processes";
@@ -300,6 +302,13 @@ onUnmounted(() => {
         · 容量提醒</span
       >
     </button>
+    <button
+      data-editor
+      :class="{ selected: section === 'edits' }"
+      @click="section = 'edits'"
+    >
+      <Files />文本编辑
+    </button>
     <p>Assistant</p>
     <button
       data-tasks
@@ -321,8 +330,9 @@ onUnmounted(() => {
     :paused="store.state.paused"
     @refresh="store.refresh"
   />
+  <LocalEdits v-if="section === 'edits'" />
   <Report
-    v-if="section === 'report'"
+    v-else-if="section === 'report'"
     :size="size"
     :notice="store.state.capacity_notice"
   />

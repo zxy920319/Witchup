@@ -10,7 +10,7 @@ pub struct List {
     number: u64,
     rows: Vec<Candidate>,
 }
-fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
+pub(super) fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
     if !cfg!(debug_assertions) || w.label() != "main" || !w.is_visible().unwrap_or(false) {
         return false;
     }

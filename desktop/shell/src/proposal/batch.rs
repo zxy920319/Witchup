@@ -70,6 +70,7 @@ pub fn load(d: Arc<Desktop>) {
         j.schedule_error = tasks.is_none();
         for task in tasks.unwrap_or_default() {
             let host = Arc::new(Desktop {
+                editor: Default::default(),
                 dir: d.dir.clone(),
                 job: Mutex::default(),
                 monitor: Mutex::default(),
