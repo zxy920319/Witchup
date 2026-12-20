@@ -1,6 +1,6 @@
 #requires -Version 7.2
 # Read the compiled database in read-only mode. No installer actions are run.
-param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$Version)
+param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$Version, [switch]$IncludeMft)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $engine = New-Object -ComObject WindowsInstaller.Installer
@@ -67,6 +67,7 @@ $files = @(Read-MsiRows 'SELECT `File`, `Component_`, `FileName` FROM `File`' 3 
 })
 $expectedFiles = 'Host|Desktop|WuMode.exe','Companion|Worker|WuMode-File-Worker.exe',
     'Manifest|Inventory|components.json','Notices|Inventory|ThirdPartyNotices.txt','Recovery|Inventory|Recovery.txt'
+if ($IncludeMft) { $expectedFiles += 'MftHelper|Worker|WuMode-MFT.exe' }
 if (Compare-Object $expectedFiles $files -CaseSensitive) { throw 'Unexpected file ownership' }
 $links = @(Read-MsiRows 'SELECT `Shortcut`, `Directory_`, `Component_`, `Target`, `WkDir`, `Arguments` FROM `Shortcut`' 6)
 if ($links.Count -ne 1 -or $links[0] -cne 'OpenDesktop|ProgramMenuFolder|Desktop|[#Host]|INSTALLFOLDER|') {

@@ -96,6 +96,11 @@ if ($Stage -in 'Installed','BeforeUpdate','Updated') {
         throw 'Installed version, location or shortcut mismatch'
     }
     & (Join-Path $PSScriptRoot 'check-shortcut.ps1') $shortcut $dir
+    $images = $files[0..1]
+    if (Test-Path -LiteralPath (Join-Path $dir 'WuMode-MFT.exe')) {
+        $images += 'WuMode-MFT.exe'
+        $files += 'WuMode-MFT.exe'
+    }
     foreach ($name in $files) {
         $file = Join-Path $dir $name
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $name" }
@@ -109,7 +114,7 @@ if ($Stage -in 'Installed','BeforeUpdate','Updated') {
     $internal = $manifest.PSObject.Properties['internal_signed'] -and $manifest.internal_signed
     if ($manifest.rehearsal -ne [bool]$InternalSigned -or $internal -ne [bool]$InternalSigned -or
         $manifest.version -ne $Version -or
-        (Compare-Object $files[0..1] $manifest.components.path -CaseSensitive)) { throw 'Invalid inventory' }
+        (Compare-Object $images $manifest.components.path -CaseSensitive)) { throw 'Invalid inventory' }
     foreach ($component in $manifest.components) {
         if ($component.sha256 -ne (Get-FileDigest (Join-Path $dir $component.path))) { throw 'Component changed' }
     }
@@ -117,6 +122,7 @@ if ($Stage -in 'Installed','BeforeUpdate','Updated') {
     if ($products.Count -or (Test-Path -LiteralPath $keyPath) -or (Test-Path -LiteralPath $shortcut)) {
         throw 'Unexpected desktop registration or shortcut'
     }
+    $files += 'WuMode-MFT.exe'
     foreach ($name in $files) {
         if (Test-Path -LiteralPath (Join-Path $dir $name)) { throw "Unexpected $name" }
     }

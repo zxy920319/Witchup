@@ -8,6 +8,7 @@ $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $previousWorker = $env:WITCHUP_PACKAGE_WORKER
 $previousCert = $env:WITCHUP_WORKER_CERT_SHA256
 $previousImage = $env:WITCHUP_WORKER_IMAGE_SHA256
+$previousMft = $env:WITCHUP_MFT_IMAGE_SHA256
 $previousClient = $env:WITCHUP_CLIENT_SHA256
 if (!$Rehearsal -and !$InternalVerifier -and ($ClientHash -notmatch '^[A-Fa-f0-9]{64}$' -or $ClientHash -match '^0+$')) {
     throw 'A production build requires the reviewed Client SHA-256 (-ClientHash).'
@@ -73,6 +74,9 @@ try {
     $env:WITCHUP_WORKER_CERT_SHA256 = $null
     $env:WITCHUP_WORKER_IMAGE_SHA256 = $null
     $env:WITCHUP_CLIENT_SHA256 = $null
+    $env:WITCHUP_MFT_IMAGE_SHA256 = $null
+    $images = @('WuMode.exe','WuMode-File-Worker.exe')
+    $wixOptions = @()
     $features = @()
     if (!$Rehearsal -and !$InternalVerifier) {
         $publisher = (Get-AuthenticodeSignature -LiteralPath $env:WITCHUP_PACKAGE_WORKER).SignerCertificate
@@ -80,6 +84,14 @@ try {
         $env:WITCHUP_WORKER_CERT_SHA256 = $publisher.GetCertHashString('SHA256')
         $env:WITCHUP_WORKER_IMAGE_SHA256 = (Get-FileHash -LiteralPath $env:WITCHUP_PACKAGE_WORKER).Hash
         $env:WITCHUP_CLIENT_SHA256 = $ClientHash.ToLowerInvariant()
+        cargo build --offline --locked --release -p witchup-core --bin WuMode-MFT
+        if ($LASTEXITCODE) {throw 'MFT build failed'}
+        $helper = Join-Path $payload 'WuMode-MFT.exe'
+        Copy-Item -LiteralPath target/release/WuMode-MFT.exe -Destination $helper
+        Set-PackageSignature $helper
+        $env:WITCHUP_MFT_IMAGE_SHA256 = (Get-FileHash -LiteralPath $helper).Hash
+        $images += 'WuMode-MFT.exe'
+        $wixOptions += '-dIncludeMft=1'
         $features = @('--features', 'local-rc')
     }
     cargo build --offline --locked --release -p witchup-desktop @features
@@ -89,7 +101,7 @@ try {
     if ((git rev-parse HEAD) -ne $source -or (git status --porcelain)) {throw 'Source changed during build'}
     $version = (Get-Content desktop/shell/tauri.conf.json -Raw | ConvertFrom-Json).version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid MSI version' }
-    $files = foreach ($name in 'WuMode.exe','WuMode-File-Worker.exe') {
+    $files = foreach ($name in $images) {
         $path = Join-Path $payload $name
         $sig = Get-AuthenticodeSignature -LiteralPath $path
         if (!$Rehearsal -and !$InternalVerifier -and $sig.Status -ne 'Valid') { throw "Untrusted $name" }
@@ -109,7 +121,8 @@ try {
             sha256=(Get-FileHash -LiteralPath $file.FullName).Hash; signature=$sig.Status.ToString()
             signer=if($sig.SignerCertificate){$sig.SignerCertificate.Thumbprint}else{$null}
             license='Project terms unspecified'; attribution='Witchup contributors'
-            protocol_min='WF01'; protocol_max='WF01'
+            protocol_min=$(if ($name -eq 'WuMode-MFT.exe') {'MFT1'} else {'WF01'})
+            protocol_max=$(if ($name -eq 'WuMode-MFT.exe') {'MFT1'} else {'WF01'})
         }
     }
     $worker = & "$payload/WuMode-File-Worker.exe" --version
@@ -134,11 +147,11 @@ try {
     $obj = Join-Path $out 'Witchup.wixobj'
     $suffix = if ($Rehearsal) {'-rehearsal'} elseif ($InternalVerifier) {'-internal'} else {''}
     $msi = Join-Path $out "WuMode-$version-x64$suffix.msi"
-    & "$tools/candle.exe" -nologo -arch x64 "-dVersion=$version" "-dPayload=$payload" -out $obj desktop/installer/Witchup.wxs
+    & "$tools/candle.exe" -nologo -arch x64 @wixOptions "-dVersion=$version" "-dPayload=$payload" -out $obj desktop/installer/Witchup.wxs
     if ($LASTEXITCODE) {throw 'WiX compilation failed'}
     & "$tools/light.exe" -nologo -ext WixUIExtension -cultures:en-us -spdb -out $msi $obj
     if ($LASTEXITCODE) {throw 'WiX link failed'}
-    & "$PSScriptRoot/check-layout.ps1" -Msi $msi -Version $version
+    & "$PSScriptRoot/check-layout.ps1" -Msi $msi -Version $version -IncludeMft:($images.Count -eq 3)
     Set-PackageSignature $msi
     # Save the exact post-signing digests for independent release approval.
     # This unsigned handoff is never itself a trusted update source.
@@ -159,6 +172,7 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
     $env:WITCHUP_WORKER_CERT_SHA256 = $previousCert
     $env:WITCHUP_WORKER_IMAGE_SHA256 = $previousImage
+    $env:WITCHUP_MFT_IMAGE_SHA256 = $previousMft
     $env:WITCHUP_CLIENT_SHA256 = $previousClient
     $env:WITCHUP_PACKAGE_WORKER = $previousWorker
     Pop-Location

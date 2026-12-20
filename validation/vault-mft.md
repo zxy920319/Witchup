@@ -1,6 +1,6 @@
 # WI-024 · Optional NTFS file layout experiment
 
-Use ordinary quick inventory by default. On the tested drive the separate metadata pass took longer overall. This feature is absent from the standard installer.
+Use ordinary quick inventory by default. On the tested drive the separate metadata pass took longer overall. Signed WuMode Preview 0.1.10 packages include the optional helper. Rehearsal packages omit it.
 
 ## Desktop cache update (unverified)
 
@@ -42,6 +42,6 @@ These times exclude application and helper startup, manual approval, rendering a
 
 ## Desktop integration
 
-For an opt-in diagnostic build, build the helper with the same WITCHUP_WORKER_CERT_SHA256 publisher pin used by the desktop. Sign it first, set WITCHUP_MFT_IMAGE_SHA256 to the signed binary's SHA-256 at desktop build time and place WuMode-MFT.exe next to the signed WuMode.exe. The desktop verifies the exact image and signer before requesting elevation. The helper checks the server PID and sibling publisher. The comparison tool only pairs with its own image. There is no unsigned desktop bypass. The native confirmation and Windows UAC are distinct. Standard builds leave the optional pin unset. No installer, signing credentials or machine policy changes are part of this test.
+For an opt-in diagnostic build, build the helper with the same WITCHUP_WORKER_CERT_SHA256 publisher pin used by the desktop. Sign it first, set WITCHUP_MFT_IMAGE_SHA256 to the signed binary's SHA-256 at desktop build time and place WuMode-MFT.exe next to the signed WuMode.exe. The desktop verifies the exact image and signer before requesting elevation. The helper checks the server PID and sibling publisher. The comparison tool only pairs with its own image. There is no unsigned desktop bypass. The native confirmation and Windows UAC are distinct. The Preview packaging script signs the helper and sets the optional pin before building the host. No installer, signing credentials or machine policy changes are part of this test.
 
 To disable, omit the optional pin from the build. Existing inventories remain usable. A normal grant uses the existing USN or quick path. A signed desktop pair and installer were not exercised in this comparison.

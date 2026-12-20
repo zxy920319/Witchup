@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
 };
 
-const NAMES: [&str; 2] = ["WuMode.exe", "WuMode-File-Worker.exe"];
+const NAMES: [&str; 3] = ["WuMode.exe", "WuMode-File-Worker.exe", "WuMode-MFT.exe"];
 const SOURCE: &str = "https://github.com/zxy920319/Witchup";
 
 #[derive(Deserialize)]
@@ -67,7 +67,7 @@ struct Snapshot {
     _pins: Vec<File>,
     inventory: Inventory,
     version: [u16; 3],
-    hashes: [String; 2],
+    hashes: [String; 3],
     signer: String,
 }
 fn hex(s: &str, n: usize) -> bool {
@@ -132,7 +132,7 @@ fn inspect_directory(root: PathBuf, expected: Option<&str>) -> Result<Snapshot> 
     if m.schema != 1
         || m.source != SOURCE
         || !hex(&m.source_commit, 40)
-        || m.components.len() != 2
+        || !matches!(m.components.len(), 2 | 3)
         || m.rehearsal != m.internal_signed
         || m.client != "independent"
         || m.migration != "no automatic cutover"
@@ -141,8 +141,9 @@ fn inspect_directory(root: PathBuf, expected: Option<&str>) -> Result<Snapshot> 
     }
     let version = version(&m.version)?;
     let signer = m.components[0].signer.to_ascii_lowercase();
-    let mut hashes = [String::new(), String::new()];
-    for (index, name) in NAMES.iter().enumerate() {
+    let mut hashes: [String; 3] = Default::default();
+    for (index, name) in NAMES.iter().take(m.components.len()).enumerate() {
+        let protocol = if index == 2 { "MFT1" } else { "WF01" };
         let c = m
             .components
             .iter()
@@ -151,8 +152,8 @@ fn inspect_directory(root: PathBuf, expected: Option<&str>) -> Result<Snapshot> 
         if c.architecture != "x86_64"
             || c.version != m.version
             || c.source_commit != m.source_commit
-            || c.protocol_min != "WF01"
-            || c.protocol_max != "WF01"
+            || c.protocol_min != protocol
+            || c.protocol_max != protocol
             || !hex(&signer, 40)
             || !c.signer.eq_ignore_ascii_case(&signer)
         {
@@ -194,7 +195,7 @@ fn compare(current: &Snapshot, target: &Snapshot, pending: Option<Pending>) -> V
         "no_update"
     } else if current.version == target.version || changed.is_empty() {
         "conflicting_version"
-    } else if changed.as_slice() == [NAMES[1]] {
+    } else if !changed.contains(&NAMES[0]) {
         "worker_requires_matching_host"
     } else if pending.is_none_or(|p| {
         p.unknown
@@ -399,7 +400,7 @@ mod tests {
             },
             version: version(v).unwrap(),
             _pins: vec![],
-            hashes: ["a".repeat(64), "b".repeat(64)],
+            hashes: ["a".repeat(64), "b".repeat(64), String::new()],
             signer: "1".repeat(40),
         }
     }
