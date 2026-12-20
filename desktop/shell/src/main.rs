@@ -31,6 +31,7 @@ mod docker;
 mod edits;
 mod environment;
 mod explain;
+mod legacy;
 mod model_review;
 mod observe;
 mod processes;
@@ -294,6 +295,9 @@ fn main() {
     let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
         std::process::exit(2)
     };
+    if let Some(code) = legacy::route() {
+        std::process::exit(code)
+    }
     if cfg!(debug_assertions) && std::env::args_os().nth(1).is_some_and(|s| s == "--canary") {
         let p = "read-only.probe";
         if std::fs::read(p).is_ok_and(|v| v == b"disposable")
