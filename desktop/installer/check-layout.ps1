@@ -52,6 +52,26 @@ $key = '1|Software\Witchup\DesktopPreview'
 if (Compare-Object $registry @("$key|InstallLocation|[INSTALLFOLDER]","$key|Worker|$Version","$key|Manifest|$Version")) {
     throw 'Unexpected user registry changes'
 }
+# Verify the compiled ownership and key paths, not just the set of registry values.
+$owners = @(Read-MsiRows 'SELECT `Component`.`Component`, `ComponentId`, `Directory_`, `Component`.`Attributes`, `Registry`.`Name` FROM `Component`, `Registry` WHERE `Component`.`KeyPath` = `Registry`.`Registry` AND `Component`.`Component` = `Registry`.`Component_`' 5)
+$expectedOwners = @(
+    'Desktop|{03BBAADF-D288-4816-A9E8-EFF217DFFB11}|INSTALLFOLDER|260|InstallLocation'
+    'Worker|{B1C01BD6-E788-46CD-9582-A9767B7B10C6}|INSTALLFOLDER|260|Worker'
+    'Inventory|{DA8754F3-62C7-41A1-BE5E-B94C87E424CC}|INSTALLFOLDER|260|Manifest'
+)
+if (@(Read-MsiRows 'SELECT `Component` FROM `Component`' 1).Count -ne 3 -or
+    (Compare-Object $expectedOwners $owners)) { throw 'Unexpected component ownership or registry key path' }
+$files = @(Read-MsiRows 'SELECT `File`, `Component_`, `FileName` FROM `File`' 3 | ForEach-Object {
+    # FileName optionally stores an 8.3 alias before the long name.
+    $_ -replace '^([^|]+\|[^|]+\|)[^|]+\|', '$1'
+})
+$expectedFiles = 'Host|Desktop|witchup-desktop.exe','Companion|Worker|witchup-file-worker.exe',
+    'Manifest|Inventory|components.json','Notices|Inventory|ThirdPartyNotices.txt','Recovery|Inventory|Recovery.txt'
+if (Compare-Object $expectedFiles $files -CaseSensitive) { throw 'Unexpected file ownership' }
+$links = @(Read-MsiRows 'SELECT `Shortcut`, `Directory_`, `Component_`, `Target`, `WkDir`, `Arguments` FROM `Shortcut`' 6)
+if ($links.Count -ne 1 -or $links[0] -cne 'OpenDesktop|ProgramMenuFolder|Desktop|[#Host]|INSTALLFOLDER|') {
+    throw 'Unexpected shortcut target, working directory or arguments'
+}
 $tables = Read-MsiRows 'SELECT `Name` FROM `_Tables`' 1
 foreach ($table in 'Environment','ServiceInstall','ServiceControl') {
     if ($tables -contains $table) { throw "Unexpected installer table $table" }
