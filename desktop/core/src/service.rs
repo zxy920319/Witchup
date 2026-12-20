@@ -34,6 +34,20 @@ pub fn last(dir: &std::path::Path) -> crate::Result<Option<Snapshot>> {
     Ok(crate::store::control(dir)?.query_row("SELECT id,started,files,bytes FROM scans WHERE status='complete' ORDER BY id DESC LIMIT 1",[],|r|Ok(Snapshot{id:r.get(0)?,started:r.get(1)?,files:r.get(2)?,bytes:r.get(3)?})).optional()?)
 }
 impl Service {
+    // A counter alone repeats after process restart. Keep the token exactly
+    // representable by JS and leave state unchanged on entropy failure.
+    fn rotate(&mut self, online: bool) -> &'static str {
+        let Ok(bytes) = crate::delegation::nonce() else {
+            return "unavailable";
+        };
+        let next = u64::from_be_bytes(bytes[8..].try_into().unwrap()) & ((1 << 53) - 1);
+        if next == 0 || next == self.epoch {
+            return "unavailable";
+        }
+        self.epoch = next;
+        self.online = online;
+        "ok"
+    }
     pub fn bound_status(&self, raw: &[u8]) -> bool {
         self.online
             && serde_json::from_slice::<Request>(raw)
@@ -46,11 +60,11 @@ impl Service {
             match q.action.as_str() {
                 "health" | "status" | "capabilities" if q.epoch.is_none() => "ok",
                 "start" if q.epoch.is_none() => {
-                    if !self.online {
-                        self.epoch += 1;
-                        self.online = true
+                    if self.online {
+                        "ok"
+                    } else {
+                        self.rotate(true)
                     }
-                    "ok"
                 }
                 "health" | "status" | "capabilities" | "stop" | "restart" => {
                     if !self.online || q.epoch != Some(self.epoch) {
@@ -59,9 +73,7 @@ impl Service {
                         if busy {
                             "busy"
                         } else {
-                            self.online = q.action == "restart";
-                            self.epoch += 1;
-                            "ok"
+                            self.rotate(q.action == "restart")
                         }
                     } else {
                         "ok"
@@ -172,31 +184,51 @@ mod tests {
     #[test]
     fn concurrent_lifecycle() {
         let s = std::sync::Mutex::new(Service::default());
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    assert_eq!(
+        let tokens = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
                         s.lock()
                             .unwrap()
                             .call(br#"{"action":"start"}"#, false)
-                            .epoch,
-                        1
-                    )
-                });
-            }
+                            .epoch
+                    })
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|j| j.join().unwrap())
+                .collect::<Vec<_>>()
         });
+        let first = tokens[0];
+        assert!(first > 0 && first < 1 << 53 && tokens.iter().all(|&x| x == first));
         let mut s = s.into_inner().unwrap();
-        let restart = br#"{"action":"restart","epoch":1}"#;
-        assert_eq!(s.call(restart, true).code, "busy");
-        assert_eq!(s.call(restart, false).epoch, 2);
-        assert_eq!(s.call(restart, false).code, "stale_endpoint");
+        let frame = |action: &str, epoch: u64| {
+            serde_json::to_vec(&serde_json::json!({ "action": action,"epoch":epoch })).unwrap()
+        };
+        let restart = frame("restart", first);
+        assert_eq!(s.call(&restart, true).code, "busy");
+        assert!(s.bound_status(&frame("status", first)));
+        let second = s.call(&restart, false).epoch;
+        assert_ne!(first, second);
+        assert_eq!(s.call(&restart, false).code, "stale_endpoint");
+        assert_eq!(s.call(&frame("stop", second), false).state, "offline");
         assert_eq!(
-            s.call(br#"{"action":"stop","epoch":2}"#, false).state,
-            "offline"
-        );
-        assert_eq!(
-            s.call(br#"{"action":"status","epoch":2}"#, false).code,
+            s.call(&frame("status", second), false).code,
             "stale_endpoint"
         );
+        let mut fresh = Service::default();
+        assert_eq!(
+            fresh.call(br#"{"action":"health"}"#, false).state,
+            "offline"
+        );
+        assert_eq!(fresh.call(br#"{"action":"start"}"#, false).state, "ready");
+        assert_eq!(fresh.call(br#"{"action":"status"}"#, true).state, "busy");
+        for old in [first, second] {
+            assert!(!fresh.bound_status(&frame("status", old)));
+            assert_eq!(
+                fresh.call(&frame("stop", old), false).code,
+                "stale_endpoint"
+            );
+        }
     }
 }

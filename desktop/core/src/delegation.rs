@@ -160,7 +160,7 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map_or(i64::MAX, |t| t.as_secs() as i64)
 }
-fn nonce() -> Result<Id> {
+pub(crate) fn nonce() -> Result<Id> {
     let mut id = windows_sys::core::GUID::default();
     if unsafe { windows_sys::Win32::System::Com::CoCreateGuid(&mut id) } != 0 {
         return Err("challenge unavailable".into());

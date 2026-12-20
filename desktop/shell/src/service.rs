@@ -98,22 +98,22 @@ fn inspect(d: &Desktop, request: &str, cancel: Option<u64>) -> Result<Status, St
 #[cfg(feature = "smoke")]
 pub(super) fn exercise(d: &Arc<Desktop>, root: &std::path::Path) -> witchup_core::Result<bool> {
     let before = inspect(d, r#"{"action":"start"}"#, None)?;
+    let epoch = before.reply.epoch;
+    let status = format!(r#"{{"action":"status","epoch":{epoch}}}"#);
+    let restart = format!(r#"{{"action":"restart","epoch":{epoch}}}"#);
     let expected = before.last.ok_or("no previous run")?.id;
     let grant = Grant::local(root, std::slice::from_ref(&d.dir), true)?;
     begin_scan(d.clone(), worker_image()?, grant, false, None)?;
     let current = inspect(d, r#"{"action":"status"}"#, None)?;
     let id = current.job.ok_or("no job")?.id;
     if current.reply.state != "busy"
-        || inspect(d, r#"{"action":"restart","epoch":1}"#, None)?
-            .reply
-            .code
-            != "busy"
+        || inspect(d, &restart, None)?.reply.code != "busy"
         || inspect(d, r#"{"action":"status","epoch":0}"#, Some(id)).is_ok()
-        || inspect(d, r#"{"action":"status","epoch":1}"#, Some(id + 1)).is_ok()
+        || inspect(d, &status, Some(id + 1)).is_ok()
     {
         return Ok(false);
     }
-    inspect(d, r#"{"action":"status","epoch":1}"#, Some(id))?;
+    inspect(d, &status, Some(id))?;
     for _ in 0..200 {
         if d.job.lock().unwrap().grant.is_none() {
             break;
