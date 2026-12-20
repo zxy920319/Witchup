@@ -37,6 +37,9 @@
                              Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
             </Component>
             <Component Id="Worker" Guid="B1C01BD6-E788-46CD-9582-A9767B7B10C6" Win64="yes">
+              <?ifdef IncludeMft ?>
+              <File Id="MftHelper" Source="$(var.Payload)\WuMode-MFT.exe" />
+              <?endif ?>
               <File Id="Companion" Source="$(var.Payload)\WuMode-File-Worker.exe" />
               <RegistryValue Root="HKCU" Key="Software\Witchup\DesktopPreview" Name="Worker"
                              Type="string" Value="$(var.Version)" KeyPath="yes" />

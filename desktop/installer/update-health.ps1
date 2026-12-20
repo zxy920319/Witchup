@@ -52,8 +52,10 @@ try {
     Lock-Component 'components.json' $ManifestSha256
     $manifest=Get-Content -LiteralPath (Join-Path $root 'components.json') -Raw | ConvertFrom-Json
     if ($manifest.version -cne $Version -or $manifest.rehearsal -ne [bool]$InternalSigned -or
-        $manifest.components.Count -ne 2) { throw 'Wrong version or channel' }
-    foreach ($name in 'WuMode.exe','WuMode-File-Worker.exe') {
+        $manifest.components.Count -notin @(2,3)) { throw 'Wrong version or channel' }
+    $images = @('WuMode.exe','WuMode-File-Worker.exe')
+    if ($manifest.components.Count -eq 3) { $images += 'WuMode-MFT.exe' }
+    foreach ($name in $images) {
         $record=@($manifest.components | Where-Object path -CEQ $name)
         if ($record.Count -ne 1 -or $record[0].version -cne $Version -or
             $record[0].architecture -cne 'x86_64') { throw 'Wrong component or architecture' }

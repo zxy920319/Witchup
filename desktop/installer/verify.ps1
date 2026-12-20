@@ -25,13 +25,16 @@ if ($SignerThumbprint) {
 $out = Split-Path -Parent $Msi
 $payload = Join-Path $out 'payload'
 $inventory = Get-Content -LiteralPath (Join-Path $payload 'components.json') -Raw | ConvertFrom-Json
-& "$PSScriptRoot/check-layout.ps1" -Msi $Msi -Version $inventory.version
+$images = @('WuMode.exe','WuMode-File-Worker.exe')
+$includeMft = $inventory.components.path -ccontains 'WuMode-MFT.exe'
+if ($includeMft) { $images += 'WuMode-MFT.exe' }
+& "$PSScriptRoot/check-layout.ps1" -Msi $Msi -Version $inventory.version -IncludeMft:$includeMft
 $root = Join-Path $out ('自检 空间 ' + [guid]::NewGuid().ToString('N'))
 $log = "$root.log"
 $task = Start-Process -FilePath msiexec.exe -ArgumentList "/a `"$Msi`" /qn /norestart TARGETDIR=`"$root`" /L*v `"$log`"" -PassThru -WindowStyle Hidden -Wait
 if ($task.ExitCode) { throw "Administrative extraction failed ($($task.ExitCode))" }
 $files = @(Get-ChildItem -LiteralPath $root -File -Recurse | Where-Object Extension -ne '.msi')
-$expected = @('components.json','WuMode.exe','WuMode-File-Worker.exe','ThirdPartyNotices.txt','Recovery.txt')
+$expected = $images + @('components.json','ThirdPartyNotices.txt','Recovery.txt')
 if (Compare-Object $files.Name $expected) { throw 'Unexpected package contents' }
 $dir = ($files | Where-Object Name -eq 'components.json').DirectoryName
 foreach ($file in $files) {
@@ -41,12 +44,12 @@ foreach ($file in $files) {
     }
 }
 $manifest = Get-Content -LiteralPath (Join-Path $dir 'components.json') -Raw | ConvertFrom-Json
-if ($manifest.components.Count -ne 2 -or $manifest.source_commit -notmatch '^[a-f0-9]{40}$') { throw 'Invalid inventory' }
+if ($manifest.components.Count -ne $images.Count -or $manifest.source_commit -notmatch '^[a-f0-9]{40}$') { throw 'Invalid inventory' }
 if ($manifest.rehearsal -ne (!$SignerThumbprint -or [bool]$InternalVerifier) -or
     ($manifest.PSObject.Properties['internal_signed'] -and $manifest.internal_signed -ne [bool]$InternalVerifier)) {
     throw 'Wrong distribution mode'
 }
-if (Compare-Object $manifest.components.path @('WuMode.exe','WuMode-File-Worker.exe') -CaseSensitive) {
+if (Compare-Object $manifest.components.path $images -CaseSensitive) {
     throw 'Unexpected inventory paths'
 }
 $expectedCode = 0
