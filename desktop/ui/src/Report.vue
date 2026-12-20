@@ -10,6 +10,10 @@ type Row = {
   files: number;
   delta: number | null;
   started: number;
+  errors: number;
+  excluded: number;
+  links: number;
+  offline: number;
 };
 type View = {
   choices: { id: number[]; label: string | null }[];
@@ -177,11 +181,14 @@ onMounted(() => load());
                 <th>文件数</th>
                 <th>逻辑大小</th>
                 <th>差量</th>
+                <th>排除 / 链接 / 错误 / 离线</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="r in data.rows" :key="r.period">
-                <td>{{ r.period }}</td>
+                <td>
+                  {{ r.period }}<br /><small>扫描 #{{ r.scan }}</small>
+                </td>
                 <td>{{ r.days }}</td>
                 <td>{{ r.files }}</td>
                 <td>
@@ -194,6 +201,10 @@ onMounted(() => load());
                       ? "未知"
                       : (r.delta < 0 ? "−" : "+") + size(Math.abs(r.delta))
                   }}
+                </td>
+                <td>
+                  {{ r.excluded }} / {{ r.links }} / {{ r.errors }} /
+                  {{ r.offline }}
                 </td>
               </tr>
             </tbody>

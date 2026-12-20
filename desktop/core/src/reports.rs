@@ -142,6 +142,43 @@ pub fn rows(dir: &Path, period: Period) -> Result<Vec<Row>> {
     })?
     .collect::<rusqlite::Result<_>>()?)
 }
+fn findings(dir: &Path, row: &Row) -> Result<String> {
+    let c = crate::store::inventory(dir)?;
+    let mut statement = c.prepare(
+        "SELECT CASE l.advice WHEN 'protect' THEN 0 WHEN 'keep' THEN 1
+        WHEN 'temporary' THEN 2 WHEN 'download' THEN 3 ELSE 4 END AS kind,
+        count(*),sum(e.bytes) FROM entries e
+        JOIN checkpoint p ON e.run=p.run AND p.files=?2 AND p.bytes=?3
+        LEFT JOIN locations l ON l.run=e.run AND l.entry=e.rowid
+        WHERE e.run=?1 GROUP BY kind ORDER BY kind",
+    )?;
+    let mut lines = String::new();
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    let mut data = statement.query(params![row.scan, row.files, row.bytes])?;
+    while let Some(item) = data.next()? {
+        let kind: usize = item.get(0)?;
+        let name = [
+            "保护",
+            "保留待确认",
+            "临时文件待复核",
+            "未完成下载待复核",
+            "缺少判断依据",
+        ][kind];
+        let count: u64 = item.get(1)?;
+        let size: u64 = item.get(2)?;
+        files = files.checked_add(count).ok_or("invalid file count")?;
+        bytes = bytes.checked_add(size).ok_or("invalid size")?;
+        lines.push_str(&format!("- {name} · {count} 项 · {size} 字节\n"));
+    }
+    if files != row.files || bytes != row.bytes {
+        return Ok("明细不可用，无法核对分类。请重新扫描。\n".into());
+    }
+    if files == 0 {
+        return Ok("本次没有文件记录。\n".into());
+    }
+    Ok(lines)
+}
 pub fn export(
     dir: &Path,
     dest: &Path,
@@ -151,9 +188,11 @@ pub fn export(
 ) -> Result<bool> {
     let _pins = crate::scan::local_directory(dest)?;
     let data = rows(dir, period)?;
-    if data.last().map(|r| r.scan) != Some(expected) {
-        return Err("refresh report".into());
-    }
+    let latest = data
+        .last()
+        .filter(|r| r.scan == expected)
+        .ok_or("refresh report")?;
+    let details = findings(dir, latest)?;
     let label = match period {
         Period::Day => "日",
         Period::Week => "周",
@@ -178,6 +217,7 @@ pub fn export(
             r.offline
         ));
     }
+    body.push_str(&format!("\n## 扫描 #{expected} 的文件分类\n\n{details}\n仅按扫描时的规则归类。请在桌面复查原文件、占用和保护规则。隔离不会立即释放空间。报告不含路径和文件正文。\n"));
     let mut f = tempfile::Builder::new()
         .prefix("Witchup-")
         .suffix(".md")
@@ -260,6 +300,25 @@ mod tests {
             assert_eq!(data[1].scan, 6);
             assert_eq!(data[0].days + data[1].days, 3);
         }
+        c.execute(
+            "UPDATE scans SET files=2,errors=1,excluded=3 WHERE id=6",
+            [],
+        )?;
+        c.execute("UPDATE baselines SET delta=1 WHERE id=6", [])?;
+        let inv = crate::store::inventory(dir)?;
+        for (name, amount, kind) in [("private.tmp", 3, "temporary"), ("secret.txt", 2, "keep")] {
+            inv.execute(
+                "INSERT INTO entries VALUES(6,?,?,NULL,'other',NULL)",
+                params![name, amount],
+            )?;
+            inv.execute(
+                "INSERT INTO locations VALUES(6,?,zeroblob(32),?)",
+                params![inv.last_insert_rowid(), kind],
+            )?;
+        }
+        let current = rows(dir, Period::Day)?.pop().unwrap();
+        assert!(findings(dir, &current)?.contains("明细不可用"));
+        inv.execute("INSERT INTO checkpoint VALUES(6,2,5)", [])?;
         let out = tempfile::tempdir()?;
         assert!(export(dir, out.path(), Period::Week, 5, |_| panic!()).is_err());
         assert!(export(dir, out.path(), Period::Week, 6, |path| {
@@ -267,6 +326,12 @@ mod tests {
             assert!(
                 s.contains("Git")
                     && s.contains("2026-01-26|2")
+                    && s.contains("|2|5|1|3 / 0 / 1 / 0|")
+                    && s.contains("临时文件待复核 · 1 项 · 3 字节")
+                    && s.contains("保留待确认 · 1 项 · 2 字节")
+                    && !s.contains("private.tmp")
+                    && !s.contains("secret.txt")
+                    && path.parent() == Some(out.path())
                     && !s.contains(dir.to_str().unwrap())
             );
             Ok(())

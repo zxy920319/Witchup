@@ -68,3 +68,23 @@ for limit, delta, cases in [
             ns["tick"](ui)
             assert ui.notify.call_count == count, (offset,ui.notify.call_count,count)
 print("legacy timer: missed hour, busy, restart, next day; default 3 and custom 2 notifications")
+
+# T-V70. Same scan ID, byte delta and issue counts as the native export check.
+from witchup_vault import report
+with tempfile.TemporaryDirectory() as tmp, patch.object(report.ops,"preferences",return_value={}):
+    base = Path(tmp)
+    scope = str(base / "fixture")
+    stamp = datetime.datetime(2026, 2, 2).timestamp()
+    snap = dict(scan_id=6, now=stamp, history={scope:[(stamp-1,4),(stamp,5)]},
+                disks=[dict(root=scope, summary=[5,2,0,0,0,0,0,1,3], free=12,
+                    rows=[(str(base/"private.tmp"),3,1,0,0,0,0,0,"","旧临时文件","candidate"),
+                          (str(base/"secret.txt"),2,1,0,0,0,0,0,"","待核实","keep")])],
+                jobs=[(str(base/"task"),0,0,0,"Git 未确认")])
+    dest = base / "summary.html"
+    report.export(snap, dest)
+    body = dest.read_text(encoding="utf-8")
+    for marker in ["扫描 6", "变化 +1 B", "读取失败 1 次，跳过 3 项", "Git 未确认",
+                   "private.tmp", "secret.txt", "预览候选", "保护规则"]:
+        assert marker in body, marker
+    assert list(base.iterdir()) == [dest]
+    print("legacy export scope 6 delta +1 errors 1 skipped 3, Git note and two findings")
