@@ -1,5 +1,6 @@
 //! Native Desktop connector. The WebView never selects an executable, profile,
 //! request, tool input or transport endpoint.
+pub mod completion;
 pub(crate) mod evidence;
 pub use super::process::dsh_env::{LocalInput, desktop_startup};
 use super::{
@@ -110,6 +111,7 @@ fn read_saved(db: &Ledger, id: [u8; 16]) -> Result<Saved> {
 
 #[derive(Serialize)]
 pub struct TaskRow {
+    completion: completion::Choice,
     cursor: [u8; 16],
     project: String,
     ticket: String,
@@ -128,6 +130,7 @@ pub struct TaskRow {
 // execution binding, exit proof and sealed payload in full_text.
 pub fn recent(dir: &Path) -> Result<Vec<TaskRow>> {
     let db = Ledger::open(dir)?;
+    let choices = completion::db(dir)?;
     let _snapshot = db.history_snapshot()?;
     db.recent_desktop()?
         .into_iter()
@@ -184,6 +187,7 @@ pub fn recent(dir: &Path) -> Result<Vec<TaskRow>> {
             let change = cap == Capability::CodexFilterChange;
             let checks = if change { db.checks(&k).ok() } else { None };
             Ok(TaskRow {
+                completion: completion::choice(&choices, &req)?,
                 change,
                 checks,
                 cursor,
