@@ -1016,3 +1016,33 @@ it("looks up an operation without triggering another move", async () => {
   ).toBe(false);
   v.unmount();
 });
+it("restores only the current native pairing and never dispatches on failure", async () => {
+  const schedule = {
+    tool: "Codex",
+    origin: "https://example.invalid",
+    ticket: "test",
+    request: "bound",
+    execution: "exec",
+    device: "expected",
+    project: "proj",
+    paired_locally: false,
+  };
+  mock
+    .mockResolvedValueOnce({ ...init, schedule })
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([]);
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  mock.mockRejectedValueOnce("重新认证");
+  await v.get("[data-restore-binding]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("pair_local", {
+    request: "bound",
+    restore: true,
+  });
+  expect(v.text()).toContain("重新认证");
+  expect(v.find("[data-dispatch]").exists()).toBe(false);
+  v.unmount();
+});

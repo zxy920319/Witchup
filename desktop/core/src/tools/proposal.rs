@@ -265,6 +265,7 @@ pub struct Schedule {
     pub request: String,
     pub origin: Option<String>,
     pub paired_locally: bool,
+    pub device: String,
     pub tool: &'static str,
     #[serde(skip)]
     target: Target,
@@ -316,16 +317,23 @@ impl Schedule {
             request: uuid(plan.request),
             origin,
             paired_locally: false,
+            device: uuid(target.device),
             tool,
             target,
             bytes: bytes.into(),
         })
     }
     pub fn initialize(&self) -> Result<String> {
+        self.binding("init")
+    }
+    pub fn check_binding(&self) -> Result<String> {
+        self.binding("check-binding")
+    }
+    fn binding(&self, op: &str) -> Result<String> {
         let origin = self.origin.as_deref().ok_or("existing binding only")?;
         let client = Client::open(self.target)?;
         let digest: [u8; 32] = canonical(&client.invoke(
-            &["desktop", "init", &self.project, &self.execution, origin],
+            &["desktop", op, &self.project, &self.execution, origin],
             b"",
             || true,
         )?)?;
@@ -891,7 +899,54 @@ mod tests {
         let fingerprint = plan.initialize()?;
         assert_eq!(fingerprint.len(), 64);
         assert!(plan.initialize().is_err());
+        assert_eq!(plan.check_binding()?, fingerprint);
+        let mut wrong = plan.clone();
+        wrong.origin = Some("https://other.invalid".into());
+        assert!(wrong.check_binding().is_err());
+        assert_eq!(plan.check_binding()?, fingerprint);
         assert!(!serde_json::to_string(&plan)?.contains(&fingerprint));
+        Ok(())
+    }
+    #[test]
+    fn reconnect_rejects_changed_project_device_capability_and_prior_lease() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let target = sample().target;
+        let mut desk = Desktop::open(dir.path(), target)?;
+        let offer = desk.offer(Capability::Snapshot)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64;
+        let grant = Grant {
+            offer,
+            epoch: 1,
+            lease: [22; 16],
+            issued: now,
+            expires: now + 60,
+        };
+        let permit = desk.accept(grant)?;
+        assert!(permit.valid());
+        desk.disconnect()?;
+        assert!(!permit.valid());
+        let next = desk.offer(Capability::Snapshot)?;
+        let renewal = Grant {
+            offer: next,
+            epoch: 2,
+            lease: [23; 16],
+            ..grant
+        };
+        assert!(desk.accept(grant).is_err());
+        let mut wrong = renewal;
+        wrong.offer.target.device = [42; 16];
+        assert!(desk.accept(wrong).is_err());
+        wrong = renewal;
+        wrong.offer.target.project = [42; 16];
+        assert!(desk.accept(wrong).is_err());
+        wrong = renewal;
+        wrong.offer.capability = Capability::CodexText;
+        assert!(desk.accept(wrong).is_err());
+        let current = desk.accept(renewal)?;
+        assert!(current.valid() && !permit.valid());
+        assert_eq!(desk.snapshot(renewal)?, target);
         Ok(())
     }
     #[test]

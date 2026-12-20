@@ -60,6 +60,7 @@ interface Snapshot {
     request: string;
     tool: string;
     paired_locally: boolean;
+    device?: string;
   } | null;
   pairing?: boolean;
   schedule_error?: boolean;

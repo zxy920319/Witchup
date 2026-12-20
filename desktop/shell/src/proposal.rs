@@ -245,6 +245,7 @@ pub async fn pair_local(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     request: String,
+    restore: Option<bool>,
 ) -> Result<bool, String> {
     if window.label() != "main" || !window.is_visible().unwrap_or(false) {
         return Ok(false);
@@ -264,10 +265,17 @@ pub async fn pair_local(
     };
     let d = state.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let restore = restore == Some(true);
+        let detail = if restore {
+            "仅通过 Client 核对本机已有配对。连接时须由 Hub 复核设备，不恢复旧授权。"
+        } else {
+            "仅为本次执行创建独立的本机配对。已有绑定不会被替换。"
+        };
         let message = format!(
-            "Hub  {}\n项目  {}\n执行  {}\n仅为本次执行创建独立的本机配对。已有绑定不会被替换。",
+            "Hub  {}\n项目  {}\n设备  {}\n执行  {}\n{detail}",
             schedule.origin.as_deref().unwrap_or_default(),
             schedule.project,
+            schedule.device,
             schedule.execution
         );
         if rfd::MessageDialog::new()
@@ -286,9 +294,14 @@ pub async fn pair_local(
                 return Ok(false);
             }
         }
-        let fingerprint = schedule
-            .initialize()
-            .map_err(|_| "无法创建配对，请检查 Client 或已有绑定。".to_owned())?;
+        let fingerprint = if restore {
+            schedule.check_binding()
+        } else {
+            schedule.initialize()
+        }
+        .map_err(|_| {
+            "无法核对配对，请检查 Client、来源与当前 Windows 用户，必要时重新认证。".to_owned()
+        })?;
         rfd::MessageDialog::new()
             .set_title("等待所有者确认")
             .set_description(format!(
