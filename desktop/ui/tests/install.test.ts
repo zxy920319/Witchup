@@ -108,7 +108,7 @@ it("loads software registrations only by explicit action and keeps system settin
     location: "C:\\Demo",
     user: true,
     view32: false,
-    estimated: 1234,
+    estimated: null,
   };
   expect(call).not.toHaveBeenCalled();
   call.mockResolvedValueOnce({
@@ -131,6 +131,10 @@ it("loads software registrations only by explicit action and keeps system settin
   expect(v.findAll("tbody tr")).toHaveLength(2);
   expect(v.find("tbody svg").exists()).toBe(false);
   expect(v.text()).toContain("未登记 · 待核对");
+  expect(v.text()).toContain("版本未知");
+  expect(v.text()).toContain("位置未登记或不适用");
+  expect(v.text()).toContain("未经签名核验");
+  expect(call).toHaveBeenCalledTimes(1);
   expect(v.text()).toContain("部分来源");
   await v.get('[aria-label="登记范围"]').setValue("user");
   expect(v.text()).not.toContain("Unknown");
@@ -180,6 +184,29 @@ it("separates process consent and expires counts without polling", async () => {
     vi.useRealTimers();
     v.unmount();
   }
+});
+it("refreshes observed counts without confusing adjacent folders or stale values", async () => {
+  const v = mount(Applications, { props: { size: () => "" } });
+  for (const observed of [1, 0]) {
+    call.mockResolvedValueOnce({
+      sampled: true,
+      rows: [
+        { name: "one", location: "C:\\demo\\中文", observed },
+        { name: "other", location: "C:\\demo\\中文2", observed: 0 },
+        { name: "unknown", location: null, observed: null },
+      ],
+    });
+    await v.get("[data-usage]").trigger("click");
+    await flushPromises();
+    expect(v.findAll("tbody tr").map((r) => r.findAll("td")[3].text())).toEqual(
+      [observed ? "1" : "未观察到", "未观察到", "未知"],
+    );
+  }
+  expect(call.mock.calls).toEqual([
+    ["installed", { usage: true }],
+    ["installed", { usage: true }],
+  ]);
+  v.unmount();
 });
 it("requests a read-only cache preview without accepting a path or command", async () => {
   const v = mount(Applications, { props: { size: (n) => String(n) } });
