@@ -1,6 +1,8 @@
 //! Durable, single-turn state machine. Local trusted callers only.
 //! No command strings, raw model output, external session IDs or prompts.
 mod answers;
+#[cfg(test)]
+mod withdrawal;
 pub(crate) use answers::local_data;
 mod checkout;
 use crate::{Result, store::control};
@@ -538,6 +540,27 @@ impl Ledger {
             params![k.execution, proof],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
+    }
+    /// Validate the queue head under the writer lock. A permit may be
+    /// withdrawn while SQLite is waiting for a competing transaction.
+    pub(crate) fn acknowledge_bound(
+        &self,
+        k: &Intent,
+        seq: i64,
+        verify_head: impl FnOnce() -> Result<()>,
+        live: impl Fn() -> bool,
+    ) -> Result<()> {
+        if !live() {
+            return Err("revoked".into());
+        }
+        let tx = rusqlite::Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
+        verify_head()?;
+        self.acknowledge(k, seq)?;
+        if !live() {
+            return Err("revoked".into());
+        }
+        tx.commit()?;
+        Ok(())
     }
     pub fn acknowledge(&self, k: &Intent, seq: i64) -> Result<()> {
         if self.0.execute("UPDATE turn_events SET ack=1 WHERE seq=? AND execution IN (SELECT execution FROM turns WHERE device=? AND request=? AND execution=? AND snapshot=? AND lease=? AND workspace=? AND digest=? AND expires=?)",params![seq,k.device,k.request,k.execution,k.snapshot,k.lease,k.workspace,k.digest,k.expires])?!=1{return Err("wrong event".into())}

@@ -235,13 +235,21 @@ fn handle(
                 "文件 {files}，逻辑字节 {bytes}，分配字节 {}，排除 {excluded}，链接 {links}，离线 {offline}，错误 {errors}",
                 allocated.map_or_else(|| "未知".into(), |n| n.to_string())
             );
-            if !confirm(&format!(
-                "发送给本机 {}（端口 {}）？仅含以下统计、当前问题和本次最多三轮追问。请确认该服务不会转发到外部。\n{}\n{}",
-                config.model.name, config.endpoint.port, summary, question
-            )) {
+            let mut declined = false;
+            let response = ctx.ask_reviewed(&d.dir, &question, valid, |selected,input,until| {
+                if selected != &config {return false;}
+                let mut history=String::new();
+                for turn in input.history {
+                    let a=&turn.answer; let answer=format!("{} / {} / {} / {}",a.decision,a.evidence,a.limits,a.next);
+                    history.push_str(&format!("此前问题 {}\n此前回答 {}\n",turn.question,answer));
+                }
+                declined = !confirm(&format!("仅本次发送给本机 {}（端口 {}，剩余 {} 秒）？服务可能向外转发，请核对后决定。\n{}\n{}本次问题 {}",config.model.name,config.endpoint.port,until.saturating_duration_since(std::time::Instant::now()).as_secs(),summary,history,input.question));
+                !declined
+            });
+            if declined {
                 return Ok(Response::Cancelled);
             }
-            let result = ctx.ask(&d.dir, &question, valid).map_err(|_| ())?;
+            let result = response.map_err(|_| ())?;
             if !valid() {
                 return Err(());
             }

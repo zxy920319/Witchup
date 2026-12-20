@@ -294,6 +294,32 @@ fn location_stamp(file: &File, relative: &str) -> Result<[u8; 32]> {
     Ok(h.finalize().into())
 }
 impl Grant {
+    /// User exclusions must be actual subdirectories of this selection.
+    /// Validate pinned canonical identities before the worker can start.
+    pub fn inventory(
+        root: &Path,
+        state: &Path,
+        private_roots: &[PathBuf],
+        hash: bool,
+    ) -> Result<Self> {
+        let excludes = std::iter::once(state.to_owned())
+            .chain(private_roots.iter().cloned())
+            .collect::<Vec<_>>();
+        let grant = Self::local(root, &excludes, hash)?;
+        let base = grant.root.to_string_lossy().to_lowercase();
+        if grant
+            .excludes
+            .iter()
+            .skip(1)
+            .any(|p| !Path::new(p).starts_with(&base))
+        {
+            return Err("outside selected root".into());
+        }
+        Ok(grant)
+    }
+    pub fn allows_hashing(&self) -> bool {
+        self.active() && self.hash
+    }
     pub fn quick(mut self) -> Result<Self> {
         if self.roots().any(|g| g.hash || g.collection.is_some()) {
             return Err("quick scan is metadata only".into());

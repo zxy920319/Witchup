@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ShieldCheck, Square } from "@lucide/vue";
 import { taskMessage, taskStatus as messages } from "./taskStatus";
@@ -23,6 +23,13 @@ export type Proposal = {
   revision: number;
   request: string;
   execution?: string;
+  preview?: {
+    device: string;
+    epoch: string;
+    version: string;
+    expires: number;
+    proof: string;
+  } | null;
 };
 const props = defineProps<{
   card: Proposal;
@@ -33,19 +40,50 @@ const props = defineProps<{
 const name = computed(() => {
   const c = props.card;
   if (!c.native) return c.codex ? "Codex" : "DSH";
-  return c.codex
-    ? "Codex 0.175.0"
-    : c.agy
-      ? "Antigravity CLI 1.5.26"
-      : "DSH 0.3.0-rc.2";
+  const tool = c.codex ? "Codex" : c.agy ? "Antigravity CLI" : "DSH";
+  return !props.stale && c.preview?.version
+    ? tool + " " + c.preview.version
+    : tool;
 });
 const emit = defineEmits<{ refresh: [] }>();
+const expired = ref(true);
+const missingTask = computed(
+  () =>
+    props.card.text_task &&
+    (!props.card.prompt?.trim() || !props.card.execution),
+);
+watch(
+  () => props.card.preview,
+  (p, _, cleanup) => {
+    const left = (p?.expires ?? 0) * 1000 - Date.now();
+    expired.value = !p?.proof || !Number.isSafeInteger(left) || left <= 0;
+    if (!expired.value) {
+      const timer = window.setTimeout(
+        () => (expired.value = true),
+        Math.min(left, 2147483647),
+      );
+      cleanup(() => clearTimeout(timer));
+    }
+  },
+  { immediate: true },
+);
 const pending = ref(false),
   failed = ref(false);
 async function decide(
   action:
     "approve_proposal" | "apply_filter_change" | "stop_proposal" | "sync_stop",
 ) {
+  const approval =
+    action === "approve_proposal" || action === "apply_filter_change";
+  const preview = props.card.preview;
+  if (
+    approval &&
+    (!preview ||
+      expired.value ||
+      missingTask.value ||
+      preview.expires * 1000 <= Date.now())
+  )
+    return;
   if (
     pending.value ||
     ((document.hidden || props.stale) && action !== "stop_proposal") ||
@@ -57,9 +95,14 @@ async function decide(
   failed.value = false;
   try {
     const result = props.batch
-      ? await invoke("batch_action", { action, request: props.card.request })
+      ? await invoke("batch_action", {
+          action,
+          request: props.card.request,
+          ...(approval ? { proof: preview?.proof } : {}),
+        })
       : await invoke(action, {
           request: props.card.request,
+          ...(approval ? { proof: preview?.proof } : {}),
         });
     failed.value = result === false;
   } catch {
@@ -99,7 +142,40 @@ async function decide(
         >无可用原生会话引用 · 仅跟踪本轮，不支持续聊</span
       >
     </div>
-    <p v-if="!stale && card.phase === 'review' && card.native">
+    <div
+      v-if="!stale && ['review', 'change_review'].includes(card.phase)"
+      class="binding"
+    >
+      <span v-if="!card.preview || expired" role="status"
+        >授权缺失或已到期，请重新核对。</span
+      >
+      <template v-else>
+        <span>设备 {{ card.preview.device }}</span>
+        <span
+          >工具版本 {{ card.preview.version }} · 授权代次
+          {{ card.preview.epoch }}</span
+        >
+        <span
+          >有效至
+          {{
+            new Date(card.preview.expires * 1000).toLocaleTimeString("zh-CN", {
+              hour12: false,
+            })
+          }}</span
+        >
+      </template>
+    </div>
+    <p
+      v-if="
+        card.phase === 'review' &&
+        card.text_task &&
+        (missingTask || expired || stale)
+      "
+      role="status"
+    >
+      本次文本任务暂时无法核对，请勿发送。
+    </p>
+    <p v-else-if="!stale && card.phase === 'review' && card.native">
       <template v-if="card.dsh_api"
         >仅本次向 {{ name }} 传入本机 DEEPSEEK_API_KEY，使用官方
         api.deepseek.com。启动器只在内存中传递，Hub 不接收密钥。</template
@@ -125,6 +201,8 @@ async function decide(
     <pre
       v-if="
         !stale &&
+        !expired &&
+        !missingTask &&
         card.execution &&
         card.native &&
         card.prompt &&
@@ -174,7 +252,7 @@ async function decide(
       <button
         v-if="card.codex && !card.native && card.phase === 'change_review'"
         data-apply
-        :disabled="paused || pending || stale"
+        :disabled="paused || pending || stale || expired"
         @click="decide('apply_filter_change')"
       >
         应用这一处修改
@@ -183,7 +261,7 @@ async function decide(
         v-if="card.phase === 'review'"
         data-approve
         class="primary"
-        :disabled="paused || pending || stale"
+        :disabled="paused || pending || stale || expired || missingTask"
         @click="decide('approve_proposal')"
       >
         {{
@@ -192,7 +270,7 @@ async function decide(
             : card.dsh_api
               ? "授权本次 DSH API 调用"
               : card.codex && !card.native
-                ? "允许本次只读运行"
+                ? "允许本次运行"
                 : card.prompt
                   ? "发送本次任务"
                   : "允许本次验证"

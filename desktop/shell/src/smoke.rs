@@ -159,6 +159,62 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     if state.job.lock().unwrap().startup_check != expected {
         return Ok(82);
     }
+    if state.job.lock().unwrap().pairing.is_some() != (expected == Some(Observation::Matched)) {
+        return Ok(120);
+    }
+    if std::env::args_os().any(|a| a == "--recheck") {
+        let sequence = state.job.lock().unwrap().sequence;
+        if !until(|| {
+            let _ = w.eval(
+                r#"
+            if (!document.querySelector('dialog[aria-labelledby=access-title]')) document.querySelector('[data-access]')?.click();
+            else if (!document.body.dataset.rechecked && document.querySelector('[data-recheck]') &&
+                     ((document.querySelectorAll('dialog[aria-labelledby=access-title] code').length === 3 &&
+                       document.querySelector('dialog[aria-labelledby=access-title] code')?.textContent.startsWith('https://')) ||
+                      document.querySelector('dialog[aria-labelledby=access-title]').textContent.includes('绑定冲突'))) {
+               document.body.dataset.rechecked='yes';
+               document.querySelector('[data-recheck]').click();
+            }
+            "#,
+            );
+            let job = state.job.lock().unwrap();
+            job.sequence >= sequence + 2
+                && job.startup_check == expected
+                && job.pairing.is_some() == (expected == Some(Observation::Matched))
+        }) {
+            return Ok(121);
+        }
+        if expected == Some(Observation::Matched) {
+            let before = state.job.lock().unwrap().sequence;
+            w.eval("window.dispatchEvent(new Event('offline'))")?;
+            if !until(|| {
+                let job = state.job.lock().unwrap();
+                job.sequence > before
+                    && job.startup_check == Some(Observation::Unavailable)
+                    && job.pairing.is_none()
+            }) {
+                return Ok(122);
+            }
+            if !until(|| {
+                let _ = w.eval(
+                    r#"
+                if (!document.body.dataset.reconnected &&
+                    document.querySelector('dialog[aria-labelledby=access-title]')?.textContent.includes('当前离线') &&
+                    !document.querySelector('dialog[aria-labelledby=access-title] code')) {
+                    document.body.dataset.reconnected='yes';
+                    window.dispatchEvent(new Event('online'));
+                }"#,
+                );
+                let job = state.job.lock().unwrap();
+                job.sequence >= before + 4 && job.startup_check == expected && job.pairing.is_some()
+            }) {
+                return Ok(123);
+            }
+        }
+        w.eval(
+            "document.querySelector('dialog[aria-labelledby=access-title] header button')?.click()",
+        )?;
+    }
     if app.tray_by_id("witchup").is_none() {
         return Ok(74);
     }
@@ -224,11 +280,21 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         std::fs::create_dir(&models)?;
         std::fs::write(models.join("fixture.gguf"), b"fixture")?;
     }
+    let private = root.join("custom-home");
+    let marker = "external-marker-76934";
+    for folder in [
+        root.join(".CoDeX/sessions"),
+        root.join(".dsh"),
+        private.clone(),
+    ] {
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join(format!("{marker}.gguf")), marker)?;
+    }
     let image = Image {
         path: std::env::current_exe()?.with_file_name("witchup-file-worker.exe"),
         digest: PIN.ok_or("no worker")?,
     };
-    let g = Grant::local(&root, &[], true)?;
+    let g = Grant::inventory(&root, &state.dir, &[private], true)?;
     if std::env::args_os().any(|arg| arg == "--tray-lifetime") {
         tray_action(app, "pause");
         if monitor_begin_scan(state.inner().clone(), image, g, false, |_| {}).is_ok()
@@ -247,6 +313,8 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     let first = scan(&state.dir, &image, &g, |_| {})?;
     if first.files != (if vault_mode { 2 } else { 1 })
         || first.bytes != (if vault_mode { 14 } else { 7 })
+        || first.excluded != 3
+        || !witchup_core::page(&state.dir, first.id, marker, 0)?.is_empty()
     {
         return Ok(76);
     }
@@ -292,9 +360,16 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         }
         let rows = witchup_core::page(&state.dir, first.id, "file with spaces", 0)?;
         let entry = rows.first().ok_or("missing fixture")?.entry;
-        let renewed = Grant::local(&root, &[], false)?;
+        let renewed = Grant::inventory(&root, &state.dir, &[root.join("custom-home")], false)?;
         let name = root.join("parent/child/file with spaces");
         let expected = std::fs::canonicalize(&name)?;
+        let other_scope = Grant::inventory(&root, &state.dir, &[], false)?;
+        if other_scope
+            .locate(&state.dir, first.id, entry, |_| panic!("wrong exclusions"))
+            .is_ok()
+        {
+            return Ok(119);
+        }
         renewed.locate(&state.dir, first.id, entry, |path| {
             assert_eq!(path, expected);
             Ok(())
@@ -411,8 +486,43 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     let restored = app
         .get_webview_window("main")
         .ok_or("lost restored window")?;
+    // Test only the bundled WebView policy. Use a disposable loopback sink,
+    // never a configured server, and never submit any actual page content.
+    let sink = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    sink.set_nonblocking(true)?;
     restored.eval(
         r#"
+        (() => {
+          const origin = 'http://127.0.0.1:TEST_PORT';
+          const blocked = new Set();
+          const observe = e => {
+            if (!e.isTrusted || e.disposition !== 'enforce' ||
+                !e.blockedURI.startsWith(origin + '/')) return;
+            blocked.add(e.effectiveDirective);
+            if (['connect-src', 'img-src'].every(name => blocked.has(name))) {
+              document.body.dataset.egressDenied = 'yes';
+              document.removeEventListener('securitypolicyviolation', observe);
+            }
+          };
+          document.addEventListener('securitypolicyviolation', observe);
+          fetch(origin + '/probe', {method:'POST', credentials:'omit',
+            body:'external-marker-76934'}).catch(() => {});
+          new Image().src = origin + '/pixel';
+        })();
+        "#
+        .replace("TEST_PORT", &sink.local_addr()?.port().to_string()),
+    )?;
+    restored.eval(
+        r#"
+        // Include hidden DOM nodes and attributes such as full path tooltips.
+        const checkPrivacy = () => {
+          if (!document.body.dataset.privateLeak && document.body.outerHTML.includes('external-marker-76934'))
+            document.body.dataset.privateLeak = 'yes';
+        };
+        checkPrivacy();
+        new MutationObserver(checkPrivacy).observe(document.body, {
+          subtree:true, childList:true, characterData:true, attributes:true
+        });
         const activity = document.querySelector('.proposal[data-phase=unknown] details');
         if (activity && activity.querySelectorAll('li').length === 6 &&
             document.querySelector('[data-execution]')?.textContent.includes('demo-run') &&
@@ -454,10 +564,75 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     // Only the channel notification produces this message. A polling fallback
     // must not make the real WebView IPC check pass.
     if !until(|| {
-        let _ = restored.eval("if(document.querySelector('main [role=alert]')?.textContent.includes('从托盘停止') && !document.querySelector('main table')) document.querySelector('[data-monitor-start]')?.click()");
+        let _ = restored.eval("if(document.querySelector('main [role=alert]')?.textContent.includes('本机监控已停止') && !document.querySelector('main table')) document.querySelector('[data-monitor-start]')?.click()");
         sampled()
     }) {
         return Ok(100);
+    }
+    let active = state
+        .monitor
+        .lock()
+        .unwrap()
+        .active()
+        .ok_or("lost subscription")?;
+    if end_subscription(&state, Some(generation), true).map_err(|_| "stale stop")? {
+        return Ok(117);
+    }
+    if !until(|| {
+        let _ = restored.eval(r#"
+          if (!document.querySelector('dialog[aria-labelledby=access-title][open]')) document.querySelector('[data-access]')?.click();
+          else if (document.querySelector('dialog[aria-labelledby=access-title]')?.textContent.includes('服务和监听端口'))
+            document.querySelector('[data-revoke-monitor]')?.click();
+        "#);
+        state.monitor.lock().unwrap().active().is_none()
+    }) {
+        return Ok(118);
+    }
+    // Saving a local preference must not probe the endpoint. Use the same
+    // loopback sink as the egress test, then read back and clear this slot.
+    let profile = r#"
+        (() => {
+          const d = document.querySelector('dialog[aria-labelledby=access-title]');
+          if (!d) return;
+          const open = d.querySelector('[data-model-settings]');
+          if (open?.getAttribute('aria-expanded') === 'false') return open.click();
+          const save = d.querySelector('[data-save-profile]');
+          if (!save || save.matches(':disabled')) return;
+          const field = name => d.querySelector('[data-' + name + ']');
+          const set = (name,value,type) => {
+            field(name).value = value;
+            field(name).dispatchEvent(new Event(type,{bubbles:true}));
+          };
+          if (!d.dataset.step) {
+            set('protocol','open_ai_compatible','change');
+            set('endpoint','http://127.0.0.1:TEST_PORT/v1','input');
+            set('model','offline-fixture','input');
+            set('credential','protected_slot','change');
+            d.dataset.step='saved';
+            save.click();
+          } else if (d.dataset.step==='saved' && d.textContent.includes('已保存在本机')) {
+            d.dataset.step='reload';
+            field('read-profile').click();
+          } else if (d.dataset.step==='reload' &&
+              field('protocol').value==='open_ai_compatible' &&
+              field('model').value==='offline-fixture' &&
+              field('credential').value==='protected_slot' &&
+              field('endpoint').value==='http://127.0.0.1:TEST_PORT/v1') {
+            d.dataset.step='cleared';
+            field('clear-profile').click();
+          } else if (d.dataset.step==='cleared' && d.textContent.includes('已清除本机配置') &&
+                     !field('model').value && !field('clear-profile') &&
+                     d.textContent.includes('未开启本机监控') && !document.querySelector('main table')) {
+            d.querySelector('header button')?.click();
+          }
+        })();
+    "#.replace("TEST_PORT", &sink.local_addr()?.port().to_string());
+    if !until(|| {
+        let _ = restored.eval(&profile);
+        let _ = restored.eval("if (!document.querySelector('dialog[aria-labelledby=access-title]')) document.querySelector('[data-monitor-start]')?.click();");
+        sampled() && state.monitor.lock().unwrap().active() != Some(active)
+    }) {
+        return Ok(119);
     }
     if !until(|| {
         let _ = restored.eval(
@@ -487,7 +662,8 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
             document.querySelector('main .service button[aria-expanded=false]')?.click();
           } else if (document.querySelector('main .tree tbody tr') &&
                      document.querySelector('main .reserve input')) {
-            document.querySelector('[data-monitor-stop]')?.click();
+            if (!document.body.dataset.privateLeak && document.body.dataset.egressDenied)
+              document.querySelector('[data-monitor-stop]')?.click();
           } else if (document.querySelector('[data-tree]')?.textContent.includes('查看一次')) {
             document.querySelector('[data-tree]').click();
           }
@@ -496,6 +672,9 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         state.monitor.lock().unwrap().active().is_none()
     }) {
         return Ok(101);
+    }
+    if !matches!(sink.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock) {
+        return Ok(124);
     }
     // Simulate a renderer lost before its pagehide IPC reaches the host.
     // No JavaScript owns this grant, so only native cleanup can clear it.
@@ -562,7 +741,7 @@ fn rebuild_during_scan(
     monitor_begin_scan(
         state.inner().clone(),
         image,
-        Grant::local(root, &[], false)?,
+        Grant::inventory(root, &state.dir, &[root.join("custom-home")], false)?,
         false,
         move |s| {
             let _ = progress.try_send((s.id, s.files));

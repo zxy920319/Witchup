@@ -76,7 +76,8 @@ interface Snapshot {
   } | null;
   schedule_error?: boolean;
   proposal?: import("./Proposal.vue").Proposal | null;
-  startup_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
+  startup_check?:
+    "checking" | "matched" | "expired" | "mismatch" | "unavailable" | null;
   capacity_notice?: string | null;
   sequence: number;
   paused: boolean;
@@ -146,12 +147,16 @@ export const useInventory = defineStore("inventory", () => {
     settled = ++issued;
     clearTimeout(freshness);
     stale.value = true;
-    const card = state.value.proposal;
-    if (card)
-      state.value = {
-        ...state.value,
-        proposal: { ...card, prompt: null, answer: null },
-      };
+    const clear = (card: Snapshot["proposal"]) =>
+      card ? { ...card, prompt: null, answer: null, preview: undefined } : null;
+    state.value = {
+      ...state.value,
+      proposal: clear(state.value.proposal),
+      batch: state.value.batch?.map((row) => ({
+        ...row,
+        card: clear(row.card),
+      })),
+    };
   }
   async function read<T>(request: Promise<T>, label: string) {
     let timer = 0;
@@ -295,7 +300,11 @@ export const useInventory = defineStore("inventory", () => {
       if (fetchHistory) readingHistory = false;
     }
   }
-  async function start(hash: boolean, reconcile = false) {
+  async function start(
+    hash: boolean,
+    reconcile = false,
+    excludePrivate = false,
+  ) {
     if (stale.value || busy.value || state.value.paused || !state.value.ready)
       return;
     pending.value = true;
@@ -303,7 +312,7 @@ export const useInventory = defineStore("inventory", () => {
     try {
       if (
         await invoke<boolean>("pick_scan", {
-          hash,
+          hash, excludePrivate,
           reconcile,
           ...(hash && scanMinimum.value ? { minimum: scanMinimum.value } : {}),
         })

@@ -10,6 +10,7 @@ native-pair-test = []
 
 [dependencies]
 url = "2"
+time = { version = "0.3", features = ["parsing"] }
 regex = "1"
 witchup-file-worker = { path = "../file-worker", features = ["runtime-probe"] }
 rusqlite = { version = "0.37", features = ["bundled","backup"] }
@@ -19,6 +20,7 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 windows-sys = { version = "0.61", features = [
  "Win32_Networking_WinHttp",
+ "Win32_Security_Credentials",
  "Win32_Networking_WinSock","Win32_System_Environment",
  "Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis",
  "Win32_System_Services",
@@ -35,6 +37,12 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 tempfile = "3"
+
+[dev-dependencies]
+windows-sys = { version = "0.61", features = [
+ "Win32_Networking_WinHttp","Win32_System_Diagnostics_Debug",
+ "Win32_System_Kernel","Win32_System_Memory","Win32_System_Console"
+] }
 
 [[test]]
 name = "fault"

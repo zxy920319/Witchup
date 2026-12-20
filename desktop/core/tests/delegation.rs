@@ -41,6 +41,78 @@ fn request(grant: Grant) -> Request {
     }
 }
 #[test]
+fn locked_databases_never_delay_invalidation_or_lose_the_withdrawal() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let dir = d.path();
+    let mut desktop = Desktop::open(dir, target())?;
+    let grant = issue(desktop.offer(Capability::Snapshot)?, 1);
+    let permit = desktop.accept(grant)?;
+    let control = rusqlite::Connection::open(dir.join("witchup.db"))?;
+    let index = rusqlite::Connection::open(dir.join("inventory.db"))?;
+    control.execute_batch("BEGIN IMMEDIATE")?;
+    index.execute_batch("BEGIN IMMEDIATE")?;
+    let started = std::time::Instant::now();
+    assert!(desktop.revoke(grant).is_err());
+    assert!(!permit.valid());
+    assert!(desktop.snapshot(grant).is_err());
+    assert!(desktop.offer(Capability::Snapshot).is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    control.execute_batch("ROLLBACK")?;
+    desktop.disconnect()?;
+    desktop.disconnect()?;
+    assert_eq!(
+        control.query_row(
+            "SELECT count(*) FROM desktop_audit WHERE action='withdrawn'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    let next = desktop.offer(Capability::Snapshot)?;
+    assert!(desktop.accept(grant).is_err());
+    assert!(desktop.accept(issue(next, 1)).is_err());
+    let current = desktop.accept(issue(next, 2))?;
+    assert!(current.valid());
+    assert!(!permit.valid());
+    Ok(())
+}
+#[test]
+fn restored_control_snapshot_cannot_resurrect_a_permit() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let backup = tempfile::tempdir()?;
+    let mut desktop = Desktop::open(d.path(), target())?;
+    let grant = issue(desktop.offer(Capability::Snapshot)?, 1);
+    let permit = desktop.accept(grant)?;
+    let control = rusqlite::Connection::open(d.path().join("witchup.db"))?;
+    let restored = backup.path().join("witchup.db");
+    control.execute("VACUUM INTO ?1", [restored.to_str().unwrap()])?;
+    control.execute_batch("BEGIN IMMEDIATE")?;
+    assert!(desktop.revoke(grant).is_err());
+    drop(desktop);
+    assert!(!permit.valid());
+    control.execute_batch("ROLLBACK")?;
+    for path in [d.path(), backup.path()] {
+        for _ in 0..2 {
+            let mut fresh = Desktop::open(path, target())?;
+            assert!(fresh.snapshot(grant).is_err());
+            assert!(fresh.accept(grant).is_err());
+            let next = fresh.offer(Capability::Snapshot)?;
+            assert_ne!(next.challenge, grant.offer.challenge);
+            assert!(fresh.accept(issue(next, 1)).is_err());
+        }
+        let db = rusqlite::Connection::open(path.join("witchup.db"))?;
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM desktop_audit WHERE action='closed_unconfirmed'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+    }
+    Ok(())
+}
+#[test]
 fn desktop_reconnect_fences_older_authority() -> Result<()> {
     let d = tempfile::tempdir()?;
     let dir = d.path();

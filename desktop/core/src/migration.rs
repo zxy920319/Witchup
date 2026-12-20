@@ -9,6 +9,7 @@ use rusqlite::{
 use sha2::{Digest, Sha256};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{collections::BTreeMap, fs::File, io::Read, os::windows::io::AsRawHandle, path::Path};
+use std::{path::PathBuf, sync::Arc};
 use windows_sys::Win32::Storage::FileSystem::*;
 type PhysicalId = (u64, [u8; 16]);
 mod preimage;
@@ -85,7 +86,11 @@ fn opaque(s: &str) -> String {
 }
 /// Historical references only. No address, login blob, executable, live
 /// permission, prompt or external adapter is copied to the archive.
-fn reference(kind: Kind, data: &[u8]) -> Result<(&'static str, serde_json::Value, bool)> {
+fn reference(
+    kind: Kind,
+    data: &[u8],
+    excluded: &[PathBuf],
+) -> Result<(&'static str, serde_json::Value, bool)> {
     use serde_json::json;
     Ok(match kind {
         Kind::Installation => {
@@ -133,7 +138,7 @@ fn reference(kind: Kind, data: &[u8]) -> Result<(&'static str, serde_json::Value
         }
         Kind::Development => {
             let v: Development = serde_json::from_slice(data)?;
-            if !scoped_path(&v.repo)
+            if !scoped_path(&v.repo, excluded)
                 || !uuid(&v.request)
                 || !uuid(&v.execution)
                 || v.base.len() != 40
@@ -228,14 +233,142 @@ struct Scope {
     version: u64,
     archived: bool,
 }
-fn scoped_path(value: &str) -> bool {
+fn folded(path: &Path) -> Result<PathBuf> {
+    let s = path.to_str().ok_or("unsupported legacy path")?;
+    Ok(PathBuf::from(
+        s.strip_prefix(r"\\?\").unwrap_or(s).to_lowercase(),
+    ))
+}
+
+// Historical paths may no longer exist. Never resolve them against the live filesystem.
+fn permitted(path: &Path, excluded: &[PathBuf]) -> bool {
+    use std::path::{Component, Prefix};
+    !path.components().any(|c| match c {
+        Component::Prefix(p) => {
+            !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) || !path.is_absolute()
+        }
+        Component::ParentDir => true,
+        Component::RootDir => !path.is_absolute(),
+        Component::Normal(name) => name
+            .to_str()
+            .is_none_or(|s| s.contains(':') || s.ends_with([' ', '.']) || crate::scan::private(s)),
+        Component::CurDir => false,
+    }) && folded(path).is_ok_and(|p| !excluded.iter().any(|root| p.starts_with(root)))
+}
+fn scoped_path(value: &str, excluded: &[PathBuf]) -> bool {
     let path = Path::new(value);
-    path.is_absolute()
-        && value.as_bytes().get(1) == Some(&b':')
-        && !path.components().any(|c| {
-            matches!(c, std::path::Component::ParentDir)
-                || crate::scan::private(&c.as_os_str().to_string_lossy())
-        })
+    path.is_absolute() && value.as_bytes().get(1) == Some(&b':') && permitted(path, excluded)
+}
+// SQLite is allowed to deduplicate hard links, but every name of the
+// physical file has to be in scope before SQLite opens it. Keep the parent
+// directories pinned while the snapshot is made.
+fn check_sqlite_links(path: &Path, file: &File, excluded: &[PathBuf]) -> Result<Vec<File>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{
+        ERROR_HANDLE_EOF, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    struct Search(HANDLE);
+    impl Drop for Search {
+        fn drop(&mut self) {
+            unsafe {
+                FindClose(self.0);
+            }
+        }
+    }
+    let count = crate::scan::links(file)?;
+    if count == 1 {
+        return Ok(Vec::new());
+    }
+    if count == 0 {
+        return Err("missing migration source".into());
+    }
+    let absolute = path.canonicalize()?;
+    let original = folded(&absolute)?;
+    let root = absolute.ancestors().last().ok_or("missing volume")?;
+    let name: Vec<u16> = absolute.as_os_str().encode_wide().chain([0]).collect();
+    let mut buffer = vec![0u16; 32768];
+    let mut length = buffer.len() as u32;
+    let search = unsafe { FindFirstFileNameW(name.as_ptr(), 0, &mut length, buffer.as_mut_ptr()) };
+    if search == INVALID_HANDLE_VALUE {
+        return Err("cannot verify migration aliases".into());
+    }
+    let search = Search(search);
+    let mut parents = std::collections::BTreeSet::new();
+    let mut seen = 0;
+    let mut found = false;
+    loop {
+        let end = buffer
+            .iter()
+            .position(|v| *v == 0)
+            .ok_or("unterminated alias")?;
+        let relative = String::from_utf16(&buffer[..end]).map_err(|_| "invalid alias")?;
+        let relative = Path::new(relative.strip_prefix('\\').ok_or("missing volume root")?);
+        if relative.has_root()
+            || !relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err("unsupported alias".into());
+        }
+        let alias = root.join(relative);
+        if !permitted(&alias, excluded) {
+            return Err("excluded migration source".into());
+        }
+        found |= folded(&alias)? == original;
+        parents.insert(alias.parent().ok_or("missing alias parent")?.to_owned());
+        seen += 1;
+        length = buffer.len() as u32;
+        if unsafe { FindNextFileNameW(search.0, &mut length, buffer.as_mut_ptr()) } == 0 {
+            if unsafe { GetLastError() } != ERROR_HANDLE_EOF {
+                return Err("incomplete alias list".into());
+            }
+            break;
+        }
+    }
+    if !found || seen != count {
+        return Err("unconfirmed aliases".into());
+    }
+    let mut pins = Vec::new();
+    for parent in parents {
+        pins.extend(crate::scan::local_directory(&parent)?);
+    }
+    if crate::scan::links(file)? != count {
+        return Err("migration aliases changed".into());
+    }
+    Ok(pins)
+}
+// SQLite may open these alongside the main database. Unlike the database
+// itself, an auxiliary file has no legitimate alias in the import manifest.
+fn pin_sidecars(path: &Path) -> Result<Vec<File>> {
+    let mut pins = Vec::new();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let file = match File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&name)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("unavailable migration sidecar".into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.file_attributes()
+                & (FILE_ATTRIBUTE_REPARSE_POINT
+                    | FILE_ATTRIBUTE_OFFLINE
+                    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+                != 0
+            || crate::scan::links(&file)? != 1
+        {
+            return Err("unsupported migration sidecar".into());
+        }
+        pins.push(file);
+    }
+    Ok(pins)
 }
 fn bounded_source(path: &Path) -> Result<Vec<u8>> {
     let _parents = crate::scan::local_directory(path.parent().ok_or("missing source directory")?)?;
@@ -261,14 +394,67 @@ fn document(path: &Path) -> Result<Vec<u8>> {
 #[derive(Default)]
 pub struct Freeze {
     files: BTreeMap<PhysicalId, Frozen>,
+    excluded: Arc<Vec<PathBuf>>,
+    _pins: Vec<File>,
 }
 impl Freeze {
+    pub fn with_exclusions(roots: &[PathBuf]) -> Result<Self> {
+        let mut freeze = Self::default();
+        for root in roots {
+            freeze._pins.extend(crate::scan::local_directory(root)?);
+            let paths = Arc::make_mut(&mut freeze.excluded);
+            paths.push(folded(root)?);
+            paths.push(folded(&root.canonicalize()?)?);
+        }
+        Ok(freeze)
+    }
+
+    fn check_source(&self, path: &Path, review: bool) -> Result<Vec<File>> {
+        let check = |p: &Path| -> Result<()> {
+            // Only preimage::read may open an explicitly named review-<digest>.dpapi.
+            let candidate = if review {
+                p.parent().ok_or("missing source directory")?
+            } else {
+                p
+            };
+            if !permitted(candidate, &self.excluded) {
+                return Err("excluded migration source".into());
+            }
+            Ok(())
+        };
+        check(path)?;
+        let mut pins =
+            crate::scan::local_directory(path.parent().ok_or("missing source directory")?)?;
+        // Keep the leaf from being swapped between alias validation and opening the reader.
+        let leaf = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if leaf.metadata()?.file_attributes()
+            & (FILE_ATTRIBUTE_REPARSE_POINT
+                | FILE_ATTRIBUTE_OFFLINE
+                | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+            != 0
+        {
+            return Err("unsupported source".into());
+        }
+        pins.push(leaf);
+        check(&path.canonicalize()?)?;
+        Ok(pins)
+    }
+
     pub fn snapshot(&mut self, path: &Path, source: [u8; 16]) -> Result<&Connection> {
         if source == [0; 16] || !path.is_absolute() {
             return Err("unbound source".into());
         }
-        let _parents =
-            crate::scan::local_directory(path.parent().ok_or("missing source directory")?)?;
+        let _parents = self.check_source(path, false)?;
+        let _aliases = check_sqlite_links(
+            path,
+            _parents.last().ok_or("missing source pin")?,
+            &self.excluded,
+        )?;
         let pin = File::options()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -308,6 +494,7 @@ impl Freeze {
         let entry = match self.files.entry(key) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
+                let _sidecars = pin_sidecars(path)?;
                 let from = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
                 from.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN")?;
                 let mut copy = Connection::open_in_memory()?;
@@ -590,6 +777,18 @@ impl Stage {
         if !path.is_absolute() || origin == [0; 16] {
             return Err("unbound source".into());
         }
+        let excluded = freeze.excluded.clone();
+        // SQLite sources are checked by snapshot itself, including direct callers.
+        let _pins = match kind {
+            Kind::Activity
+            | Kind::Timeline
+            | Kind::Actions
+            | Kind::PublicReviews
+            | Kind::InternalReviews
+            | Kind::Public
+            | Kind::Internal => Vec::new(),
+            _ => freeze.check_source(path, matches!(kind, Kind::Review))?,
+        };
         let tx = self.0.transaction()?;
         let mut n = Counts::default();
         let mut add = |domain: &str, key: String, payload: Vec<u8>, pending: bool| -> Result<()> {
@@ -635,7 +834,7 @@ impl Stage {
             | Kind::Manifest
             | Kind::Development
             | Kind::Home => {
-                let (domain, row, pending) = reference(kind, &document(path)?)?;
+                let (domain, row, pending) = reference(kind, &document(path)?, &excluded)?;
                 add(
                     domain,
                     "reference".into(),
@@ -646,7 +845,7 @@ impl Stage {
             Kind::Bench => {
                 let notes: BTreeMap<String, String> = serde_json::from_slice(&document(path)?)?;
                 for (location, note) in notes {
-                    if !scoped_path(&location) || note.len() > 16384 {
+                    if !scoped_path(&location, &excluded) || note.len() > 16384 {
                         return Err("invalid benchmark".into());
                     }
                     add("D06", location, note.into_bytes(), false)?
@@ -655,7 +854,7 @@ impl Stage {
             Kind::Trees => {
                 let trees: Trees = serde_json::from_slice(&document(path)?)?;
                 for (location, (_, total, deps, _, _)) in trees.rows {
-                    if trees.time == 0 || !scoped_path(&location) || deps > total {
+                    if trees.time == 0 || !scoped_path(&location, &excluded) || deps > total {
                         return Err("invalid inventory".into());
                     }
                     add(
@@ -697,7 +896,7 @@ impl Stage {
                     .roots
                     .iter()
                     .chain(&config.flows)
-                    .all(|s| scoped_path(s))
+                    .all(|s| scoped_path(s, &excluded))
                 {
                     return Err("unsupported local reference".into());
                 }
@@ -714,7 +913,7 @@ impl Stage {
             Kind::Scopes => {
                 for (key, s) in serde_json::from_slice::<BTreeMap<String, Scope>>(&document(path)?)?
                 {
-                    if s.version == 0 || !scoped_path(&s.root) {
+                    if s.version == 0 || !scoped_path(&s.root, &excluded) {
                         return Err("invalid project reference".into());
                     }
                     add("D11", key, serde_json::to_vec(&s)?, true)?;
@@ -759,9 +958,18 @@ impl Stage {
                         return Err("invalid timeline payload".into());
                     }
                     crate::unique::check(&raw)?;
-                    let _: BTreeMap<String, u64> = serde_json::from_slice(&raw)?;
-                    let mut data =
-                        serde_json::to_vec(&(row.get::<_, String>(1)?, row.get::<_, f64>(2)?))?;
+                    let entries: BTreeMap<String, u64> = serde_json::from_slice(&raw)?;
+                    let scope: String = row.get(1)?;
+                    let base = Path::new(&scope);
+                    if !permitted(base, &excluded)
+                        || entries.keys().any(|key| {
+                            !permitted(Path::new(key), &excluded)
+                                || (base.is_absolute() && !permitted(&base.join(key), &excluded))
+                        })
+                    {
+                        return Err("excluded timeline reference".into());
+                    }
+                    let mut data = serde_json::to_vec(&(scope, row.get::<_, f64>(2)?))?;
                     data.push(0);
                     data.extend(compressed);
                     add("D02", row.get::<_, i64>(0)?.to_string(), data, false)?;
@@ -779,6 +987,9 @@ impl Stage {
                 let mut rules = c.prepare("SELECT path,rule FROM rules")?;
                 let mut rows = rules.query([])?;
                 while let Some(row) = rows.next()? {
+                    if !permitted(Path::new(&row.get::<_, String>(0)?), &excluded) {
+                        return Err("excluded rule reference".into());
+                    }
                     add(
                         "D03",
                         row.get(0)?,
@@ -792,6 +1003,11 @@ impl Stage {
                 )?;
                 let mut rows = vault.query([])?;
                 while let Some(r) = rows.next()? {
+                    for column in [2, 3] {
+                        if !permitted(Path::new(&r.get::<_, String>(column)?), &excluded) {
+                            return Err("excluded vault reference".into());
+                        }
+                    }
                     let data = serde_json::to_vec(&(
                         r.get::<_, f64>(1)?,
                         r.get::<_, String>(2)?,
@@ -888,6 +1104,184 @@ impl Stage {
 mod tests {
     use super::*;
     use std::{cell::Cell, fs, process::Command};
+
+    #[test]
+    fn excluded_action_paths_do_not_archive_earlier_preferences() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for column in ["rules", "path", "location"] {
+            let file = tmp.path().join(format!("{column}.db"));
+            let db = Connection::open(&file)?;
+            db.execute_batch("CREATE TABLE prefs(k,v);
+                INSERT INTO prefs VALUES('armed','true');
+                CREATE TABLE rules(path,rule);
+                CREATE TABLE vault(id,t,path,location,bytes,allocated,hash,state,kind,source);
+                INSERT INTO vault VALUES('a',1,'restore','item',7,NULL,'hash','held','test','local');")?;
+            let marker = r"C:\test\.DsH\external-marker-76934";
+            let sql = match column {
+                "rules" => "INSERT INTO rules VALUES(?1,'exclude')",
+                "path" => "UPDATE vault SET path=?1",
+                _ => "UPDATE vault SET location=?1",
+            };
+            db.execute(sql, [marker])?;
+            drop(db);
+            let mut stage = Stage::create()?;
+            let err = stage
+                .import(
+                    &mut Freeze::default(),
+                    &file,
+                    [1; 16],
+                    Kind::Actions,
+                    || true,
+                )
+                .err()
+                .unwrap();
+            assert!(matches!(
+                err.to_string().as_str(),
+                "excluded rule reference" | "excluded vault reference"
+            ));
+            assert_eq!(stage.count()?, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_sidecars_reject_links_but_keep_committed_wal_rows() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let private = root.join("sessions");
+        fs::create_dir(&private)?;
+        let marker = private.join("private");
+        fs::write(&marker, b"external-marker-76934")?;
+        let mut freeze = Freeze::default();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let db = root.join(format!("legacy{suffix}.sqlite"));
+            Connection::open(&db)?.execute_batch("CREATE TABLE sample(i INTEGER)")?;
+            let mut sidecar = db.as_os_str().to_owned();
+            sidecar.push(suffix);
+            fs::hard_link(&marker, &sidecar)?;
+            assert_eq!(
+                freeze
+                    .snapshot(&db, [1; 16])
+                    .err()
+                    .map(|e| e.to_string())
+                    .as_deref(),
+                Some("unsupported migration sidecar")
+            );
+        }
+        assert_eq!(freeze.physical_count(), 0);
+        let path = root.join("live.sqlite");
+        let writer = Connection::open(&path)?;
+        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE sample(i INTEGER); INSERT INTO sample VALUES(42); BEGIN IMMEDIATE; INSERT INTO sample VALUES(43)")?;
+        let db = freeze.snapshot(&path, [2; 16])?;
+        assert_eq!(
+            db.query_row("SELECT sum(i) FROM sample", [], |row| row.get::<_, i64>(0))?,
+            42
+        );
+        writer.execute_batch("ROLLBACK")?;
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_aliases_respect_builtin_and_custom_exclusions() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let custom = root.join("PrivateHome");
+        fs::create_dir(&custom)?;
+        let mut freeze = Freeze::with_exclusions(std::slice::from_ref(&custom))?;
+        for (i, private) in [custom, root.join(".CoDeX/sessions")].iter().enumerate() {
+            fs::create_dir_all(private)?;
+            let source = private.join("session.sqlite");
+            Connection::open(&source)?.execute_batch("CREATE TABLE sample(note TEXT); INSERT INTO sample VALUES('external-marker-76934')")?;
+            let alias = root.join(format!("public-{i}.sqlite"));
+            fs::hard_link(&source, &alias)?;
+            let result = freeze.snapshot(&alias, [1; 16]);
+            assert_eq!(
+                result.err().map(|e| e.to_string()).as_deref(),
+                Some("excluded migration source")
+            );
+            assert_eq!(freeze.physical_count(), 0);
+        }
+        let source = root.join("valid.sqlite");
+        Connection::open(&source)?.execute_batch("CREATE TABLE ok(id INTEGER)")?;
+        let alias = root.join("valid-copy.sqlite");
+        fs::hard_link(&source, &alias)?;
+        freeze.snapshot(&source, [2; 16])?;
+        freeze.snapshot(&alias, [2; 16])?;
+        assert_eq!((freeze.physical_count(), freeze.alias_count()), (1, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn migration_excludes_private_sources_and_rolls_back_references() -> Result<()> {
+        use std::io::Write;
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let custom = root.join("PrivateHome");
+        let marker = "external-marker-76934";
+        fs::create_dir(&custom)?;
+        let mut freeze = Freeze::with_exclusions(std::slice::from_ref(&custom))?;
+        let mut stage = Stage::create()?;
+        for dir in [
+            root.join(".CoDeX/sessions"),
+            root.join(".dsh"),
+            custom.clone(),
+        ] {
+            fs::create_dir_all(&dir)?;
+            let src = dir.join(format!("{marker}.json"));
+            fs::write(&src, serde_json::to_vec(&[marker])?)?;
+            let err = stage
+                .import(&mut freeze, &src, [1; 16], Kind::KnownRuntime, || true)
+                .err()
+                .unwrap();
+            assert_eq!(err.to_string(), "excluded migration source");
+            assert!(freeze.snapshot(&dir.join("missing.db"), [1; 16]).is_err());
+        }
+        assert_eq!(freeze.physical_count(), 0);
+        let src = root.join("bench.json");
+        let allowed = root.join("PrivateHome-copy");
+        let denied = root.join("privatehome").join(marker);
+        fs::write(
+            &src,
+            serde_json::to_vec(&BTreeMap::from([
+                (root.join("a"), "safe"),
+                (denied.clone(), marker),
+            ]))?,
+        )?;
+        assert!(
+            stage
+                .import(&mut freeze, &src, [2; 16], Kind::Bench, || true)
+                .is_err()
+        );
+        assert_eq!(stage.count()?, 0);
+        fs::write(
+            &src,
+            serde_json::to_vec(&BTreeMap::from([(allowed, "safe")]))?,
+        )?;
+        stage.import(&mut freeze, &src, [2; 16], Kind::Bench, || true)?;
+        let before = stage.manifest()?;
+        let timeline = root.join("history.sqlite");
+        let db = Connection::open(&timeline)?;
+        db.execute_batch(
+            "CREATE TABLE snapshots(id INTEGER PRIMARY KEY, scope TEXT,t REAL,payload BLOB)",
+        )?;
+        for key in ["safe", denied.to_str().unwrap()] {
+            let mut writer = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+            writer.write_all(&serde_json::to_vec(&BTreeMap::from([(key, 1)]))?)?;
+            db.execute(
+                "INSERT INTO snapshots(scope,t,payload) VALUES('local',1,?1)",
+                [writer.finish()?],
+            )?;
+        }
+        drop(db);
+        let err = stage
+            .import(&mut freeze, &timeline, [3; 16], Kind::Timeline, || true)
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), "excluded timeline reference");
+        assert!(stage.manifest()? == before);
+        assert_eq!(stage.restore_copy(&before, || true)?.count()?, 1);
+        Ok(())
+    }
 
     #[test]
     fn restored_data_requires_original_contents_and_disposition() -> Result<()> {

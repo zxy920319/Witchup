@@ -170,9 +170,18 @@ pub struct Capability {
     pub flags_exit: u32,
     pub diagnostic_bytes: usize,
 }
+pub(super) fn pinned_version(tool: Tool) -> Result<&'static str> {
+    match tool {
+        Tool::Codex => Ok("0.175.0"),
+        Tool::Dsh => Ok("0.3.0-rc.2"),
+        Tool::Agy => Ok("1.5.26"),
+        _ => Err("unsupported".into()),
+    }
+}
 /// These are advertised switches only and do not authorize a turn.
 pub fn inspect(p: &Package) -> Result<Capability> {
     let w = Workspace::new()?;
+    let version = pinned_version(p.tool())?;
     if p.tool() == Tool::Agy {
         let v = w.probe(p, &["--version"])?;
         let h = w.probe(p, &["--help"])?;
@@ -181,7 +190,7 @@ pub fn inspect(p: &Package) -> Result<Capability> {
             version: v.code == 0
                 && std::str::from_utf8(&v.stdout)?
                     .split_whitespace()
-                    .any(|s| s == "1.5.26"),
+                    .any(|s| s == version),
             json: flags,
             permission_flag: flags,
             policy_flag: flags,
@@ -189,14 +198,9 @@ pub fn inspect(p: &Package) -> Result<Capability> {
             diagnostic_bytes: v.diagnostics,
         });
     }
-    let (version, sub, permission, policy) = match p.tool() {
-        Tool::Codex => ("0.175.0", "exec", "--sandbox", "--ignore-user-config"),
-        Tool::Dsh => (
-            "0.3.0-rc.2",
-            "headless",
-            "--permission-mode",
-            "--approval-policy",
-        ),
+    let (sub, permission, policy) = match p.tool() {
+        Tool::Codex => ("exec", "--sandbox", "--ignore-user-config"),
+        Tool::Dsh => ("headless", "--permission-mode", "--approval-policy"),
         _ => return Err("unsupported".into()),
     };
     let v = w.probe(p, &["--version"])?;

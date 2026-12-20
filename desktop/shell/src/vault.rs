@@ -58,6 +58,7 @@ pub async fn locate(
     window: tauri::WebviewWindow,
     id: i64,
     entry: i64,
+    exclude_private: Option<bool>,
 ) -> Result<bool, String> {
     if !visible(&window) {
         return Err("窗口不可用".into());
@@ -69,9 +70,12 @@ pub async fn locate(
     else {
         return Ok(false);
     };
+    let Some(private) = private_roots(root.path(), exclude_private.unwrap_or(false)).await else {
+        return Ok(false);
+    };
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        Grant::local(root.path(), std::slice::from_ref(&d.dir), false)
+        Grant::inventory(root.path(), &d.dir, &private, false)
             .and_then(|g| {
                 g.locate(&d.dir, id, entry, |path| {
                     if !visible(&window) || d.job.lock().unwrap().quitting {
@@ -419,7 +423,7 @@ fn begin_copy(
             || j.quitting
             || j.copy_stop.is_some()
             || j.grant.is_some()
-            || j.pairing
+            || j.pairing_busy
             || j.delegated()
         {
             return Err("请先结束其他操作或恢复新任务".into());

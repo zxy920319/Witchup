@@ -255,6 +255,17 @@ impl Desktop {
             seq INTEGER PRIMARY KEY AUTOINCREMENT,scope BLOB NOT NULL,epoch INTEGER NOT NULL,
             action TEXT NOT NULL,at INTEGER NOT NULL DEFAULT(unixepoch()))",
         )?;
+        // A prior process may have lost its audit write. A binding on disk
+        // never restores the old permit. Record the gap before accepting work.
+        db.busy_timeout(Duration::ZERO)?;
+        db.execute(
+            "INSERT INTO desktop_audit(scope,epoch,action)
+             SELECT scope,epoch,'closed_unconfirmed' FROM desktop_epochs e
+             WHERE scope=?1 AND NOT EXISTS (
+               SELECT 1 FROM desktop_audit a WHERE a.scope=e.scope AND a.epoch=e.epoch
+               AND a.action IN ('withdrawn','closed_unconfirmed'))",
+            [target.scope()],
+        )?;
         Ok(Self {
             _pins: pins,
             db,
@@ -327,12 +338,15 @@ impl Desktop {
     /// Revoke before any I/O. Offline stop never needs a server round trip.
     pub fn disconnect(&mut self) -> Result<()> {
         self.offer = None;
-        if let Some(p) = self.current.take() {
+        if let Some(p) = &self.current {
             p.invalidate();
+            // Keep the invalid permit as a barrier until the audit commits.
+            // A retry can only withdraw this exact generation.
             self.db.execute(
                 "INSERT INTO desktop_audit(scope,epoch,action) VALUES(?,?,'withdrawn')",
                 params![self.target.scope(), p.grant.epoch],
             )?;
+            self.current = None;
         }
         Ok(())
     }
@@ -448,11 +462,18 @@ impl Desktop {
         Ok(out)
     }
     pub fn acknowledge(&self, ledger: &Ledger, req: &Request, ack: &Receipt) -> Result<()> {
-        let pending = self.pending(ledger, req)?;
-        if pending.first() != Some(ack) {
-            return Err("unexpected acknowledgement".into());
-        }
-        ledger.acknowledge(&req.intent()?, ack.seq)
+        let permit = self.current.as_ref().ok_or("offline")?;
+        ledger.acknowledge_bound(
+            &req.intent()?,
+            ack.seq,
+            || {
+                if self.pending(ledger, req)?.first() != Some(ack) {
+                    return Err("unexpected acknowledgement".into());
+                }
+                Ok(())
+            },
+            || permit.valid(),
+        )
     }
 }
 impl Drop for Desktop {

@@ -2,7 +2,7 @@ use super::*;
 pub mod batch;
 use std::io::Read;
 use witchup_core::delegation::Capability;
-use witchup_core::tools::proposal::{Controls, Phase, Review};
+use witchup_core::tools::proposal::{Controls, Phase, Preview, Review};
 
 #[derive(Clone, Serialize)]
 struct Activity {
@@ -30,6 +30,7 @@ pub struct Card {
     project: String,
     ticket: String,
     execution: String,
+    preview: Option<Preview>,
     request: String,
     revision: i64,
     codex: bool,
@@ -50,6 +51,40 @@ pub struct Card {
     plan: Option<Arc<[u8]>>,
 }
 impl Card {
+    pub(super) fn invalidate_display(&mut self) {
+        if let Some(preview) = self.preview.as_mut()
+            && preview.refresh_display().is_err()
+        {
+            self.preview = None;
+        }
+    }
+
+    // Keep approval material and not-yet-reconciled results out of IPC,
+    // including the first snapshot after a renderer restart.
+    pub(super) fn for_view(&self) -> Self {
+        let mut view = self.clone();
+        if !matches!(self.phase, Phase::Review | Phase::ChangeReview)
+            || self.cancelled
+            || !self.preview.as_ref().is_some_and(Preview::live)
+        {
+            view.preview = None;
+        }
+        if self.phase != Phase::Review || view.preview.is_none() {
+            view.prompt = None;
+        }
+        if self.phase != Phase::Proposed
+            || !self.native
+            || self.cancelled
+            || !self.approved
+            || self.answer.is_none()
+            || self.execution.is_empty()
+        {
+            view.linked = false;
+            view.answer = None;
+        }
+        view
+    }
+
     #[cfg(feature = "smoke")]
     pub(super) fn activity_fixture() -> Self {
         let mut card = Self::new();
@@ -75,6 +110,7 @@ impl Card {
             project: String::new(),
             ticket: String::new(),
             execution: String::new(),
+            preview: None,
             request: String::new(),
             revision: 0,
             codex: false,
@@ -98,6 +134,11 @@ impl Card {
             return;
         }
         self.phase = phase;
+        if phase == Phase::ChangeReview
+            && let Some(preview) = self.preview.as_mut()
+        {
+            preview.for_change();
+        }
         if phase != Phase::Review {
             self.prompt = None;
         }
@@ -233,6 +274,7 @@ impl Controls for Desktop {
             c.request = review.request;
             c.revision = review.revision;
             let capability = review.capability;
+            c.preview = Some(review.preview);
             c.codex = matches!(
                 capability,
                 Capability::CodexFilterChange
@@ -256,6 +298,7 @@ impl Controls for Desktop {
         let mut j = self.job.lock().unwrap();
         if !j.quitting
             && let Some(c) = j.card.as_mut()
+            && c.preview.as_ref().is_some_and(Preview::live)
             && c.attach_answer(execution, request, linked, value)
         {
             j.sequence += 1;
@@ -300,7 +343,7 @@ pub fn load_schedule(d: Arc<Desktop>) {
 fn can_schedule(job: &Job, request: &str) -> bool {
     !job.paused
         && !job.quitting
-        && !job.pairing
+        && !job.pairing_busy
         && job.card.is_none()
         && job.copy_stop.is_none()
         && job.schedule.as_ref().is_some_and(|s| s.request == request)
@@ -355,7 +398,7 @@ async fn check_binding(
         if !s.paired_locally || s.origin.is_none() {
             return Ok(false);
         }
-        job.pairing = true;
+        job.pairing_busy = true;
         job.sequence += 1;
         s
     };
@@ -369,7 +412,7 @@ async fn check_binding(
         let live = || {
             if !window.is_visible().unwrap_or(false) {return false;}
             let job = d.job.lock().unwrap();
-            job.pairing && !job.quitting && !job.paused && job.schedule.as_ref().is_some_and(|s|s.request==schedule.request)
+            job.pairing_busy && !job.quitting && !job.paused && job.schedule.as_ref().is_some_and(|s|s.request==schedule.request)
         };
         if rfd::MessageDialog::new()
             .set_title(if revoke {"断开本次配对？"} else {"只读核对 Hub 绑定？"})
@@ -388,7 +431,7 @@ async fn check_binding(
         Ok(true)
     }).await.unwrap_or_else(|_| Err("操作中断，请到 Hub 核对授权状态。".into()));
     let mut job = state.job.lock().unwrap();
-    job.pairing = false;
+    job.pairing_busy = false;
     if job.schedule.as_ref().is_some_and(|s| s.request == request) {
         match &result {
             Ok(true) if revoke => {
@@ -435,7 +478,7 @@ pub async fn pair_local(
         if s.ready() {
             return Ok(false);
         }
-        job.pairing = true;
+        job.pairing_busy = true;
         job.sequence += 1;
         s
     };
@@ -459,7 +502,7 @@ pub async fn pair_local(
                 return false;
             }
             let job = d.job.lock().unwrap();
-            job.pairing
+            job.pairing_busy
                 && !job.quitting
                 && !job.paused
                 && job
@@ -497,7 +540,7 @@ pub async fn pair_local(
     .await
     .unwrap_or_else(|_| Err("配对中断".into()));
     let mut job = state.job.lock().unwrap();
-    job.pairing = false;
+    job.pairing_busy = false;
     if matches!(result, Ok(true))
         && let Some(s) = job.schedule.as_mut()
         && s.request == request
@@ -657,12 +700,18 @@ pub fn approve_proposal(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
     request: String,
+    proof: String,
 ) -> bool {
     if window.label() != "main" || !window.is_visible().unwrap_or(false) {
         return false;
     }
     let mut j = state.job.lock().unwrap();
-    if j.paused || j.quitting || !j.card.as_mut().is_some_and(|c| c.approve(&request)) {
+    if j.paused
+        || j.quitting
+        || !j.card.as_mut().is_some_and(|c| {
+            c.preview.as_ref().is_some_and(|p| p.accepts(&proof)) && c.approve(&request)
+        })
+    {
         return false;
     }
     j.sequence += 1;
@@ -673,12 +722,18 @@ pub fn apply_filter_change(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
     request: String,
+    proof: String,
 ) -> bool {
     if window.label() != "main" || !window.is_visible().unwrap_or(false) {
         return false;
     }
     let mut j = state.job.lock().unwrap();
-    if j.paused || j.quitting || !j.card.as_mut().is_some_and(|c| c.approve_change(&request)) {
+    if j.paused
+        || j.quitting
+        || !j.card.as_mut().is_some_and(|c| {
+            c.preview.as_ref().is_some_and(|p| p.accepts(&proof)) && c.approve_change(&request)
+        })
+    {
         return false;
     }
     j.sequence += 1;
@@ -752,6 +807,38 @@ mod tests {
         assert!(!c.approve_change("stale"));
         assert!(c.approve_change("id"));
         assert!(!c.approve_change("id"));
+    }
+    #[test]
+    fn text_cannot_leave_review_or_survive_missing_authorization() {
+        let mut c = Card::new();
+        c.transition(Phase::Review);
+        c.text_task = true;
+        c.prompt = Some("private fixture".into());
+        assert!(c.for_view().prompt.is_none());
+        assert!(c.stop());
+        assert!(c.prompt.is_none());
+    }
+
+    #[test]
+    fn snapshots_do_not_publish_a_result_before_successful_reconciliation() {
+        let mut c = Card::new();
+        c.execution = "exec".into();
+        c.request = "request".into();
+        c.native = true;
+        c.approved = true;
+        c.transition(Phase::Reconciling);
+        assert!(c.attach_answer("exec", "request", true, "42".into()));
+        for phase in [Phase::Reconciling, Phase::Unknown, Phase::StoppedPending] {
+            c.transition(phase);
+            let view = c.for_view();
+            assert!(!view.linked);
+            assert_eq!(view.answer, None);
+        }
+        c.transition(Phase::Proposed);
+        assert_eq!(c.for_view().answer, Some("42".into()));
+        assert!(c.for_view().linked);
+        c.cancelled = true;
+        assert!(c.for_view().answer.is_none());
     }
     #[test]
     fn native_answer_is_bound_to_one_approved_execution_and_request() {

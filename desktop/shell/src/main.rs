@@ -9,6 +9,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+use witchup_core::model_settings::{self, Preference, Saved, Use};
 use witchup_core::monitor::{Local, Reading};
 use witchup_core::tools::bridge::Observation;
 use witchup_core::{Grant, Image, Item, Summary, history, recover, scan};
@@ -48,13 +49,17 @@ mod vault;
 
 #[derive(Default)]
 struct Job {
-    service: witchup_core::service::Service,
-    scan_job: service::Ticket,
-    patrol: reports::Plan,
+    binding_epoch: u64,
+    inspecting: bool,
+    binding: Option<witchup_core::tools::bridge::Binding>,
+    pairing: Option<witchup_core::tools::bridge::Pairing>,
     batch: Vec<proposal::batch::Slot>,
     handoff_check: Option<Observation>,
     schedule: Option<witchup_core::tools::proposal::Schedule>,
-    pairing: bool,
+    pairing_busy: bool,
+    service: witchup_core::service::Service,
+    scan_job: service::Ticket,
+    patrol: reports::Plan,
     binding_event: Option<proposal::BindingEvent>,
     schedule_error: bool,
     copy: vault::CopyState,
@@ -75,6 +80,7 @@ struct Job {
 struct Desktop {
     tree_query: Mutex<()>,
     model_query: Mutex<()>,
+    cpu_request: Mutex<Option<(u64, u32)>>,
     rebuilding: std::sync::atomic::AtomicBool,
     cleanup: Mutex<cleanup::Session>,
     monitor: Mutex<Local>,
@@ -94,6 +100,44 @@ struct Desktop {
     job: Mutex<Job>,
 }
 impl Job {
+    fn expire_pairing(&mut self) {
+        if self.pairing.as_ref().is_some_and(|p| p.expired()) {
+            self.invalidate_binding();
+            self.startup_check = Some(Observation::Expired);
+        }
+    }
+    fn invalidate_binding(&mut self) -> u64 {
+        // A task-only launch has no startup check, but its old approval
+        // must still fail and both polling streams need a new sequence.
+        if let Some(card) = self.card.as_mut() {
+            card.invalidate_display();
+        }
+        for slot in &self.batch {
+            slot.invalidate_display();
+        }
+        if self.startup_check.is_some() {
+            self.binding_epoch += 1;
+            self.startup_check = Some(Observation::Unavailable);
+            self.pairing = None;
+        }
+        self.sequence += 1;
+        self.sequence
+    }
+
+    fn finish_inspection(
+        &mut self,
+        epoch: u64,
+        result: (Observation, Option<witchup_core::tools::bridge::Pairing>),
+    ) {
+        self.inspecting = false;
+        if !self.quitting && epoch == self.binding_epoch {
+            self.startup_check = Some(result.0);
+            self.pairing = result.1;
+            self.expire_pairing();
+        }
+        self.sequence += 1;
+    }
+
     fn admit_scan(&mut self, grant: Grant) -> Result<(), String> {
         if self.quitting || self.paused || self.grant.is_some() || self.copy_stop.is_some() {
             return Err("当前无法开始新扫描".into());
@@ -159,6 +203,71 @@ fn start_local(
     let id = local.reserve(scope)?;
     *channel = Some(revoked);
     Some(id)
+}
+#[tauri::command]
+fn cancel_cpu(state: State<Arc<Desktop>>, generation: u64, request: u32) {
+    if let Ok(mut pending) = state.cpu_request.lock()
+        && *pending == Some((generation, request))
+    {
+        *pending = None;
+    }
+}
+#[tauri::command]
+async fn explain_cpu(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    generation: u64,
+    request: u32,
+) -> Result<witchup_core::explanation::Assessment, &'static str> {
+    let desktop = app.state::<Arc<Desktop>>().inner().clone();
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err("changed");
+    }
+    let key = Some((generation, request));
+    {
+        let mut pending = desktop.cpu_request.lock().map_err(|_| "busy")?;
+        if pending.is_some() {
+            return Err("busy");
+        }
+        *pending = key;
+    }
+    let worker = desktop.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _one = worker.model_query.try_lock().map_err(|_| "busy")?;
+        let active = || {
+            window.is_visible().unwrap_or(false)
+                && worker.cpu_request.lock().is_ok_and(|v| *v == key)
+                && worker
+                    .monitor
+                    .lock()
+                    .is_ok_and(|m| m.active() == Some(generation))
+                && worker.job.lock().is_ok_and(|j| !j.quitting)
+        };
+        if !active() {
+            return Err("changed");
+        }
+        let rows = worker
+            .monitor
+            .lock()
+            .map_err(|_| "changed")?
+            .history(generation)
+            .ok_or("changed")?;
+        model_settings::cpu::explain(&worker.dir, generation, &rows, active, |preview| {
+            rfd::MessageDialog::new()
+                .set_title("核对本次 CPU 分析与数据去向")
+                .set_description(preview)
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+                == rfd::MessageDialogResult::Ok
+        })
+    })
+    .await;
+    let mut pending = desktop.cpu_request.lock().map_err(|_| "changed")?;
+    if *pending != key {
+        return Err("changed");
+    }
+    *pending = None;
+    result.map_err(|_| "provider")?
 }
 #[tauri::command]
 async fn local_residents(
@@ -277,29 +386,145 @@ fn sample_hidden(state: &Arc<Desktop>) {
 }
 #[tauri::command]
 fn stop_local(state: State<Arc<Desktop>>, generation: u64) -> Result<(), ()> {
-    revoke_local(&state, Some(generation))
+    end_subscription(&state, Some(generation), false).map(|_| ())
+}
+#[derive(Serialize)]
+struct AccessStatus {
+    sequence: u64,
+    can_recheck: bool,
+    check: Option<Observation>,
+    pairing: Option<witchup_core::tools::bridge::Pairing>,
+    scan: Option<u64>,
+    hashing: bool,
+    monitor: Option<(u64, witchup_core::monitor::Scope)>,
+}
+
+#[tauri::command]
+async fn model_settings_read(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    purpose: Use,
+) -> Result<Saved, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        model_settings::read(&dir, purpose).map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum SettingsEdit {
+    Save { preference: Preference },
+    Clear,
+}
+
+#[tauri::command]
+async fn model_settings_update(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    purpose: Use,
+    expected: u32,
+    edit: SettingsEdit,
+) -> Result<Saved, ()> {
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || state.job.lock().map_err(|_| ())?.quitting
+    {
+        return Err(());
+    }
+    let dir = state.dir.clone();
+    let preference = match edit {
+        SettingsEdit::Save { preference } => Some(preference),
+        SettingsEdit::Clear => None,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        model_settings::update(&dir, purpose, expected, preference).map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+
+#[tauri::command]
+fn access_status(state: State<Arc<Desktop>>) -> Result<AccessStatus, ()> {
+    let monitor = state.monitor.try_lock().map_err(|_| ())?.subscription();
+    let mut job = state.job.try_lock().map_err(|_| ())?;
+    job.expire_pairing();
+    Ok(AccessStatus {
+        sequence: job.sequence,
+        can_recheck: job.binding.is_some() && !job.inspecting,
+        check: job.startup_check,
+        pairing: job.pairing.clone(),
+        scan: job.active_scan(),
+        hashing: job.grant.as_ref().is_some_and(Grant::allows_hashing),
+        monitor,
+    })
+}
+
+#[tauri::command]
+fn invalidate_binding(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) -> Result<u64, ()> {
+    if window.label() != "main" {
+        return Err(());
+    }
+    Ok(state.job.lock().map_err(|_| ())?.invalidate_binding())
+}
+
+#[tauri::command]
+fn recheck_binding(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) -> bool {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return false;
+    }
+    let d = state.inner().clone();
+    let (binding, epoch) = {
+        let mut job = d.job.lock().unwrap();
+        if job.quitting || job.inspecting {
+            return false;
+        }
+        let Some(binding) = job.binding.clone() else {
+            return false;
+        };
+        job.pairing = None;
+        job.inspecting = true;
+        job.startup_check = Some(Observation::Checking);
+        job.sequence += 1;
+        (binding, job.binding_epoch)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = binding.inspect();
+        d.job.lock().unwrap().finish_inspection(epoch, result);
+    });
+    true
+}
+#[tauri::command]
+fn revoke_monitor(state: State<Arc<Desktop>>, generation: u64) -> Result<bool, ()> {
+    end_subscription(&state, Some(generation), true)
 }
 // Match sample_hidden's lock order. Release all locks before notifying the view.
 fn revoke_local(state: &Desktop, expected: Option<u64>) -> Result<(), ()> {
+    end_subscription(state, expected, true).map(|_| ())
+}
+fn end_subscription(state: &Desktop, expected: Option<u64>, notify: bool) -> Result<bool, ()> {
     let (id, channel) = {
         let mut slot = state.background.lock().map_err(|_| ())?;
         let mut local = state.monitor.lock().map_err(|_| ())?;
         let Some(id) = local.cancellable() else {
-            return Ok(());
+            return Ok(false);
         };
         if expected.is_some_and(|generation| generation != id) {
-            return Ok(());
+            return Ok(false);
         }
         slot.take();
         local.stop();
         (id, state.revoked.lock().map_err(|_| ())?.take())
     };
-    if expected.is_none()
-        && let Some(channel) = channel
-    {
+    if notify && let Some(channel) = channel {
         let _ = channel.send(id);
     }
-    Ok(())
+    Ok(true)
 }
 #[derive(Serialize)]
 struct View {
@@ -326,7 +551,8 @@ struct View {
 
 #[tauri::command]
 fn snapshot(state: State<Arc<Desktop>>) -> View {
-    let job = state.job.lock().unwrap();
+    let mut job = state.job.lock().unwrap();
+    job.expire_pairing();
     #[cfg(feature = "smoke")]
     if job.startup_check != Some(Observation::Checking) {
         if let Some(s) = &job.last {
@@ -341,10 +567,10 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         model_batch: (job.grant.is_none() && job.model_lists.len() > 1).then_some(job.scan_job.id),
         capacity_notice: job.patrol.notice.clone(),
         batch,
-        proposal: job.card.clone(),
+        proposal: job.card.as_ref().map(proposal::Card::for_view),
         handoff_check: job.handoff_check,
         schedule: job.schedule.clone(),
-        pairing: job.pairing,
+        pairing: job.pairing_busy,
         binding_event: job.binding_event,
         schedule_error: job.schedule_error,
         copy: job.copy.clone(),
@@ -430,6 +656,7 @@ async fn pick_scan(
     state: State<'_, Arc<Desktop>>,
     hash: bool,
     reconcile: bool,
+    exclude_private: bool,
 ) -> Result<bool, String> {
     // The local candidate verifies both binaries before opening the WebView.
     if !crate::product_enabled() {
@@ -443,11 +670,25 @@ async fn pick_scan(
     else {
         return Ok(false);
     };
-    let grant = Grant::local(folder.path(), std::slice::from_ref(&state.dir), hash)
-        .map_err(|_| "无法读取该位置，或该目录受保护")?;
+    let Some(private) = private_roots(folder.path(), exclude_private).await else {
+        return Ok(false);
+    };
+    let grant = Grant::inventory(folder.path(), &state.dir, &private, hash)
+        .map_err(|_| "目录不可用或受保护。排除项必须是所选目录内的子目录。")?;
     let grant =
         Grant::combine(vec![grant], minimum.unwrap_or_default()).map_err(|_| "查重下限无效")?;
     begin_scan(state.inner().clone(), image, grant, reconcile, None)
+}
+async fn private_roots(root: &std::path::Path, enabled: bool) -> Option<Vec<PathBuf>> {
+    if !enabled {
+        return Some(Vec::new());
+    }
+    let items = rfd::AsyncFileDialog::new()
+        .set_directory(root)
+        .set_title("选择扫描时排除的私密子目录，可多选。取消将放弃本次操作")
+        .pick_folders()
+        .await?;
+    (!items.is_empty()).then(|| items.iter().map(|i| i.path().to_owned()).collect())
 }
 fn begin_scan(
     state: Arc<Desktop>,
@@ -574,6 +815,34 @@ fn stop(d: &Desktop) {
 #[tauri::command]
 fn cancel(state: State<Arc<Desktop>>, generation: u64) -> bool {
     state.job.lock().unwrap().cancel_scan(generation)
+}
+
+#[cfg(all(test, feature = "smoke"))]
+#[test]
+fn offline_invalidates_inflight_checks_without_stopping_local_work() {
+    let mut unbound = Job::default();
+    assert_eq!(unbound.invalidate_binding(), 1);
+    assert_eq!(unbound.invalidate_binding(), 2);
+    assert!(unbound.startup_check.is_none());
+    let mut job = Job {
+        inspecting: true,
+        startup_check: Some(Observation::Checking),
+        ..Default::default()
+    };
+    let epoch = job.binding_epoch;
+    let tmp = tempfile::tempdir().unwrap();
+    job.admit_scan(Grant::local(tmp.path(), &[], false).unwrap())
+        .unwrap();
+    let scan = job.active_scan().unwrap();
+    let floor = job.invalidate_binding();
+    assert!(floor > scan);
+    assert!(job.inspecting);
+    job.finish_inspection(epoch, (Observation::Matched, None));
+    assert!(!job.inspecting);
+    assert!(job.startup_check == Some(Observation::Unavailable));
+    assert!(job.cancel_scan(scan));
+    job.finish_inspection(job.binding_epoch, (Observation::Mismatch, None));
+    assert!(job.startup_check == Some(Observation::Mismatch));
 }
 
 #[cfg(all(test, feature = "smoke"))]
@@ -807,6 +1076,7 @@ fn main() {
             app.manage(Arc::new(Desktop {
                 tree_query: Mutex::default(),
                 model_query: Mutex::default(),
+                cpu_request: Mutex::default(),
                 rebuilding: Default::default(),
                 monitor: Mutex::default(),
                 revoked: Mutex::default(),
@@ -860,18 +1130,26 @@ fn main() {
                 });
             } else if cfg!(debug_assertions) && std::env::args_os().any(|a| a == "--check-active") {
                 let d = app.state::<Arc<Desktop>>().inner().clone();
-                d.job.lock().unwrap().startup_check = Some(Observation::Checking);
+                let epoch = {
+                    let mut job = d.job.lock().unwrap();
+                    job.inspecting = true;
+                    job.startup_check = Some(Observation::Checking);
+                    job.binding_epoch
+                };
                 std::thread::spawn(move || {
                     use std::io::Read;
                     let mut b = Vec::new();
-                    let observed = if std::io::stdin().take(1025).read_to_end(&mut b).is_ok() {
-                        witchup_core::tools::bridge::observe(&b)
+                    let binding = if std::io::stdin().take(1025).read_to_end(&mut b).is_ok() {
+                        witchup_core::tools::bridge::Binding::parse(&b).ok()
                     } else {
-                        Observation::Unavailable
+                        None
                     };
+                    let (observed, pairing) = binding
+                        .as_ref()
+                        .map_or((Observation::Unavailable, None), |b| b.inspect());
                     let mut j = d.job.lock().unwrap();
-                    j.startup_check = Some(observed);
-                    j.sequence += 1;
+                    j.binding = binding;
+                    j.finish_inspection(epoch, (observed, pairing));
                 });
             }
             let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
@@ -958,6 +1236,12 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            access_status,
+            model_settings_read,
+            model_settings_update,
+            invalidate_binding,
+            recheck_binding,
+            revoke_monitor,
             quit_desktop,
             processes::read_processes,
             processes::process_action,
@@ -1042,6 +1326,8 @@ fn main() {
             start_local,
             read_local,
             local_residents,
+            explain_cpu,
+            cancel_cpu,
             desktop_tree,
             stop_local
         ])

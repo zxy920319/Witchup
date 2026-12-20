@@ -9,6 +9,13 @@ const card = {
   project: "p",
   ticket: "t",
   request: "r",
+  preview: {
+    device: "dev-a",
+    version: "test",
+    epoch: "5",
+    expires: Math.floor(Date.now() / 1000) + 1000,
+    proof: "approval-5",
+  },
   revision: 9,
 };
 it("shows only the current execution without exposing transport identifiers or promising resume", async () => {
@@ -31,14 +38,41 @@ it("shows only the current execution without exposing transport identifiers or p
   expect(view.find("[data-stop]").exists()).toBe(true);
   view.unmount();
 });
-it("sends only the selected request, never starts without approval", async () => {
+it("disables late approvals but keeps the request-bound stop", async () => {
+  vi.useFakeTimers();
+  const view = mount(Proposal, {
+    props: {
+      card: {
+        ...card,
+        preview: {
+          ...card.preview,
+          expires: Math.floor(Date.now() / 1000) + 2,
+        },
+      },
+      paused: false,
+    },
+  });
+  try {
+    expect(view.text()).toContain("授权代次 5");
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
+    expect(view.get("[data-stop]").attributes("disabled")).toBeUndefined();
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+it("sends the selected request and local approval proof", async () => {
   const view = mount(Proposal, { props: { card, paused: true } });
   expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
   expect(invoke).not.toHaveBeenCalled();
   await view.setProps({ paused: false });
   await view.get("[data-approve]").trigger("click");
   await flushPromises();
-  expect(invoke).toHaveBeenLastCalledWith("approve_proposal", { request: "r" });
+  expect(invoke).toHaveBeenLastCalledWith("approve_proposal", {
+    request: "r",
+    proof: "approval-5",
+  });
   await view.setProps({ card: { ...card, phase: "running" } });
   expect(view.find("[data-approve]").exists()).toBe(false);
   await view.get("[data-stop]").trigger("click");
@@ -119,6 +153,7 @@ it("keeps Codex execution separate from a one-file write", async () => {
   await flushPromises();
   expect(invoke).toHaveBeenLastCalledWith("apply_filter_change", {
     request: "r",
+    proof: "approval-5",
   });
   await view.setProps({ card: { ...c, phase: "applied" } });
   expect(view.text()).toContain("尚待测试");
@@ -151,16 +186,32 @@ it("explains native access and keeps the answer local without offering a write",
   expect(view.text()).toContain("不能续聊");
 });
 it.each([
-  [true, "Antigravity CLI 1.5.26"],
-  [false, "DSH 0.3.0-rc.2"],
-] as const)("names the reviewed native profile %s", (agy, name) => {
-  const view = mount(Proposal, {
-    props: { card: { ...card, native: true, agy }, paused: false },
-  });
-  expect(view.text()).toContain(name);
-  expect(view.text()).not.toContain("只读运行");
-  expect(view.find("[data-apply]").exists()).toBe(false);
-});
+  [true, "Antigravity CLI", "1.5.26"],
+  [false, "DSH", "0.3.0-rc.2"],
+] as const)(
+  "names the reviewed native profile %s",
+  async (agy, name, version) => {
+    const view = mount(Proposal, {
+      props: {
+        card: {
+          ...card,
+          native: true,
+          agy,
+          preview: { ...card.preview, version },
+        },
+        paused: false,
+      },
+    });
+    expect(view.text()).toContain(name + " " + version);
+    await view.setProps({
+      card: { ...card, native: true, agy, preview: null },
+    });
+    expect(view.text()).not.toContain(version);
+    expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
+    expect(view.text()).not.toContain("只读运行");
+    expect(view.find("[data-apply]").exists()).toBe(false);
+  },
+);
 it("identifies the separate local-only DSH key decision", async () => {
   const view = mount(Proposal, {
     props: { card: { ...card, native: true, dsh_api: true }, paused: false },
@@ -170,6 +221,23 @@ it("identifies the separate local-only DSH key decision", async () => {
   expect(view.get("[data-approve]").text()).toContain("授权本次 DSH API 调用");
   await view.setProps({ card: { ...card, native: true } });
   expect(view.text()).not.toContain("DEEPSEEK_API_KEY");
+});
+it("hides expired text and prevents approval without the original content", async () => {
+  const c = { ...card, execution: "run", text_task: true, native: true };
+  const v = mount(Proposal, { props: { card: c, paused: false } });
+  expect(v.get("[data-approve]").attributes("disabled")).toBeDefined();
+  expect(v.text()).not.toContain("算术");
+  await v.setProps({
+    card: {
+      ...c,
+      prompt: "private fixture",
+      preview: { ...card.preview, expires: 1 },
+    },
+  });
+  expect(v.text()).not.toContain("private fixture");
+  expect(v.get("[data-approve]").attributes("disabled")).toBeDefined();
+  expect(v.get("[data-stop]").attributes("disabled")).toBeUndefined();
+  v.unmount();
 });
 it("renders multiline tasks and results as text", async () => {
   const c = {

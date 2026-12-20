@@ -38,7 +38,7 @@ const labels: Record<string, string> = {
   syncing: "核对停止回执",
 };
 async function act(action: string, request?: string) {
-  if (pending.value) return;
+  if (pending.value || (inventory.stale && action !== "stop_proposal")) return;
   pending.value = true;
   notice.value = "";
   try {
@@ -108,6 +108,7 @@ async function act(action: string, request?: string) {
         v-if="t.card"
         batch
         :card="t.card"
+        :stale="inventory.stale"
         :paused="inventory.state.paused"
         @refresh="inventory.refresh"
       />

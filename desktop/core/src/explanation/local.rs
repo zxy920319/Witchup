@@ -308,7 +308,23 @@ impl Conversation {
         let provider = settings(dir)?.ok_or("no provider")?;
         let (facts, scope, ttl) = snapshot(dir, run)?;
         let grant = store::control(dir)?.query_row("SELECT randomblob(16)", [], |r| r.get(0))?;
+        let endpoint = tag(&serde_json::to_vec(&provider.endpoint)?);
         let key = Selection {
+            // Loopback can be a proxy. Every turn still needs explicit review.
+            route: ModelRoute {
+                endpoint,
+                model: tag(&serde_json::to_vec(&provider.model)?),
+                protocol: match provider.endpoint.protocol {
+                    Protocol::Ollama => super::Protocol::Ollama,
+                    Protocol::Compatible => super::Protocol::OpenAiCompatible,
+                },
+                purpose: super::Purpose::Explain,
+                authentication: Authentication::NoKeyRequired,
+                destination: Destination::External(endpoint),
+                approved_external: Some(endpoint),
+                revision: u64::from_le_bytes(tag(&serde_json::to_vec(&provider)?)[..8].try_into()?)
+                    .max(1),
+            },
             source: Source::Vault,
             device: tag(dir.as_os_str().as_encoded_bytes()),
             project: scope,
@@ -331,6 +347,15 @@ impl Conversation {
         self.context.clear()
     }
     pub fn ask(&self, dir: &Path, question: &str, active: impl Fn() -> bool) -> Result<Assessment> {
+        self.ask_reviewed(dir, question, active, |_, _, _| false)
+    }
+    pub fn ask_reviewed(
+        &self,
+        dir: &Path,
+        question: &str,
+        active: impl Fn() -> bool,
+        review: impl FnOnce(&Settings, Input<'_>, Instant) -> bool,
+    ) -> Result<Assessment> {
         let current = || {
             if !active() || settings(dir).ok().flatten().as_ref() != Some(&self.provider) {
                 return None;
@@ -338,12 +363,17 @@ impl Conversation {
             let (facts, scope, _) = snapshot(dir, self.run).ok()?;
             (facts == self.facts && scope == self.key.project).then_some(self.key)
         };
-        self.context.ask(question, current, |input| {
-            self.provider
-                .infer(self.provider.endpoint.addr()?, input, || {
-                    current().is_some()
-                })
-        })
+        self.context.ask_reviewed(
+            question,
+            current,
+            |_, input, until| review(&self.provider, input, until),
+            |input| {
+                self.provider
+                    .infer(self.provider.endpoint.addr()?, input, || {
+                        current().is_some()
+                    })
+            },
+        )
     }
 }
 #[cfg(test)]

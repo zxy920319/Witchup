@@ -8,6 +8,13 @@ pub struct Slot {
     count: Option<usize>,
 }
 impl Slot {
+    pub fn invalidate_display(&self) {
+        let mut job = self.host.job.lock().unwrap();
+        if let Some(card) = job.card.as_mut() {
+            card.invalidate_display();
+            job.sequence += 1;
+        }
+    }
     pub fn busy(&self) -> bool {
         matches!(
             self.status,
@@ -51,7 +58,7 @@ pub fn snapshot(j: &Job) -> (Vec<Row>, u64) {
                 tool: p.tool,
                 status: slot.status,
                 count: slot.count,
-                card: host.card.clone(),
+                card: host.card.as_ref().map(Card::for_view),
                 recipient: slot.task.recipient().map(str::to_owned),
             }
         })
@@ -78,6 +85,7 @@ pub fn load(d: Arc<Desktop>) {
                 monitor: Mutex::default(),
                 tree_query: Mutex::default(),
                 model_query: Mutex::default(),
+                cpu_request: Mutex::default(),
                 rebuilding: Default::default(),
                 revoked: Mutex::default(),
                 background: Mutex::default(),
@@ -196,6 +204,7 @@ pub fn batch_action(
     window: tauri::WebviewWindow,
     request: String,
     action: String,
+    proof: Option<String>,
 ) -> bool {
     if !visible(&window) {
         return false;
@@ -220,13 +229,13 @@ pub fn batch_action(
     match action.as_str() {
         "check" if matches!(slot.status, "new" | "blocked" | "ready") => slot.status = "checking",
         "approve_proposal" if slot.status == "running" => {
-            return host
-                .job
-                .lock()
-                .unwrap()
-                .card
-                .as_mut()
-                .is_some_and(|c| c.approve(&request));
+            return host.job.lock().unwrap().card.as_mut().is_some_and(|c| {
+                c.preview
+                    .as_ref()
+                    .zip(proof.as_ref())
+                    .is_some_and(|(p, key)| p.accepts(key))
+                    && c.approve(&request)
+            });
         }
         "stop_proposal" if matches!(slot.status, "running" | "queued") => {
             slot.stop();

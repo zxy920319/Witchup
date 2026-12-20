@@ -31,6 +31,7 @@ const props = defineProps<{
     path: string;
   };
 }>();
+const privateRoots = ref(false);
 const pending = ref(false),
   message = ref("");
 const advice = computed(() => {
@@ -53,11 +54,15 @@ async function locate() {
   message.value = "";
   try {
     if (
-      await invoke<boolean>("locate", { id: props.id, entry: props.file.entry })
+      await invoke<boolean>("locate", {
+        id: props.id,
+        entry: props.file.entry,
+        ...(privateRoots.value ? { excludePrivate: true } : {}),
+      })
     )
       message.value = "已请求资源管理器选中该项。";
   } catch {
-    message.value = "无法定位，请核对原扫描根目录和文件是否变化。";
+    message.value = "无法定位，请核对扫描根目录、排除目录和文件是否变化。";
   } finally {
     pending.value = false;
   }
@@ -68,6 +73,13 @@ async function locate() {
     <summary>清理建议</summary>
     <p>依据为本机扫描 #{{ id }} · {{ file.path }}</p>
     <p>{{ advice }}</p>
+    <label
+      ><input
+        v-model="privateRoots"
+        type="checkbox"
+        :disabled="pending"
+      />重新选择原扫描排除的私密目录</label
+    >
     <p>尚未确认创建程序或文件用途。清理前请核对是否仍在使用。</p>
     <button class="outline" :disabled="pending" @click="locate">
       定位文件

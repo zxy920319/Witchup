@@ -6,6 +6,7 @@ import { taskMessage } from "./taskStatus";
 import Trend from "./Trend.vue";
 import ProcessTree from "./ProcessTree.vue";
 import LocalModels from "./LocalModels.vue";
+import CpuExplanation from "./CpuExplanation.vue";
 import ServiceList, { type ServiceSnapshot } from "./ServiceList.vue";
 defineProps<{
   visible?: boolean;
@@ -318,7 +319,7 @@ async function start() {
       } else if (generation === id) {
         generation = undefined;
         stop();
-        message.value = "本机监控已从托盘停止，趋势已清空。";
+        message.value = "本机监控已停止，趋势已清空。";
       } else early = id;
     };
     if (
@@ -506,6 +507,16 @@ const time = (n: number) =>
           :percent="metric === 'cpu' || metric === 'memory' || metric === 'gpu'"
         />
         <p v-else class="meta">暂无可用读数</p>
+        <CpuExplanation
+          v-if="
+            metric === 'cpu' &&
+            visible !== false &&
+            generation != null &&
+            !stale
+          "
+          :key="generation"
+          :generation="generation"
+        />
         <div class="tools net">
           <span>物理网卡合计</span
           ><span>接收 {{ stale ? "已过期" : rate(latest.receive_bps) }}</span

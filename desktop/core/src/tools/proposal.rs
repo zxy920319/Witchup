@@ -33,6 +33,28 @@ struct Plan {
     baseline: [u8; 32],
     input: [u8; 32],
 }
+// A route fixes both the executable and the exact reviewed input. In
+// particular the two native DSH credential paths cannot share approvals.
+fn route(capability: Capability, text: Option<&str>) -> Result<(Tool, [u8; 32])> {
+    if let Some(tool) = text_tool(capability) {
+        return Ok((
+            tool,
+            native::Task::new(tool, text.ok_or("missing task")?)?.digest()?,
+        ));
+    }
+    if text.is_some() {
+        return Err("unexpected input".into());
+    }
+    Ok(match capability {
+        Capability::DshProposal => (Tool::Dsh, dsh::fixture_digest()),
+        Capability::AgyNativeCheck => (Tool::Agy, native::input(Tool::Agy)?),
+        Capability::CodexNativeCheck => (Tool::Codex, native::input(Tool::Codex)?),
+        Capability::DshApiCheck => (Tool::Dsh, native::commitment(Tool::Dsh, true)?),
+        Capability::DshNativeCheck => (Tool::Dsh, native::input(Tool::Dsh)?),
+        Capability::CodexFilterChange => (Tool::Codex, codex::input()),
+        _ => return Err("unsupported capability".into()),
+    })
+}
 fn text_tool(cap: Capability) -> Option<Tool> {
     match cap {
         Capability::CodexText => Some(Tool::Codex),
@@ -206,22 +228,7 @@ impl Plan {
     fn parse(bytes: &[u8]) -> Result<Self> {
         let (frame, text) = split(bytes)?;
         let p: Self = canonical(frame)?;
-        let expected = if let Some(tool) = text_tool(p.capability) {
-            native::Task::new(tool, text.ok_or("missing task")?)?.digest()?
-        } else {
-            if text.is_some() {
-                return Err("unexpected input".into());
-            }
-            match p.capability {
-                Capability::DshProposal => dsh::fixture_digest(),
-                Capability::AgyNativeCheck => native::input(Tool::Agy)?,
-                Capability::CodexNativeCheck => native::input(Tool::Codex)?,
-                Capability::DshApiCheck => native::commitment(Tool::Dsh, true)?,
-                Capability::DshNativeCheck => native::input(Tool::Dsh)?,
-                Capability::CodexFilterChange => codex::input(),
-                _ => return Err("unsupported capability".into()),
-            }
-        };
+        let (_, expected) = route(p.capability, text)?;
         if !p.target.valid()
             || p.request == [0; 16]
             || p.approval == [0; 16]
@@ -555,6 +562,80 @@ impl Phase {
         )
     }
 }
+/// A local approval is bound to the exact delivered action and reviewed package.
+/// The UI can return a proof but never receives the live permit.
+#[derive(Clone, Serialize)]
+pub struct Preview {
+    device: String,
+    epoch: String,
+    expires: i64,
+    version: &'static str,
+    proof: String,
+    #[serde(skip)]
+    permit: crate::delegation::Permit,
+}
+impl Preview {
+    fn new(
+        req: &Request,
+        permit: &crate::delegation::Permit,
+        tool: Tool,
+        package: [u8; 32],
+        prompt: Option<&str>,
+    ) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        if !permit.matches(req)
+            || package == [0; 32]
+            || route(req.grant.offer.capability, prompt)? != (tool, req.input)
+        {
+            return Err("unavailable approval".into());
+        }
+        let version = super::harness::pinned_version(tool)?;
+        let proof = Sha256::new()
+            .chain_update(b"desktop-review-v1")
+            .chain_update(req.intent()?.digest)
+            .chain_update(package)
+            .chain_update(tool.name())
+            .chain_update(version)
+            .finalize();
+        Ok(Self {
+            device: uuid(req.grant.offer.target.device),
+            epoch: req.grant.epoch.to_string(),
+            expires: req.grant.expires,
+            version,
+            proof: format!("{proof:x}"),
+            permit: permit.clone(),
+        })
+    }
+    pub fn accepts(&self, proof: &str) -> bool {
+        self.proof == proof && self.live()
+    }
+    pub fn live(&self) -> bool {
+        self.permit.valid()
+    }
+    /// Retire the last displayed proof without renewing or replacing the lease.
+    pub fn refresh_display(&mut self) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        self.proof = format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update(b"desktop-review-refresh")
+                .chain_update(&self.proof)
+                .chain_update(crate::delegation::nonce()?)
+                .finalize()
+        );
+        Ok(())
+    }
+    pub fn for_change(&mut self) {
+        use sha2::{Digest, Sha256};
+        self.proof = format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update(b"apply-filter-change")
+                .chain_update(&self.proof)
+                .finalize()
+        );
+    }
+}
 pub struct Review {
     pub project: String,
     pub ticket: String,
@@ -562,6 +643,7 @@ pub struct Review {
     pub request: String,
     pub revision: i64,
     pub capability: Capability,
+    pub preview: Preview,
     pub prompt: Option<String>,
 }
 pub trait Controls {
@@ -668,18 +750,7 @@ fn run_checked(
                 | Capability::DshApiCheck
                 | Capability::AgyNativeCheck
         );
-    let package = Registry::default().reviewed(
-        if let Some(t) = text_tool(plan.capability) {
-            t
-        } else if change || plan.capability == Capability::CodexNativeCheck {
-            Tool::Codex
-        } else if plan.capability == Capability::AgyNativeCheck {
-            Tool::Agy
-        } else {
-            Tool::Dsh
-        },
-        true,
-    )?;
+    let package = Registry::default().reviewed(route(plan.capability, prompt)?.0, true)?;
     // Keep the approved identity independently of the handle reacquired
     // after exit. The ledger also checks its durable approval proof.
     use sha2::{Digest, Sha256};
@@ -735,6 +806,7 @@ fn run_checked(
             request: uuid(plan.request),
             revision: plan.target.revision,
             capability: plan.capability,
+            preview: Preview::new(&req, &permit, package.tool(), package.hash(), prompt)?,
             prompt: prompt.map(str::to_owned),
         });
         let poll =
@@ -928,6 +1000,130 @@ mod tests {
             baseline: [12; 32],
             input: dsh::fixture_digest(),
         }
+    }
+    #[test]
+    fn preview_is_scoped_to_delivery_package_and_live_lease() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let p = sample();
+        let mut desk = Desktop::open(d.path(), p.target)?;
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64;
+        let grant = Grant {
+            offer: desk.offer(p.capability)?,
+            epoch: 1,
+            lease: [22; 16],
+            issued: t,
+            expires: t + 60,
+        };
+        let permit = desk.accept(grant)?;
+        let req = p.request(grant);
+        let preview = Preview::new(&req, &permit, Tool::Dsh, [1; 32], None)?;
+        assert!(preview.accepts(&preview.proof));
+        assert!(Preview::new(&req, &permit, Tool::Codex, [1; 32], None).is_err());
+        let mut other = req;
+        other.grant.offer.target.device = [9; 16];
+        assert!(Preview::new(&other, &permit, Tool::Dsh, [1; 32], None).is_err());
+        other = req;
+        other.input = [99; 32];
+        assert!(Preview::new(&other, &permit, Tool::Dsh, [1; 32], None).is_err());
+        assert!(!Preview::new(&req, &permit, Tool::Dsh, [2; 32], None)?.accepts(&preview.proof));
+        let mut write = preview.clone();
+        write.for_change();
+        assert!(!write.accepts(&preview.proof));
+        for mut display in [preview.clone(), write.clone()] {
+            let old = display.proof.clone();
+            display.refresh_display()?;
+            assert!(!display.accepts(&old));
+            assert!(display.accepts(&display.proof));
+            assert_eq!(display.expires, preview.expires);
+            assert_eq!(display.epoch, preview.epoch);
+        }
+        desk.revoke(grant)?;
+        assert!(!preview.accepts(&preview.proof));
+        assert!(!write.accepts(&write.proof));
+        Ok(())
+    }
+    #[test]
+    fn native_previews_reject_other_profiles_and_revoked_permits() -> Result<()> {
+        let mut proofs = std::collections::BTreeSet::new();
+        for (capability, tool, version) in [
+            (Capability::CodexNativeCheck, Tool::Codex, "0.175.0"),
+            (Capability::DshNativeCheck, Tool::Dsh, "0.3.0-rc.2"),
+            (Capability::DshApiCheck, Tool::Dsh, "0.3.0-rc.2"),
+            (Capability::AgyNativeCheck, Tool::Agy, "1.5.26"),
+        ] {
+            let d = tempfile::tempdir()?;
+            let mut plan = sample();
+            plan.capability = capability;
+            plan.input = route(capability, None)?.1;
+            let mut desk = Desktop::open(d.path(), plan.target)?;
+            let issued = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs() as i64;
+            let grant = Grant {
+                offer: desk.offer(capability)?,
+                epoch: 1,
+                lease: [22; 16],
+                issued,
+                expires: issued + 60,
+            };
+            let permit = desk.accept(grant)?;
+            let mut req = plan.request(grant);
+            let preview = Preview::new(&req, &permit, tool, [2; 32], None)?;
+            assert_eq!(preview.version, version);
+            assert!(proofs.insert(preview.proof.clone()));
+            assert!(preview.accepts(&preview.proof));
+            assert!(Preview::new(&req, &permit, Tool::Gemini, [2; 32], None).is_err());
+            req.input = if capability == Capability::DshApiCheck {
+                native::input(Tool::Dsh)?
+            } else {
+                native::dsh_api_input()?
+            };
+            assert!(Preview::new(&req, &permit, tool, [2; 32], None).is_err());
+            desk.revoke(grant)?;
+            assert!(!preview.accepts(&preview.proof));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn text_preview_binds_exact_prompt_and_tool() -> Result<()> {
+        let text = "first line\nsecond";
+        for capability in [
+            Capability::CodexText,
+            Capability::AgyText,
+            Capability::DshApiText,
+        ] {
+            let d = tempfile::tempdir()?;
+            let mut p = sample();
+            p.capability = capability;
+            let (tool, input) = route(capability, Some(text))?;
+            p.input = input;
+            let mut desk = Desktop::open(d.path(), p.target)?;
+            let issued = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs() as i64;
+            let g = Grant {
+                offer: desk.offer(capability)?,
+                epoch: 1,
+                lease: [22; 16],
+                issued,
+                expires: issued + 60,
+            };
+            let permit = desk.accept(g)?;
+            let req = p.request(g);
+            let preview = Preview::new(&req, &permit, tool, [2; 32], Some(text))?;
+            assert!(preview.accepts(&preview.proof));
+            assert!(
+                Preview::new(&req, &permit, tool, [2; 32], Some("first line\nsecond!")).is_err()
+            );
+            assert!(Preview::new(&req, &permit, tool, [2; 32], None).is_err());
+            assert!(Preview::new(&req, &permit, Tool::Claude, [2; 32], Some(text)).is_err());
+            desk.revoke(g)?;
+            assert!(!preview.accepts(&preview.proof));
+        }
+        Ok(())
     }
     #[test]
     #[ignore = "requires a pinned Client beside the test executable and a disposable APPDATA"]

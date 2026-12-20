@@ -35,6 +35,8 @@ import {
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
 import SpaceMap from "./SpaceMap.vue";
+import AccessSettings from "./AccessSettings.vue";
+const settings = ref(false);
 import type { Metric } from "./monitor";
 const metric = ref<Metric | "gpu" | "receive" | "send" | "read" | "write">("cpu");
 const historyLimit = ref(30);
@@ -121,11 +123,43 @@ function openMonitor() {
 }
 const startupChecks = {
   checking: "正在通过 Client 核对 Hub 执行记录…",
-  matched: "启动时已核对 Hub 执行记录。此结果仅供查看。",
-  mismatch: "启动时的执行记录与 Hub 不一致，未接管任务。",
-  unavailable: "启动时未能核对 Hub 执行记录。本机盘点仍可使用。",
+  expired: "Hub 授权已到期，请在设备与权限中重新核对。",
+  matched: "已核对 Hub 执行记录。此结果仅供查看。",
+  mismatch: "绑定或执行记录与 Hub 不一致，未接管任务。",
+  unavailable: "未能核对 Hub 执行记录。本机盘点仍可使用。",
 };
 const store = useInventory();
+// A connectivity hint can invalidate a result, never grant access. Wait for
+// the native sequence barrier before displaying either polling stream again.
+const offline = ref(!navigator.onLine);
+const bindingFloor = ref(0);
+const masked = computed(
+  () =>
+    offline.value || store.stale || store.state.sequence < bindingFloor.value,
+);
+let transition = 0;
+async function connectionChanged(event?: Event) {
+  const token = ++transition;
+  offline.value = event ? event.type === "offline" : !navigator.onLine;
+  bindingFloor.value = Infinity;
+  try {
+    const sequence = await invoke<number>("invalidate_binding");
+    if (
+      !active ||
+      token !== transition ||
+      !Number.isSafeInteger(sequence) ||
+      sequence < 0
+    )
+      return;
+    bindingFloor.value = sequence;
+    if (!offline.value && store.state.startup_check && !document.hidden)
+      await invoke("recheck_binding");
+    if (active && token === transition) void store.refresh(true);
+  } catch {
+    // Keep an unconfirmed barrier masked. Local controls stay independent.
+  }
+}
+const excludePrivate = ref(false);
 const historyView = computed(() => section.value === "history");
 const hash = ref(localStorage.getItem("inventory.hash") === "true");
 const reconcile = ref(localStorage.getItem("inventory.reconcile") === "true");
@@ -207,6 +241,7 @@ async function showTasks() {
   document.querySelector<HTMLElement>("[data-tasks]")?.focus();
 }
 function keys(e: KeyboardEvent) {
+  if (settings.value) return;
   if (
     !panel.value?.$el.isConnected ||
     e.defaultPrevented ||
@@ -291,6 +326,9 @@ function trayScan() {
   if (!document.querySelector("dialog[open]")) void store.start(false, false);
 }
 onMounted(() => {
+  window.addEventListener("offline", connectionChanged);
+  window.addEventListener("online", connectionChanged);
+  if (offline.value) void connectionChanged();
   document.addEventListener("visibilitychange", visibilityChanged);
   window.addEventListener("witchup-tray-scan", trayScan);
   void tick();
@@ -299,6 +337,8 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener("visibilitychange", visibilityChanged);
   active = false;
+  window.removeEventListener("offline", connectionChanged);
+  window.removeEventListener("online", connectionChanged);
   clearTimeout(timer);
   clearTimeout(debounce);
   window.removeEventListener("keydown", keys);
@@ -423,15 +463,27 @@ onUnmounted(() => {
       }}
     </button>
     <SavedAnswer ref="saved" />
+    <button data-access @click="settings = true">
+      <ShieldCheck />设备与权限
+    </button>
+    <small><ShieldCheck />文件操作需授权</small>
     <button class="panel-link" @click="panel?.open('inbox')">设备收件箱</button>
     <button @click="panel?.open('help')">快捷键 · F1</button>
     <button @click="panel?.open('access')"><ShieldCheck />执行与权限</button>
     <button @click="invoke('quit_desktop')">退出 Witchup</button>
   </aside>
+  <AccessSettings
+    v-if="settings"
+    :offline="offline"
+    :binding-floor="bindingFloor"
+    @retry="connectionChanged()"
+    @close="settings = false"
+    @refresh="store.refresh"
+  />
   <Proposal
     v-if="store.state.proposal"
     :key="store.state.proposal.request"
-    :stale="store.stale"
+    :stale="masked"
     :card="store.state.proposal"
     :paused="store.state.paused"
     @refresh="store.refresh"
@@ -504,18 +556,24 @@ onUnmounted(() => {
       <button
         v-else
         :class="historyView ? 'primary' : 'outline'"
-        :disabled="store.busy || store.state.paused || !store.state.ready"
-        @click="store.start(hash, hash && reconcile)"
+        :disabled="store.stale || store.busy || store.state.paused || !store.state.ready"
+        @click="store.start(hash, hash && reconcile, excludePrivate)"
       >
         <FolderOpen />{{ store.pending ? "等待选择…" : "选择文件夹" }}
       </button>
     </header>
     <div
       v-if="store.state.startup_check"
-      :class="store.state.startup_check === 'matched' ? 'notice' : 'alert'"
+      :class="
+        !masked && store.state.startup_check === 'matched' ? 'notice' : 'alert'
+      "
       role="status"
     >
-      <ShieldCheck />{{ startupChecks[store.state.startup_check] }}
+      <ShieldCheck />{{
+        masked
+          ? startupChecks.unavailable
+          : startupChecks[store.state.startup_check]
+      }}
     </div>
     <div
       class="alert"
@@ -558,6 +616,17 @@ onUnmounted(() => {
         >仅限本次所选目录，跳过受保护文件和硬链接</span
       ></label
     >
+    <label v-if="!historyView">
+      <input
+        type="checkbox"
+        v-model="excludePrivate"
+        :disabled="store.busy"
+        data-exclude-private
+      />
+      排除私密子目录<span
+        >自定义会话位置需手动选择。每次扫描重新选择，取消将放弃本次扫描。</span
+      >
+    </label>
     <label v-if="hash && !historyView">
       <input type="checkbox" v-model="reconcile" :disabled="store.busy" />
       扫描后立即增量复核一次<span

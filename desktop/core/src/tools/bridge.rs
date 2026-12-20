@@ -17,26 +17,92 @@ impl std::fmt::Display for Mismatch {
 }
 impl std::error::Error for Mismatch {}
 
+#[derive(Debug)]
+struct Expired;
+impl std::fmt::Display for Expired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("grant expired")
+    }
+}
+impl std::error::Error for Expired {}
+
+enum Purpose {
+    Display,
+    Reconcile,
+    Report(String),
+}
+fn deadline(raw: &str, purpose: &Purpose, now: i64) -> Result<Option<i64>> {
+    if raw == "9999-12-31T00:00:00Z" {
+        return Ok(None);
+    }
+    let end = time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
+        .map_err(|_| "invalid grant expiry")?
+        .unix_timestamp();
+    if end <= now {
+        return Err(Expired.into());
+    }
+    if !matches!(purpose, Purpose::Display) {
+        return Err("limited grant is display-only".into());
+    }
+    Ok(Some(end))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Observation {
     Checking,
+    Expired,
     Matched,
     Mismatch,
     Unavailable,
 }
 /// A point-in-time display value only. No operation accepts this as a grant.
 pub fn observe(input: &[u8]) -> Observation {
-    match Binding::parse(input).and_then(|b| b.reconcile()) {
-        Ok(()) => Observation::Matched,
-        Err(e) if e.is::<Mismatch>() => Observation::Mismatch,
-        Err(_) => Observation::Unavailable,
+    inspect(input).0
+}
+
+/// Only a matched startup check may identify the original pairing in settings.
+/// No launch material, session identifier or credentials cross the UI boundary.
+#[derive(Clone, serde::Serialize)]
+pub struct Pairing {
+    origin: String,
+    device: String,
+    project: String,
+    pub memory_read: Option<bool>,
+    pub execution_start: Option<bool>,
+    pub vault_manage: Option<bool>,
+    pub checked_at: u64,
+    pub expires_at: Option<i64>,
+}
+impl Pairing {
+    pub fn expired(&self) -> bool {
+        self.expires_at
+            .is_some_and(|end| time::OffsetDateTime::now_utc().unix_timestamp() >= end)
+    }
+}
+pub fn inspect(input: &[u8]) -> (Observation, Option<Pairing>) {
+    let Ok(b) = Binding::parse(input) else {
+        return (Observation::Unavailable, None);
+    };
+    b.inspect()
+}
+impl Binding {
+    pub fn inspect(&self) -> (Observation, Option<Pairing>) {
+        match self.exchange(Purpose::Display) {
+            Ok(pairing) if pairing.expired() => (Observation::Expired, None),
+            Ok(pairing) => (Observation::Matched, Some(pairing)),
+            Err(e) if e.is::<Expired>() => (Observation::Expired, None),
+            Err(e) if e.is::<Mismatch>() => (Observation::Mismatch, None),
+            Err(_) => (Observation::Unavailable, None),
+        }
     }
 }
 
 #[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
+    #[serde(skip)]
+    identity: std::sync::Arc<std::sync::OnceLock<(String, String)>>,
     device_id: String,
     project_id: String,
     session_id: String,
@@ -63,7 +129,8 @@ pub fn observe_handoff(input: &[u8]) -> Observation {
         if !valid(&r.sender) || r.sender == b.session_id {
             return Err(Mismatch.into());
         }
-        b.exchange(None, None, true, true).map(|_| ())
+        b.check_exchange(Purpose::Reconcile, None, true, true)
+            .map(|_| ())
     };
     match verify() {
         Ok(()) => Observation::Matched,
@@ -144,16 +211,53 @@ impl Binding {
             && v["device_id"] == self.device_id
             && v["session_id"] == self.session_id
     }
-    fn status(&self, v: &Value) -> bool {
+    fn origin(&self, list: &Value) -> Result<String> {
+        let mut rows = list
+            .as_array()
+            .ok_or("missing connections")?
+            .iter()
+            .filter(|r| r["project_id"] == self.project_id && r["device_id"] == self.device_id);
+        let row = rows.next().ok_or("connection unavailable")?;
+        if rows.next().is_some()
+            || row["managed_by"] != self.device_id
+            || row["unified_device"] != true
+            || row["use_device_flag"] != true
+        {
+            return Err(Mismatch.into());
+        }
+        let raw = row["origin"].as_str().ok_or("missing origin")?;
+        let url = url::Url::parse(raw).map_err(|_| "invalid origin")?;
+        if url.scheme() != "https" || url.origin().ascii_serialization() != raw {
+            return Err("unsupported origin".into());
+        }
+        if self.identity.get().is_some_and(|(origin, _)| origin != raw) {
+            return Err(Mismatch.into());
+        }
+        Ok(raw.to_owned())
+    }
+    fn status(&self, v: &Value) -> Result<String> {
         let c = &v["context"];
-        // Only this observed non-expiring grant profile is supported here.
-        self.same(v)
-            && c["project_id"] == self.project_id
-            && c["access_pending"] == false
+        if !self.same(v) || c["project_id"] != self.project_id || c["managed_by"] != self.device_id
+        {
+            return Err(Mismatch.into());
+        }
+        let grant = c["grant_id"]
+            .as_str()
+            .filter(|id| valid(id))
+            .ok_or("missing grant")?;
+        if self.identity.get().is_some_and(|(_, id)| id != grant) {
+            return Err(Mismatch.into());
+        }
+        if c["access_pending"] == false
             && c["unified_device"] == true
             && c["project_scopes"]["read"] == true
             && c["project_scopes"]["execution:report"] == true
-            && c["expires_at"] == "9999-12-31T00:00:00Z"
+            && c["expires_at"].is_string()
+        {
+            Ok(grant.to_owned())
+        } else {
+            Err("grant unavailable".into())
+        }
     }
     fn current(&self, v: &Value) -> bool {
         let c = &v["context"];
@@ -164,6 +268,9 @@ impl Binding {
             && v["row_version"] == self.row_version
             && v["state"] == "in_progress"
             && v["assigned_to_caller"] == true
+            // Hub omits this flag after acknowledgement. A freshly copied
+            // snapshot alone cannot attest an execution has accepted changes.
+            && matches!(v.get("context_changed"), None | Some(Value::Bool(false)))
             && c["ticket"]["project_id"] == self.project_id
             && c["ticket"]["id"] == self.ticket_id
             && c["ready"] == true
@@ -185,7 +292,7 @@ impl Binding {
     }
     /// Read-only, from a trusted native host. A match never grants execution.
     pub fn reconcile(&self) -> Result<()> {
-        self.exchange(None, None, false, false).map(|_| ())
+        self.exchange(Purpose::Reconcile).map(drop)
     }
     pub(super) fn report_counter(&self, request: [u8; 16]) -> Result<()> {
         let mut id = request;
@@ -200,13 +307,14 @@ impl Binding {
             &raw[16..20],
             &raw[20..]
         );
-        self.exchange(Some(key), None, false, false).map(|_| ())
+        self.exchange(Purpose::Report(key)).map(drop)
     }
     pub fn eligibility(&self) -> Result<usize> {
         self.results().map(|r| r.len())
     }
     pub(super) fn results(&self) -> Result<Dependencies> {
-        self.exchange(None, None, true, false)
+        self.check_exchange(Purpose::Reconcile, None, true, false)
+            .map(|(_, r)| r)
     }
     pub(super) fn transfer(
         &self,
@@ -217,16 +325,25 @@ impl Binding {
         if !valid(recipient) || !valid(id) || recipient == self.session_id {
             return Err("invalid transfer".into());
         }
-        self.exchange(None, Some((recipient, id, expected)), true, false)
-            .map(|_| ())
+        self.check_exchange(
+            Purpose::Reconcile,
+            Some((recipient, id, expected)),
+            true,
+            false,
+        )
+        .map(|_| ())
     }
-    fn exchange(
+    fn exchange(&self, purpose: Purpose) -> Result<Pairing> {
+        self.check_exchange(purpose, None, false, false)
+            .map(|(p, _)| p)
+    }
+    fn check_exchange(
         &self,
-        report: Option<String>,
+        purpose: Purpose,
         handoff: Option<(&str, &str, &Dependencies)>,
         check: bool,
         receiving: bool,
-    ) -> Result<Dependencies> {
+    ) -> Result<(Pairing, Dependencies)> {
         let home = profile()?;
         let image = home.join(r".local\bin\witchup.exe");
         let mut pins = Pins::default();
@@ -241,19 +358,13 @@ impl Binding {
             "CODEX_THREAD_ID".into(),
             std::env::var("CODEX_THREAD_ID").map_err(|_| "native session missing")?,
         );
-        let query = |op: &str, input: &[u8]| -> Result<Value> {
+        let run = |args: &[&str], input: &[u8]| -> Result<Value> {
             let result = Run {
                 single_process: false,
                 image: &image,
                 cwd: cwd.path(),
                 env: env.clone(),
-                args: &[
-                    "--device",
-                    &self.device_id,
-                    "--project",
-                    &self.project_id,
-                    op,
-                ],
+                args,
                 input,
                 timeout: Duration::from_secs(30),
             }
@@ -264,20 +375,44 @@ impl Binding {
             crate::unique::check(&result.stdout).map_err(|_| "ambiguous client reply")?;
             serde_json::from_slice(&result.stdout).map_err(|_| "invalid client reply".into())
         };
-        if !self.status(&query("status", b"")?) {
-            return Err("grant mismatch".into());
-        }
+        let origin = self.origin(&run(&["projects", "--access"], b"")?)?;
+        let query = |op: &str, input: &[u8]| {
+            run(
+                &[
+                    "--device",
+                    &self.device_id,
+                    "--project",
+                    &self.project_id,
+                    op,
+                ],
+                input,
+            )
+        };
+        let status = query("status", b"")?;
+        let grant = self.status(&status)?;
+        let checked_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        let expires_at = deadline(
+            status["context"]["expires_at"]
+                .as_str()
+                .ok_or("missing expiry")?,
+            &purpose,
+            checked_at.try_into()?,
+        )?;
         let current = query(
             "context",
             &serde_json::to_vec(&json!({"ticket_id":self.ticket_id}))?,
         )?;
-        if receiving {
-            if !self.received(&current) {
-                return Err(Mismatch.into());
-            }
-            return dependencies(&current["context"]);
+        if (receiving && !self.received(&current)) || (!receiving && !self.current(&current)) {
+            return Err(Mismatch.into());
         }
-        if !self.current(&current) {
+        if expires_at.is_some_and(|end| time::OffsetDateTime::now_utc().unix_timestamp() >= end) {
+            return Err(Expired.into());
+        }
+        // Concurrent clones must also agree before any progress write.
+        let identity = (origin.clone(), grant);
+        if self.identity.get_or_init(|| identity.clone()) != &identity {
             return Err(Mismatch.into());
         }
         let results = if check {
@@ -300,7 +435,7 @@ impl Binding {
                 return Err("handoff uncertain".into());
             }
         }
-        if let Some(key) = report {
+        if let Purpose::Report(key) = purpose {
             let payload = json!({"ticket_id":self.ticket_id,"snapshot_id":self.snapshot_id,"execution_id":self.execution_id,"row_version":self.row_version,"request_id":key,
                 "summary":"AC-8 / AC-23 本机 Rust Coordinator → Client → Hub 进度联调。Codex 只读单轮已返回符合约束的合成计数提案，退出 0，收到非终止性诊断事件。保留 unknown，未授权应用或交付，不重跑。此报告仅确认阶段进度，不代表业务验收。"});
             let v = query("report", &serde_json::to_vec(&payload)?)?;
@@ -315,7 +450,20 @@ impl Binding {
                 return Err("unconfirmed report".into());
             }
         }
-        Ok(results)
+        let c = &status["context"];
+        Ok((
+            Pairing {
+                origin,
+                device: self.device_id.clone(),
+                project: self.project_id.clone(),
+                checked_at,
+                expires_at,
+                memory_read: c["memory_read"].as_bool(),
+                execution_start: c["project_scopes"]["execution:start"].as_bool(),
+                vault_manage: c["project_scopes"]["vault:manage"].as_bool(),
+            },
+            results,
+        ))
     }
 }
 impl Binding {
@@ -370,6 +518,104 @@ impl Binding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn binding_conflict_differs_from_missing_scope_and_never_switches_target() -> Result<()> {
+        let b = Binding {
+            identity: Default::default(),
+            device_id: "d".into(),
+            project_id: "p".into(),
+            session_id: "s".into(),
+            ticket_id: "t".into(),
+            execution_id: "e".into(),
+            snapshot_id: "snap".into(),
+            row_version: 1,
+        };
+        let status = json!({"codex_device":true,"device_id":"d","session_id":"s","context":{"managed_by":"d","grant_id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","project_id":"p","access_pending":false,"unified_device":true,"project_scopes":{"read":true,"execution:report":true},"expires_at":"9999-12-31T00:00:00Z"}});
+        let row = json!({"device_id":"d","project_id":"p","managed_by":"d","unified_device":true,"use_device_flag":true,"origin":"https://hub.invalid:8443"});
+        let clone = b.clone();
+        let origin = b.origin(&json!([{"project_id":"other"},row]))?;
+        assert_eq!(origin, "https://hub.invalid:8443");
+        assert!(b.origin(&json!([row, row])).unwrap_err().is::<Mismatch>());
+        for raw in [
+            "https://user@hub.invalid",
+            "https://hub.invalid/?token=test",
+            "http://hub.invalid",
+            "https://hub.invalid/path",
+        ] {
+            let mut other = row.clone();
+            other["origin"] = json!(raw);
+            assert!(b.origin(&json!([other])).is_err());
+        }
+        b.identity.set((origin, b.status(&status)?)).unwrap();
+        let mut changed = row.clone();
+        changed["origin"] = json!("https://other.invalid");
+        assert!(
+            clone
+                .origin(&json!([changed]))
+                .unwrap_err()
+                .is::<Mismatch>()
+        );
+        let mut replaced = status.clone();
+        replaced["context"]["grant_id"] = json!("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        assert!(clone.status(&replaced).unwrap_err().is::<Mismatch>());
+        let mut current = json!({
+            "codex_device":true,"device_id":"d","session_id":"s",
+            "ticket_id":"t","execution_id":"e","snapshot_id":"snap",
+            "row_version":1,"state":"in_progress","assigned_to_caller":true,
+            "context":{"ticket":{"id":"t","project_id":"p"},"ready":true,
+                       "charter_changed_since_start":false}
+        });
+        assert!(b.current(&current));
+        for flag in [json!(true), Value::Null, json!("false"), json!(0)] {
+            current["context_changed"] = flag;
+            assert!(!b.current(&current));
+        }
+        current["context_changed"] = json!(false);
+        assert!(b.current(&current));
+        current["context"]["charter_changed_since_start"] = json!(true);
+        assert!(!b.current(&current));
+        for field in [
+            "/device_id",
+            "/session_id",
+            "/context/project_id",
+            "/context/managed_by",
+        ] {
+            let mut other = status.clone();
+            *other.pointer_mut(field).unwrap() = json!("other");
+            assert!(b.status(&other).unwrap_err().is::<Mismatch>());
+        }
+        for field in [
+            "/context/project_scopes/read",
+            "/context/project_scopes/execution:report",
+            "/context/unified_device",
+            "/context/expires_at",
+            "/context/access_pending",
+        ] {
+            let mut other = status.clone();
+            *other.pointer_mut(field).unwrap() = Value::Null;
+            assert!(!b.status(&other).unwrap_err().is::<Mismatch>());
+        }
+        b.status(&status)?;
+        Ok(())
+    }
+    #[test]
+    fn finite_grants_are_display_only_and_expire_at_the_boundary() -> Result<()> {
+        let raw = "1970-01-01T01:01:00+01:00";
+        assert_eq!(deadline(raw, &Purpose::Display, 59)?, Some(60));
+        for now in [60, 61] {
+            assert!(
+                deadline(raw, &Purpose::Display, now)
+                    .unwrap_err()
+                    .is::<Expired>()
+            );
+        }
+        for purpose in [Purpose::Reconcile, Purpose::Report(String::new())] {
+            assert!(deadline(raw, &purpose, 59).is_err());
+            assert_eq!(deadline("9999-12-31T00:00:00Z", &purpose, 59)?, None);
+        }
+        assert!(deadline("2030-01-01T00:00:00", &Purpose::Display, 59).is_err());
+        Ok(())
+    }
     #[test]
     fn recipient_must_own_exact_next_revision() {
         let id = "11111111-1111-4111-8111-111111111111";
@@ -428,13 +674,13 @@ mod tests {
         let id = "11111111-1111-4111-8111-111111111111";
         let other = "22222222-2222-4222-8222-222222222222";
         let mut input = json!({"device_id":id,"project_id":id,"session_id":id,"ticket_id":id,"execution_id":id,"snapshot_id":id,"row_version":7});
-        let status = json!({"codex_device":true,"device_id":id,"session_id":id,"context":{"project_id":id,"access_pending":false,"unified_device":true,"project_scopes":{"read":true,"execution:report":true},"expires_at":"9999-12-31T00:00:00Z"}});
+        let status = json!({"codex_device":true,"device_id":id,"session_id":id,"context":{"project_id":id,"managed_by":id,"grant_id":id,"access_pending":false,"unified_device":true,"project_scopes":{"read":true,"execution:report":true},"expires_at":"9999-12-31T00:00:00Z"}});
         let current = json!({"codex_device":true,"device_id":id,"session_id":id,"ticket_id":id,"execution_id":id,"snapshot_id":id,"assigned_to_caller":true,"state":"in_progress","row_version":7,"context":{"ready":true,"charter_changed_since_start":false,"ticket":{"project_id":id,"id":id}}});
         let original = Binding::parse(&serde_json::to_vec(&input)?)?;
-        assert!(original.status(&status) && original.current(&current));
+        assert!(original.status(&status).is_ok() && original.current(&current));
         input["session_id"] = json!(other);
         let forged = Binding::parse(&serde_json::to_vec(&input)?)?;
-        assert!(!forged.status(&status) && !forged.current(&current));
+        assert!(forged.status(&status).is_err() && !forged.current(&current));
         input["directory"] = json!("selected");
         assert!(Binding::parse(&serde_json::to_vec(&input)?).is_err());
         Ok(())

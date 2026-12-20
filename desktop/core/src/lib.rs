@@ -6,6 +6,7 @@ pub mod explanation;
 mod listing;
 pub mod migration;
 mod model_http;
+pub mod model_settings;
 pub mod models;
 pub mod monitor;
 pub mod processes;

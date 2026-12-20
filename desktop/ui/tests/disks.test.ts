@@ -103,12 +103,14 @@ it("passes the same threshold to a folder pick, never to metadata scans", async 
   call.mockResolvedValue(false);
   await useInventory().start(true);
   expect(call).toHaveBeenLastCalledWith("pick_scan", {
+    excludePrivate: false,
     hash: true,
     reconcile: false,
     minimum: 16,
   });
   await useInventory().start(false);
   expect(call).toHaveBeenLastCalledWith("pick_scan", {
+    excludePrivate: false,
     hash: false,
     reconcile: false,
   });

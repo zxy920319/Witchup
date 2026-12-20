@@ -232,6 +232,13 @@ it.each(["review", "proposed"])(
         text_task: true,
         execution: "run",
         prompt: "private prompt",
+        preview: {
+          device: "local",
+          version: "test",
+          epoch: "1",
+          proof: "test-only",
+          expires: Math.floor(Date.now() / 1000) + 60,
+        },
         answer: "private answer",
       },
     };
@@ -253,6 +260,7 @@ it.each(["review", "proposed"])(
       await vi.advanceTimersByTimeAsync(4100);
       expect(view.text()).not.toContain("private");
       expect(useInventory().state.proposal?.answer).toBeNull();
+      expect(useInventory().state.proposal?.preview).toBeUndefined();
       if (phase === "review") {
         expect(view.text()).not.toContain("算术题");
         expect(view.get("[data-approve]").attributes("disabled")).toBeDefined();
@@ -428,7 +436,16 @@ it("passes no path or command from the webview and refuses paused starts", async
   expect(mock).toHaveBeenCalledWith("pick_scan", {
     hash: false,
     reconcile: false,
+    excludePrivate: false,
   });
+  mock.mockResolvedValueOnce(false);
+  await store.start(true, true, true);
+  expect(mock).toHaveBeenLastCalledWith("pick_scan", {
+    hash: true,
+    reconcile: true,
+    excludePrivate: true,
+  });
+  expect(mock).toHaveBeenCalledTimes(2);
 });
 it("keeps the active partial index separate from the complete baseline and gates reconciliation", async () => {
   const store = useInventory();
@@ -455,6 +472,7 @@ it("keeps the active partial index separate from the complete baseline and gates
   expect(mock).toHaveBeenLastCalledWith("pick_scan", {
     hash: true,
     reconcile: true,
+    excludePrivate: false,
   });
   view.unmount();
 });
@@ -508,6 +526,107 @@ it.each([
   expect(mock.mock.calls.map(([name]) => name)).toEqual(["snapshot", "scans"]);
   expect(view.get("header button").attributes("disabled")).toBeUndefined();
   view.unmount();
+});
+it("keeps local stop available but waits for a new task proof after reconnect without a startup binding", async () => {
+  let release!: (floor: number) => void;
+  const barrier = new Promise<number>((resolve) => (release = resolve));
+  let invalidations = 0;
+  let sequence = 1;
+  const actions: string[] = [];
+  mock.mockImplementation(async (cmd, args) => {
+    if (cmd === "snapshot")
+      return {
+        ...init,
+        sequence,
+        proposal: {
+          phase: "review",
+          native: true,
+          request: "r",
+          execution: "e",
+          ticket: "test",
+          project: "p",
+          revision: 1,
+          prompt: "private prompt",
+          text_task: true,
+          preview: {
+            device: "dev",
+            epoch: "2",
+            version: "test",
+            proof: "proof-" + sequence,
+            expires: Math.floor(Date.now() / 1000) + 60,
+          },
+        },
+      };
+    if (cmd === "invalidate_binding")
+      return ++invalidations === 1 ? 2 : barrier;
+    if (cmd === "approve_proposal") {
+      actions.push((args as { proof: string }).proof);
+      return true;
+    }
+    return [];
+  });
+  const v = mount(App);
+  try {
+    await flushPromises();
+    expect(v.text()).toContain("private prompt");
+    sequence = 2;
+    window.dispatchEvent(new Event("offline"));
+    await flushPromises();
+    window.dispatchEvent(new Event("online"));
+    await flushPromises();
+    expect(v.text()).not.toContain("private prompt");
+    expect(v.get("[data-stop]").attributes("disabled")).toBeUndefined();
+    expect(v.get("[data-approve]").attributes("disabled")).toBeDefined();
+    release(3);
+    await flushPromises();
+    expect(v.get("[data-approve]").attributes("disabled")).toBeDefined();
+    sequence = 3;
+    await useInventory().refresh();
+    await flushPromises();
+    await v.get("[data-approve]").trigger("click");
+    expect(actions).toEqual(["proof-3"]);
+  } finally {
+    v.unmount();
+  }
+});
+it("rechecks only the original binding after reconnect and ignores delayed disconnect replies", async () => {
+  let release!: (n: number) => void;
+  const delayed = new Promise<number>((resolve) => {
+    release = resolve;
+  });
+  let invalidations = 0;
+  mock.mockImplementation(async (cmd) => {
+    if (cmd === "snapshot")
+      return {
+        ...init,
+        sequence: invalidations ? 4 : 1,
+        startup_check: invalidations ? "mismatch" : "matched",
+      };
+    if (cmd === "invalidate_binding")
+      return ++invalidations === 1 ? delayed : 3;
+    if (cmd === "recheck_binding") return true;
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  expect(v.text()).toContain("仅供查看");
+  window.dispatchEvent(new Event("offline"));
+  await flushPromises();
+  expect(v.text()).not.toContain("仅供查看");
+  expect(mock.mock.calls.some(([cmd]) => cmd === "recheck_binding")).toBe(
+    false,
+  );
+  window.dispatchEvent(new Event("online"));
+  await flushPromises();
+  release(2);
+  await flushPromises();
+  expect(v.text()).toContain("未接管任务");
+  expect(mock.mock.calls.filter(([cmd]) => cmd === "recheck_binding")).toEqual([
+    ["recheck_binding"],
+  ]);
+  v.unmount();
+  window.dispatchEvent(new Event("online"));
+  expect(invalidations).toBe(2);
 });
 it("filters model candidates before pagination and labels filename precision", async () => {
   const store = useInventory();
@@ -816,7 +935,19 @@ it("routes concurrent approval and transfer to the selected task only", async ()
       ...task,
       request: "d",
       status: "running",
-      card: { phase: "review", native: true, request: "d", ticket: "T4" },
+      card: {
+        phase: "review",
+        native: true,
+        request: "d",
+        ticket: "T4",
+        preview: {
+          device: "local",
+          version: "fixture",
+          epoch: "2",
+          proof: "only-d",
+          expires: Math.floor(Date.now() / 1000) + 60,
+        },
+      },
     },
   ];
   mock.mockImplementation(async (name) =>
@@ -843,6 +974,7 @@ it("routes concurrent approval and transfer to the selected task only", async ()
   expect(mock).toHaveBeenCalledWith("batch_action", {
     action: "approve_proposal",
     request: "d",
+    proof: "only-d",
   });
   expect(v.get("[data-batch-start]").attributes("disabled")).toBeDefined();
   v.unmount();
@@ -1626,7 +1758,7 @@ it("tray scan requests fresh metadata-only consent once and never reuses a saved
   fire();
   await flushPromises();
   expect(mock.mock.calls).toEqual([
-    ["pick_scan", { hash: false, reconcile: false }],
+    ["pick_scan", { hash: false, reconcile: false, excludePrivate: false }],
   ]);
   app.unmount();
   fire();
