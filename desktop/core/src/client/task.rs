@@ -234,3 +234,27 @@ pub fn run(action: Action) -> i32 {
         _ => 44,
     }
 }
+
+/// Only invoked under the desktop's startup and single-instance gates.
+pub fn recover(dir: &std::path::Path) -> i32 {
+    let result = (|| -> Result<Value> {
+        let mut bytes = Vec::new();
+        std::io::stdin().take(6402).read_to_end(&mut bytes)?;
+        let schedule = Schedule::parse(&bytes)?;
+        if schedule.origin.is_some() {
+            return Err("existing binding required".into());
+        }
+        let operation = schedule.execution.clone();
+        let phase = crate::tools::proposal::recover_operation(dir, &schedule.into_plan()?)?;
+        Ok(json!({"operationId":operation,"phase":phase,"replay":false}))
+    })();
+    let (body, code) = match result {
+        Ok(body) => (body, 0),
+        Err(_) => (json!({"error":"unknown","replay":false}), 44),
+    };
+    let mut out = std::io::stdout().lock();
+    if writeln!(out, "{body}").and_then(|_| out.flush()).is_err() {
+        return 50;
+    }
+    code
+}

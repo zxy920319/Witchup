@@ -1116,6 +1116,9 @@ fn main() {
                 app.manage(gate?);
             }
             recover(&dir).map_err(std::io::Error::other)?;
+            if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--recover-task"]) {
+                std::process::exit(witchup_core::client::task::recover(&dir));
+            }
             app.manage(Arc::new(Desktop {
                 tree_query: Mutex::default(),
                 model_query: Mutex::default(),

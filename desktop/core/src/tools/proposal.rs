@@ -577,6 +577,20 @@ fn reconcile(client: &Client, desk: &mut Desktop, ledger: &Ledger, r: &Request) 
     result?;
     ledger.outcome(r)
 }
+/// Recover a known operation only. No fallback to run_checked, package
+/// selection, model reservation, approval or process launch is permitted.
+pub fn recover_operation(dir: &Path, original: &[u8]) -> Result<Phase> {
+    let plan = Plan::parse(original)?;
+    let mut desktop = Desktop::open(dir, plan.target)?;
+    let ledger = Ledger::open(dir)?;
+    let request = desktop.recovery_request(&ledger)?;
+    if request != plan.request(request.grant) || request.grant.offer.capability != plan.capability {
+        return Err("unconfirmed recovery".into());
+    }
+    let client = Client::open(plan.target)?;
+    reconcile(&client, &mut desktop, &ledger, &request)
+}
+
 /// Explicit stop reconciliation cannot admit a request, even if the ledger
 /// disappeared or the user supplied a different plan after restart.
 pub fn sync_stop(dir: &Path, bytes: &[u8]) -> Result<Phase> {

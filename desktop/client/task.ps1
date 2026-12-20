@@ -2,7 +2,7 @@
 # One invocation per action. No prompts, API keys or raw control handles in argv.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory,Position=0)][ValidateSet('submit','status','cancel')][string]$Action,
+    [Parameter(Mandatory,Position=0)][ValidateSet('submit','status','cancel','recover')][string]$Action,
     [Parameter(Mandatory)][guid]$OperationId,
     [Parameter(Mandatory)][string]$Desktop,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$DesktopSha256,
@@ -38,7 +38,8 @@ function Start-Endpoint([string[]]$Arguments,[byte[]]$Body) {
         $process.StandardInput.BaseStream.Write($Body,0,$Body.Length)
         $process.StandardInput.Close()
         $line=$process.StandardOutput.ReadLineAsync()
-        if (!$line.Wait(15000) -or !$line.Result -or $line.Result.Length -gt 1536) {
+        $timeout=if ($Arguments[0] -eq '--recover-task') { 180000 } else { 15000 }
+        if (!$line.Wait($timeout) -or !$line.Result -or $line.Result.Length -gt 1536) {
             throw 'Desktop did not confirm the operation. Do not retry with another plan.'
         }
         # A schedule host stays alive. Only wait for the one-shot peer.
@@ -75,6 +76,16 @@ function Read-Plan {
 $pin=[IO.File]::Open($exe,'Open','Read','Read')
 try {
     if ((Get-FileHash -InputStream $pin).Hash -ne $DesktopSha256) { throw 'Desktop binary changed' }
+    if ($Action -eq 'recover') {
+        $plan=Read-Plan
+        $answer=Start-Endpoint @('--recover-task') $plan | ConvertFrom-Json
+        if ($answer.PSObject.Properties['error'] -or $answer.operationId -ne $id -or $answer.replay -ne $false) {
+            [ordered]@{operationId=$id;error='unknown';replay=$false} | ConvertTo-Json -Compress
+            exit 44
+        }
+        [ordered]@{operationId=$id;phase=$answer.phase;replay=$false} | ConvertTo-Json -Compress
+        return
+    }
     if ($NewPlan) { $plan=Read-Plan }
     if ($NewPlan -and ![IO.File]::Exists($receipt)) {
         # Reserve before launch. Concurrent submissions cannot replace an operation.
