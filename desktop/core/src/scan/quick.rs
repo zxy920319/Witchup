@@ -31,6 +31,12 @@ fn walk(
             return Ok(());
         }
     };
+    let rel = dir.strip_prefix(&g.root)?.to_str().ok_or("invalid path")?;
+    let mut prefix = g.prefix.clone();
+    if !rel.is_empty() {
+        prefix.push_str(rel);
+        prefix.push('\\');
+    }
     while let Some(entry) = listing.next() {
         g.check()?;
         let Ok((name, attr)) = entry else {
@@ -53,12 +59,16 @@ fn walk(
             batch.offline += 1;
             continue;
         }
-        let path = dir.join(name);
-        if !g.excludes.is_empty() && g.excludes.contains(&path.to_string_lossy().to_lowercase()) {
+
+        if !g.excludes.is_empty()
+            && g.excludes
+                .contains(&dir.join(name).to_string_lossy().to_lowercase())
+        {
             batch.excluded += 1;
             continue;
         }
         if attr & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            let path = dir.join(name);
             // Keep each parent pinned against rename/reparse substitution while enumerating.
             let Ok(_pin) = open(&path, true) else {
                 batch.errors += 1;
@@ -68,12 +78,10 @@ fn walk(
             continue;
         }
         let bytes = listing.logical_size();
-        let relative = path.strip_prefix(&g.root)?;
-        let label = relative.to_str().ok_or("invalid path")?;
+        let label = format!("{prefix}{name}");
+        let relative = Path::new(&label[g.prefix.len()..]);
         let kind = crate::models::category(relative, bytes, category(relative));
-        batch
-            .rows
-            .push((format!("{}{label}", g.prefix), bytes, kind));
+        batch.rows.push((label, bytes, kind));
         if batch.rows.len() == BATCH {
             out.send(std::mem::take(batch))
                 .map_err(|_| "index stopped")?;
@@ -297,5 +305,84 @@ fn quick_scopes_and_cancellation() -> Result<()> {
     );
     crate::recover(dir)?;
     assert_eq!(crate::page(dir, second.id, "", 0)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+#[ignore = "generates 50,000 local files and requires the release worker"]
+fn restart_speed() -> Result<()> {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .canonicalize()?;
+    let path = base.join("release/witchup-file-worker.exe");
+    let image = Image {
+        digest: Sha256::digest(fs::read(&path)?).into(),
+        path,
+    };
+    let tmp = tempfile::tempdir_in(&base)?;
+    let root = tmp.path();
+    for i in 0..500 {
+        let d = root.join(format!("dir-{i}"));
+        fs::create_dir(&d)?;
+        for j in 0..100 {
+            fs::write(d.join(format!("{j}.txt")), [42; 128])?;
+        }
+    }
+    for round in 0..3 {
+        let state = tempfile::tempdir_in(&base)?;
+        for phase in ["first", "unchanged", "changed"] {
+            if phase == "changed" {
+                fs::write(root.join("dir-1/0.txt"), [0; 17])?;
+                fs::remove_file(root.join("dir-2/0.txt"))?;
+                fs::write(root.join("dir-3/new.txt"), [1; 55])?;
+                fs::rename(root.join("dir-4/1.txt"), root.join("dir-5/moved.txt"))?;
+                fs::rename(root.join("dir-6"), root.join("renamed"))?;
+            }
+            let start = std::time::Instant::now();
+            let g = Grant::local(root, &[], false)?.quick()?;
+            let s = scan(state.path(), &image, &g, |_| {})?;
+            println!(
+                "{round} {phase} {:.2} ms",
+                start.elapsed().as_secs_f64() * 1000.
+            );
+            assert_eq!(
+                (s.files, s.bytes, s.errors),
+                (50000, if phase == "changed" { 6399816 } else { 6400000 }, 0)
+            );
+            if phase != "first" {
+                let change = s.change.as_ref().unwrap();
+                assert_eq!(
+                    (change.added, change.removed, change.resized),
+                    if phase == "changed" {
+                        (102, 102, 1)
+                    } else {
+                        (0, 0, 0)
+                    }
+                );
+            }
+            let read = |dir: &Path, id: i64| -> Result<Vec<(String, i64)>> {
+                let db = inventory(dir)?;
+                let mut stmt =
+                    db.prepare("SELECT path,bytes FROM entries WHERE run=? ORDER BY path")?;
+                Ok(stmt
+                    .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            };
+            let fresh = tempfile::tempdir_in(&base)?;
+            let reference = scan(
+                fresh.path(),
+                &image,
+                &Grant::local(root, &[], false)?.quick()?,
+                |_| {},
+            )?;
+            assert_eq!(read(state.path(), s.id)?, read(fresh.path(), reference.id)?);
+        }
+        fs::rename(root.join("renamed"), root.join("dir-6"))?;
+        fs::rename(root.join("dir-5/moved.txt"), root.join("dir-4/1.txt"))?;
+        fs::remove_file(root.join("dir-3/new.txt"))?;
+        for i in [1, 2] {
+            fs::write(root.join(format!("dir-{i}/0.txt")), [42; 128])?;
+        }
+    }
     Ok(())
 }

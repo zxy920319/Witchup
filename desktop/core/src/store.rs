@@ -75,7 +75,7 @@ pub(crate) fn difference(
     };
     // Missing hashes (including protected and hard-linked files) cannot
     // establish content equality. Never reread a file to fill the gap.
-    let (resized, same_size) = tx.query_row(
+    let (resized, same_size, matched): (u64, SameSize, u64) = tx.query_row(
         "WITH pairs AS (
            SELECT a.bytes=b.bytes AS equal_size,
              typeof(a.digest)='blob' AND length(a.digest)=32 AND
@@ -85,7 +85,7 @@ pub(crate) fn difference(
            WHERE a.run=?1 AND b.run=?2)
          SELECT count(*) FILTER(WHERE NOT equal_size),
                 count(*) FILTER(WHERE equal_size AND comparable AND different),
-                count(*) FILTER(WHERE equal_size AND NOT comparable)
+                count(*) FILTER(WHERE equal_size AND NOT comparable), count(*)
          FROM pairs",
         params![previous, now],
         |r| {
@@ -95,20 +95,18 @@ pub(crate) fn difference(
                     changed: r.get(1)?,
                     unverified: r.get(2)?,
                 },
+                r.get(3)?,
             ))
         },
     )?;
-    let unique = |a, b| {
-        tx.query_row(
-            "SELECT count(*) FROM entries e WHERE e.run=?1 AND NOT EXISTS
- (SELECT 1 FROM entries o WHERE o.run=?2 AND o.path=e.path)",
-            params![a, b],
-            |r| r.get(0),
-        )
-    };
+    // (run,path) is unique. Each matched pair consumes one row on each
+    // side, so neither side needs another anti-join to find its remainder.
+    let current: u64 = tx.query_row("SELECT count(*) FROM entries WHERE run=?", [now], |r| {
+        r.get(0)
+    })?;
     Ok(Some(Change {
-        added: unique(now, previous)?,
-        removed: unique(previous, now)?,
+        added: current - matched,
+        removed: files - matched,
         resized,
         same_size: Some(same_size),
         delta: bytes,
