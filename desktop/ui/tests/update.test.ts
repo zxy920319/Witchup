@@ -58,7 +58,7 @@ const pair = {
   activity: { receipts: true, scans: false, unknown: true },
   current: "0.1.0",
   target: "0.1.1",
-  changed: ["witchup-desktop.exe", "witchup-file-worker.exe"],
+  changed: ["WuMode.exe", "WuMode-File-Worker.exe"],
   internal: true,
   source: "https://github.com/zxy920319/Witchup",
 };

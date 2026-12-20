@@ -1,11 +1,11 @@
-Witchup Desktop Preview for Windows x64
+WuMode Preview for Windows x64
 
 This package is for testing. If the installer or executable signatures are
 missing, use an isolated test machine only. Scanning stays disabled until the
 host and its pinned worker pass verification. No third-party CLI, login,
 trust grant, updater, startup item or background service is installed.
 
-Run witchup-desktop.exe --self-check with stdout redirected. Code 0 means the
+Run WuMode.exe --self-check with stdout redirected. Code 0 means the
 runtime and signed pair passed. Code 20 requires the Microsoft Edge WebView2
 Evergreen Runtime x64. An offline standalone installer is available at
 https://developer.microsoft.com/microsoft-edge/webview2/
@@ -21,7 +21,7 @@ it. This preview leaves existing Witchup Client, PATH, Skills, URI handlers and
 legacy data in place. Configure models separately in device settings. No model
 or pairing is required for basic monitoring.
 
-Run witchup-desktop.exe --client-check to check the independent Client.
+Run WuMode.exe --client-check to check the independent Client.
 The command reports the position of its expected folder in PATH and whether
 the current user's witchup-core URI command points there. It never executes
 the handler or rewrites user Skills. Code 40 means the pinned Client could

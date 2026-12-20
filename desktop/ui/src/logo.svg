@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="603" height="609" viewBox="70 79 483 477" role="img" aria-labelledby="logo-title"><title id="logo-title">WuMode</title><defs>
+  <linearGradient id="central-ribbon" gradientUnits="userSpaceOnUse" x1="171" y1="390" x2="460" y2="438">
+    <stop stop-color="#B36BEC"/><stop offset="0.43" stop-color="#8953E8"/><stop offset="0.72" stop-color="#685EF1"/><stop offset="1" stop-color="#5079F9"/>
+  </linearGradient>
+  <linearGradient id="left-ribbon" gradientUnits="userSpaceOnUse" x1="123" y1="212" x2="198" y2="432">
+    <stop stop-color="#B889F1"/><stop offset="0.38" stop-color="#A06BEA"/><stop offset="0.76" stop-color="#8248D9"/><stop offset="1" stop-color="#7335C6"/>
+  </linearGradient>
+  <linearGradient id="right-ribbon" gradientUnits="userSpaceOnUse" x1="510" y1="212" x2="431" y2="431">
+    <stop stop-color="#4E8BFA"/><stop offset="0.42" stop-color="#467BF5"/><stop offset="0.78" stop-color="#3F5EEA"/><stop offset="1" stop-color="#3F3FD8"/>
+  </linearGradient>
+  <linearGradient id="right-fold" gradientUnits="userSpaceOnUse" x1="349" y1="326" x2="434" y2="544"><stop stop-color="#5936D5"/><stop offset="0.52" stop-color="#605AF0"/><stop offset="1" stop-color="#5079F9"/></linearGradient>
+</defs><g id="w-monogram"><path id="shared-ribbon" fill="url(#central-ribbon)" d="M96 212 H173 C186 212 194 218 199 233 L237 337 L270 264 C286 226 331 226 348 264 L386 337 L426 233 C431 218 439 212 452 212 H526 C543 212 553 224 547 242 L456 511 C440 561 389 561 368 513 L311 386 L254 513 C233 561 184 561 167 511 L76 242 C70 224 79 212 96 212 Z"/><path id="right-z-fold" fill="url(#right-fold)" d="M358 326 C370 326 379 330 386 337 C400 366 414 411 437 426 C459 441 479 423 490 405 L456 511 C440 561 389 561 368 513 L311 386 L334 347 C342 333 350 326 358 326 Z"/><path id="left-z-layer" fill="url(#left-ribbon)" d="M96 212 H173 C186 212 194 218 199 233 L237 337 C223 370 209 412 187 426 C165 441 145 423 134 405 L76 242 C70 224 79 212 96 212 Z"/><path id="right-z-layer" fill="url(#right-ribbon)" d="M386 337 L426 233 C431 218 439 212 452 212 H526 C543 212 553 224 547 242 L490 405 C479 423 459 441 437 426 C414 411 400 366 386 337 Z"/></g><g id="sparkles"><path fill="#45158B" d="M137 85 C147 110 166 128 193 139 C166 150 147 168 137 193 C127 168 108 150 81 139 C108 128 127 110 137 85 Z"/><path fill="#0055CC" d="M487 85 C497 110 516 128 543 139 C516 150 497 168 487 193 C477 168 458 150 431 139 C458 128 477 110 487 85 Z"/></g></svg>

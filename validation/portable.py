@@ -37,7 +37,7 @@ def temporary_copy(parent):
 
 def run():
     build = Path("target/debug").resolve(strict=True)
-    names = ("witchup-desktop.exe", "witchup-file-worker.exe")
+    names = ("WuMode.exe", "WuMode-File-Worker.exe")
     with temporary_copy(build.parent) as temp:
         base = Path(temp)
         pack = base / "probe.zip"

@@ -21,7 +21,7 @@ else:
     launches = None
 
 pin = runpy.run_path(str(Path(__file__).with_name("migration.py")))
-exe = Path("target/debug/witchup-desktop.exe").resolve(strict=True)
+exe = Path("target/debug/WuMode.exe").resolve(strict=True)
 for variant, repo in zip(("PUBLIC", "INTERNAL"), sys.argv[1:], strict=True):
     rev = pin[variant]
     script, source = [pin["git"](repo, "show", rev + ":" + f).decode("utf8")

@@ -16,7 +16,7 @@ if (!$IsWindows -or $OperationId -eq [guid]::Empty -or ($NewPlan -and $Action -n
 }
 $id=$OperationId.ToString('D')
 $exe=(Resolve-Path -LiteralPath $Desktop).Path
-if ($exe -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFileName($exe) -ne 'witchup-desktop.exe') {
+if ($exe -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFileName($exe) -ne 'WuMode.exe') {
     throw 'Expected an explicit local Desktop binary'
 }
 $cache=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Witchup\ClientOperations'
@@ -91,7 +91,7 @@ public static extern bool SetHandleInformation(IntPtr handle, uint mask, uint fl
 }
 function Send-Plan([byte[]]$Body,[bool]$Recover) {
     $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
-    $running=@(Get-Process -Name 'witchup-desktop' -ErrorAction SilentlyContinue |
+    $running=@(Get-Process -Name 'WuMode' -ErrorAction SilentlyContinue |
         Where-Object { $_.SessionId -eq $session -and $_.Path -eq $exe })
     if ($running.Count -gt 1) { throw 'Multiple Desktop processes. Wait for startup to finish.' }
     if ($running.Count -eq 1) {

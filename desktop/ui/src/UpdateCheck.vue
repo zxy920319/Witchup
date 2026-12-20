@@ -175,7 +175,7 @@ async function compare() {
           变更组件：{{
             report.changed
               .map((name) =>
-                name === "witchup-desktop.exe" ? "桌面宿主" : "文件组件",
+                name === "WuMode.exe" ? "桌面宿主" : "文件组件",
               )
               .join("、")
           }}

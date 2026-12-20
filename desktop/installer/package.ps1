@@ -66,8 +66,8 @@ try {
     if ($LASTEXITCODE) {throw 'UI build failed'}
     cargo build --offline --locked --release -p witchup-file-worker
     if ($LASTEXITCODE) {throw 'Worker build failed'}
-    $env:WITCHUP_PACKAGE_WORKER = Join-Path $payload 'witchup-file-worker.exe'
-    Copy-Item -LiteralPath target/release/witchup-file-worker.exe -Destination $payload
+    $env:WITCHUP_PACKAGE_WORKER = Join-Path $payload 'WuMode-File-Worker.exe'
+    Copy-Item -LiteralPath target/release/WuMode-File-Worker.exe -Destination $payload
     Set-PackageSignature $env:WITCHUP_PACKAGE_WORKER
     # Rehearsals stay diagnostic-only even on a developer machine with local RC pins.
     $env:WITCHUP_WORKER_CERT_SHA256 = $null
@@ -84,12 +84,12 @@ try {
     }
     cargo build --offline --locked --release -p witchup-desktop @features
     if ($LASTEXITCODE) {throw 'Desktop build failed'}
-    Copy-Item -LiteralPath target/release/witchup-desktop.exe -Destination $payload
-    Set-PackageSignature (Join-Path $payload 'witchup-desktop.exe')
+    Copy-Item -LiteralPath target/release/WuMode.exe -Destination $payload
+    Set-PackageSignature (Join-Path $payload 'WuMode.exe')
     if ((git rev-parse HEAD) -ne $source -or (git status --porcelain)) {throw 'Source changed during build'}
     $version = (Get-Content desktop/shell/tauri.conf.json -Raw | ConvertFrom-Json).version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid MSI version' }
-    $files = foreach ($name in 'witchup-desktop.exe','witchup-file-worker.exe') {
+    $files = foreach ($name in 'WuMode.exe','WuMode-File-Worker.exe') {
         $path = Join-Path $payload $name
         $sig = Get-AuthenticodeSignature -LiteralPath $path
         if (!$Rehearsal -and !$InternalVerifier -and $sig.Status -ne 'Valid') { throw "Untrusted $name" }
@@ -112,9 +112,9 @@ try {
             protocol_min='WF01'; protocol_max='WF01'
         }
     }
-    $worker = & "$payload/witchup-file-worker.exe" --version
+    $worker = & "$payload/WuMode-File-Worker.exe" --version
     if ($LASTEXITCODE -or $worker -ne "witchup-file-worker $version WF01") { throw 'Worker protocol mismatch' }
-    $check = & "$payload/witchup-desktop.exe" --self-check | ConvertFrom-Json
+    $check = & "$payload/WuMode.exe" --self-check | ConvertFrom-Json
     $code = $LASTEXITCODE
     if (($code -ne 0 -and !(($Rehearsal -or $InternalVerifier) -and $code -eq 22)) -or $check.exit_code -ne $code -or $check.protocol -ne 'WF01' -or $check.version -ne $version) {
         throw "Host self-check failed ($code)"
@@ -133,7 +133,7 @@ try {
     $manifest | ConvertTo-Json -Depth 6 | Set-Content "$payload/components.json" -Encoding utf8NoBOM
     $obj = Join-Path $out 'Witchup.wixobj'
     $suffix = if ($Rehearsal) {'-rehearsal'} elseif ($InternalVerifier) {'-internal'} else {''}
-    $msi = Join-Path $out "Witchup-$version-x64$suffix.msi"
+    $msi = Join-Path $out "WuMode-$version-x64$suffix.msi"
     & "$tools/candle.exe" -nologo -arch x64 "-dVersion=$version" "-dPayload=$payload" -out $obj desktop/installer/Witchup.wxs
     if ($LASTEXITCODE) {throw 'WiX compilation failed'}
     & "$tools/light.exe" -nologo -ext WixUIExtension -cultures:en-us -spdb -out $msi $obj

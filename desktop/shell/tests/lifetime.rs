@@ -38,7 +38,7 @@ fn tray_exit_leaves_independent_tool_responsive() {
     let mut input = tool.stdin.take().unwrap();
     input.write_all(&[1]).unwrap();
     wait_for(|| tmp.path().join("ready").is_file());
-    let mut desktop = Command::new(env!("CARGO_BIN_EXE_witchup-desktop"))
+    let mut desktop = Command::new(env!("CARGO_BIN_EXE_WuMode"))
         .arg("--tray-lifetime")
         .current_dir(tmp.path())
         .spawn()

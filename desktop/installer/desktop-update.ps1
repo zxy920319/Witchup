@@ -3,13 +3,13 @@ param([string]$Directory,[string]$Release,[int]$DesktopPid,[string]$OfflineMsi)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 function Notify([string]$message) {
-    [void][Windows.Forms.MessageBox]::Show($message,'Witchup Desktop')
+    [void][Windows.Forms.MessageBox]::Show($message,'WuMode')
 }
 function Confirm([string]$message) {
-    [Windows.Forms.MessageBox]::Show($message,'Witchup Desktop','OKCancel') -eq 'OK'
+    [Windows.Forms.MessageBox]::Show($message,'WuMode','OKCancel') -eq 'OK'
 }
 $desktop=Get-Process -Id $DesktopPid
-$exe=Join-Path $Directory 'witchup-desktop.exe'
+$exe=Join-Path $Directory 'WuMode.exe'
 $current=Join-Path $Directory 'components.json'
 $from=(Get-Content -LiteralPath $current -Raw | ConvertFrom-Json).version
 $r=Get-Content -LiteralPath $Release -Raw | ConvertFrom-Json

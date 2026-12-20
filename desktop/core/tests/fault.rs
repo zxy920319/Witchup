@@ -19,7 +19,7 @@ fn main() -> Result<()> {
         &exe.ancestors()
             .find(|p| p.ends_with("debug") || p.ends_with("release"))
             .unwrap()
-            .join("witchup-file-worker.exe"),
+            .join("WuMode-File-Worker.exe"),
     )?;
     let dir = tempfile::tempdir()?;
     let root = tempfile::tempdir()?;

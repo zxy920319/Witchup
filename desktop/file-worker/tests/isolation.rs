@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 use witchup_file_worker::{Request, Worker};
-const EXE: &str = env!("CARGO_BIN_EXE_witchup-file-worker");
+const EXE: &str = env!("CARGO_BIN_EXE_WuMode-File-Worker");
 fn access_probe() -> io::Result<()> {
     let mut lines = io::stdin().lock().lines();
     for _ in 0..3 {

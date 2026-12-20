@@ -19,7 +19,7 @@ fn doctor() -> (i32, String) {
     (
         if web && worker { 0 } else { 3 },
         format!(
-            "Witchup Desktop · WebView2={web} Worker={worker} signedPolicy={signed} Client={client}。Client 未通过时不能受托执行，本机盘点不依赖 Client。请在执行与权限中单独核对工具与设备。"
+            "WuMode · WebView2={web} Worker={worker} signedPolicy={signed} Client={client}。Client 未通过时不能受托执行，本机盘点不依赖 Client。请在执行与权限中单独核对工具与设备。"
         ),
     )
 }
@@ -38,10 +38,10 @@ pub fn route() -> Option<i32> {
     let note=match cmd.as_str(){
  "doctor" if args.len()==0=>doctor(),
  "doctor"=>(2,"自检不接受额外参数。".to_owned()),
- "install"|"start"|"status"|"stop"=>(4,"原安装与常驻服务命令已退役。请打开 Witchup 桌面查看本机状态。未安装、启动或停止旧服务。".to_owned()),
+ "install"|"start"|"status"|"stop"=>(4,"原安装与常驻服务命令已退役。请打开 WuMode 桌面查看本机状态。未安装、启动或停止旧服务。".to_owned()),
  "-pair"|"-check"|"-stop"|"pair"|"connect"|"disconnect"=>(4,"旧连接入口已退役。请从受托任务核对设备配对，断开前请检查在途任务。未更改连接。".to_owned()),
  "terminal"|"chat"|"inspect"|"read"|"send"|"end"=>(4,"旧交互命令已退役。请从受托任务启动单轮、查看本机回执或取消本轮执行。旧资料保留在原位置，请用原 Windows 用户从原工具取回。未读取、发送或结束外部会话。".to_owned()),
- "" if explicit=>(4,"旧启动入口已退役。请打开 Witchup 桌面的受托任务。".to_owned()),
+ "" if explicit=>(4,"旧启动入口已退役。请打开 WuMode 桌面的受托任务。".to_owned()),
  _ if explicit=>(2,"未识别旧命令。请从桌面查看帮助。".to_owned()),
  _=>return None,
  };
@@ -49,7 +49,7 @@ pub fn route() -> Option<i32> {
     let handle = output.as_raw_handle();
     if handle.is_null() || handle as isize == -1 {
         rfd::MessageDialog::new()
-            .set_title("Witchup Desktop")
+            .set_title("WuMode")
             .set_description(&note.1)
             .show();
     } else {

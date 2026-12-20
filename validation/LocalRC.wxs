@@ -10,8 +10,8 @@
       <Directory Id="LocalAppDataFolder">
           <Directory Id="INSTALLDIR" Name="Witchup RC">
             <Component Id="Candidate" Guid="66D05E5B-BFA2-4DD7-8E42-84C73FCAEA9C" Win64="yes">
-              <File Id="Desktop" Source="$(var.Source)\witchup-desktop.exe"/>
-              <File Id="Worker" Source="$(var.Source)\witchup-file-worker.exe"/>
+              <File Id="Desktop" Source="$(var.Source)\WuMode.exe"/>
+              <File Id="Worker" Source="$(var.Source)\WuMode-File-Worker.exe"/>
               <File Id="Client" Source="$(var.Source)\witchup-client.exe"/>
               <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="Witchup RC" Target="[#Desktop]" WorkingDirectory="INSTALLDIR"/>
               <RegistryValue Root="HKCU" Key="Software\Witchup\LocalRC" Name="Version" Value="$(var.Version)" Type="string" KeyPath="yes"/>

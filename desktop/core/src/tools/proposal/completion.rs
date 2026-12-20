@@ -813,7 +813,7 @@ fn headless_packet_roundtrip() -> Result<()> {
         .ancestors()
         .find(|p| p.ends_with("debug"))
         .ok_or("debug build")?
-        .join("witchup-desktop.exe");
+        .join("WuMode.exe");
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("desktop")?

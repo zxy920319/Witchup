@@ -21,7 +21,7 @@ fn main() -> Result<()> {
         .unwrap()
         .parent()
         .unwrap()
-        .join("witchup-file-worker.exe");
+        .join("WuMode-File-Worker.exe");
     let image = Image {
         digest: Sha256::digest(fs::read(&path)?).into(),
         path,

@@ -80,11 +80,11 @@ aside {
   font-weight: 740;
   margin: 0 10px 26px;
 }
-.brand svg {
+.brand::before {
+  content: "";
+  flex: 0 0 34px;
   height: 34px;
-  width: 34px;
-  background: #6142b8;
-  border-radius: 9px;
+  background: url("./logo.svg") center / contain no-repeat;
 }
 aside p,
 small {

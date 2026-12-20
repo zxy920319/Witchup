@@ -1,6 +1,6 @@
-# Witchup
+# WuMode
 
-Witchup Desktop is a Windows desktop project for monitoring local services, understanding storage use and coordinating explicitly delegated tasks.
+WuMode is a Windows desktop project for monitoring local services, understanding storage use and coordinating explicitly delegated tasks.
 
 ## Project status
 
@@ -11,5 +11,5 @@ A [Windows installer rehearsal](desktop/installer/README.md) is available for te
 ## Design goals
 
 - Keep local monitoring and storage tools usable without an AI provider.
-- Distinguish observed activity from tasks the user asks Witchup to run.
+- Distinguish observed activity from tasks the user asks WuMode to run.
 - Keep model configuration, execution permissions and local data under user control.

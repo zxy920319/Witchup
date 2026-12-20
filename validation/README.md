@@ -58,7 +58,7 @@ cargo build --locked -p witchup-file-worker &&
   cargo build --locked -p witchup-desktop --features smoke &&
   python -I validation/portable.py &&
   cargo build --locked -p witchup-desktop &&
-  (target/debug/witchup-desktop.exe doctor | Write-Output)
+  (target/debug/WuMode.exe doctor | Write-Output)
 ```
 
 The relocation probe checks the local runtime with the Client absent and with a deliberately invalid Client. If a pin was supplied, it also checks a matching copy. A damaged Worker must fail with exit code 3. A missing Client leaves local inventory available and disables delegation. The probe never executes a Client.

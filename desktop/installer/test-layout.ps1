@@ -43,10 +43,10 @@ $checkLink = Join-Path $PSScriptRoot 'check-shortcut.ps1'
 foreach ($scenario in 'valid','target','arguments','directory') {
     $path = Join-Path $folder ("witchup-test-" + [guid]::NewGuid() + ".lnk")
     $link = $shell.CreateShortcut($path)
-    $link.TargetPath = Join-Path $folder 'witchup-desktop.exe'
+    $link.TargetPath = Join-Path $folder 'WuMode.exe'
     $link.WorkingDirectory = $folder
     switch ($scenario) {
-        'target' { $link.TargetPath = Join-Path $folder 'witchup-file-worker.exe' }
+        'target' { $link.TargetPath = Join-Path $folder 'WuMode-File-Worker.exe' }
         'arguments' { $link.Arguments = '--unexpected' }
         'directory' { $link.WorkingDirectory = $PSScriptRoot }
     }

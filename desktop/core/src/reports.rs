@@ -219,7 +219,7 @@ pub fn export(
     }
     body.push_str(&format!("\n## 扫描 #{expected} 的文件分类\n\n{details}\n仅按扫描时的规则归类。请在桌面复查原文件、占用和保护规则。隔离不会立即释放空间。报告不含路径和文件正文。\n"));
     let mut f = tempfile::Builder::new()
-        .prefix("Witchup-")
+        .prefix("WuMode-")
         .suffix(".md")
         .tempfile_in(dest)?;
     f.write_all(body.as_bytes())?;

@@ -1,4 +1,4 @@
-# Witchup Desktop development preview
+# WuMode Preview
 
 ## Read-only inventory and monitoring
 
@@ -48,7 +48,7 @@ cargo test --locked --workspace --all-targets -- --test-threads=1
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
-Start the preview with `target/debug/witchup-desktop.exe`. Use a disposable folder first. Run the tests on an ordinary Windows account that can create a temporary AppContainer. A nested sandbox may reject this operation. The host refuses to fall back to an unrestricted process. The debug image pin verifies local build consistency. Distribution remains disabled pending trusted signing and installation checks.
+Start the preview with `target/debug/WuMode.exe`. Use a disposable folder first. Run the tests on an ordinary Windows account that can create a temporary AppContainer. A nested sandbox may reject this operation. The host refuses to fall back to an unrestricted process. The debug image pin verifies local build consistency. Distribution remains disabled pending trusted signing and installation checks.
 
 To run the optional desktop smoke test, close the preview first. Run `cargo run --locked -p witchup-desktop --features smoke`. This build opens a real webview, checks the IPC handshake and tray, hides the window, scans synthetic data, launches a second instance, revokes monitoring, destroys the main window and issues two restore requests. The rebuilt view must query the same completed scan without restarting monitoring or duplicating the window or history row. The smoke identifier is scoped to the build directory so tests in parallel worktrees do not wake each other. The restored WebView also starts monitoring, handles a tray revocation and stops a fresh grant from the page. Rebuild without the smoke feature for interactive use.
 
@@ -72,7 +72,7 @@ After building the regular Worker and UI, run `cargo test --locked -p witchup-de
 
 For a signed development build, provide both build-time pins as 64 hexadecimal digits from a reviewed signing record. `WITCHUP_WORKER_IMAGE_SHA256` covers the final signed Worker file. `WITCHUP_WORKER_CERT_SHA256` covers the primary publisher's DER certificate. A missing partner, zero digest or malformed pin fails the build. Keep private keys in the signing provider and keep machine-specific pins out of the repository.
 
-Build the desktop with `--features smoke` and place a copy of the desktop binary alongside the separately signed `witchup-file-worker.exe` in a disposable directory. Run the copied desktop with `--verify-worker` first. Exit 0 requires the exact file, Windows Authenticode trust and a matching primary publisher. Exit 86 means verification failed or the build lacks a publisher pin. This mode does not start the Worker. Run the same smoke binary without arguments to exercise the isolated scan. An untrusted signer, a different publisher pin and a changed file must each fail verification. The launcher checks the digest again on the locked copy before execution.
+Build the desktop with `--features smoke` and place a copy of the desktop binary alongside the separately signed `WuMode-File-Worker.exe` in a disposable directory. Run the copied desktop with `--verify-worker` first. Exit 0 requires the exact file, Windows Authenticode trust and a matching primary publisher. Exit 86 means verification failed or the build lacks a publisher pin. This mode does not start the Worker. Run the same smoke binary without arguments to exercise the isolated scan. An untrusted signer, a different publisher pin and a changed file must each fail verification. The launcher checks the digest again on the locked copy before execution.
 
 The app never installs trust anchors. This exercise leaves distribution and release dispatch closed. Clear both build variables and rebuild the ordinary preview after testing.
 

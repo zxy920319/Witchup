@@ -65,7 +65,7 @@ $productRoot = 'HKCU:\Software\Microsoft\Installer\Products'
 $registrations = @(
     if (Test-Path -LiteralPath $productRoot) {
         Get-ChildItem -LiteralPath $productRoot | Where-Object {
-            $_.GetValue('ProductName') -eq 'Witchup Desktop Preview'
+            $_.GetValue('ProductName') -in @('WuMode Preview', 'Witchup Desktop Preview')
         } | ForEach-Object { $_.PSChildName }
     }
 )
@@ -83,8 +83,8 @@ if ($products.Count -eq 1) {
     }
 }
 $keyPath = 'HKCU:\Software\Witchup\DesktopPreview'
-$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Witchup Desktop Preview.lnk'
-$files = 'witchup-desktop.exe','witchup-file-worker.exe','components.json','Recovery.txt','ThirdPartyNotices.txt'
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'WuMode Preview.lnk'
+$files = 'WuMode.exe','WuMode-File-Worker.exe','components.json','Recovery.txt','ThirdPartyNotices.txt'
 if ($Stage -in 'Installed','BeforeUpdate','Updated') {
     if (!$Version -or $SignerThumbprint -notmatch '^[0-9a-f]{40}$' -or $products.Count -ne 1) {
         throw 'Expected version, signer and exactly one installed product'

@@ -256,7 +256,7 @@ fn reversible_dependencies() -> Result<()> {
         .ancestors()
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
         .unwrap()
-        .join("witchup-file-worker.exe");
+        .join("WuMode-File-Worker.exe");
     use sha2::{Digest, Sha256};
     let image = witchup_core::Image {
         digest: Sha256::digest(fs::read(&path)?).into(),
@@ -405,7 +405,7 @@ fn offline_dependencies() -> Result<()> {
         .ancestors()
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
         .unwrap()
-        .join("witchup-file-worker.exe");
+        .join("WuMode-File-Worker.exe");
     let image = witchup_core::Image {
         digest: Sha256::digest(fs::read(&path)?).into(),
         path,
@@ -711,7 +711,7 @@ fn compact_verified_hold_only() -> Result<()> {
         .ancestors()
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
         .unwrap()
-        .join("witchup-file-worker.exe");
+        .join("WuMode-File-Worker.exe");
     let image = witchup_core::Image {
         digest: Sha256::digest(fs::read(&path)?).into(),
         path,

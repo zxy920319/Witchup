@@ -67,7 +67,7 @@ fn main() -> Result<()> {
         .unwrap()
         .parent()
         .unwrap()
-        .join("witchup-file-worker.exe");
+        .join("WuMode-File-Worker.exe");
     let digest = Sha256::digest(fs::read(&path)?).into();
     let image = Image { path, digest };
     if env::args().nth(1).as_deref() == Some("--trend") {

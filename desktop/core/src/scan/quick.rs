@@ -171,7 +171,7 @@ fn vault_speed() -> Result<()> {
         .canonicalize()?;
     let tmp = tempfile::tempdir_in(&base)?;
     let root = tmp.path();
-    let path = base.join("release/witchup-file-worker.exe");
+    let path = base.join("release/WuMode-File-Worker.exe");
     let image = Image {
         digest: Sha256::digest(fs::read(&path)?).into(),
         path,
@@ -323,7 +323,7 @@ fn restart_speed() -> Result<()> {
     let base = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
         .canonicalize()?;
-    let path = base.join("release/witchup-file-worker.exe");
+    let path = base.join("release/WuMode-File-Worker.exe");
     let image = Image {
         digest: Sha256::digest(fs::read(&path)?).into(),
         path,

@@ -236,6 +236,11 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     if state.monitor.lock().unwrap().read(generation).is_none() {
         return Ok(80);
     }
+    // Give the operator a stable frame on each side of the tray transition.
+    let visual = std::env::var_os("WUMODE_VISUAL_SMOKE").is_some();
+    if visual {
+        thread::sleep(Duration::from_secs(3));
+    }
     let hidden_at = Instant::now();
     w.close()?;
     if !until(|| matches!(w.is_visible(), Ok(false))) {
@@ -291,7 +296,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         std::fs::write(folder.join(format!("{marker}.gguf")), marker)?;
     }
     let image = Image {
-        path: std::env::current_exe()?.with_file_name("witchup-file-worker.exe"),
+        path: std::env::current_exe()?.with_file_name("WuMode-File-Worker.exe"),
         digest: PIN.ok_or("no worker")?,
     };
     let g = Grant::inventory(&root, &state.dir, &[private], true)?;
@@ -306,6 +311,13 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         tray_action(app, "pause");
         if state.job.lock().unwrap().paused || state.background.lock().unwrap().is_none() {
             return Ok(117);
+        }
+        if visual {
+            tray_action(app, "open");
+            if !until(|| matches!(w.is_visible(), Ok(true))) {
+                return Ok(126);
+            }
+            thread::sleep(Duration::from_secs(3));
         }
         TRAY_TEST.store(true, Ordering::Release);
         return Ok(0);

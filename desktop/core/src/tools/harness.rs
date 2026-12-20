@@ -229,7 +229,7 @@ pub fn readonly_probe(p: &Package) -> Result<(u32, Diagnostic, bool)> {
     let exe = std::env::current_exe()?;
     if !matches!(
         exe.file_name().and_then(|n| n.to_str()),
-        Some("profiles.exe" | "witchup-desktop.exe")
+        Some("profiles.exe" | "WuMode.exe")
     ) {
         return Err("probe requires test host".into());
     }

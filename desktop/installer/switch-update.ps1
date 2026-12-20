@@ -26,7 +26,7 @@ $root=(Resolve-Path -LiteralPath $Directory).Path
 $data=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'app.witchup.desktop.preview'
 $marker=Join-Path $data 'update.pending'
 $manifest=Join-Path $root 'components.json'
-$exe=Join-Path $root 'witchup-desktop.exe'
+$exe=Join-Path $root 'WuMode.exe'
 function Assert-Health([version]$Version,[string]$Digest) {
     $result=& "$PSScriptRoot/update-health.ps1" -Directory $root -Version $Version.ToString() -ManifestSha256 $Digest -SignerThumbprint $SignerThumbprint -Baseline $Baseline -InternalSigned:$InternalSigned | ConvertFrom-Json
     if (!$result.runtime_verified -or !$result.registration_verified) { throw 'Unconfirmed runtime or registration' }
@@ -37,7 +37,7 @@ function Get-ColdCheckpoint([string]$Pin) {
         $inventoryBytes=[IO.File]::ReadAllBytes($manifest)
         if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inventoryBytes)) -ne $Pin) { throw 'Inventory changed' }
         $inventory=[Text.Encoding]::UTF8.GetString($inventoryBytes) | ConvertFrom-Json
-        $entry=@($inventory.components | Where-Object path -CEQ 'witchup-desktop.exe')
+        $entry=@($inventory.components | Where-Object path -CEQ 'WuMode.exe')
         if ($entry.Count -ne 1 -or (Get-FileHash -InputStream $lock).Hash -ne $entry[0].sha256) { throw 'Host changed' }
         $report=@{operation='quiescence';directory=$data} | ConvertTo-Json -Compress | & $exe --update-check | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0 -or $report.decision -ne 'idle' -or $report.checkpoint -notmatch '^[0-9a-f]{64}$') {

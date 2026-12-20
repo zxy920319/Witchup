@@ -18,7 +18,7 @@ fn main() {
     let default_worker = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
         .join(env::var("PROFILE").unwrap())
-        .join("witchup-file-worker.exe");
+        .join("WuMode-File-Worker.exe");
     let path = env::var_os("WITCHUP_PACKAGE_WORKER")
         .map(PathBuf::from)
         .unwrap_or(default_worker);

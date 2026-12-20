@@ -75,7 +75,7 @@ def digest(path):
 def main(exe, old, target, old_pin, target_pin):
     if not __debug__:
         raise RuntimeError("Run without Python optimization")
-    host, worker = "witchup-desktop.exe", "witchup-file-worker.exe"
+    host, worker = "WuMode.exe", "WuMode-File-Worker.exe"
     names = (host, worker, "components.json")
     idle = dict(scans=0, transfers=0, holds=0, delegations=0, approvals=0, receipts=0, unknown=False)
 
@@ -275,6 +275,6 @@ if __name__ == "__main__":
         copies = [Path(scratch) / label for label in ("current", "target")]
         for folder, source in zip(copies, sources):
             folder.mkdir()
-            for name in ("components.json", "witchup-desktop.exe", "witchup-file-worker.exe"):
+            for name in ("components.json", "WuMode.exe", "WuMode-File-Worker.exe"):
                 shutil.copyfile(source / name, folder / name)
         main(exe, *copies, *sys.argv[4:])

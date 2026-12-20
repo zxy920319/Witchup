@@ -27,7 +27,7 @@ fn check(host: &Path, pin: Option<[u8; 32]>, trust: impl Fn(&Path, &File) -> boo
     let Some(pin) = pin else {
         return Status::Missing;
     };
-    let worker = host.with_file_name("witchup-file-worker.exe");
+    let worker = host.with_file_name("WuMode-File-Worker.exe");
     let open = |p: &Path| File::options().read(true).share_mode(1).open(p);
     let (Ok(h), Ok(mut w)) = (open(host), open(&worker)) else {
         return Status::Missing;
@@ -64,7 +64,7 @@ pub fn diagnose(status: Status, runtime: Option<&str>, version: &str) -> i32 {
 fn matching_hash_and_both_signatures_are_required() -> crate::Result<()> {
     let tmp = tempfile::tempdir()?;
     let host = tmp.path().join("host.exe");
-    let worker = tmp.path().join("witchup-file-worker.exe");
+    let worker = tmp.path().join("WuMode-File-Worker.exe");
     std::fs::write(&host, b"host")?;
     let pin = Some(Sha256::digest(b"worker").into());
     assert_eq!(check(&host, pin, |_, _| true), Status::Missing);

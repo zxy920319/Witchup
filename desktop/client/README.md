@@ -1,6 +1,6 @@
 # Local task transport
 
-Run witchup-desktop.exe --local-client-info with redirected stdout before
+Run WuMode.exe --local-client-info with redirected stdout before
 submitting a new plan. Protocol 1 reports local prerequisites only. Exit 45
 identifies an unavailable distribution, WebView2 or Client. No Hub permission
 or remote protocol support is implied. Existing handles can still query or
