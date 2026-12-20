@@ -1044,13 +1044,18 @@ fn main() {
     }
     let check = std::env::args_os().skip(1).eq(["--self-check"]);
     let info = std::env::args_os().skip(1).eq(["--local-client-info"]);
+    let attach = match std::env::args_os().nth(1).and_then(|arg| arg.into_string().ok()).as_deref() {
+        Some("--attach-task") => Some(false),
+        Some("--attach-recovery") => Some(true),
+        _ => None,
+    };
     let task_host = std::env::args_os().skip(1).eq(["--desktop-schedule-client"])
         || std::env::args_os().skip(1).eq(["--recover-task"]);
-    if check || info || task_host || !cfg!(debug_assertions) {
+    if check || info || task_host || attach.is_some() || !cfg!(debug_assertions) {
         use witchup_core::distribution;
         let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
         let status = distribution::inspect(PIN);
-        if info || task_host {
+        if info || task_host || attach.is_some() {
             let trusted = cfg!(debug_assertions) || status == distribution::Status::Verified;
             let ready = trusted && runtime.is_some()
                 && witchup_core::tools::proposal::task_client_ready();
@@ -1072,6 +1077,13 @@ fn main() {
             }
             if !ready {
                 std::process::exit(45);
+            }
+            if let Some(recover) = attach {
+                let pid = std::env::args_os().nth(2).and_then(|arg| arg.to_str()?.parse::<u32>().ok());
+                let Some(pid) = pid.filter(|p| *p > 0 && std::env::args_os().len() == 3) else {
+                    std::process::exit(2)
+                };
+                std::process::exit(witchup_core::client::task::attach(pid, recover));
             }
         }
         if check {
@@ -1164,6 +1176,11 @@ fn main() {
                 summary::serve(|| Some(summary::reading(&local.upgrade()?.monitor)));
             });
             // Only a native launcher may select a scoped plan, never the WebView.
+            if (cfg!(debug_assertions) || distribution_ready())
+                && witchup_core::tools::proposal::task_client_ready()
+            {
+                proposal::listen_schedule(app.state::<Arc<Desktop>>().inner().clone(), app.handle().clone());
+            }
             if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
                 proposal::batch::load(app.state::<Arc<Desktop>>().inner().clone())
             } else if cfg!(debug_assertions)
@@ -1179,7 +1196,7 @@ fn main() {
                     .skip(1)
                     .eq(["--desktop-schedule-client"])
             {
-                proposal::serve_schedule(app.state::<Arc<Desktop>>().inner().clone());
+                proposal::serve_schedule(app.state::<Arc<Desktop>>().inner().clone(), None);
             } else if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--check-handoff"])
             {
                 let d = app.state::<Arc<Desktop>>().inner().clone();

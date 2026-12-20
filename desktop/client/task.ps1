@@ -2,11 +2,12 @@
 # One invocation per action. No prompts, API keys or raw control handles in argv.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory,Position=0)][ValidateSet('submit','status','cancel','recover')][string]$Action,
+    [Parameter(Mandatory,Position=0)][ValidateSet('submit','status','cancel','recover','history')][string]$Action,
     [Parameter(Mandatory)][guid]$OperationId,
     [Parameter(Mandatory)][string]$Desktop,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$DesktopSha256,
-    [switch]$NewPlan
+    [switch]$NewPlan,
+    [switch]$Follow
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -26,6 +27,14 @@ foreach ($dir in (Split-Path $cache),$cache) {
 $receipt=Join-Path $cache "$id.bin"
 $entropy=[Text.Encoding]::UTF8.GetBytes("witchup-task-v1/$id/$($DesktopSha256.ToUpperInvariant())")
 $scope=[Security.Cryptography.DataProtectionScope]::CurrentUser
+$snapshot=Join-Path $cache "$id.history"
+$historyEntropy=[Text.Encoding]::UTF8.GetBytes("witchup-history-v1/$id/$($DesktopSha256.ToUpperInvariant())")
+if ($Action -eq 'history') {
+    $savedBytes=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($snapshot),$historyEntropy,$scope)
+    $savedReport=[Text.Encoding]::UTF8.GetString($savedBytes) | ConvertFrom-Json
+    [ordered]@{source='last_observation';live=$false;report=$savedReport} | ConvertTo-Json -Depth 7 -Compress
+    return
+}
 function Start-Endpoint([string[]]$Arguments,[byte[]]$Body) {
     $info=[Diagnostics.ProcessStartInfo]::new($exe)
     $info.UseShellExecute=$false
@@ -38,16 +47,28 @@ function Start-Endpoint([string[]]$Arguments,[byte[]]$Body) {
         $process.StandardInput.BaseStream.Write($Body,0,$Body.Length)
         $process.StandardInput.Close()
         $line=$process.StandardOutput.ReadLineAsync()
-        $timeout=if ($Arguments[0] -eq '--recover-task') { 180000 } else { 15000 }
+        $timeout=if ($Arguments[0] -in '--recover-task','--attach-recovery') { 180000 } else { 15000 }
         if (!$line.Wait($timeout) -or !$line.Result -or $line.Result.Length -gt 1536) {
             throw 'Desktop did not confirm the operation. Do not retry with another plan.'
         }
         # A schedule host stays alive. Only wait for the one-shot peer.
-        if ($Arguments[0] -eq '--local-task' -and !$process.WaitForExit(5000)) {
+        if ($Arguments[0] -in '--local-task','--local-client-info','--attach-task','--attach-recovery' -and !$process.WaitForExit(5000)) {
             throw 'Unknown reply. Query the original operation.'
         }
         $line.Result
     } finally { $process.Dispose() }
+}
+function Send-Plan([byte[]]$Body,[bool]$Recover) {
+    $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
+    $running=@(Get-Process -Name 'witchup-desktop' -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq $session -and $_.Path -eq $exe })
+    if ($running.Count -gt 1) { throw 'Multiple Desktop processes. Wait for startup to finish.' }
+    if ($running.Count -eq 1) {
+        $mode=if ($Recover) { '--attach-recovery' } else { '--attach-task' }
+        return Start-Endpoint @($mode,$running[0].Id.ToString()) $Body
+    }
+    $mode=if ($Recover) { '--recover-task' } else { '--desktop-schedule-client' }
+    return Start-Endpoint @($mode) $Body
 }
 function Read-Plan {
     $source=[Console]::OpenStandardInput()
@@ -84,7 +105,7 @@ try {
     }
     if ($Action -eq 'recover') {
         $plan=Read-Plan
-        $answer=Start-Endpoint @('--recover-task') $plan | ConvertFrom-Json
+        $answer=Send-Plan $plan $true | ConvertFrom-Json
         if ($answer.PSObject.Properties['error'] -or $answer.operationId -ne $id -or $answer.replay -ne $false) {
             [ordered]@{operationId=$id;error='unknown';replay=$false} | ConvertTo-Json -Compress
             exit 44
@@ -98,7 +119,7 @@ try {
         $file=[IO.File]::Open($receipt,'CreateNew','Write','None')
         $saved=$false
         try {
-            $raw=Start-Endpoint @('--desktop-schedule-client') $plan
+            $raw=Send-Plan $plan $false
             try {
                 $key=$raw | ConvertFrom-Json
                 if ($key.operationId -ne $id -or $key.version -ne 1) { throw 'Mismatch' }
@@ -131,6 +152,8 @@ try {
             }
         }
     }
+    $last=$null
+    do {
     $reply=Start-Endpoint @('--local-task',$Action.ToLowerInvariant()) $bytes
     $result=$reply | ConvertFrom-Json
     if ($result.PSObject.Properties['error']) {
@@ -145,5 +168,21 @@ try {
         exit $code
     }
     if ($result.operationId -ne $id) { throw 'Unexpected operation reply' }
-    [ordered]@{operationId=$id;phase=$result.phase;events=$result.events;truncated=$result.truncated} | ConvertTo-Json -Depth 5 -Compress
+    if ($reply -cne $last) {
+        $report=[ordered]@{
+            operationId=$id;requestId=$result.requestId;project=$result.project
+            phase=$result.phase;finished=$result.finished;answerAvailableInDesktop=$result.answerAvailableInDesktop
+            events=$result.events;truncated=$result.truncated;observedAt=[DateTime]::UtcNow.ToString('o')
+        } | ConvertTo-Json -Depth 5 -Compress
+        $report
+        $sealedReport=[Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($report),$historyEntropy,$scope)
+        $temp="$snapshot.$([guid]::NewGuid().ToString('N'))"
+        [IO.File]::WriteAllBytes($temp,$sealedReport)
+        [IO.File]::Move($temp,$snapshot,$true)
+        $last=$reply
+    }
+    if (!$Follow -or $result.finished) { break }
+    $Action='status'
+    Start-Sleep -Seconds 2
+    } while ($true)
 } finally { $pin.Dispose() }

@@ -350,19 +350,37 @@ fn can_schedule(job: &Job, request: &str) -> bool {
 }
 /// Only the launcher supplies a plan. The short-lived peer can select an
 /// action but cannot replace the plan, pair a device or approve a tool.
-pub fn serve_schedule(d: Arc<Desktop>) {
+pub fn listen_schedule(d: Arc<Desktop>, app: AppHandle) {
+    std::thread::spawn(move || {
+        let _ = witchup_core::client::task::listen(&d.dir, |plan, reply| {
+            show(&app);
+            serve_schedule(d.clone(), Some((plan, reply)));
+        }, |recover| {
+            d.job.lock().is_ok_and(|j| !j.quitting && !j.client_revoked && !j.draining()
+                && (!recover || !j.delegated()))
+        });
+    });
+}
+
+pub fn serve_schedule(d: Arc<Desktop>, attached: Option<(
+    witchup_core::tools::proposal::Schedule, witchup_core::client::task::LaunchReply
+)>) {
     use witchup_core::{
         client::task::{self, Action},
         tools::proposal::Schedule,
     };
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let schedule = std::io::stdin()
+        let (schedule, reply) = if let Some((plan, reply)) = attached {
+            (Some(plan), Some(reply))
+        } else {
+            (std::io::stdin()
             .take(6402)
             .read_to_end(&mut bytes)
             .ok()
             .and_then(|_| Schedule::parse(&bytes).ok())
-            .filter(|s| s.origin.is_none());
+            .filter(|s| s.origin.is_none()), None)
+        };
         let Some(plan) = schedule else {
             let mut j = d.job.lock().unwrap();
             j.schedule_error = true;
@@ -370,14 +388,13 @@ pub fn serve_schedule(d: Arc<Desktop>) {
             return;
         };
         let mut pending = Some(plan.clone());
-        let served = task::serve(&plan, |action| {
+        let served = task::serve(&plan, reply, |action| {
             let mut j = d.job.lock().map_err(|_| "unknown")?;
             if j.quitting || j.client_revoked {
                 return Err("denied");
             }
-            if let Some(card) = j.card.as_mut() {
-                if card.request != plan.request
-                    || card.execution != plan.execution
+            if let Some(card) = j.card.as_mut().filter(|card| card.execution == plan.execution) {
+                if pending.is_some() || card.request != plan.request
                     || card.project != plan.project
                 {
                     return Err("denied");
@@ -385,6 +402,7 @@ pub fn serve_schedule(d: Arc<Desktop>) {
                 let changed = matches!(action, Action::Cancel) && card.stop();
                 let progress = task::Progress {
                     phase: card.phase,
+                    answer_available: card.phase == Phase::Proposed && card.for_view().answer.is_some(),
                     events: card
                         .activity
                         .iter()
@@ -397,7 +415,7 @@ pub fn serve_schedule(d: Arc<Desktop>) {
                 return Ok(progress);
             }
             if pending.is_none() {
-                return Ok(Phase::Stopped.into());
+                return Err("expired");
             }
             match action {
                 Action::Status => return Ok(Phase::Waiting.into()),
@@ -409,6 +427,8 @@ pub fn serve_schedule(d: Arc<Desktop>) {
             }
             if j.paused
                 || j.draining()
+                || j.card.as_ref().is_some_and(|card| matches!(card.phase,
+                    Phase::StoppedPending | Phase::Unknown | Phase::Proposed))
                 || j.pairing_busy
                 || j.copy_stop.is_some()
                 || j.grant.is_some()

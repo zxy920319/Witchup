@@ -13,3 +13,22 @@ until a compatible Client ships. Never substitute a discovery or fixture pin.
 Debug builds use the adjacent witchup-client.exe and WITCHUP_CLIENT_SHA256.
 The host reopens and pins the executable for use. The launcher supplies the
 canonical plan on stdin. Native approval remains with the Desktop user.
+
+Use task.ps1 submit -NewPlan -OperationId <execution UUID> -Desktop <path>
+-DesktopSha256 <digest> with the canonical plan on stdin. The launcher
+connects to the running Desktop in this Windows session or starts it when
+absent. Add -Follow to stream changed JSON snapshots every two seconds.
+The first request submits once. All subsequent requests only read status.
+Interrupting the stream leaves the task running.
+
+Use status or cancel with the same operation ID, executable and digest
+without sending the plan again. After restart or handle expiry, recover
+accepts the exact original plan on stdin and queries the ledger without
+submitting work. A running host must finish its active delegation first.
+The external Client must provide the original plan and the desktop RPCs.
+
+history reads the last observed progress snapshot for this operation under
+the current Windows account, even after Desktop exits. It includes the
+project, request, phase, bounded events and observation time. The snapshot
+is historical, does not contact Hub and cannot confirm a later outcome.
+Read the approved answer in Desktop when answerAvailableInDesktop is true.
