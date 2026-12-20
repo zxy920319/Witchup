@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BindingStatus from "./BindingStatus.vue";
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useInventory } from "./inventory";
@@ -52,6 +53,7 @@ async function act(pair: boolean, restore = false) {
 <template>
   <section>
     <h2>配对与调度</h2>
+    <BindingStatus v-if="!store.state.failure" />
     <p v-if="store.state.handoff_check" role="status">
       交接核验 ·
       {{

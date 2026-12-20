@@ -65,6 +65,10 @@ interface Snapshot {
     device?: string;
   } | null;
   pairing?: boolean;
+  binding_event?: {
+    state: "confirmed" | "unconfirmed" | "revoked";
+    at: number;
+  } | null;
   schedule_error?: boolean;
   proposal?: import("./Proposal.vue").Proposal | null;
   startup_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;

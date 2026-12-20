@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BindingStatus from "./BindingStatus.vue";
 import ServiceStatus from "./ServiceStatus.vue";
 import LoginEntry from "./LoginEntry.vue";
 import VolumeSnapshot from "./VolumeSnapshot.vue";
@@ -120,6 +121,9 @@ defineExpose({ open });
           {{ inventory.state.paused ? "已暂停" : "未暂停" }}
         </p>
       </template>
+      <BindingStatus
+        v-if="page === 'inbox' && summary && !inventory.state.failure"
+      />
       <template v-if="page === 'access'">
         <LoginEntry />
         <ServiceStatus v-if="showing" />

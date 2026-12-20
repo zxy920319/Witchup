@@ -156,6 +156,27 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(projects, "run", isolate
     assert git(detached,"rev-parse","HEAD") == head
     assert git(task,"rev-parse","HEAD") == head
     print("legacy stale dry run, returned checkout invalidates prior approval")
+    # Positive case: remove only the administration entry of a generated,
+    # missing checkout. Retain the checkout bytes and its branch separately.
+    disposable = base/"prune-fixture"
+    git(repo, "worktree", "add", "-b", "prune-fixture", str(disposable), head)
+    slot = repo/".git/worktrees/prune-fixture"
+    assert Path((slot/"gitdir").read_text().strip()).samefile(disposable/".git")
+    for item in (slot/"gitdir", slot/"index"):
+        os.utime(item, (stamp, stamp))
+    kept = base/"preserved"
+    disposable.rename(kept)
+    confirmed = projects.prune(repo)
+    assert len(confirmed.splitlines()) == 1 and "prune-fixture" in confirmed, confirmed
+    assert projects.prune(repo) == confirmed
+    assert projects.prune(repo,confirmed) == "已清理失效管理记录。"
+    assert projects.prune(repo) == "" and not slot.exists()
+    assert (kept/"src/test.txt").read_bytes() == b"data"
+    assert git(repo,"rev-parse","prune-fixture") == head
+    for other in (task,detached):
+        assert git(other,"rev-parse","HEAD") == head
+        assert (other/"src/test.txt").read_bytes() == b"data"
+    print("legacy approved stale entry removed, two live checkouts and original branch retained")
     with tempfile.TemporaryDirectory(dir=Path("target").resolve()) as dst, \
          patch.object(projects, "busy", return_value=False):
         target = Path(dst)/"copy"

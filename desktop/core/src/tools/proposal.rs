@@ -350,24 +350,24 @@ impl Schedule {
         Ok(serde_json::to_vec(&Plan::parse(bytes)?)?)
     }
     pub fn disconnect(&self, live: impl Fn() -> bool) -> Result<()> {
+        self.binding_exchange("disconnect", live)
+    }
+    pub fn probe(&self, live: impl Fn() -> bool) -> Result<()> {
+        self.binding_exchange("probe", live)
+    }
+    fn binding_exchange(&self, op: &str, live: impl Fn() -> bool) -> Result<()> {
         let origin = self.origin.as_deref().ok_or("missing origin")?;
         if !self.paired_locally || !live() {
             return Err("unavailable binding".into());
         }
         let frame = Self::disconnect_frame(&self.bytes)?;
         let ack = Client::open(self.target)?.invoke(
-            &[
-                "desktop",
-                "disconnect",
-                &self.project,
-                &self.execution,
-                origin,
-            ],
+            &["desktop", op, &self.project, &self.execution, origin],
             &frame,
             live,
         )?;
         if ack != b"true" {
-            return Err("unconfirmed disconnect".into());
+            return Err("unconfirmed binding response".into());
         }
         Ok(())
     }
