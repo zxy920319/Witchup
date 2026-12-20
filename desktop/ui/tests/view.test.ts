@@ -693,6 +693,10 @@ it("only estimates finished work on demand without invoking cleanup", async () =
               candidates: 1,
               samples: [["__pycache__\\app.b.pyc", 5]],
               skipped: 1,
+              modules_bytes: 4,
+              venv_bytes: 0,
+              pnpm_found: false,
+              uv_found: true,
               pnpm: true,
               uv: false,
             }
@@ -709,6 +713,8 @@ it("only estimates finished work on demand without invoking cleanup", async () =
   await flushPromises();
   expect(v.text()).toContain("依赖及缓存 19 字节");
   expect(v.text()).toContain("pnpm 齐全");
+  expect(v.text()).toContain("node_modules · 4 字节 · pnpm 默认位置未找到");
+  expect(v.text()).toContain(".venv · 0 字节 · uv 找到入口");
   expect(v.text()).toContain("app.b.pyc");
   expect(
     mock.mock.calls.some(

@@ -148,6 +148,9 @@ fn config(raw: &str) -> Result<Vec<Item>> {
         state: "运行状态未知",
         flags,
     }];
+    // Only collapse identical aliases within this supplied object. Never use
+    // display labels to identify configurations, since several names may be redacted.
+    let mut aliases: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for key in ["mcp_servers", "mcpServers", "mcp", "plugins", "skills"] {
         let Some(section) = root.get(key) else {
             continue;
@@ -161,6 +164,13 @@ fn config(raw: &str) -> Result<Vec<Item>> {
                 "skills" => "skill",
                 _ => "mcp",
             };
+            if kind == "mcp" {
+                let declarations = aliases.entry(name).or_default();
+                if declarations.contains(&row) {
+                    continue;
+                }
+                declarations.push(row);
+            }
             let mut flags = BTreeSet::new();
             inspect(row, &mut flags, 0)?;
             let active = row["enabled"].as_bool().or_else(|| row.as_bool());
@@ -311,7 +321,7 @@ pub fn review(dir: &Path, run: i64, raw: &str) -> Result<Environment> {
             .or_insert(0) += 1;
     }
     for item in &mut items {
-        if seen[&(item.kind, item.name.to_lowercase())] > 1 {
+        if item.name != "名称已隐藏" && seen[&(item.kind, item.name.to_lowercase())] > 1 {
             item.flags.insert("同名多处配置");
         }
     }

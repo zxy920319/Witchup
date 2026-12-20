@@ -15,6 +15,34 @@ pub struct Estimate {
     pub busy: u64,
     pub pnpm: bool,
     pub uv: bool,
+    pub modules_bytes: u64,
+    pub venv_bytes: u64,
+    pub pnpm_found: bool,
+    pub uv_found: bool,
+}
+impl Estimate {
+    /// Explicit second scope, metadata only. Never resolve PATH or execute a shim.
+    pub fn check_default_tools(&mut self) -> Result<()> {
+        self.check_tools(&crate::tools::package::profile()?);
+        Ok(())
+    }
+    fn check_tools(&mut self, profile: &Path) {
+        let found = |relative: &str| {
+            let path = profile.join(relative);
+            let Ok(_pins) = crate::scan::local_directory(path.parent().unwrap()) else {
+                return false;
+            };
+            open(&path, false).is_ok_and(|f| f.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
+        };
+        self.uv_found = found(r".local\bin\uv.exe");
+        self.pnpm_found = [
+            r"AppData\Local\pnpm\bin\pnpm.cmd",
+            r"AppData\Local\pnpm\pnpm.exe",
+            r"AppData\Roaming\npm\pnpm.cmd",
+        ]
+        .iter()
+        .any(|p| found(p));
+    }
 }
 fn marker(path: &Path) -> Result<Option<bool>> {
     match fs::symlink_metadata(path) {
@@ -106,10 +134,19 @@ impl Walk<'_> {
             add(&mut self.out.total, m.len())?;
             if cached {
                 add(&mut self.out.dependencies, m.len())?;
+                let relative = path.strip_prefix(self.selected)?;
+                if relative.starts_with("node_modules") {
+                    add(&mut self.out.modules_bytes, m.len())?;
+                }
+                if relative.starts_with(".venv") {
+                    add(&mut self.out.venv_bytes, m.len())?;
+                }
             }
             if depth > 0
                 && root.ends_with("__pycache__")
-                && name.ends_with(".pyc")
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pyc"))
                 && m.modified()?
                     .elapsed()
                     .is_ok_and(|age| age.as_secs() >= 7 * 86400)
@@ -173,4 +210,24 @@ impl Selection {
         }
         Ok(walker.out)
     }
+}
+#[test]
+fn explicit_default_tools_and_missing_tools() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path();
+    let mut estimate = Estimate::default();
+    for (rel, want) in [
+        (r".local\bin\uv.exe", (true, false)),
+        (r"AppData\Local\pnpm\bin\pnpm.cmd", (false, true)),
+    ] {
+        let path = profile.join(rel);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(&path, b"not executable")?;
+        estimate.check_tools(profile);
+        assert_eq!((estimate.uv_found, estimate.pnpm_found), want);
+        fs::remove_file(path)?;
+        estimate.check_tools(profile);
+        assert!(!estimate.uv_found && !estimate.pnpm_found);
+    }
+    Ok(())
 }

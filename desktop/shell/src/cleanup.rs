@@ -338,9 +338,12 @@ pub async fn completed_estimate(
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         if !check(&window,&d) {return Err("busy".to_owned())}
         let selected=root.path();
-        if !confirm(format!("确认此工作已结束，仅检查该目录中的共享占用、文件大小、依赖和缓存，并在本机显示最多 50 个满 7 天且有对应源码的字节码相对路径？\n{}\n不会读取会话记录或清理文件。",selected.display())) {return Ok(None)}
+        if !confirm(format!("确认此工作已结束，检查该目录中的共享占用、文件大小、依赖和缓存，以及当前账户默认安装位置的 pnpm 和 uv 文件是否存在（不运行工具），并在本机显示最多 50 个满 7 天且有对应源码的字节码相对路径？\n{}\n不会读取会话记录或清理文件。",selected.display())) {return Ok(None)}
         let scope=witchup_core::review::Selection::finished(selected,true).map_err(|_|"invalid selection")?;
-        scope.estimate(&d.dir,||check(&window,&d)).map(Some).map_err(|_|"unavailable".into())
+        let mut result=scope.estimate(&d.dir,||check(&window,&d)).map_err(|_|"unavailable".to_owned())?;
+        result.check_default_tools().map_err(|_|"unavailable".to_owned())?;
+        if !check(&window,&d){return Err("busy".to_owned())}
+        Ok(Some(result))
     }).await.map_err(|_|"interrupted")?
 }
 #[tauri::command]

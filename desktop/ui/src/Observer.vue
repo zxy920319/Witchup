@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { ref, onBeforeUnmount, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+type Assessment = {
+  decision: string;
+  evidence: string;
+  limits: string;
+  next: string;
+};
+const assessment = ref<Assessment>();
 type Home = {
   device: string;
   project: string;
@@ -50,6 +57,7 @@ function stop(note = "已停止观察") {
   cpu.value = false;
   device.value = undefined;
   summaries.value = [];
+  assessment.value = undefined;
   reading.value = null;
   choices.value = [];
   busy.value = false;
@@ -83,10 +91,12 @@ async function run(action: string, token?: string) {
   cpu.value = false;
   device.value = undefined;
   summaries.value = [];
+  assessment.value = undefined;
   try {
     const view = await invoke<{
       home: Home | null;
       summaries: Home[];
+      assessment?: Assessment;
       device?: string;
       choices: Choice[];
       reading: Reading | null;
@@ -96,6 +106,8 @@ async function run(action: string, token?: string) {
       return stop();
     if (offline.value) {
       device.value = view.device;
+      if (action === "home.summary" || action === "home.device")
+        assessment.value = view.assessment;
       if (action === "home.device") {
         if (!view.summaries?.length) return stop();
         summaries.value = view.summaries;
@@ -170,6 +182,12 @@ async function run(action: string, token?: string) {
         >
           汇总本设备已授权的 {{ choices.length }} 项
         </button>
+        <section v-if="assessment" data-assessment>
+          <h3>离线样本解读</h3>
+          <p>{{ assessment.decision }} {{ assessment.evidence }}</p>
+          <p>{{ assessment.limits }} {{ assessment.next }}</p>
+          <small>按本机规则生成，未调用模型。</small>
+        </section>
         <article v-for="home in summaries" :key="home.sensor">
           <h3>{{ home.project }} / {{ home.device }} · {{ home.sensor }}</h3>
           <p>24 小时内 {{ home.count }} 条样本</p>

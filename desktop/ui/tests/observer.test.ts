@@ -108,6 +108,12 @@ it("switches between approved sensors and revokes one without extending the orig
       .mockResolvedValueOnce({
         choices,
         device: "both",
+        assessment: {
+          decision: "无样本",
+          evidence: "未取得记录",
+          limits: "未知",
+          next: "核对时间",
+        },
         summaries: [
           { sensor: "sensor.first", count: 0 },
           { sensor: "sensor.second", count: 0 },
@@ -127,6 +133,8 @@ it("switches between approved sensors and revokes one without extending the orig
     expect(call).toHaveBeenLastCalledWith("observe_local", {
       request: { action: "home.device", token: "both" },
     });
+    expect(v.get("[data-assessment]").text()).toContain("未取得记录");
+    expect(v.get("[data-assessment]").text()).toContain("未调用模型");
     expect(v.findAll("article")).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(80000);
     await v.findAll("[data-revoke]")[0].trigger("click");
@@ -134,6 +142,7 @@ it("switches between approved sensors and revokes one without extending the orig
     expect(call).toHaveBeenLastCalledWith("observe_local", {
       request: { action: "home.revoke", token: "one" },
     });
+    expect(v.find("[data-assessment]").exists()).toBe(false);
     expect(v.findAll("[data-project]")).toHaveLength(1);
     expect(v.text()).not.toContain("sensor.second");
     await vi.advanceTimersByTimeAsync(40000);

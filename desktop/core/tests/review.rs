@@ -221,6 +221,7 @@ fn metadata_only_after_completion() -> Result<()> {
     let scope = Selection::finished(root, true)?;
     let dir = state.path();
     let result = scope.estimate(dir, || true)?;
+    assert_eq!((result.modules_bytes, result.venv_bytes), (4, 0));
     assert_eq!(
         (
             result.kind,
@@ -1042,5 +1043,91 @@ fn shared_consumers_require_complete_stable_selection() -> Result<()> {
     fs::write(alias, b"changed")?;
     assert_eq!(fs::read(item)?, b"changed");
     assert_eq!(fs::read(dest.path().join("archive-v0/item"))?, b"data");
+    Ok(())
+}
+#[test]
+fn split_top_level_dependency_estimates() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let root = temp.path();
+    fs::create_dir(root.join(".git"))?;
+    for name in [
+        "pyproject.toml",
+        "uv.lock",
+        "package.json",
+        "pnpm-lock.yaml",
+    ] {
+        fs::write(root.join(name), b"fixture")?;
+    }
+    for (folder, bytes) in [
+        (".venv/lib", 11),
+        ("node_modules/pkg", 15),
+        ("nested/node_modules", 3),
+    ] {
+        fs::create_dir_all(root.join(folder))?;
+        fs::write(root.join(folder).join("entry"), vec![1; bytes])?;
+    }
+    let scope = Selection::finished(root, true)?;
+    let result = scope.estimate(state.path(), || true)?;
+    assert!(result.uv && result.pnpm);
+    assert_eq!(
+        (result.venv_bytes, result.modules_bytes, result.dependencies),
+        (11, 15, 29)
+    );
+    Ok(())
+}
+#[test]
+fn finished_preview_excludes_locked_session_indices_and_requires_source() -> Result<()> {
+    use std::time::{Duration, SystemTime};
+    let temp = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let root = temp.path();
+    let cache = root.join("__pycache__");
+    fs::create_dir(&cache)?;
+    fs::create_dir(root.join(".git"))?;
+    fs::create_dir(root.join("sessions"))?;
+    let mut held = Vec::new();
+    for index in [
+        "sessions-index.json",
+        "SESSION_INDEX.JSONL",
+        r"sessions\thread.jsonl",
+    ] {
+        held.push(
+            File::options()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(root.join(index))?,
+        );
+    }
+    fs::write(root.join("app.py"), b"src")?;
+    let week = SystemTime::now() - Duration::from_secs(7 * 86400);
+    for (name, stamp) in [
+        ("app.a.pyc", week + Duration::from_secs(3600)),
+        ("app.b.PYC", week),
+        ("missing.c.pyc", week),
+    ] {
+        let f = File::create(cache.join(name))?;
+        f.set_len(5)?;
+        f.set_modified(stamp)?;
+    }
+    assert!(Selection::finished(root, false).is_err());
+    let scope = Selection::finished(root, true)?;
+    let result = scope.estimate(state.path(), || true)?;
+    assert_eq!(
+        (
+            result.candidates,
+            result.bytecode,
+            result.skipped,
+            result.busy
+        ),
+        (1, 5, 3, 0)
+    );
+    assert_eq!(result.samples, vec![(r"__pycache__\app.b.PYC".into(), 5)]);
+    fs::rename(root.join("app.py"), root.join("other.py"))?;
+    assert_eq!(scope.estimate(state.path(), || true)?.candidates, 0);
+    assert_eq!(fs::read(root.join("other.py"))?, b"src");
+    assert_eq!(fs::read(cache.join("app.b.PYC"))?, [0; 5]);
+    drop(held);
     Ok(())
 }

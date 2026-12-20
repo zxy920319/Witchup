@@ -130,6 +130,7 @@ fn fixture_owner() -> Result<()> {
     for home in [".CoDeX", ".dsh"] {
         for name in [
             "session_index.jsonl",
+            "sessions-index.json",
             "sessions/transcript.jsonl",
             "history.jsonl",
         ] {
@@ -173,6 +174,7 @@ fn independent_owners() -> Result<()> {
         fs::create_dir_all(d.join("sessions"))?;
         for name in [
             "session_index.jsonl",
+            "sessions-index.json",
             "sessions/transcript.jsonl",
             "history.jsonl",
         ] {
@@ -241,6 +243,15 @@ fn independent_owners() -> Result<()> {
         let grant = Grant::local(root.path(), &[], true)?;
         let scan = witchup_core::scan_reconciled(dir, &image, &grant, |_| {})?;
         assert_eq!((scan.files, scan.excluded, scan.errors), (1, 2, 0));
+
+        let config =
+            r#"{"mcpServers":{"testing":{"enabled":true}},"mcp":{"testing":{"enabled":true}}}"#;
+        let result = witchup_core::tools::environment::review(dir, scan.id, config)?;
+        let json = serde_json::to_value(result)?;
+        let items = json["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1]["name"], "testing");
+        assert!(!json.to_string().contains(marker));
         grant.revoke();
         desk.disconnect()?;
         assert!(child.try_wait()?.is_none());

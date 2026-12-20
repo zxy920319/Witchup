@@ -1,5 +1,7 @@
 //! Explicit offline samples only. No provider paths, SQL, credentials or automatic discovery.
 use super::*;
+use crate::explanation::{Assessment, Facts};
+const UNITS: [&str; 7] = ["%", "°C", "W", "kWh", "B", "MiB", "ms"];
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -34,6 +36,133 @@ pub struct Stats {
     median: Option<f64>,
     recent: bool,
     spike: Option<bool>,
+    #[serde(skip)]
+    cpu: bool,
+}
+impl Stats {
+    fn evidence(&self, now: u64) -> Option<Facts> {
+        let (at, latest) = self.latest?;
+        let age_seconds = now.checked_sub(at)?;
+        let samples = self.count as u32;
+        let median = self.median?;
+        let peak = self.peak?.1;
+        if self.cpu {
+            return (samples >= 3 && age_seconds <= 900).then_some(Facts::Cpu {
+                samples,
+                latest,
+                median,
+                peak,
+            });
+        }
+        let unit = UNITS.into_iter().find(|u| *u == self.unit.as_str())?;
+        (age_seconds <= 86400).then_some(Facts::Sensor {
+            unit,
+            samples,
+            latest,
+            median,
+            peak,
+            age_seconds,
+        })
+    }
+}
+/// Fixed local interpretation. No model calls or transfer of observation grants.
+pub fn interpret(rows: &[Stats], group: bool, now: u64) -> Assessment {
+    if rows.is_empty()
+        || rows.len() > 16
+        || (!group && rows.len() != 1)
+        || rows
+            .iter()
+            .any(|r| r.project != rows[0].project || r.device != rows[0].device)
+    {
+        return Assessment {
+            decision: "无法解释此选择。".into(),
+            evidence: "未取得同一设备的有效样本集合。".into(),
+            limits: "不可跨设备汇总。".into(),
+            next: "请重新选择设备。".into(),
+        };
+    }
+    let (decision, evidence) = if group {
+        let authorized = rows.len() as u8;
+        let mut recent = 0;
+        let mut historical = 0;
+        for row in rows {
+            if let Some(age) = row.latest.and_then(|(at, _)| now.checked_sub(at)) {
+                if age <= 900 {
+                    recent += 1
+                } else if age <= 86400 {
+                    historical += 1
+                }
+            }
+        }
+        let facts = Facts::Device {
+            authorized,
+            recent,
+            historical,
+        };
+        match facts {
+            Facts::Device {
+                recent: 0,
+                historical: 0,
+                ..
+            } => (
+                "过去 24 小时没有有效采样。",
+                format!("已授权 {authorized} 项，不能据此判断设备离线。"),
+            ),
+            Facts::Device { recent: 0, .. } => (
+                "仅有历史记录，无法判断当前状态。",
+                format!(
+                    "{historical} 项只有历史记录，{} 项无数据。",
+                    authorized - historical
+                ),
+            ),
+            _ => (
+                "有近期记录，仍需逐项核对。",
+                format!(
+                    "15 分钟内有记录 {recent} 项，只有历史记录 {historical} 项，无数据 {} 项。",
+                    authorized - recent - historical
+                ),
+            ),
+        }
+    } else {
+        match rows.first().and_then(|row| row.evidence(now)) {
+            Some(Facts::Cpu {
+                samples,
+                median,
+                peak,
+                ..
+            }) => (
+                "请对照 CPU 峰值和中位数。",
+                format!("{samples} 条记录，峰值 {peak}%，中位数 {median}%。"),
+            ),
+            Some(Facts::Sensor {
+                samples,
+                latest,
+                unit,
+                age_seconds,
+                ..
+            }) => (
+                if age_seconds > 900 {
+                    "仅有历史记录，无法判断当前状态。"
+                } else {
+                    "请核对传感器用途和告警阈值。"
+                },
+                format!(
+                    "{samples} 条记录，最新值 {latest}{unit}，采样时距快照 {} 分钟。",
+                    age_seconds / 60
+                ),
+            ),
+            _ => (
+                "样本不足或已过期。",
+                "未获得可用于判断的记录，无数据不代表零值。".into(),
+            ),
+        }
+    };
+    Assessment {
+        decision: decision.into(),
+        evidence,
+        limits: "仅依据离线样本，无法判断趋势、持续时间或安全性。".into(),
+        next: "请先核对采样时间和设备上报设置。".into(),
+    }
 }
 impl Session {
     pub fn open(input: &str, allow_cpu: bool, approve: impl FnOnce(&str) -> bool) -> Result<Self> {
@@ -61,10 +190,7 @@ impl Session {
             if !valid(suffix)
                 || suffix.bytes().any(|b| b.is_ascii_uppercase() || b == b'-')
                 || !seen.insert(&s.id)
-                || !matches!(
-                    s.unit.as_str(),
-                    "%" | "°C" | "W" | "kWh" | "B" | "MiB" | "ms"
-                )
+                || !UNITS.contains(&s.unit.as_str())
                 || s.cpu && (!allow_cpu || s.unit != "%")
                 || s.rows.len() > 3000
                 || s.rows
@@ -199,6 +325,7 @@ impl Session {
             median,
             recent,
             spike,
+            cpu: s.cpu,
         })
     }
 }
@@ -253,6 +380,20 @@ mod tests {
         let data = a.device_summary(&next, 100000)?;
         assert_eq!(data.len(), 1);
         assert_eq!(data[0].sensor, "sensor.temp");
+        assert!(interpret(&data, false, 100000).evidence.contains("23.5°C"));
+        assert!(
+            interpret(&data, true, 100000)
+                .evidence
+                .contains("15 分钟内有记录 1 项")
+        );
+        for group in [true, false] {
+            assert!(
+                interpret(&data, group, 100001)
+                    .decision
+                    .contains("仅有历史")
+            );
+        }
+        assert!(interpret(&data, true, 200000).decision.contains("没有有效"));
         assert!(a.read(first, 100000).is_err() && a.revoke(first).is_err());
         assert_eq!(a.list()[0].token, *other);
         assert_eq!(a.read(other, 100000)?.latest, Some((99100, 23.5)));
@@ -276,6 +417,16 @@ mod tests {
                 Some((99100, 50.)),
                 Some(true)
             )
+        );
+        assert!(
+            interpret(&[v], false, 100000)
+                .evidence
+                .contains("中位数 20%")
+        );
+        assert!(
+            interpret(&[a.read(&key, 99000)?], false, 99000)
+                .decision
+                .contains("样本不足")
         );
         assert!(!a.read(&key, 99000)?.recent);
         assert!(!a.read(&key, 200000)?.recent);

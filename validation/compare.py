@@ -405,14 +405,14 @@ def finished_estimate():
             (root/name/"data").write_bytes(name.encode())
         now = time.time()
         eligible = []
-        for name, days in (("app.a.pyc",6),("app.b.pyc",7),("missing.c.pyc",8)):
+        for name, days in (("app.a.pyc",6),("app.b.PYC",7),("missing.c.pyc",8)):
             path = root/"__pycache__"/name
             path.write_bytes(b"cache")
             stamp = now - days*86400 - 10
             os.utime(path, (stamp, stamp))
             if ops.category(path, ops.rules(), now, session=True):
                 eligible.append(name)
-        assert eligible == ["app.b.pyc"], eligible
+        assert eligible == ["app.b.PYC"], eligible
         total, deps, _, links = legacy["measure"](root)
         before = {p:p.read_bytes() for p in root.rglob("*") if p.is_file()}
         new = json.loads(subprocess.check_output([SCAN.with_name("compare.exe"), "--finished"], cwd=root))

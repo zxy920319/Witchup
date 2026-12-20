@@ -43,6 +43,19 @@ pub enum Facts {
         median: f64,
         peak: f64,
     },
+    Sensor {
+        unit: &'static str,
+        samples: u32,
+        latest: f64,
+        median: f64,
+        peak: f64,
+        age_seconds: u64,
+    },
+    Device {
+        authorized: u8,
+        recent: u8,
+        historical: u8,
+    },
     Repository {
         conflicts: u32,
         staged: u32,
@@ -70,6 +83,33 @@ impl Facts {
                     && [latest, median, peak]
                         .into_iter()
                         .all(|v| (0.0..=100.0).contains(&v) && v <= peak)
+            }
+            Self::Sensor {
+                unit,
+                samples,
+                latest,
+                median,
+                peak,
+                age_seconds,
+            } => {
+                key.source == Source::Home
+                    && key.repository.is_none()
+                    && (1..=3000).contains(&samples)
+                    && age_seconds <= 86400
+                    && matches!(unit, "%" | "°C" | "W" | "kWh" | "B" | "MiB" | "ms")
+                    && [latest, median, peak].into_iter().all(|v| {
+                        v.is_finite() && v <= peak && (unit != "%" || (0.0..=100.0).contains(&v))
+                    })
+            }
+            Self::Device {
+                authorized,
+                recent,
+                historical,
+            } => {
+                key.source == Source::Home
+                    && key.repository.is_none()
+                    && (1..=16).contains(&authorized)
+                    && (1..=authorized).contains(&recent.saturating_add(historical))
             }
             Self::Inventory { files, .. } => {
                 key.source == Source::Vault && key.repository.is_none() && files > 0

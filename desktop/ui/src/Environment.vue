@@ -76,7 +76,10 @@ async function run(kind: string) {
     const next = await request(action);
     if (turn !== id) return;
     if (kind === "review") {
-      report.value = next as Report;
+      const received = next as Report;
+      if (received.run !== props.id || document.hidden)
+        throw new Error("scope changed");
+      report.value = received;
       filter.value = "";
     } else if (kind === "history") runs.value = next as [number, string][];
     else {
@@ -131,7 +134,8 @@ onBeforeUnmount(() => {
       <p>
         仅粘贴去除密钥与个人信息的 JSON。支持
         mcpServers、mcp_servers、mcp、plugins 和 skills
-        对象。只在本次显示静态标记，不保存配置正文。
+        对象。同一份配置里名称与设置都相同的 MCP
+        只列一次，设置不同的分别显示。只在本次显示静态标记，不保存配置正文。
       </p>
       <textarea
         v-model="raw"

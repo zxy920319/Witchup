@@ -70,3 +70,15 @@ fn isolated_scope_baselines() -> Result<()> {
     assert!(review(dir, 2, "").is_err());
     Ok(())
 }
+#[test]
+fn same_scope_aliases_and_redacted_names_do_not_collide() -> Result<()> {
+    let rows = config(
+        r#"{"mcpServers":{"testing":{"enabled":true},"token-a":true},"mcp":{"testing":{"enabled":true},"token-b":true},"mcp_servers":{"testing":{"enabled":false}}}"#,
+    )?;
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.iter().filter(|r| r.name == "testing").count(), 2);
+    assert_eq!(rows.iter().filter(|r| r.name == "名称已隐藏").count(), 2);
+    let next = config(r#"{"mcp":{"testing":{"enabled":true}}}"#)?;
+    assert_eq!(next.len(), 2);
+    Ok(())
+}

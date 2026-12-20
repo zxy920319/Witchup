@@ -78,3 +78,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert current["kept"] != first["kept"]
     assert other.keys().isdisjoint(current)
     print("legacy A/B/A manual scope, eight views, added/removed/changed 1/1/1")
+
+# Authorized project fixtures only. Same folder repeated, distinct roots with same basename.
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp)
+    roots = [home / side / "demo" for side in ("first", "second")]
+    for folder in roots:
+        folder.mkdir(parents=True)
+    data = {"mcpServers":{"testing":{"enabled":True}}, "mcp":{"testing":{"enabled":True}}}
+    probe = inventory.Inventory(home)
+    with patch.object(probe, "config", side_effect=AssertionError("unexpected discovery")), \
+         patch.object(probe, "codex", side_effect=AssertionError("unexpected session access")), \
+         patch("subprocess.Popen", side_effect=AssertionError("unexpected execution")):
+        for folder in (roots[0], roots[0], roots[1]):
+            probe.project(str(folder), "fixture", "手动添加")
+        assert set(probe.projects) == set(roots)
+        assert all(not row["count"] for row in probe.projects.values())
+        probe.servers(data, "fixture", home/"manual.json", "project", "test")
+        assert [row.name for row in probe.items] == ["testing"]
+    print("legacy repeated scope deduplicated, same basename separate, one MCP, no discovery")

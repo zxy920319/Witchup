@@ -71,6 +71,7 @@ pub struct View {
     home: Option<home::Stats>,
     device: Option<String>,
     summaries: Vec<home::Stats>,
+    assessment: Option<witchup_core::explanation::Assessment>,
 }
 #[tauri::command]
 pub fn stop_observing(state: State<Arc<Desktop>>) {
@@ -112,6 +113,7 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
         home: None,
         device: None,
         summaries: vec![],
+        assessment: None,
     };
     let prev = slot.take().filter(|(id, _)| *id == g).map(|(_, x)| x);
     let next = match (a, prev) {
@@ -158,6 +160,7 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs();
             view.summaries = session.device_summary(&token, now)?;
+            view.assessment = Some(home::interpret(&view.summaries, true, now));
             view.choices = session.list();
             Selection::Home(session)
         }
@@ -165,7 +168,9 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs();
-            view.home = Some(session.read(&token, now)?);
+            let stats = session.read(&token, now)?;
+            view.assessment = Some(home::interpret(std::slice::from_ref(&stats), false, now));
+            view.home = Some(stats);
             view.choices = session.list();
             Selection::Home(session)
         }

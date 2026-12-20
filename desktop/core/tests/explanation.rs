@@ -229,3 +229,91 @@ fn question_and_each_field_at_limits() -> Result<()> {
     )?;
     Ok(())
 }
+#[test]
+fn five_evidence_scopes_reject_expiry_and_target_changes() -> Result<()> {
+    let now = Instant::now();
+    let vault = Selection {
+        source: Source::Vault,
+        ..home()
+    };
+    let repo = Selection {
+        repository: Some([7; 16]),
+        ..vault
+    };
+    let inventory = |files| Facts::Inventory {
+        files,
+        bytes: 20,
+        allocated: None,
+        excluded: 0,
+        links: 0,
+        offline: 0,
+        errors: 0,
+    };
+    let project = |ahead, behind| Facts::Repository {
+        conflicts: 1,
+        staged: 2,
+        ahead,
+        behind,
+    };
+    let sensor = |samples, age_seconds| Facts::Sensor {
+        unit: "°C",
+        samples,
+        latest: 12.,
+        median: 14.,
+        peak: 50.,
+        age_seconds,
+    };
+    let device = |recent, historical| Facts::Device {
+        authorized: 1,
+        recent,
+        historical,
+    };
+    let start = |key, facts, captured| {
+        Explanation::select(key, facts, captured, now + Duration::from_secs(60))
+    };
+    for (key, facts) in [
+        (vault, inventory(4)),
+        (repo, project(Some(1), Some(0))),
+        (home(), cpu()),
+        (home(), sensor(5, 0)),
+        (home(), device(1, 0)),
+    ] {
+        assert!(start(key, facts, now - Duration::from_secs(601)).is_err());
+        let session = start(key, facts, now)?;
+        session.ask(
+            "current",
+            || Some(key),
+            |input| {
+                assert!(input.facts == facts);
+                answer()
+            },
+        )?;
+        let other = Selection {
+            target: [9; 16],
+            ..key
+        };
+        assert!(
+            session
+                .ask("changed", || Some(other), |_| panic!())
+                .is_err()
+        );
+        assert!(session.ask("again", || Some(key), |_| panic!()).is_err());
+    }
+    assert!(start(vault, inventory(0), now).is_err());
+    assert!(start(repo, project(None, None), now).is_ok());
+    for sparse in [
+        Facts::Cpu {
+            samples: 2,
+            latest: 12.,
+            median: 14.,
+            peak: 50.,
+        },
+        sensor(0, 0),
+        sensor(1, 86401),
+        device(0, 0),
+        device(1, 1),
+    ] {
+        assert!(start(home(), sparse, now).is_err());
+    }
+    Ok(())
+}

@@ -56,6 +56,10 @@ type Estimate = {
   samples: [string, number][];
   skipped: number;
   busy: number;
+  modules_bytes: number;
+  venv_bytes: number;
+  pnpm_found: boolean;
+  uv_found: boolean;
   pnpm: boolean;
   uv: boolean;
 };
@@ -770,7 +774,16 @@ async function act(action: string, id = 0) {
           {{ estimate.uv ? "齐全" : "未确认" }}
         </p>
         <p>
-          仅为逻辑大小。占用为检查时的共享冲突数，无法证明没有任务运行。尚未核验工具、交付或可恢复性，不能据此判断可释放空间。
+          根目录下的 node_modules ·
+          {{ estimate.modules_bytes.toLocaleString() }} 字节 · pnpm
+          {{ estimate.pnpm_found ? "找到入口" : "默认位置未找到" }}
+        </p>
+        <p>
+          根目录下的 .venv · {{ estimate.venv_bytes.toLocaleString() }} 字节 ·
+          uv {{ estimate.uv_found ? "找到入口" : "默认位置未找到" }}
+        </p>
+        <p>
+          仅统计可读取的普通单链接文件，跳过项不计入大小。只检查当前用户默认位置，未运行工具。占用为检查时的共享冲突数，无法证明没有任务运行。尚未核验交付或可恢复性，不能据此判断可释放空间。
         </p>
       </div>
       <h3>工作树状态与本地提交</h3>

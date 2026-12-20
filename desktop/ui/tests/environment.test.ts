@@ -146,3 +146,24 @@ it("discards a late review and draft when the keyed scan changes", async () => {
   expect(call).toHaveBeenCalledTimes(1);
   host.unmount();
 });
+it("rejects a response labelled with another project even if the request is current", async () => {
+  const call = vi.mocked(invoke).mockReset();
+  const v = mount(Environment, { props: { id: 6 } });
+  call.mockResolvedValueOnce({
+    run: 5,
+    items: [
+      {
+        kind: "skill",
+        name: "wrong-scope",
+        origin: "project",
+        flags: [],
+        state: "已发现",
+      },
+    ],
+  });
+  await v.get("[data-env-review]").trigger("click");
+  await flushPromises();
+  expect(v.text()).not.toContain("wrong-scope");
+  expect(v.text()).toContain("无法完成核对");
+  v.unmount();
+});
