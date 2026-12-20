@@ -378,6 +378,8 @@ mod tests {
             assert!(PullRequest::parse(&format!("https://github.com/{tail}")).is_err());
         }
         let p = PullRequest::parse("https://github.com/example/sample/pull/1")?;
+        assert!(p.lookup([0; 32], || false).is_err());
+        assert!(p.check(|_, _| Err("offline".into())).is_err());
         let n = std::cell::Cell::new(0);
         let call = |url: &str, _: &str| -> Result<String> {
             if url.contains("/pulls/") {

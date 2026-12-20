@@ -783,6 +783,26 @@ it("only queries an explicit pull and clears evidence on changes", async () => {
     ticket: "TEST-1",
   });
   expect(v.text()).toContain("Hub 当前交付已匹配 TEST-1");
+  mock.mockRejectedValueOnce("unknown");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("远端状态未知");
+  expect(v.text()).not.toContain("Hub 当前交付已匹配");
+  expect(v.text()).not.toContain("目标分支已包含合并提交");
+  mock.mockResolvedValueOnce(null);
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.get("[data-remote-status]").text()).toBe("已取消查询。");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("目标分支已包含合并提交");
+  mock.mockResolvedValueOnce(null);
+  await v.get("[data-tree-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).not.toContain("目标分支已包含合并提交");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("目标分支已包含合并提交");
   await v.get("[data-pr-link]").setValue("");
   expect(v.text()).not.toContain("目标分支已包含合并提交");
   await v.get("[data-remote-delivery]").trigger("click");

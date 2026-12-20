@@ -110,6 +110,26 @@ fn reversible_checkout() -> Result<()> {
     };
     assert!(prepare(&tree, Some(&remote)).is_err());
     let mut ledger = Ledger::open(dir)?;
+    let counts = || -> Result<(i64, i64)> {
+        Ok(control(dir)?.query_row(
+            "SELECT (SELECT count(*) FROM checkout_assignments), (SELECT count(*) FROM tree_holds)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    };
+    for days in [29, 30, 31] {
+        let age = std::time::Duration::from_secs(days * 86400);
+        for name in [".git", "src.md", "src/test.txt"] {
+            fs::File::options()
+                .write(true)
+                .open(tree.join(name))?
+                .set_modified(std::time::SystemTime::now() - age)?;
+        }
+        assert!(prepare(&tree, Some(&remote)).is_err());
+        assert_eq!(counts()?, (0, 0));
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+        assert!(tree.is_dir() && !held.exists());
+    }
     let base = Baseline {
         workspace: checkout_identity(&open(&tree, true)?)?,
         branch: [1; 32],
@@ -166,11 +186,36 @@ fn reversible_checkout() -> Result<()> {
     assert!(prepare(&tree, Some(&remote)).is_err());
     remote.binding.as_mut().unwrap().snapshot = uuid(target.snapshot);
 
+    assert_eq!(counts()?, (1, 0));
+    remote.included = None;
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    remote.included = Some(true);
+    git(&repo, &["worktree", "lock", tree.to_str().unwrap()]);
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    git(&repo, &["worktree", "unlock", tree.to_str().unwrap()]);
+    git(&tree, &["switch", "--detach"]);
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+    git(&tree, &["switch", "task"]);
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _busy = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(tree.join("src.md"))?;
+        assert!(prepare(&tree, Some(&remote)).is_err());
+    }
+    assert_eq!(counts()?, (1, 0));
+    assert!(tree.is_dir() && !held.exists());
     let plan = prepare(&tree, Some(&remote))?;
+    assert_eq!(counts()?, (1, 0));
     assert_eq!(plan.totals(), (2, 8));
+    fs::write(repo.join(".git/info/exclude"), ".env\n")?;
     fs::write(tree.join(".env"), "secret fixture")?;
+    assert_eq!(git(&tree, &["status", "--porcelain"]), "");
     assert!(plan.apply(&live).is_err());
     assert!(prepare(&tree, Some(&remote)).is_err());
+    assert_eq!(fs::read(tree.join(".env"))?, b"secret fixture");
     fs::remove_file(tree.join(".env"))?;
     fs::write(tree.join("src/test.txt"), b"changed")?;
     assert!(prepare(&tree, Some(&remote)).is_err());

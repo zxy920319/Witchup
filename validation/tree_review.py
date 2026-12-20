@@ -1,0 +1,93 @@
+"""Legacy checkout review on generated repositories. No network or personal Git settings."""
+from pathlib import Path
+import os
+import sys
+import tempfile
+import time
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
+from witchup_vault import ops, projects
+
+
+def denied(fn, reason):
+    try:
+        fn()
+    except ValueError as exc:
+        assert reason in str(exc)
+    else:
+        raise AssertionError("unexpected approval")
+
+
+def isolated(command, **options):
+    return original(command, env={"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "NUL",
+                                  "GIT_ALLOW_PROTOCOL": "file"}, **options)
+
+
+original = projects.run
+git = projects.git
+with tempfile.TemporaryDirectory() as tmp, patch.object(projects, "run", isolated):
+    base = Path(tmp)
+    ops.ROOT = base/"state"
+    repo, task, remote = base/"repo", base/"task", base/"offline.git"
+    git(base, "init", "-b", "main", "repo")
+    (repo/"src").mkdir()
+    (repo/"src/test.txt").write_bytes(b"data")
+    (repo/"src.md").write_bytes(b"docs")
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
+    git(repo, "worktree", "add", "-b", "task", str(task))
+    head = git(task, "rev-parse", "HEAD")
+    denied(lambda: projects.local_tree(repo), "独立链接")
+    assert projects.local_tree(task)["head"] == head
+    with (task/"src/test.txt").open("rb") as handle:
+        assert projects.busy(task, {handle.name:"fixture"}) == "fixture"
+    git(repo, "worktree", "lock", str(task))
+    denied(lambda: projects.local_tree(task), "锁定")
+    git(repo, "worktree", "unlock", str(task))
+    (task/"src.md").write_bytes(b"changed")
+    denied(lambda: projects.local_tree(task), "未提交")
+    (task/"src.md").write_bytes(b"docs")
+    (repo/".git/info/exclude").write_text(".env\n")
+    (task/".env").write_bytes(b"fixture")
+    denied(lambda: projects.local_tree(task), "忽略文件")
+    assert projects.local_tree(task, manual=True)["ignored"] == [".env"]
+    (task/".env").unlink()
+    detached = base/"detached"
+    git(repo, "worktree", "add", "--detach", str(detached), "main")
+    denied(lambda: projects.local_tree(detached), "游离")
+    assert projects.local_tree(detached, manual=True)["detached"]
+    assert git(task, "status", "--porcelain") == ""
+    print("legacy main, clean, busy, lock, dirty, ignored and detached guarded")
+
+    # The only remote is a local bare copy. No push, pull, fetch or external connection.
+    git(base, "clone", "--bare", "--no-hardlinks", str(repo), str(remote))
+    git(repo, "remote", "add", "fixture", str(remote))
+    git(repo, "config", "branch.task.remote", "fixture")
+    git(repo, "config", "branch.task.merge", "refs/heads/task")
+    assert "默认分支已包含" in projects.report_tree(task)
+    assert not ops.pref("armed", {})
+    projects.enroll(task)
+    assert len(ops.pref("armed", {})) == 1
+    projects.forget(task)
+    assert not ops.pref("armed", {})
+    remote.rename(base/"unreachable")
+    result = projects.report_tree(task)
+    assert result.startswith("保留") and "已包含" not in result
+    assert git(task, "rev-parse", "HEAD") == head
+    print("legacy local-only verification, explicit enroll/forget and missing remote retained")
+
+    with patch.object(projects, "W", base), patch.object(projects, "busy", return_value="fixture"):
+        stamp = time.time()
+        for days in (29, 30, 31):
+            old = stamp - days * ops.DAY
+            refs = {projects.key(task): {"synthetic": (old,)}}
+            with patch.object(projects.time, "time", return_value=stamp), \
+                 patch.object(projects, "latest", return_value=old):
+                denied(lambda: projects.recycle({"path":str(task)}, automatic=True, refs=refs),
+                       "观察期" if days < 30 else "正在使用")
+    assert not ops.pref("armed", {})
+    assert git(task, "rev-parse", "HEAD") == head
+    assert (task/"src/test.txt").read_bytes() == b"data"
+    print("legacy simulated 29/30/31 days, busy veto, no session reads or removal")

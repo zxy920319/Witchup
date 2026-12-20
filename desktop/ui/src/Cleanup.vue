@@ -167,7 +167,7 @@ async function checkRemote() {
     remote.value =
       reason === "no_unique_pull"
         ? "未查到唯一的当前交付，请检查绑定或同时填写要核对的 PR 链接。"
-        : "无法确认，请检查 PR 链接、工单号、客户端绑定与网络。";
+        : "远端状态未知。请检查 PR 链接、工单号、客户端绑定与网络。";
   } finally {
     busy.value = false;
   }
@@ -178,6 +178,8 @@ async function checkDelivery() {
   discard();
   estimate.value = null;
   delivery.value = "";
+  localHead.value = "";
+  remote.value = "";
   try {
     const result = await invoke<{
       head: string;
@@ -718,7 +720,7 @@ async function act(action: string, id = 0) {
           确认联网核对…
         </button>
       </div>
-      <p role="status" v-if="remote">{{ remote }}</p>
+      <p data-remote-status role="status" v-if="remote">{{ remote }}</p>
       <h3>受托工作树暂存与恢复</h3>
       <p>
         填写上方工单号，选择已完工且停止使用的受托工作树。核对交付后可将整树暂存到同级目录，名称以
