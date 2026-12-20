@@ -16,7 +16,7 @@ use witchup_core::tools::bridge::Observation;
 use witchup_core::{Grant, Image, Item, Summary, history, recover, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
 fn worker_image() -> witchup_core::Result<Image> {
-    let path = std::env::current_exe()?.with_file_name("witchup-file-worker.exe");
+    let path = std::env::current_exe()?.with_file_name("WuMode-File-Worker.exe");
     let digest = PIN.ok_or("worker unavailable")?;
     match WORKER_CERT {
         Some(cert) => witchup_core::tools::package::signed_worker(&path, digest, cert),
@@ -1024,7 +1024,7 @@ fn show(app: &AppHandle) {
                     .is_err()
             {
                 rfd::MessageDialog::new()
-                    .set_title("Witchup")
+                    .set_title("WuMode")
                     .set_description("主窗口未能恢复，可从托盘重试。")
                     .show();
             }
@@ -1072,7 +1072,7 @@ fn tray_action(app: &AppHandle, action: &str) {
             };
             if let Some(message) = notice
                 && rfd::MessageDialog::new()
-                    .set_title("退出 Witchup")
+                    .set_title("退出 WuMode")
                     .set_description(message)
                     .set_buttons(rfd::MessageButtons::OkCancel)
                     .show()
@@ -1108,7 +1108,7 @@ fn tray_action(app: &AppHandle, action: &str) {
                     && outcome != notice
                 {
                     rfd::MessageDialog::new()
-                        .set_title("Witchup 退出前的任务状态")
+                        .set_title("WuMode 退出前的任务状态")
                         .set_description(message)
                         .show();
                 }
@@ -1144,7 +1144,7 @@ fn quit_desktop(window: tauri::WebviewWindow) {
 }
 fn startup_guidance(version: Option<&str>) -> &'static str {
     if version.is_none_or(|v| v.trim().is_empty()) {
-        "无法检测到可用的 Microsoft Edge WebView2 运行时。请从微软官方渠道安装或修复 WebView2 Evergreen Runtime，再重新打开 Witchup。"
+        "无法检测到可用的 Microsoft Edge WebView2 运行时。请从微软官方渠道安装或修复 WebView2 Evergreen Runtime，再重新打开 WuMode。"
     } else {
         "已检测到 WebView2 运行时。请检查本机数据目录是否可读写，以及 WebView2 能否正常启动。"
     }
@@ -1298,8 +1298,8 @@ fn main() {
             }
         }
         if runtime.is_none() {
-            rfd::MessageDialog::new().set_title("Witchup · 缺少 WebView2")
-              .set_description("请安装或修复 Microsoft Edge WebView2 Runtime (x64) 后重新打开。离线时请在其他设备下载 Evergreen Standalone Installer。\nhttps://developer.microsoft.com/microsoft-edge/webview2/")
+            rfd::MessageDialog::new().set_title("WuMode · 缺少 WebView2 / WebView2 missing")
+              .set_description("请安装或修复 Microsoft Edge WebView2 Runtime (x64) 后重新打开。离线时请在其他设备下载 Evergreen Standalone Installer。\nInstall or repair Microsoft Edge WebView2 Runtime (x64), then reopen WuMode.\nhttps://developer.microsoft.com/microsoft-edge/webview2/")
               .show();
             std::process::exit(20);
         }
@@ -1356,7 +1356,7 @@ fn main() {
                     .truncate(false).share_mode(3).open(dir.join("update.lock"));
                 if gate.is_err() || dir.join("update.pending").try_exists().unwrap_or(true) {
                     rfd::MessageDialog::new()
-                        .set_title("Witchup · 更新尚未结束")
+                        .set_title("WuMode · 更新尚未结束")
                         .set_description("请等待安装结束。若更新曾中断，请先使用原更新记录核对安装状态和待处理工作。")
                         .show();
                     return Err(std::io::Error::other("update pending").into());
@@ -1465,13 +1465,13 @@ fn main() {
                 });
             }
             let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
-            let open = item("open", "打开 Witchup")?;
+            let open = item("open", "打开 WuMode / Open WuMode")?;
             let scan_folder = item("scan", "选择目录盘点（仅文件属性）…")?;
             let pause = item("pause", "暂停或恢复新任务")?;
             let stop_turn = item("stop_turn", "停止本次受托任务")?;
             let cancel = item("cancel", "取消当前扫描")?;
             let stop_monitor = item("stop_monitor", "停止本机监控并清空趋势")?;
-            let quit = item("exit", "退出 Witchup")?;
+            let quit = item("exit", "退出 WuMode / Quit WuMode")?;
             let menu = Menu::with_items(
                 app,
                 &[
@@ -1485,7 +1485,7 @@ fn main() {
                 ],
             )?;
             TrayIconBuilder::with_id("witchup")
-                .tooltip("Witchup")
+                .tooltip("WuMode")
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -1663,7 +1663,7 @@ fn main() {
         });
     } else {
         rfd::MessageDialog::new()
-            .set_title("Witchup 无法启动")
+            .set_title("WuMode 无法启动 / Startup failed")
             .set_description(startup_guidance(tauri::webview_version().ok().as_deref()))
             .show();
     }

@@ -43,7 +43,7 @@ async function uri(register = false) {
 <template>
   <section>
     <p>
-      登录 Windows 时打开 Witchup ·
+      登录 Windows 时打开 WuMode ·
       {{ status === undefined ? "尚未检查" : status ? "已登记" : "未登记" }}
     </p>
     <button data-login :disabled="busy" @click="check(null)">检查登录项</button>
@@ -62,7 +62,7 @@ async function uri(register = false) {
     >
       {{ status ? "禁用" : "启用" }}
     </button>
-    <p>Witchup 链接 · {{ outcomes[protocol] || "尚未检查" }}</p>
+    <p>WuMode 链接 · {{ outcomes[protocol] || "尚未检查" }}</p>
     <button data-uri :disabled="busy" @click="uri()">检查启动目标</button>
     <button
       data-register

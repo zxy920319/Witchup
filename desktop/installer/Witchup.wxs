@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <?define Family = "ECA12882-FCC1-4D25-BA99-425069625DCC" ?>
-  <Product Id="*" Name="Witchup Desktop Preview" Language="1033"
+  <Product Id="*" Name="WuMode Preview" Language="1033"
            Manufacturer="Witchup" Version="$(var.Version)"
            UpgradeCode="$(var.Family)">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
-    <MajorUpgrade DowngradeErrorMessage="A newer Witchup Desktop Preview is already installed."
+    <MajorUpgrade DowngradeErrorMessage="A newer WuMode Preview is already installed."
                   Schedule="afterInstallInitialize" />
     <Upgrade Id="$(var.Family)">
       <UpgradeVersion Minimum="$(var.Version)" IncludeMinimum="yes"
@@ -29,15 +29,15 @@
     </SetProperty>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
-          <Directory Id="INSTALLFOLDER" Name="Witchup Desktop Preview">
+          <Directory Id="INSTALLFOLDER" Name="WuMode Preview">
             <Component Id="Desktop" Guid="03BBAADF-D288-4816-A9E8-EFF217DFFB11" Win64="yes">
-              <File Id="Host" Source="$(var.Payload)\witchup-desktop.exe" />
-              <Shortcut Directory="ProgramMenuFolder" Id="OpenDesktop" Name="Witchup Desktop Preview" Target="[#Host]" WorkingDirectory="INSTALLFOLDER" />
+              <File Id="Host" Source="$(var.Payload)\WuMode.exe" />
+              <Shortcut Directory="ProgramMenuFolder" Id="OpenDesktop" Name="WuMode Preview" Target="[#Host]" WorkingDirectory="INSTALLFOLDER" />
               <RegistryValue Root="HKCU" Key="Software\Witchup\DesktopPreview" Name="InstallLocation"
                              Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
             </Component>
             <Component Id="Worker" Guid="B1C01BD6-E788-46CD-9582-A9767B7B10C6" Win64="yes">
-              <File Id="Companion" Source="$(var.Payload)\witchup-file-worker.exe" />
+              <File Id="Companion" Source="$(var.Payload)\WuMode-File-Worker.exe" />
               <RegistryValue Root="HKCU" Key="Software\Witchup\DesktopPreview" Name="Worker"
                              Type="string" Value="$(var.Version)" KeyPath="yes" />
             </Component>

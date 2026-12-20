@@ -23,3 +23,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 [[test]]
 name = "isolation"
 harness = false
+
+[[bin]]
+name = "WuMode-File-Worker"
+path = "src/main.rs"

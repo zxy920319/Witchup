@@ -65,7 +65,7 @@ $files = @(Read-MsiRows 'SELECT `File`, `Component_`, `FileName` FROM `File`' 3 
     # FileName optionally stores an 8.3 alias before the long name.
     $_ -replace '^([^|]+\|[^|]+\|)[^|]+\|', '$1'
 })
-$expectedFiles = 'Host|Desktop|witchup-desktop.exe','Companion|Worker|witchup-file-worker.exe',
+$expectedFiles = 'Host|Desktop|WuMode.exe','Companion|Worker|WuMode-File-Worker.exe',
     'Manifest|Inventory|components.json','Notices|Inventory|ThirdPartyNotices.txt','Recovery|Inventory|Recovery.txt'
 if (Compare-Object $expectedFiles $files -CaseSensitive) { throw 'Unexpected file ownership' }
 $links = @(Read-MsiRows 'SELECT `Shortcut`, `Directory_`, `Component_`, `Target`, `WkDir`, `Arguments` FROM `Shortcut`' 6)

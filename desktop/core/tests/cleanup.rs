@@ -7,7 +7,7 @@ fn image() -> Image {
         .ancestors()
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
         .unwrap()
-        .join("witchup-file-worker.exe");
+        .join("WuMode-File-Worker.exe");
     let digest = Sha256::digest(fs::read(&path).expect("build witchup-file-worker first")).into();
     Image { path, digest }
 }

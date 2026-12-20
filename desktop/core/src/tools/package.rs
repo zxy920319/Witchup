@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn worker_pin_alone_cannot_authorize_an_unsigned_file() -> Result<()> {
         let d = tempfile::tempdir()?;
-        let exe = d.path().join("witchup-file-worker.exe");
+        let exe = d.path().join("WuMode-File-Worker.exe");
         let bytes = b"not a signed worker";
         let pin = Sha256::digest(bytes).into();
         fs::write(&exe, bytes)?;

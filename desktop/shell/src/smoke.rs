@@ -291,7 +291,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         std::fs::write(folder.join(format!("{marker}.gguf")), marker)?;
     }
     let image = Image {
-        path: std::env::current_exe()?.with_file_name("witchup-file-worker.exe"),
+        path: std::env::current_exe()?.with_file_name("WuMode-File-Worker.exe"),
         digest: PIN.ok_or("no worker")?,
     };
     let g = Grant::inventory(&root, &state.dir, &[private], true)?;

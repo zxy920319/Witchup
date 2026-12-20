@@ -6,7 +6,7 @@ if (!(Test-Path -LiteralPath $Shortcut -PathType Leaf)) { throw 'Missing shortcu
 # Read an existing link. Never save or launch it.
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut((Resolve-Path -LiteralPath $Shortcut).Path)
-if ($link.TargetPath -ne (Join-Path $Directory 'witchup-desktop.exe') -or
+if ($link.TargetPath -ne (Join-Path $Directory 'WuMode.exe') -or
     $link.WorkingDirectory.TrimEnd('\') -ne $Directory.TrimEnd('\') -or $link.Arguments) {
     throw 'Unexpected installed shortcut target, working directory or arguments'
 }

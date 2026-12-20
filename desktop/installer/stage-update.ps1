@@ -14,10 +14,10 @@ if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
     ([version]$Version).ToString() -cne $Version -or
     ([version]$Version).Major -gt 255 -or ([version]$Version).Minor -gt 255 -or
     ([version]$Version).Build -gt 65535) { throw 'Invalid release version' }
-$name = "Witchup-$Version-x64.msi"
+$name = "WuMode-$Version-x64.msi"
 if ($InternalSigned) {
     if (!$OfflineMsi) { throw 'Internal packages must be supplied offline' }
-    $name = "Witchup-$Version-x64-internal.msi"
+    $name = "WuMode-$Version-x64-internal.msi"
 }
 $limit = 512MB
 function Receive-Package([IO.Stream]$Source, [IO.Stream]$Destination, [Threading.CancellationToken]$Token) {

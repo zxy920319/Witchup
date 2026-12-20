@@ -603,7 +603,7 @@ pub async fn remote_delivery(
         let prompt=format!("允许本次使用已安装的 GitHub CLI 联网只读查询以下 PR、来源提交的检查结果及目标分支的提交关系？\n{url}\n同时比对本机工单交付回执，不改变工单状态。不发送本地路径、分支、文件或提交编号。");
         let prompt=if let Some(key)=&ticket{
             let project=witchup_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
-            format!("允许使用本机 Witchup Client 只读查询项目 {project} 的工单 {key} 交付记录，并联网核对 GitHub PR {url}、检查结果和目标分支？只显示匹配状态，不上传文件或提交完成。")
+            format!("允许使用本机 WuMode Client 只读查询项目 {project} 的工单 {key} 交付记录，并联网核对 GitHub PR {url}、检查结果和目标分支？只显示匹配状态，不上传文件或提交完成。")
         }else{prompt};
         confirmed_read(live,||confirm(prompt),||match ticket{
             Some(key)=>request.hub_delivery(pin,&key,live),

@@ -71,7 +71,7 @@ fn main() -> Result<()> {
         .parent()
         .and_then(|p| p.parent())
         .ok_or("worker")?
-        .join("witchup-file-worker.exe");
+        .join("WuMode-File-Worker.exe");
     let digest = Sha256::digest(std::fs::read(&path)?).into();
     let state = tempfile::Builder::new()
         .prefix("model-review-test-")
@@ -133,7 +133,7 @@ fn pair(first: &std::path::Path) -> Result<()> {
         .unwrap()
         .parent()
         .unwrap()
-        .join("witchup-file-worker.exe");
+        .join("WuMode-File-Worker.exe");
     let digest = Sha256::digest(std::fs::read(&path)?).into();
     let image = Image { path, digest };
     let mut scans = Vec::new();

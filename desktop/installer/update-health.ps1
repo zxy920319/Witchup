@@ -53,7 +53,7 @@ try {
     $manifest=Get-Content -LiteralPath (Join-Path $root 'components.json') -Raw | ConvertFrom-Json
     if ($manifest.version -cne $Version -or $manifest.rehearsal -ne [bool]$InternalSigned -or
         $manifest.components.Count -ne 2) { throw 'Wrong version or channel' }
-    foreach ($name in 'witchup-desktop.exe','witchup-file-worker.exe') {
+    foreach ($name in 'WuMode.exe','WuMode-File-Worker.exe') {
         $record=@($manifest.components | Where-Object path -CEQ $name)
         if ($record.Count -ne 1 -or $record[0].version -cne $Version -or
             $record[0].architecture -cne 'x86_64') { throw 'Wrong component or architecture' }
@@ -65,8 +65,8 @@ try {
         $machine=& "$PSScriptRoot/check-machine.ps1" $stage $root -Version $Version -Baseline $Baseline -SignerThumbprint $SignerThumbprint -InternalSigned:$InternalSigned | ConvertFrom-Json
         if ($machine.products -ne 1) { throw 'Unexpected product registration' }
     }
-    $hostReport=Invoke-Probe 'witchup-desktop.exe' '--self-check' | ConvertFrom-Json
-    $worker=Invoke-Probe 'witchup-file-worker.exe' '--version'
+    $hostReport=Invoke-Probe 'WuMode.exe' '--self-check' | ConvertFrom-Json
+    $worker=Invoke-Probe 'WuMode-File-Worker.exe' '--version'
     if ($hostReport.version -cne $Version -or $hostReport.worker -cne 'verified' -or
         $hostReport.protocol -cne 'WF01' -or !$hostReport.webview2 -or $hostReport.exit_code -ne 0 -or
         $hostReport.tool_trust -cne 'not_granted' -or $worker -cne "witchup-file-worker $Version WF01") {

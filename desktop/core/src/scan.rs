@@ -1077,7 +1077,7 @@ fn vault_cross_drive_reopen() -> Result<()> {
             .canonicalize()?,
     )?;
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/witchup-file-worker.exe")
+        .join("../../target/debug/WuMode-File-Worker.exe")
         .canonicalize()?;
     let image = Image {
         digest: Sha256::digest(fs::read(&path)?).into(),

@@ -31,7 +31,7 @@ $log = "$root.log"
 $task = Start-Process -FilePath msiexec.exe -ArgumentList "/a `"$Msi`" /qn /norestart TARGETDIR=`"$root`" /L*v `"$log`"" -PassThru -WindowStyle Hidden -Wait
 if ($task.ExitCode) { throw "Administrative extraction failed ($($task.ExitCode))" }
 $files = @(Get-ChildItem -LiteralPath $root -File -Recurse | Where-Object Extension -ne '.msi')
-$expected = @('components.json','witchup-desktop.exe','witchup-file-worker.exe','ThirdPartyNotices.txt','Recovery.txt')
+$expected = @('components.json','WuMode.exe','WuMode-File-Worker.exe','ThirdPartyNotices.txt','Recovery.txt')
 if (Compare-Object $files.Name $expected) { throw 'Unexpected package contents' }
 $dir = ($files | Where-Object Name -eq 'components.json').DirectoryName
 foreach ($file in $files) {
@@ -46,7 +46,7 @@ if ($manifest.rehearsal -ne (!$SignerThumbprint -or [bool]$InternalVerifier) -or
     ($manifest.PSObject.Properties['internal_signed'] -and $manifest.internal_signed -ne [bool]$InternalVerifier)) {
     throw 'Wrong distribution mode'
 }
-if (Compare-Object $manifest.components.path @('witchup-desktop.exe','witchup-file-worker.exe') -CaseSensitive) {
+if (Compare-Object $manifest.components.path @('WuMode.exe','WuMode-File-Worker.exe') -CaseSensitive) {
     throw 'Unexpected inventory paths'
 }
 $expectedCode = 0
@@ -71,10 +71,10 @@ function Test-DesktopCheck([string]$Exe,[int]$ExpectedCode) {
         $result.version -ne $manifest.version -or $result.protocol -ne 'WF01' -or
         $result.tool_trust -ne 'not_granted') { throw "Unexpected self-check for $Exe" }
 }
-$exe = Join-Path $dir 'witchup-desktop.exe'
+$exe = Join-Path $dir 'WuMode.exe'
 $isolated = Join-Path $root '独立测试'
 New-Item -ItemType Directory -Path $isolated | Out-Null
-$copy = Join-Path $isolated 'witchup-desktop.exe'
+$copy = Join-Path $isolated 'WuMode.exe'
 Copy-Item -LiteralPath $exe -Destination $copy
 $oldPath = $env:PATH
 Push-Location $isolated
@@ -89,7 +89,7 @@ try {
         throw 'Independent Client check failed'
     }
     Test-DesktopCheck $copy 21
-    [IO.File]::WriteAllText((Join-Path $isolated 'witchup-file-worker.exe'),'invalid fixture')
+    [IO.File]::WriteAllText((Join-Path $isolated 'WuMode-File-Worker.exe'),'invalid fixture')
     Test-DesktopCheck $copy 21
     $denied = '{"sources":[],"exclusions":[]}' | & $exe --migration-preflight | ConvertFrom-Json
     if ($LASTEXITCODE -ne 31 -or $denied.cutover -ne $false) {throw 'Unexpected activation'}

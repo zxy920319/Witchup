@@ -348,19 +348,7 @@ onUnmounted(() => {
 <template>
   <aside>
     <div class="brand">
-      <svg
-        width="32"
-        height="32"
-        viewBox="0 0 64 64"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="6"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <path d="M10 17 21 47 32 26 43 47 54 17" />
-        <circle cx="32" cy="12" r="1" /></svg
-      >Witchup
+      WuMode
     </div>
     <p>本机存储</p>
     <button
@@ -470,7 +458,7 @@ onUnmounted(() => {
     <button class="panel-link" @click="panel?.open('inbox')">设备收件箱</button>
     <button @click="panel?.open('help')">快捷键 · F1</button>
     <button @click="panel?.open('access')"><ShieldCheck />执行与权限</button>
-    <button @click="invoke('quit_desktop')">退出 Witchup</button>
+    <button @click="invoke('quit_desktop')">退出 WuMode / Quit</button>
   </aside>
   <AccessSettings
     v-if="settings"

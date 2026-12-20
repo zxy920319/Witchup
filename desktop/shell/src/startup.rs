@@ -11,7 +11,7 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const NAME: &str = "Witchup Desktop";
 fn command(path: &str) -> Option<String> {
     let cmd = format!("\"{path}\"");
-    (path.ends_with(r"\witchup-desktop.exe")
+    (path.ends_with(r"\WuMode.exe")
         && path.as_bytes().get(1..3) == Some(b":\\")
         && path.as_bytes()[0].is_ascii_alphabetic()
         && !path[3..].contains([':', '/'])
@@ -161,15 +161,15 @@ mod tests {
     #[test]
     fn fixed_command() {
         assert_eq!(
-            command(r"C:\Program Files\Witchup\witchup-desktop.exe").unwrap(),
-            r#""C:\Program Files\Witchup\witchup-desktop.exe""#
+            command(r"C:\Program Files\Witchup\WuMode.exe").unwrap(),
+            r#""C:\Program Files\Witchup\WuMode.exe""#
         );
         for v in [
-            r"\\remote\witchup-desktop.exe",
-            r"C:\%PATH%\witchup-desktop.exe",
-            r"C:\witchup-desktop.exe --anything",
-            r"folder\witchup-desktop.exe",
-            r"C:\..\witchup-desktop.exe",
+            r"\\remote\WuMode.exe",
+            r"C:\%PATH%\WuMode.exe",
+            r"C:\WuMode.exe --anything",
+            r"folder\WuMode.exe",
+            r"C:\..\WuMode.exe",
         ] {
             assert!(command(v).is_none())
         }
@@ -187,12 +187,12 @@ mod tests {
         );
         let tx = Transaction::new()?;
         let (key, _) = HKCU.create_subkey_transacted(&path, &tx)?;
-        let cmd = command(r"C:\fixture\witchup-desktop.exe").unwrap();
+        let cmd = command(r"C:\fixture\WuMode.exe").unwrap();
         for on in [true, true, false, false] {
             apply(&key, &cmd, on)?;
             assert_eq!(present(&key, NAME, &cmd)?, on)
         }
-        let moved = command(r"D:\fixture\witchup-desktop.exe").unwrap();
+        let moved = command(r"D:\fixture\WuMode.exe").unwrap();
         apply(&key, &cmd, true)?;
         replace(&key, &cmd, &moved)?;
         assert!(replace(&key, &cmd, &moved).is_err());

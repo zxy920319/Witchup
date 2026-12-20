@@ -568,7 +568,7 @@ mod recovery_tests {
             .ancestors()
             .find(|p| p.ends_with("debug") || p.ends_with("release"))
             .ok_or("profile")?
-            .join("witchup-file-worker.exe");
+            .join("WuMode-File-Worker.exe");
         Ok(Image {
             digest: Sha256::digest(fs::read(&path)?).into(),
             path,

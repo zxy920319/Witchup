@@ -17,15 +17,15 @@ $dir=(New-Item -ItemType Directory -Path ("target/rc-"+[guid]::NewGuid())).FullN
 Write-Output $dir
 cargo build --locked --release -p witchup-file-worker
 if($LASTEXITCODE){throw 'Worker build failed'}
-$worker=Join-Path $dir 'witchup-file-worker.exe'
-Copy-Item target/release/witchup-file-worker.exe $worker
+$worker=Join-Path $dir 'WuMode-File-Worker.exe'
+Copy-Item target/release/WuMode-File-Worker.exe $worker
 Set-CandidateSignature $worker
 $env:WITCHUP_WORKER_IMAGE_SHA256=(Get-FileHash $worker).Hash
 Copy-Item -LiteralPath $Client -Destination "$dir/witchup-client.exe"
 cargo build --locked --release -p witchup-desktop --features local-rc -j 6
 if($LASTEXITCODE){throw 'Desktop build failed'}
-$app=Join-Path $dir 'witchup-desktop.exe'
-Copy-Item target/release/witchup-desktop.exe $app
+$app=Join-Path $dir 'WuMode.exe'
+Copy-Item target/release/WuMode.exe $app
 Set-CandidateSignature $app
 & $app doctor | Write-Output
 if($LASTEXITCODE){throw "Doctor failed $LASTEXITCODE"}

@@ -14,11 +14,11 @@ if(!(Test-Path $zip)){Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/
 $hash=[Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData([IO.File]::ReadAllBytes((Resolve-Path $zip))))
 if($hash -cne 'UnChdB0hjeAgMK0v4C+QjEUhZB1OO1PLttenMhi4T3HV58TClIpk6s9nSMm2SLSqIsAaEmdBPD9APCBQ9nn70A=='){throw 'Unexpected WiX archive'}
 Expand-Archive -LiteralPath $zip -DestinationPath "$stage/wix"
-foreach($file in 'witchup-desktop.exe','witchup-file-worker.exe'){
+foreach($file in 'WuMode.exe','WuMode-File-Worker.exe'){
     $sig=Get-AuthenticodeSignature "$src/$file"
     if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $Thumbprint){throw 'Unexpected signer'}
 }
-$report=& "$src/witchup-desktop.exe" doctor | Out-String
+$report=& "$src/WuMode.exe" doctor | Out-String
 if($LASTEXITCODE -ne 0 -or $report -notmatch 'Client=true'){throw "Self check failed $report"}
 & "$stage/wix/tools/candle.exe" -nologo "-dSource=$src" "-dVersion=$Version" -out "$stage/rc.wixobj" validation/LocalRC.wxs
 if($LASTEXITCODE){throw 'Candle failed'}

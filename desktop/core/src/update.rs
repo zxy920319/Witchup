@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
 };
 
-const NAMES: [&str; 2] = ["witchup-desktop.exe", "witchup-file-worker.exe"];
+const NAMES: [&str; 2] = ["WuMode.exe", "WuMode-File-Worker.exe"];
 const SOURCE: &str = "https://github.com/zxy920319/Witchup";
 
 #[derive(Deserialize)]

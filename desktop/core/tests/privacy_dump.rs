@@ -29,7 +29,7 @@ fn inspect_fixture() -> Result<()> {
         .ancestors()
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
         .ok_or("missing build")?
-        .join("witchup-file-worker.exe");
+        .join("WuMode-File-Worker.exe");
     let image = Image {
         digest: Sha256::digest(fs::read(&path)?).into(),
         path,
