@@ -401,6 +401,7 @@ pub fn serve_schedule(d: Arc<Desktop>) {
                 Action::Submit => {}
             }
             if j.paused
+                || j.draining()
                 || j.pairing_busy
                 || j.copy_stop.is_some()
                 || j.grant.is_some()
