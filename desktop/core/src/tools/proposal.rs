@@ -392,7 +392,7 @@ pub fn check_client() -> Result<()> {
     pinned_client().map(|_| ())
 }
 fn pinned_client() -> Result<(Pins, std::path::PathBuf)> {
-    if !cfg!(debug_assertions) {
+    if !cfg!(any(debug_assertions, feature = "local-rc")) {
         return Err("release signature pending".into());
     }
     let image = std::env::current_exe()?.with_file_name("witchup-client.exe");

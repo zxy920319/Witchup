@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+local-rc = []
 native-pair-test = []
 
 [dependencies]

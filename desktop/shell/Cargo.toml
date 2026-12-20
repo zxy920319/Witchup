@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+local-rc = ["witchup-core/local-rc"]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 smoke = ["dep:tempfile"]

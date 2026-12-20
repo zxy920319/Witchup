@@ -98,7 +98,7 @@ pub async fn observe_local(
 }
 fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core::Result<View> {
     let valid = || {
-        cfg!(debug_assertions)
+        crate::product_enabled()
             && w.label() == "main"
             && w.is_visible().unwrap_or(false)
             && d.observer.generation.load(Ordering::Acquire) == g

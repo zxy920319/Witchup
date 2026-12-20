@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { invoke } from "@tauri-apps/api/core";
 import Report from "./Report.vue";
 import Environment from "./Environment.vue";
 import ExplainScan from "./ExplainScan.vue";
@@ -342,6 +343,7 @@ onUnmounted(() => {
     <button class="panel-link" @click="panel?.open('inbox')">设备收件箱</button>
     <button @click="panel?.open('help')">快捷键 · F1</button>
     <button @click="panel?.open('access')"><ShieldCheck />执行与权限</button>
+    <button @click="invoke('quit_desktop')">退出 Witchup</button>
   </aside>
   <Proposal
     v-if="store.state.proposal"

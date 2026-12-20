@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use witchup_core::transfer::{CopyPreview, CopyRoots};
 
 fn visible(window: &tauri::WebviewWindow) -> bool {
-    cfg!(debug_assertions) && window.label() == "main" && window.is_visible().unwrap_or(false)
+    crate::product_enabled() && window.label() == "main" && window.is_visible().unwrap_or(false)
 }
 
 pub(super) fn reveal(path: &std::path::Path) -> witchup_core::Result<()> {

@@ -256,7 +256,7 @@ pub async fn ticket_review(
     input: Option<String>,
 ) -> Result<Vec<witchup_core::explanation::local::ticket::Record>, String> {
     let d = state.inner().clone();
-    if window.label() != "main" || !cfg!(debug_assertions) {
+    if window.label() != "main" || !crate::product_enabled() {
         return Err("窗口不可用".into());
     }
     let generation = d.explain.rotate();

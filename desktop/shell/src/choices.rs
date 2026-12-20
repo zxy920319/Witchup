@@ -2,7 +2,7 @@ use super::*;
 use witchup_core::saved::{self, Choice};
 
 fn visible(window: &tauri::WebviewWindow) -> bool {
-    cfg!(debug_assertions) && window.label() == "main" && window.is_visible().unwrap_or(false)
+    crate::product_enabled() && window.label() == "main" && window.is_visible().unwrap_or(false)
 }
 
 #[derive(serde::Deserialize)]

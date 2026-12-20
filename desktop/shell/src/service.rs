@@ -50,7 +50,9 @@ pub async fn local_status(
     request: String,
     cancel: Option<u64>,
 ) -> Result<Status, String> {
-    if window.label() != "main" || !window.is_visible().unwrap_or(false) || !cfg!(debug_assertions)
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || !crate::product_enabled()
     {
         return Err("窗口不可用".into());
     }

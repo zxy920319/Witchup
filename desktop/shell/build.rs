@@ -22,6 +22,17 @@ fn main() {
     let cert = pin("WITCHUP_WORKER_CERT_SHA256");
     let build = pin("WITCHUP_WORKER_IMAGE_SHA256");
     assert_eq!(cert.is_some(), build.is_some(), "both worker pins required");
+    if env::var_os("CARGO_FEATURE_LOCAL_RC").is_some() {
+        assert!(
+            cert.is_some() && build.is_some(),
+            "local candidate requires signed worker"
+        );
+        assert!(
+            env::var_os("CARGO_FEATURE_SMOKE").is_none(),
+            "no smoke builds in candidate"
+        );
+        assert!(pin("WITCHUP_CLIENT_SHA256").is_some(), "missing Client pin");
+    }
     let hash = build.or_else(|| {
         fs::read(path)
             .ok()

@@ -140,7 +140,7 @@ fn perform(d: &Desktop, index: usize) {
     j.sequence += 1;
 }
 fn visible(w: &tauri::WebviewWindow) -> bool {
-    cfg!(debug_assertions) && w.label() == "main" && w.is_visible().unwrap_or(false)
+    crate::product_enabled() && w.label() == "main" && w.is_visible().unwrap_or(false)
 }
 #[tauri::command]
 pub fn batch_start(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, limit: usize) -> bool {

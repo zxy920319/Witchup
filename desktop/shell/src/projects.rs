@@ -39,7 +39,7 @@ pub async fn project_index(
 fn run(w: &tauri::WebviewWindow, d: &Desktop, action: Action) -> Result<View, String> {
     let _guard = d.candidates.try_lock().map_err(|_| "请稍后重试")?;
     let visible =
-        || cfg!(debug_assertions) && w.label() == "main" && w.is_visible().unwrap_or(false);
+        || crate::product_enabled() && w.label() == "main" && w.is_visible().unwrap_or(false);
     if !visible() {
         return Err("窗口不可用".into());
     }

@@ -11,7 +11,7 @@ pub struct List {
     rows: Vec<Candidate>,
 }
 pub(super) fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
-    if !cfg!(debug_assertions) || w.label() != "main" || !w.is_visible().unwrap_or(false) {
+    if !crate::product_enabled() || w.label() != "main" || !w.is_visible().unwrap_or(false) {
         return false;
     }
     let j = d.job.lock().unwrap();

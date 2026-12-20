@@ -48,8 +48,8 @@ pub async fn local_task(
     window: tauri::WebviewWindow,
     request: Request,
 ) -> Result<Reply, String> {
-    if !cfg!(debug_assertions) || window.label() != "main" {
-        return Err("仅限调试主窗口".into());
+    if !crate::product_enabled() || window.label() != "main" {
+        return Err("仅限受信主窗口".into());
     }
     let d = state.inner().clone();
     let epoch = d.local_task.generation.load(Ordering::Acquire);

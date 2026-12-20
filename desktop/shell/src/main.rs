@@ -159,7 +159,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         progress: job.last.clone(),
         sequence,
         failure: job.failure,
-        ready: PIN.is_some() && cfg!(debug_assertions),
+        ready: PIN.is_some() && crate::product_enabled(),
     }
 }
 #[tauri::command]
@@ -208,8 +208,8 @@ async fn pick_scan(
     hash: bool,
     reconcile: bool,
 ) -> Result<bool, String> {
-    // Release builds stay closed until the distribution signature policy is available.
-    if !cfg!(debug_assertions) {
+    // The local candidate verifies both binaries before opening the WebView.
+    if !crate::product_enabled() {
         return Err("尚未验证发布签名".into());
     }
     let image = worker_image().map_err(|_| "文件组件缺失、版本不匹配或签名未受信任")?;
@@ -340,6 +340,12 @@ fn show(app: &AppHandle) {
         let _ = w.set_focus();
     }
 }
+#[tauri::command]
+fn quit_desktop(window: tauri::WebviewWindow) {
+    if window.label() == "main" && window.is_visible().unwrap_or(false) {
+        tray_action(window.app_handle(), "exit");
+    }
+}
 fn tray_action(app: &AppHandle, action: &str) {
     let d = app.state::<Arc<Desktop>>();
     match action {
@@ -410,7 +416,18 @@ fn startup_guidance(version: Option<&str>) -> &'static str {
     }
 }
 
+fn product_enabled() -> bool {
+    cfg!(debug_assertions) || cfg!(feature = "local-rc") && WORKER_CERT.is_some() && PIN.is_some()
+}
+
 fn main() {
+    #[cfg(feature = "local-rc")]
+    let _identity = match WORKER_CERT
+        .and_then(|cert| witchup_core::tools::package::signed_desktop(cert).ok())
+    {
+        Some(pins) if worker_image().is_ok() => pins,
+        _ => std::process::exit(86),
+    };
     #[cfg(feature = "smoke")]
     if std::env::args_os().skip(1).eq(["--verify-worker"]) {
         std::process::exit(if WORKER_CERT.is_some() && worker_image().is_ok() {
@@ -465,20 +482,20 @@ fn main() {
                 dir,
                 job: Mutex::default(),
             }));
-            if cfg!(debug_assertions) && std::env::args_os().len() == 1 {
+            if crate::product_enabled() && std::env::args_os().len() == 1 {
                 reports::timer(app.state::<Arc<Desktop>>().inner().clone());
             }
-            if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--local-service"]) {
+            if crate::product_enabled() && std::env::args_os().skip(1).eq(["--local-service"]) {
                 service::listen(app.state::<Arc<Desktop>>().inner().clone());
             }
             // Only a native launcher may select a scoped plan, never the WebView.
-            if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
+            if crate::product_enabled() && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
                 proposal::batch::load(app.state::<Arc<Desktop>>().inner().clone())
-            } else if cfg!(debug_assertions)
+            } else if crate::product_enabled()
                 && std::env::args_os().any(|a| a == "--desktop-proposal")
             {
                 proposal::start(app.state::<Arc<Desktop>>().inner().clone(), input);
-            } else if cfg!(debug_assertions)
+            } else if crate::product_enabled()
                 && std::env::args_os().skip(1).eq(["--desktop-schedule"])
             {
                 proposal::load_schedule(app.state::<Arc<Desktop>>().inner().clone());
@@ -551,6 +568,9 @@ fn main() {
         .on_window_event(|w, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                if let Some(state) = w.try_state::<Arc<Desktop>>() {
+                    state.local_task.stop();
+                }
                 if let Some(state) = w.try_state::<Arc<Desktop>>()
                     && let Ok(mut local) = state.monitor.lock()
                 {
@@ -567,6 +587,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            quit_desktop,
             processes::read_processes,
             processes::process_action,
             processes::close_processes,

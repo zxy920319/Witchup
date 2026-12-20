@@ -117,7 +117,7 @@ fn run(
     period: Period,
 ) -> Result<View, String> {
     let visible =
-        || cfg!(debug_assertions) && w.label() == "main" && w.is_visible().unwrap_or(false);
+        || crate::product_enabled() && w.label() == "main" && w.is_visible().unwrap_or(false);
     if !visible() {
         return Err("窗口不可用".into());
     }

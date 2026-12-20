@@ -124,7 +124,7 @@ impl TaskTree {
         confirm: impl FnOnce(&str) -> bool,
         live: impl Fn() -> bool,
     ) -> Result<Self> {
-        if !cfg!(debug_assertions)
+        if !cfg!(any(debug_assertions, feature = "local-rc"))
             || !live()
             || repo.starts_with(parent)
             || parent.starts_with(repo)
