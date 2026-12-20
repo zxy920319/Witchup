@@ -66,7 +66,9 @@ async function locate() {
 <template>
   <details>
     <summary>清理建议</summary>
+    <p>依据为本机扫描 #{{ id }} · {{ file.path }}</p>
     <p>{{ advice }}</p>
+    <p>尚未确认创建程序或文件用途。清理前请核对是否仍在使用。</p>
     <button class="outline" :disabled="pending" @click="locate">
       定位文件
     </button>

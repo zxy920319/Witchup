@@ -196,6 +196,11 @@ function keys(e: KeyboardEvent) {
     return;
   }
   if (!focus?.matches("main [data-child],main td details summary")) return;
+  if (e.key === "Enter" && focus instanceof HTMLElement) {
+    e.preventDefault();
+    if (!e.repeat) focus.click();
+    return;
+  }
   if (e.key === "Backspace" && focus.matches("[data-child]")) {
     e.preventDefault();
     document.querySelector<HTMLButtonElement>("[data-parent]")?.click();
@@ -313,6 +318,7 @@ onUnmounted(() => {
     </button>
     <p>Assistant</p>
     <button
+      data-observe
       :class="{ selected: section === 'observe' }"
       @click="section = 'observe'"
     >

@@ -246,6 +246,12 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         Ok(())
     })?;
     std::fs::rename(&name, name.with_extension("old"))?;
+    if renewed
+        .locate(&state.dir, first.id, entry, |_| panic!("missing file"))
+        .is_ok()
+    {
+        return Ok(123);
+    }
     std::fs::write(&name, b"fixture")?;
     if renewed
         .locate(&state.dir, first.id, entry, |_| Ok(()))
@@ -485,6 +491,18 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         w.url().is_ok_and(|s| s.fragment() == Some("patrol-ready"))
     }) {
         return Ok(117);
+    }
+    w.eval("document.querySelector('[data-observe]')?.click()")?;
+    if !until(|| {
+        let _=w.eval(r#"(() => {
+            const main=document.querySelector('main');
+            if(!main||main.querySelector('article'))return;
+            if(main.querySelector('[data-list]'))main.querySelector('button').click();
+            else if(main.querySelector('[data-open]')?.disabled&&main.querySelector('input')?.checked===false)location.hash='home-disabled';
+        })()"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("home-disabled"))
+    }) {
+        return Ok(125);
     }
     w.eval("document.querySelector('[data-editor]')?.click()")?;
     if !until(|| {

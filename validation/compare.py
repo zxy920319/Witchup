@@ -86,7 +86,11 @@ def advice():
                 path.write_bytes(b"fixture")
                 when = time.time() - days*86400 - 5
                 os.utime(path, (when,when))
-                label = engine.file_review(str(path), when, {}, {})[1]
+                source, label, reason = engine.file_review(str(path), when, {}, {})
+                assert source and reason
+                assert {"保护":"管理", "核查下载":"14", "旧临时文件":"30", "保留":"暂无足够证据"}[label] in reason
+                if ext == "unknown":
+                    assert label == "保留"
                 expected[str(path.relative_to(root))] = labels[label]
         actual = json.loads(subprocess.check_output([SCAN.with_name("compare.exe"), "--advice"], cwd=root))
         assert actual == expected and set(actual.values())==set(labels.values())
