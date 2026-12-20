@@ -1,0 +1,137 @@
+#requires -Version 7.2
+# Exactly one per-user MSI transaction. Recovery observes the transaction
+# outcome and never invokes the installer a second time.
+[CmdletBinding(DefaultParameterSetName='Switch')]
+param(
+    [Parameter(Mandatory)][string]$Directory,
+    [Parameter(Mandatory)][string]$Baseline,
+    [Parameter(Mandatory)][version]$From,
+    [Parameter(Mandatory)][version]$To,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$FromManifest,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$ToManifest,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SignerThumbprint,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$PackageSha256,
+    [Parameter(Mandatory,ParameterSetName='Switch')][string]$Package,
+    [Parameter(Mandatory,ParameterSetName='Recover')][switch]$Recover,
+    [switch]$InternalSigned
+)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+if (![Environment]::Is64BitProcess -or $To -le $From -or
+    $To.Revision -ne -1 -or $From.Revision -ne -1 -or $From.Build -lt 0 -or $To.Build -lt 0) {
+    throw 'Expected a newer three-part version and x64 PowerShell'
+}
+$root=(Resolve-Path -LiteralPath $Directory).Path
+$data=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'app.witchup.desktop.preview'
+$marker=Join-Path $data 'update.pending'
+$manifest=Join-Path $root 'components.json'
+$exe=Join-Path $root 'witchup-desktop.exe'
+function Assert-Health([version]$Version,[string]$Digest) {
+    $result=& "$PSScriptRoot/update-health.ps1" -Directory $root -Version $Version.ToString() -ManifestSha256 $Digest -SignerThumbprint $SignerThumbprint -Baseline $Baseline -InternalSigned:$InternalSigned | ConvertFrom-Json
+    if (!$result.runtime_verified -or !$result.registration_verified) { throw 'Unconfirmed runtime or registration' }
+}
+function Get-ColdCheckpoint([string]$Pin) {
+    $lock=[IO.File]::Open($exe,'Open','Read','Read')
+    try {
+        $inventoryBytes=[IO.File]::ReadAllBytes($manifest)
+        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inventoryBytes)) -ne $Pin) { throw 'Inventory changed' }
+        $inventory=[Text.Encoding]::UTF8.GetString($inventoryBytes) | ConvertFrom-Json
+        $entry=@($inventory.components | Where-Object path -CEQ 'witchup-desktop.exe')
+        if ($entry.Count -ne 1 -or (Get-FileHash -InputStream $lock).Hash -ne $entry[0].sha256) { throw 'Host changed' }
+        $report=@{operation='quiescence';directory=$data} | ConvertTo-Json -Compress | & $exe --update-check | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $report.decision -ne 'idle' -or $report.checkpoint -notmatch '^[0-9a-f]{64}$') {
+            throw 'Pending work, receipts or unsupported host. Keep current data.'
+        }
+        $report.checkpoint
+    } finally { $lock.Dispose() }
+}
+function Get-BootStamp {
+    (Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime).LastBootUpTime.ToUniversalTime().Ticks.ToString()
+}
+function Assert-LocalFolder([string]$Path) {
+    $item=Get-Item -LiteralPath $Path
+    if (!$item.PSIsContainer -or $item.FullName -notmatch '^[A-Za-z]:\\' -or
+        [IO.DriveInfo]::new($item.Root.FullName).DriveType -ne 'Fixed') { throw 'Expected a local directory' }
+    while ($item) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected folder' }
+        $item=$item.Parent
+    }
+}
+function Save-Record([string]$Path,$Body) {
+    $stream=[IO.File]::Open($Path,'CreateNew','Write','None')
+    try {
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress))
+        $stream.Write($bytes,0,$bytes.Length)
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
+}
+Assert-LocalFolder $root
+Assert-LocalFolder $data
+if (!(Test-Path -LiteralPath (Join-Path $data 'witchup.db') -PathType Leaf)) { throw 'Missing desktop state' }
+$gate=[IO.File]::Open((Join-Path $data 'update.lock'),'Open','ReadWrite','None')
+try {
+    $intent=[ordered]@{
+        from=$From.ToString(); to=$To.ToString(); old=$FromManifest; target=$ToManifest
+        package=$PackageSha256; publisher=$SignerThumbprint; internal=[bool]$InternalSigned
+        baseline=(Get-FileHash -LiteralPath $Baseline).Hash
+    }
+    if ($Recover) {
+        $record=Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
+        foreach ($key in $intent.Keys) {
+            if ($record.$key -ne $intent[$key]) { throw 'Recovery inputs differ from the original operation' }
+        }
+        if ($record.id -notmatch '^[0-9a-f]{32}$') { throw 'Invalid operation identifier' }
+        $receipt=Join-Path $data "update-$($record.id).exit"
+        if (!(Test-Path -LiteralPath $receipt -PathType Leaf)) {
+            throw 'Installer exit is unknown. Preserve the journal and reconcile the Windows Installer transaction manually.'
+        }
+        $code=(Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).exit
+        if ($code -isnot [long] -and $code -isnot [int]) { throw 'Invalid installer receipt' }
+    } else {
+        if (Test-Path -LiteralPath $marker) { throw 'An earlier update requires recovery' }
+        $path=(Resolve-Path -LiteralPath $Package).Path
+        Assert-LocalFolder (Split-Path $path)
+        if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected installer' }
+        if ([IO.Path]::GetExtension($path) -ne '.msi' -or $path.Contains('"')) { throw 'Expected local MSI' }
+        $packageLock=[IO.File]::Open($path,'Open','Read','Read')
+        try {
+            if ((Get-FileHash -InputStream $packageLock).Hash -ne $PackageSha256) { throw 'MSI changed' }
+            $sig=Get-AuthenticodeSignature -LiteralPath $path
+            if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
+                $sig.SignerCertificate.Thumbprint -ne $SignerThumbprint -or
+                (!$InternalSigned -and $sig.SignerCertificate.Subject -eq $sig.SignerCertificate.Issuer)) {
+                throw 'Untrusted installer'
+            }
+            & "$PSScriptRoot/check-layout.ps1" $path $To.ToString()
+            Assert-Health $From $FromManifest
+            $intent.boot=Get-BootStamp
+            $intent.checkpoint=Get-ColdCheckpoint $FromManifest
+            $intent.id=[guid]::NewGuid().ToString('N')
+            $record=[pscustomobject]$intent
+            $receipt=Join-Path $data "update-$($record.id).exit"
+            $log=Join-Path $data "update-$($record.id).log"
+            Save-Record $marker $record
+            $msiexec=Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+            $argsList='/i "'+$path+'" /qn /norestart REBOOT=ReallySuppress /Lwe "'+$log+'"'
+            $proc=Start-Process -FilePath $msiexec -WindowStyle Hidden -ArgumentList $argsList -Wait -PassThru
+            $code=$proc.ExitCode
+            Save-Record $receipt @{exit=$code}
+        } finally { $packageLock.Dispose() }
+    }
+    if ($code -in 3010,1641 -and (!$Recover -or (Get-BootStamp) -eq $record.boot)) {
+        throw 'Restart required. Keep the pending record for post-restart recovery.'
+    }
+    if ($code -in 0,3010,1641) {
+        Assert-Health $To $ToManifest
+        $after=Get-ColdCheckpoint $ToManifest
+        $decision='updated'
+    } else {
+        # A failed MSI may have rolled itself back. Never assume that it did.
+        Assert-Health $From $FromManifest
+        $after=Get-ColdCheckpoint $FromManifest
+        $decision='previous_version_verified'
+    }
+    if ($after -ne $record.checkpoint) { throw 'Data changed. Preserve both versions and reconcile before opening.' }
+    [IO.File]::Move($marker,(Join-Path $data "update-$($record.id).closed"))
+    [ordered]@{operationId=$record.id;decision=$decision;installerExit=$code;replay=$false} | ConvertTo-Json -Compress
+} finally { $gate.Dispose() }

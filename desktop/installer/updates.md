@@ -85,6 +85,28 @@ Run the probe from a trusted copy of the installer scripts. Use the independentl
 
 The installed mode checks registration and preserved settings before running the host self-check and the Worker version command with a restricted environment. For isolated payloads use `-PayloadOnly` instead of `-Baseline`. This explicitly reports registration as unverified. Add `-InternalSigned` for signed internal fixtures. On any failure preserve both payloads and the current data. Do not retry pending work or restore an older database.
 
+### Switch a registered per-user installation
+
+The switch controller is pending validation. It requires a source and target built with the startup gate and quiescence command. Earlier fixtures cannot be upgraded by this controller. Start from an independently approved release and an original clean machine baseline. Use the update preparation panel to stop accepting new work, resolve any pending receipts and exit Desktop. Launch the coordinator separately from the installation directory.
+
+```powershell
+$switch = @{
+    Directory = $installedDirectory
+    Baseline = $originalBaseline
+    From = $installedVersion
+    To = $releaseVersion
+    FromManifest = $installedInventorySha256
+    ToManifest = $releaseInventorySha256
+    SignerThumbprint = $approvedPublisher
+    PackageSha256 = $releaseMsiSha256
+}
+./switch-update.ps1 @switch -Package $stagedMsi
+```
+
+The controller holds the startup gate while it checks the installed product, fingerprints closed databases and runs a single Windows Installer transaction. A pending marker prevents normal startup after an interruption. Only a verified target or a verified original installation with unchanged data clears the marker. Failure after MSI commit is not permission to uninstall or downgrade. Keep the current databases, original packages, update record and installer log for recovery.
+
+If a recorded installer exit needs reconciliation, use `./switch-update.ps1 @switch -Recover` with the original inputs. This path does not invoke msiexec. A restart request requires a new boot before recovery. Missing installer exit evidence, changed data or a failed health probe keeps startup blocked pending manual reconciliation. Never clear a pending marker to force startup.
+
 ## Rehearsal results
 
 The Windows x64 rehearsal used WF01 with the signed 0.1.0 host from 8192514 and the disposable 0.1.1 fixture from 9df0a2f. No package was published.

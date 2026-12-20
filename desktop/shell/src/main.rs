@@ -1098,6 +1098,23 @@ fn main() {
             #[cfg(not(feature = "smoke"))]
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            // Hold a shared startup gate until the app exits. The MSI coordinator
+            // takes exclusive ownership before inspecting pending work. A lost
+            // installer reply leaves a durable marker for explicit reconciliation.
+            #[cfg(not(feature="smoke"))]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                let gate=std::fs::File::options().read(true).write(true).create(true)
+                    .truncate(false).share_mode(3).open(dir.join("update.lock"));
+                if gate.is_err() || dir.join("update.pending").try_exists().unwrap_or(true) {
+                    rfd::MessageDialog::new()
+                        .set_title("Witchup · 更新尚未结束")
+                        .set_description("请等待安装结束。若更新曾中断，请先使用原更新记录核对安装状态和待处理工作。")
+                        .show();
+                    return Err(std::io::Error::other("update pending").into());
+                }
+                app.manage(gate?);
+            }
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
                 tree_query: Mutex::default(),
