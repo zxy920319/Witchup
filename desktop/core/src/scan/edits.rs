@@ -545,6 +545,15 @@ mod tests {
         ] {
             assert!(target(root.path(), n).is_err())
         }
+        for ext in [
+            "md", "txt", "py", "js", "ts", "tsx", "jsx", "go", "rs", "css", "html", "csv", "json",
+            "yaml", "yml", "toml",
+        ] {
+            let item = root.path().join(format!("file.{ext}"));
+            fs::write(&item, b"example")?;
+            let (_, draft) = Session::inspect(d, &[item], |_| true)?;
+            assert_eq!(draft.items[0].1, "example");
+        }
         let p = root.path().join("a.md");
         let q = root.path().join("b.txt");
         fs::write(&p, "token = marker")?;
@@ -576,7 +585,12 @@ mod tests {
             fs::write(&paths[1], "old")?;
             let (mut session, draft) = Session::inspect(d, &paths, |_| true)?;
             let key = draft.key;
-            let hashes = after(session.preview(d, key, vec!["new-a".into(), "new-b".into()])?);
+            let preview = session.preview(d, key, vec!["new-a".into(), "new-b".into()])?;
+            assert_eq!(preview.items[0].before, digest(original));
+            assert_eq!(preview.items[1].before, digest("old"));
+            let hashes = after(preview);
+            assert_eq!(hashes, [digest("new-a"), digest("new-b")]);
+            assert_eq!(fs::read_to_string(&paths[1])?, "old");
             assert_eq!(fs::read_to_string(&paths[0])?, original);
             if step == 0 {
                 fs::write(&paths[1], "external")?;

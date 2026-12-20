@@ -7,7 +7,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
 from witchup_vault import business as old
 
-with tempfile.TemporaryDirectory() as tmp, patch.object(old.ops, "audit"), patch.object(old.core, "save"), patch.object(old, "projects", return_value={}):
+with tempfile.TemporaryDirectory() as tmp, patch.object(old.ops, "audit"), patch.object(old.core, "DATA", Path(tmp)):
     a, b = Path(tmp)/"alpha", Path(tmp)/"beta"
     a.mkdir()
     b.mkdir()
@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(old.ops, "audit"), patch
     args["version"] = 2
     archived = old.dispatch("project_archive", args)["project"]
     assert archived["archived"] and archived["version"] == 3 and b.is_dir()
+    assert old.dispatch("projects", {})["projects"]["demo"] == archived
 
 def fixture():
     db = sqlite3.connect(":memory:")
@@ -30,4 +31,6 @@ with patch.object(old, "database", fixture):
     pages = [old.search({"offset": n}) for n in (0, 50, 100, 150)]
     assert [len(p["items"]) for p in pages] == [50, 50, 1, 0]
     assert len({i["path"] for p in pages for i in p["items"]}) == 101
+    for name in ("..\\", "C:\\", ".git\\", "\\\\server"):
+        assert old.search({"path": name})["items"] == []
 print("legacy project versions 1/2/3, stale update rejected, archive retains root, 101 unique entries")

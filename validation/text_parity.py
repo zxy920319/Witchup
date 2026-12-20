@@ -12,6 +12,11 @@ with tempfile.TemporaryDirectory(prefix="edit-sample-") as tmp, \
         patch.object(old.api, "projects", return_value={"demo": {"version": 1}}):
     root = Path(tmp)
     old.ops.ROOT.mkdir()
+    for suffix in sorted(old.TEXT):
+        item = root / ("file" + suffix)
+        item.write_text("example")
+        assert old.read(root, item.name)["text"] == "example"
+    assert len(old.TEXT) == 16
     a, b = root/"a.txt", root/"b.md"
     a.write_text("private-test-marker-123")
     b.write_text("old")
@@ -25,7 +30,12 @@ with tempfile.TemporaryDirectory(prefix="edit-sample-") as tmp, \
     changes = {a.name: "new-a", b.name: "new-b"}
     preview = old.preview(root, {"changes": changes}, record)
     assert len(preview["diffs"]) == 2 and b.read_text() == "old"
+    assert "private-test-marker-123" in preview["diffs"][a.name]
+    assert "new-b" in preview["diffs"][b.name]
     plan = old.load(preview["plan"])
+    for item in plan["files"]:
+        assert old.sha((root/item["name"]).read_bytes()) == item["sha256"]
+        assert old.sha(changes[item["name"]].encode()) == item["after"]
     b.write_text("external")
     try:
         old.execute(root, "edit_apply", plan)

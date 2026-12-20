@@ -267,6 +267,8 @@ mod tests {
             }
         }
         assert_eq!(names.len(), 101);
+        assert!(query(dir, request(rev, 10_000_050), |_, _| panic!()).is_err());
+        assert!(query(dir, request(rev, 1), |_, _| panic!()).is_err());
         let mut tree = request(rev, 0);
         tree.folders = true;
         assert_eq!(query(dir, tree, |_, _| true)?.folders[0].files, 101);

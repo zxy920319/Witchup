@@ -45,6 +45,31 @@ def check(parent):
                            models.identity(r["name"])[2]] for r in data["items"])
         assert len(expected) == len({x[0] for x in expected}) == 13
         print("legacy", root.drive, len(expected), sorted(set(x[2] for x in expected)))
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from witchup_vault import core
+        app = ast.parse((Path(sys.argv[1]) / "witchup_vault/app.py").read_bytes())
+        method, = (m for m in ast.walk(app) if isinstance(m, ast.FunctionDef) and m.name == "benchmark")
+        ns = dict(load=core.load, save=core.save, simpledialog=Mock())
+        exec(compile(ast.Module([method], []), "old benchmark", "exec"), ns)
+        records = {"weights/Alpha-v1.2-FP16.safetensors":"4 GiB / 3 s", "weights/Alpha-v1.2-BF16.PT":"6 GiB / 5 s"}
+        with patch.object(core,"DATA",root/"state"):
+            for name, note in records.items():
+                selected = [None,None,str(root / name),{"analysis":""}]
+                ns["simpledialog"].askstring.return_value = note
+                ns["benchmark"](SimpleNamespace(selected=Mock(return_value=selected),page=0,show=Mock()))
+                assert note in selected[3]["analysis"]
+            subprocess.run([sys.executable,"-I","-B","-c", """
+import sys,json
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from witchup_vault import core
+root = Path(sys.argv[2])
+core.DATA = root/"state"
+assert core.load("bench.json", {}) == {str(root/name): v for name,v in json.loads(sys.argv[3]).items()}
+""", str(Path(sys.argv[1]).resolve()), str(root), json.dumps(records)], check=True)
+            print("legacy benchmark 2 reloaded by separate process")
     if "--legacy" in sys.argv:
         return
     with tempfile.TemporaryDirectory(prefix="v37-new-", dir=parent) as tmp:

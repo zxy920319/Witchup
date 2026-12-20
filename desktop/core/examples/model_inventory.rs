@@ -25,7 +25,14 @@ fn verify(dir: &std::path::Path, run: i64, write: bool) -> Result<()> {
         let input = r#"{"Alpha-v1.2-FP16.safetensors":{"alternative":"Demo","note":"candidate","source":"https://huggingface.co/example/demo"}}"#;
         assert!(!import(dir, input, |_| false)?);
         assert!(import(dir, input, |n| n == 1)?);
-        assert!(import(dir, "{}", |_| panic!()).is_err());
+        for invalid in [
+            "{}".to_owned(),
+            input.replace("https:", "http:"),
+            input.replace("candidate", ""),
+        ] {
+            assert!(import(dir, &invalid, |_| panic!()).is_err());
+            assert!(detail(dir, run, a)?.candidate.is_some());
+        }
         assert!(benchmark(dir, run, a, "4 GiB / 3 s", |_| true)?);
         assert!(benchmark(dir, run, b, "6 GiB / 5 s", |_| true)?);
         assert!(!benchmark(dir, run, b, "", |_| false)?);
