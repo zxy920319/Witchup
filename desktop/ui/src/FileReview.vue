@@ -1,6 +1,26 @@
 <script setup lang="ts">
 import { ref, computed } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { preferences } from "./preferences";
+const choice = ref("");
+async function prefer() {
+  if (!choice.value || pending.value) return;
+  pending.value = true;
+  message.value = "";
+  try {
+    const saved = await invoke<boolean>("file_preference", {
+      id: props.id,
+      entry: props.file.entry,
+      choice: choice.value,
+    });
+    message.value = saved ? "已保存，可在清理规则中查看或撤销。" : "已取消。";
+    if (saved) choice.value = "";
+  } catch {
+    message.value = "无法确认偏好，请核对文件、原扫描根目录和本机清理规则。";
+  } finally {
+    pending.value = false;
+  }
+}
 const props = defineProps<{
   id: number;
   file: {
@@ -46,10 +66,35 @@ async function locate() {
 <template>
   <details>
     <summary>清理建议</summary>
+    <p>依据为本机扫描 #{{ id }} · {{ file.path }}</p>
     <p>{{ advice }}</p>
+    <p>尚未确认创建程序或文件用途。清理前请核对是否仍在使用。</p>
     <button class="outline" :disabled="pending" @click="locate">
       定位文件
     </button>
+    <div
+      v-if="
+        file.advice &&
+        file.advice !== 'protect' &&
+        file.category !== 'protected'
+      "
+    >
+      <select v-model="choice" aria-label="文件清理偏好" :disabled="pending">
+        <option value="" disabled>选择文件偏好</option>
+        <option v-for="(label, key) in preferences" :key="key" :value="key">
+          {{ label }}
+        </option>
+      </select>
+      <button
+        class="outline"
+        data-prefer
+        :disabled="pending || !choice"
+        @click="prefer"
+      >
+        设置偏好
+      </button>
+      <p>生效期间不列入清理预览。提醒到期后可在清理规则中查看。</p>
+    </div>
     <p role="status" v-if="message">{{ message }}</p>
   </details>
 </template>

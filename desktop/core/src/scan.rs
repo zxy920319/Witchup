@@ -1,7 +1,7 @@
 use crate::{
     Result,
     listing::Entries,
-    refresh::{Refresh, Stamp},
+    refresh::{Refresh, Stamp, Verified},
     store::{Summary, control, inventory},
 };
 use rusqlite::{OptionalExtension, params};
@@ -43,10 +43,19 @@ pub(crate) fn private(name: &str) -> bool {
             | ".git"
             | ".witchup"
             | ".witchup-vault-hold"
+            | ".witchup-held-pnpm"
+            | ".witchup-held-uv"
             | ".disksense-hold"
             | "sessions"
             | "archived_sessions"
             | "session_index.jsonl"
+            | "session_index.json"
+            | "sessions_index.json"
+            | "sessions_index.jsonl"
+            | "sessions-index.json"
+            | "sessions-index.jsonl"
+            | "session-index.json"
+            | "session-index.jsonl"
             | "history.jsonl"
             | "credentials.json"
             | "credentials.yml"
@@ -66,6 +75,7 @@ pub(crate) fn private(name: &str) -> bool {
             | "witchup.db"
             | "inventory.db"
     ) || s == ".env"
+        || s.starts_with(".witchup-held-")
         || s.starts_with(".env.")
         || [
             ".db-wal",
@@ -114,6 +124,9 @@ pub(crate) fn open(path: &Path, dir: bool) -> io::Result<File> {
     Ok(file)
 }
 pub(crate) fn links(file: &File) -> io::Result<u32> {
+    Ok(standard(file)?.NumberOfLinks)
+}
+fn standard(file: &File) -> io::Result<FILE_STANDARD_INFO> {
     let mut info = FILE_STANDARD_INFO::default();
     if unsafe {
         GetFileInformationByHandleEx(
@@ -126,7 +139,7 @@ pub(crate) fn links(file: &File) -> io::Result<u32> {
     {
         return Err(io::Error::last_os_error());
     }
-    Ok(info.NumberOfLinks)
+    Ok(info)
 }
 /// Reject UNC and device paths before any canonicalization, and reject mapped
 /// network drives before opening them. Keep parents pinned while resolving.
@@ -164,14 +177,25 @@ pub struct Image {
     pub path: PathBuf,
     pub digest: [u8; 32],
 }
+pub mod cache;
 #[path = "cleanup.rs"]
 pub mod cleanup;
+pub mod edits;
+pub mod observer;
+pub mod projects;
+mod quick;
+pub mod saved;
 #[derive(Clone)]
 pub struct Grant {
     root: PathBuf,
     excludes: Vec<String>,
     live: Arc<AtomicBool>,
     hash: bool,
+    extra: Vec<Grant>,
+    prefix: String,
+    quick: bool,
+    minimum: u64,
+    collection: Option<bool>,
     pins: Arc<Vec<File>>,
     _exclusion_pins: Arc<Vec<File>>,
 }
@@ -270,6 +294,65 @@ fn location_stamp(file: &File, relative: &str) -> Result<[u8; 32]> {
     Ok(h.finalize().into())
 }
 impl Grant {
+    pub fn quick(mut self) -> Result<Self> {
+        if self.roots().any(|g| g.hash || g.collection.is_some()) {
+            return Err("quick scan is metadata only".into());
+        }
+        self.quick = true;
+        Ok(self)
+    }
+    pub fn collection(mut self, models: bool) -> Self {
+        self.collection = Some(models);
+        self
+    }
+    pub fn combine(mut roots: Vec<Self>, minimum: u64) -> Result<Self> {
+        if roots.is_empty() || ![0, 1, 4, 16, 64, 100, 512].contains(&minimum) {
+            return Err("invalid plan".into());
+        }
+        roots.sort_by_key(|g| g.root.to_string_lossy().to_lowercase());
+        let live = roots[0].live.clone();
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let multi = roots.len() > 1;
+        let hash = roots[0].hash;
+        for (i, g) in roots.iter_mut().enumerate() {
+            g.check()?;
+            let path = PathBuf::from(g.root.to_string_lossy().to_lowercase());
+            if g.quick
+                || g.hash != hash
+                || !g.prefix.is_empty()
+                || paths
+                    .iter()
+                    .any(|a| path.starts_with(a) || a.starts_with(&path))
+            {
+                return Err("overlapping or incompatible roots".into());
+            }
+            paths.push(path);
+            g.live = live.clone();
+            g.minimum = minimum * 1048576;
+            if multi {
+                g.prefix = format!("{}盘-{}\\", g.capacity()?.0, i + 1)
+            }
+        }
+        let mut first = roots.remove(0);
+        first.extra = roots;
+        Ok(first)
+    }
+    fn roots(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(&self.extra)
+    }
+    pub fn ranges(&self) -> Vec<String> {
+        self.roots()
+            .map(|g| {
+                let name = g.root.to_string_lossy();
+                let label = name.strip_prefix(r"\\?\").unwrap_or(&name);
+                if g.prefix.is_empty() {
+                    label.to_owned()
+                } else {
+                    format!("{} · {label}", g.prefix.trim_end_matches('\\'))
+                }
+            })
+            .collect()
+    }
     /// Resolve an integer from the published inventory under a new native grant.
     /// Keep every ancestor and the leaf pinned until Shell has consumed the ID.
     pub fn locate(
@@ -389,9 +472,45 @@ impl Grant {
             excludes,
             live: Arc::new(AtomicBool::new(true)),
             hash,
+            extra: vec![],
+            prefix: String::new(),
+            minimum: 0,
+            quick: false,
+            collection: None,
             pins,
             _exclusion_pins: Arc::new(exclusion_pins),
         })
+    }
+    /// One point-in-time quota reading. Never enumerate the directory.
+    pub fn capacity(&self) -> Result<(char, u64, u64)> {
+        use std::{
+            os::windows::ffi::OsStrExt,
+            path::{Component, Prefix},
+        };
+        self.check_root()?;
+        let Some(Component::Prefix(prefix)) = self.root.components().next() else {
+            return Err("unsupported volume".into());
+        };
+        let Prefix::VerbatimDisk(letter) = prefix.kind() else {
+            return Err("unsupported volume".into());
+        };
+        let mut path: Vec<u16> = self.root.as_os_str().encode_wide().collect();
+        if path.last() != Some(&(b'\\' as u16)) {
+            path.push(b'\\' as u16);
+        }
+        path.push(0);
+        let (mut free, mut total) = (0, 0);
+        if unsafe {
+            GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
+        } == 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        self.check_root()?;
+        if total == 0 || free > total {
+            return Err("inconsistent capacity".into());
+        }
+        Ok((letter.to_ascii_uppercase() as char, total, free))
     }
     pub(super) fn staging_root(&self) -> Result<&Path> {
         self.check_root()?;
@@ -423,7 +542,7 @@ impl Grant {
 }
 struct Pending {
     key: Option<Stamp>,
-    cached: Option<[u8; 32]>,
+    cached: Option<Verified>,
     request: Request,
     file: File,
     path: PathBuf,
@@ -433,10 +552,11 @@ struct Walker<'a> {
     refresh: Option<&'a mut Refresh>,
     pending: Vec<Pending>,
     grant: &'a Grant,
-    worker: &'a mut Worker,
+    worker: &'a mut Option<Worker>,
+    launch: &'a dyn Fn() -> io::Result<Worker>,
     db: &'a rusqlite::Transaction<'a>,
     summary: &'a mut Summary,
-    progress: &'a mut dyn FnMut(&Summary, &Worker),
+    progress: &'a mut dyn FnMut(&Summary, Option<&Worker>),
 }
 impl Walker<'_> {
     fn walk(&mut self, path: &Path, depth: u16) -> Result<()> {
@@ -499,7 +619,23 @@ impl Walker<'_> {
                 continue;
             };
             let category = category(&p);
-            let hash = self.grant.hash && nlinks == 1 && category != "protected";
+            if let Some(models) = self.grant.collection {
+                let allowed = if models {
+                    crate::models::category(&p, file.metadata()?.len(), category)
+                        .starts_with("model")
+                } else {
+                    p.extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+                };
+                if !allowed {
+                    continue;
+                }
+            }
+            let hash = self.grant.hash
+                && self.grant.collection != Some(false)
+                && nlinks == 1
+                && category != "protected"
+                && file.metadata()?.len() >= self.grant.minimum.max(1);
             let (key, cached) = match &mut self.refresh {
                 Some(r) if hash => r.observe(&p, &file),
                 _ => (None, None),
@@ -534,14 +670,48 @@ impl Walker<'_> {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let inputs: Vec<_> = self.pending.iter().map(|p| (p.request, &p.file)).collect();
-        let replies = self.worker.inspect_batch(&inputs, || self.grant.active())?;
+        // Only a reconciliation batch with a verified stamp for every file
+        // can avoid dispatch. Re-read sizes by handle, never file content.
+        let all_cached = self.pending.iter().all(|p| p.cached.is_some());
+        let replies = if all_cached {
+            self.pending
+                .iter()
+                .map(|p| {
+                    self.grant.check()?;
+                    let meta = standard(&p.file)?;
+                    let saved = p.cached.ok_or(io::Error::other("missing worker result"))?;
+                    if meta.NumberOfLinks != 1
+                        || u64::try_from(meta.EndOfFile).ok() != Some(saved.logical)
+                        || u64::try_from(meta.AllocationSize).ok() != saved.allocated
+                    {
+                        return Err(io::Error::other("unstable file"));
+                    }
+                    Ok(witchup_file_worker::Response {
+                        logical: saved.logical,
+                        allocated: saved.allocated,
+                        digest: Some(saved.digest),
+                    })
+                })
+                .collect::<io::Result<Vec<_>>>()?
+        } else {
+            let inputs: Vec<_> = self.pending.iter().map(|p| (p.request, &p.file)).collect();
+            if self.worker.is_none() {
+                *self.worker = Some((self.launch)()?);
+            }
+            self.worker
+                .as_mut()
+                .ok_or("worker unavailable")?
+                .inspect_batch(&inputs, || self.grant.active())?
+        };
         if replies.len() != self.pending.len() {
             return Err("incomplete batch".into());
         }
         let mut insert = self
             .db
             .prepare_cached("INSERT INTO entries VALUES(?,?,?,?,?,?)")?;
+        let mut locate = self
+            .db
+            .prepare_cached("INSERT INTO locations(run,entry,stamp,advice) VALUES(?,?,?,?)")?;
         for (item, result) in self.pending.drain(..).zip(replies) {
             self.grant.check()?;
             let relative = item
@@ -549,31 +719,44 @@ impl Walker<'_> {
                 .strip_prefix(&self.grant.root)?
                 .to_str()
                 .ok_or("invalid path")?;
-            let digest = item.cached.or(result.digest);
+            // A mixed batch still receives Worker metadata for cache hits.
+            if !all_cached
+                && let Some(saved) = item.cached
+                && (result.logical != saved.logical
+                    || result.allocated != saved.allocated
+                    || links(&item.file)? != 1)
+            {
+                return Err("cached metadata changed".into());
+            }
+            let digest = item.cached.map(|s| s.digest).or(result.digest);
             if let (Some(key), Some(d), Some(r)) = (item.key, digest, &mut self.refresh) {
                 self.summary.usn_checked += 1;
                 self.summary.reused += u64::from(item.cached.is_some());
-                r.remember(item.path.clone(), key, d)
+                r.remember(
+                    item.path.clone(),
+                    key,
+                    Verified {
+                        digest: d,
+                        logical: result.logical,
+                        allocated: result.allocated,
+                    },
+                )
             }
             insert.execute(params![
                 self.summary.id,
-                relative,
+                format!("{}{relative}", self.grant.prefix),
                 result.logical,
                 result.allocated,
                 crate::models::category(Path::new(relative), result.logical, item.category),
                 digest.as_ref().map(|v| v.as_slice())
             ])?;
             if let Ok(stamp) = location_stamp(&item.file, relative) {
-                self.db
-                    .prepare_cached(
-                        "INSERT INTO locations(run,entry,stamp,advice) VALUES(?,?,?,?)",
-                    )?
-                    .execute(params![
-                        self.summary.id,
-                        self.db.last_insert_rowid(),
-                        stamp,
-                        review(&item.path, &item.file)
-                    ])?;
+                locate.execute(params![
+                    self.summary.id,
+                    self.db.last_insert_rowid(),
+                    stamp,
+                    review(&item.path, &item.file)
+                ])?;
             }
             self.summary.files += 1;
             self.summary.bytes = self
@@ -587,7 +770,7 @@ impl Walker<'_> {
                 .zip(result.allocated)
                 .and_then(|(a, b)| a.checked_add(b));
             if self.summary.files == 1 || self.summary.files.is_multiple_of(32) {
-                (self.progress)(self.summary, self.worker)
+                (self.progress)(self.summary, self.worker.as_ref())
             }
         }
         Ok(())
@@ -608,7 +791,7 @@ pub fn scan_measured(
     mut sample: impl FnMut(&Summary, Option<(usize, usize)>),
 ) -> Result<Summary> {
     run_scan(dir, image, grant, None, |s, w| {
-        sample(s, w.working_sets().ok())
+        sample(s, w.and_then(|worker| worker.working_sets().ok()))
     })
 }
 /// Repeat the authorized enumeration once to catch changes during hashing.
@@ -640,17 +823,19 @@ fn run_scan(
     dir: &Path,
     image: &Image,
     grant: &Grant,
-    refresh: Option<&mut Refresh>,
-    mut progress: impl FnMut(&Summary, &Worker),
+    mut refresh: Option<&mut Refresh>,
+    mut progress: impl FnMut(&Summary, Option<&Worker>),
 ) -> Result<Summary> {
     grant.check()?;
     let storage = fs::canonicalize(dir)?;
-    if storage.starts_with(&grant.root)
-        && !grant
-            .excludes
-            .contains(&storage.to_string_lossy().to_lowercase())
-    {
-        return Err("database within scope".into());
+    for grant in grant.roots() {
+        if storage.starts_with(&grant.root)
+            && !grant
+                .excludes
+                .contains(&storage.to_string_lossy().to_lowercase())
+        {
+            return Err("database within scope".into());
+        }
     }
 
     let c = control(dir)?;
@@ -658,50 +843,92 @@ fn run_scan(
     let id = c.last_insert_rowid();
     let result = (|| -> Result<Summary> {
         grant.check_root()?;
-        let scope = grant.scope()?;
+        let mut scope = grant.scope()?;
+        if !grant.extra.is_empty() || grant.collection.is_some() {
+            let mut h = Sha256::new();
+            h.update(b"multi-root-v1");
+            for g in grant.roots() {
+                g.check_root()?;
+                h.update(g.scope()?);
+                h.update([match g.collection {
+                    None => 0,
+                    Some(true) => 1,
+                    Some(false) => 2,
+                }]);
+            }
+            scope = h.finalize().to_vec();
+        }
+        if grant.quick {
+            scope.extend_from_slice(b"quick-v1");
+        }
+        let sealed = crate::coordinator::local_data(
+            crate::store::range_key(id),
+            &serde_json::to_vec(&grant.ranges())?,
+            true,
+        )?;
+        c.execute("INSERT INTO scan_ranges VALUES(?,?)", params![id, sealed])?;
         let previous = c
             .query_row(
-                "SELECT id,files,bytes FROM scans JOIN baselines USING(id)
- WHERE status='complete' AND scope=? AND errors=0 AND offline=0 AND links=0
+                "SELECT id,files,bytes FROM scans JOIN baselines USING(id) JOIN scan_policy USING(id)
+ WHERE policy=?2 AND status='complete' AND scope=?1 AND errors=0 AND offline=0 AND links=0
  ORDER BY id DESC LIMIT 1",
-                [&scope],
+                params![scope,if grant.quick{4}else{3}],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let mut worker = Worker::spawn(&image.path, image.digest, |l| {
-            c.execute(
-                "UPDATE scans SET pid=?,birth=?,status='running' WHERE id=?",
-                params![l.pid, l.created, id],
-            )
-            .map_err(io::Error::other)?;
-            grant.check()
-        })?;
+        let launch = || {
+            Worker::spawn(&image.path, image.digest, |l| {
+                c.execute(
+                    "UPDATE scans SET pid=?,birth=?,status='running' WHERE id=?",
+                    params![l.pid, l.created, id],
+                )
+                .map_err(io::Error::other)?;
+                grant.check()
+            })
+        };
+        let mut worker = if grant.quick || refresh.as_deref().is_some_and(Refresh::reviewing) {
+            None
+        } else {
+            Some(launch()?)
+        };
         let mut idx = inventory(dir)?;
         let tx = idx.transaction()?;
         let mut summary = Summary {
             id,
             status: "running".into(),
             started: c.query_row("SELECT started FROM scans WHERE id=?", [id], |r| r.get(0))?,
-            allocated: Some(0),
+            allocated: (!grant.quick).then_some(0),
+            quick: grant.quick,
             ..Default::default()
         };
-        progress(&summary, &worker);
-        Walker {
-            refresh,
-            pending: Vec::with_capacity(32),
-            grant,
-            worker: &mut worker,
-            db: &tx,
-            summary: &mut summary,
-            progress: &mut progress,
+        progress(&summary, worker.as_ref());
+        if grant.quick {
+            quick::index(grant, &tx, &mut summary, |s| progress(s, None))?;
+        } else {
+            for grant in grant.roots() {
+                Walker {
+                    refresh: refresh.as_deref_mut(),
+                    pending: Vec::with_capacity(32),
+                    grant,
+                    worker: &mut worker,
+                    launch: &launch,
+                    db: &tx,
+                    summary: &mut summary,
+                    progress: &mut progress,
+                }
+                .walk(&grant.root, 0)?;
+            }
         }
-        .walk(&grant.root, 0)?;
         grant.check()?;
-        worker.finish()?;
-        grant.check_root()?;
+        if let Some(worker) = worker {
+            worker.finish()?;
+        }
+        for g in grant.roots() {
+            g.check_root()?;
+        }
         // An online root with unavailable entries still has a useful
         // partial listing. It cannot supersede a complete comparison base.
-        summary.status = if summary.offline > 0 {
+        summary.status = if summary.offline > 0 || summary.errors > 0 {
             "partial"
         } else {
             "complete"
@@ -724,6 +951,10 @@ fn run_scan(
         // Obtain the writer slot before the last grant check: a revoke may have
         // arrived while the control DB was busy. Roll back instead of publishing.
         let publication = c.unchecked_transaction()?;
+        publication.execute(
+            "INSERT INTO scan_policy(id,policy) VALUES(?,?)",
+            [id, if grant.quick { 4 } else { 3 }],
+        )?;
         let ch = summary.change.as_ref();
         publication.execute(
             "INSERT INTO baselines VALUES(?,?,?,?,?,?)",
@@ -782,8 +1013,11 @@ fn switched_volume_root_fails_before_worker_start() -> Result<()> {
     let original = tempfile::tempdir()?;
     let replacement = tempfile::tempdir()?;
     let mut grant = Grant::local(original.path(), &[], true)?;
+    let (_, total, free) = grant.capacity()?;
+    assert!(free <= total && total > 0);
     // Simulate the same name now resolving to a different directory object.
     grant.root = fs::canonicalize(replacement.path())?;
+    assert!(grant.capacity().is_err());
     let image = Image {
         path: PathBuf::new(),
         digest: [0; 32],
@@ -793,5 +1027,67 @@ fn switched_volume_root_fails_before_worker_start() -> Result<()> {
     let h = crate::history(state.path())?;
     assert_eq!(h[0].status, "offline");
     assert!(h[0].change.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses two physical drive letters and real isolated Worker"]
+fn vault_cross_drive_reopen() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let a = tempfile::tempdir()?;
+    let b = tempfile::tempdir_in(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .canonicalize()?,
+    )?;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/witchup-file-worker.exe")
+        .canonicalize()?;
+    let image = Image {
+        digest: Sha256::digest(fs::read(&path)?).into(),
+        path,
+    };
+    for root in [a.path(), b.path()] {
+        fs::write(root.join("empty"), b"")?;
+        fs::write(root.join("copy.txt"), b"same")?;
+        fs::write(root.join("sample.gguf"), vec![5; 1048576])?;
+        fs::write(root.join("flow.json"), b"{}")?;
+    }
+    let roots = || -> Result<Vec<Grant>> {
+        Ok(vec![
+            Grant::local(a.path(), &[], true)?,
+            Grant::local(b.path(), &[], true)?,
+        ])
+    };
+    let plan = Grant::combine(roots()?, 1)?;
+    assert_ne!(plan.capacity()?.0, plan.extra[0].capacity()?.0);
+    let first = scan(dir, &image, &plan, |_| {})?;
+    assert_eq!((first.files, first.errors), (8, 0));
+    let dup = |id| crate::history_page(dir, id, "", 0, false, Some(0));
+    let rows = dup(first.id)?;
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0].path, rows[1].path);
+    assert_eq!(rows[0].group_id, rows[1].group_id);
+    assert!(rows[0].group_id.is_some());
+    let second = scan(dir, &image, &Grant::combine(roots()?, 0)?, |_| {})?;
+    assert_eq!(dup(second.id)?.len(), 6);
+    crate::recover(dir)?;
+    let history = crate::history(dir)?;
+    assert_eq!(history.len(), 2);
+    assert!(history[1].available);
+    assert_eq!(history[1].ranges.len(), 2);
+    assert_eq!(dup(first.id)?.len(), 2);
+    assert!(crate::store::published(dir, first.id, |_| Ok(())).is_err());
+    for minimum in [4, 16, 64, 100, 512] {
+        let next = scan(dir, &image, &Grant::combine(roots()?, minimum)?, |_| {})?;
+        assert!(dup(next.id)?.is_empty());
+    }
+    for models in [true, false] {
+        let mut grants = roots()?;
+        let single = grants.remove(0).collection(models);
+        let scan = scan(dir, &image, &single, |_| {})?;
+        assert_eq!(scan.files, 1);
+    }
     Ok(())
 }

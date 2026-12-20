@@ -291,6 +291,7 @@ pub fn load_schedule(d: Arc<Desktop>) {
             .ok()
             .and_then(|_| witchup_core::tools::proposal::Schedule::parse(&bytes).ok());
         let mut job = d.job.lock().unwrap();
+        job.binding_event = None;
         job.schedule_error = schedule.is_none();
         job.schedule = schedule;
         job.sequence += 1;
@@ -304,11 +305,123 @@ fn can_schedule(job: &Job, request: &str) -> bool {
         && job.copy_stop.is_none()
         && job.schedule.as_ref().is_some_and(|s| s.request == request)
 }
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct BindingEvent {
+    state: &'static str,
+    at: u64,
+}
+impl BindingEvent {
+    fn new(state: &'static str) -> Self {
+        Self {
+            state,
+            at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        }
+    }
+}
+#[tauri::command]
+pub async fn probe_local(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    request: String,
+) -> Result<bool, String> {
+    check_binding(state, window, request, false).await
+}
+#[tauri::command]
+pub async fn disconnect_local(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    request: String,
+) -> Result<bool, String> {
+    check_binding(state, window, request, true).await
+}
+async fn check_binding(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    request: String,
+    revoke: bool,
+) -> Result<bool, String> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Ok(false);
+    }
+    let schedule = {
+        let mut job = state.job.lock().unwrap();
+        if !can_schedule(&job, &request) {
+            return Ok(false);
+        }
+        let s = job.schedule.clone().unwrap();
+        if !s.paired_locally || s.origin.is_none() {
+            return Ok(false);
+        }
+        job.pairing = true;
+        job.sequence += 1;
+        s
+    };
+    let d = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let detail=if revoke {"仅撤销尚未派发的本次授权。断开后须新建执行。本机加密记录保留，不影响运行中的任务。"}else{"仅向此 Hub 发送本次计划的身份、能力与摘要以核对绑定。不发送任务正文，不申请租约或派发。"};
+        let message = format!(
+            "Hub  {}\n项目  {}\n设备  {}\n执行  {}\n{detail}",
+            schedule.origin.as_deref().unwrap_or_default(), schedule.project, schedule.device, schedule.execution
+        );
+        let live = || {
+            if !window.is_visible().unwrap_or(false) {return false;}
+            let job = d.job.lock().unwrap();
+            job.pairing && !job.quitting && !job.paused && job.schedule.as_ref().is_some_and(|s|s.request==schedule.request)
+        };
+        if rfd::MessageDialog::new()
+            .set_title(if revoke {"断开本次配对？"} else {"只读核对 Hub 绑定？"})
+            .set_description(message)
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show() != rfd::MessageDialogResult::Ok || !live()
+        {
+            return Ok(false);
+        }
+        if revoke {
+            schedule.disconnect(live).map_err(|_| "未确认断开，请到 Hub 核对授权状态。".to_owned())?;
+        }else{
+            schedule.probe(live).map_err(|_|"未确认 Hub 绑定。".to_owned())?;
+            if !live(){return Ok(false)}
+        }
+        Ok(true)
+    }).await.unwrap_or_else(|_| Err("操作中断，请到 Hub 核对授权状态。".into()));
+    let mut job = state.job.lock().unwrap();
+    job.pairing = false;
+    if job.schedule.as_ref().is_some_and(|s| s.request == request) {
+        match &result {
+            Ok(true) if revoke => {
+                job.schedule = None;
+                job.binding_event = Some(BindingEvent::new("revoked"));
+            }
+            Ok(true) if !job.paused && !job.quitting => {
+                job.binding_event = Some(BindingEvent::new("confirmed"))
+            }
+            Ok(true) => {
+                return {
+                    job.sequence += 1;
+                    Ok(false)
+                };
+            }
+            Err(_) => {
+                job.binding_event = Some(BindingEvent::new("unconfirmed"));
+                if revoke {
+                    job.schedule.as_mut().unwrap().paired_locally = false;
+                }
+            }
+            Ok(false) => {}
+        }
+    }
+    job.sequence += 1;
+    result
+}
 #[tauri::command]
 pub async fn pair_local(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     request: String,
+    restore: Option<bool>,
 ) -> Result<bool, String> {
     if window.label() != "main" || !window.is_visible().unwrap_or(false) {
         return Ok(false);
@@ -328,38 +441,58 @@ pub async fn pair_local(
     };
     let d = state.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let restore = restore == Some(true);
+        let detail = if restore {
+            "仅通过 Client 核对本机已有配对。连接时须由 Hub 复核设备，不恢复旧授权。"
+        } else {
+            "仅为本次执行创建独立的本机配对。已有绑定不会被替换。"
+        };
         let message = format!(
-            "Hub  {}\n项目  {}\n执行  {}\n仅为本次执行创建独立的本机配对。已有绑定不会被替换。",
+            "Hub  {}\n项目  {}\n设备  {}\n执行  {}\n{detail}",
             schedule.origin.as_deref().unwrap_or_default(),
             schedule.project,
+            schedule.device,
             schedule.execution
         );
-        if rfd::MessageDialog::new()
-            .set_title("核对本机配对")
-            .set_description(message)
-            .set_buttons(rfd::MessageButtons::OkCancel)
-            .show()
-            != rfd::MessageDialogResult::Ok
-            || !window.is_visible().unwrap_or(false)
-        {
-            return Ok(false);
-        }
-        {
-            let j = d.job.lock().unwrap();
-            if j.quitting || j.paused {
-                return Ok(false);
+        let live = || {
+            if !window.is_visible().unwrap_or(false) {
+                return false;
             }
-        }
-        let fingerprint = schedule
-            .initialize()
-            .map_err(|_| "无法创建配对，请检查 Client 或已有绑定。".to_owned())?;
+            let job = d.job.lock().unwrap();
+            job.pairing
+                && !job.quitting
+                && !job.paused
+                && job
+                    .schedule
+                    .as_ref()
+                    .is_some_and(|s| s.request == schedule.request)
+        };
+        let Some(fingerprint) = schedule
+            .pair(
+                restore,
+                || {
+                    rfd::MessageDialog::new()
+                        .set_title("核对本机配对")
+                        .set_description(message)
+                        .set_buttons(rfd::MessageButtons::OkCancel)
+                        .show()
+                        == rfd::MessageDialogResult::Ok
+                },
+                live,
+            )
+            .map_err(|_| {
+                "无法核对配对，请检查 Client、来源与当前 Windows 用户，必要时重新认证。".to_owned()
+            })?
+        else {
+            return Ok(false);
+        };
         rfd::MessageDialog::new()
             .set_title("等待所有者确认")
             .set_description(format!(
                 "请在 Hub 独立核对本次配对指纹，确认后再请求调度。\n{fingerprint}"
             ))
             .show();
-        Ok(true)
+        Ok(live())
     })
     .await
     .unwrap_or_else(|_| Err("配对中断".into()));
@@ -369,7 +502,8 @@ pub async fn pair_local(
         && let Some(s) = job.schedule.as_mut()
         && s.request == request
     {
-        s.paired_locally = true
+        s.paired_locally = true;
+        job.binding_event = None;
     }
     job.sequence += 1;
     result
@@ -388,6 +522,7 @@ pub fn dispatch(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, reques
         let Ok(plan) = job.schedule.take().unwrap().into_plan() else {
             return false;
         };
+        job.binding_event = None;
         job.card = Some(Card::new());
         job.sequence += 1;
         plan

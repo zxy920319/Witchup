@@ -114,7 +114,7 @@ const AGY: &str = "e138fae489e8a44b1ea1f77f6c2f33de0b30c5223580ab099f9f657445497
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
-pub(super) fn profile() -> Result<PathBuf> {
+pub(crate) fn profile() -> Result<PathBuf> {
     let mut raw = null_mut();
     unsafe {
         if SHGetKnownFolderPath(&FOLDERID_Profile, 0, null_mut(), &mut raw) != 0 || raw.is_null() {
@@ -131,7 +131,77 @@ pub(super) fn profile() -> Result<PathBuf> {
         Ok(path)
     }
 }
-fn signed(path: &Path, file: &File) -> Result<()> {
+pub(super) fn signed(path: &Path, file: &File) -> Result<()> {
+    verify_signature(path, file, None)
+}
+
+// Inspect the primary publisher from the same trust-provider state that
+// validated the file. A timestamp countersigner cannot supply this pin.
+fn publisher(state: windows_sys::Win32::Foundation::HANDLE) -> Option<[u8; 32]> {
+    if state.is_null() {
+        return None;
+    }
+    // SAFETY: provider-owned pointers remain live until WTD_STATEACTION_CLOSE.
+    unsafe {
+        let provider = WTHelperProvDataFromStateData(state);
+        if provider.is_null() {
+            return None;
+        }
+        let signer = WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
+        if signer.is_null() {
+            return None;
+        }
+        let cert = WTHelperGetProvCertFromChain(signer, 0)
+            .as_ref()?
+            .pCert
+            .as_ref()?;
+        if cert.pbCertEncoded.is_null() || !(1..=1048576).contains(&cert.cbCertEncoded) {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(cert.pbCertEncoded, cert.cbCertEncoded as usize);
+        Some(Sha256::digest(bytes).into())
+    }
+}
+
+/// Keep the executable and its local parent chain pinned while enabling login.
+pub fn signed_desktop(certificate: [u8; 32]) -> Result<Vec<File>> {
+    login_image(Some(certificate))
+}
+pub fn login_image(certificate: Option<[u8; 32]>) -> Result<Vec<File>> {
+    let path = std::env::current_exe()?;
+    let mut pins = crate::scan::local_directory(path.parent().ok_or("missing directory")?)?;
+    let file = open(&path, false)?;
+    if links(&file)? != 1 || certificate == Some([0; 32]) {
+        return Err("unsupported desktop".into());
+    }
+    if let Some(cert) = certificate {
+        verify_signature(&path, &file, Some(cert))?;
+    }
+    pins.push(file);
+    Ok(pins)
+}
+
+pub fn signed_worker(path: &Path, image: [u8; 32], certificate: [u8; 32]) -> Result<crate::Image> {
+    let _parents = crate::scan::local_directory(path.parent().ok_or("missing directory")?)?;
+    let mut file = open(path, false)?;
+    if links(&file)? != 1 || file.metadata()?.len() > 64 * 1024 * 1024 || certificate == [0; 32] {
+        return Err("unsupported worker".into());
+    }
+    let mut h = Sha256::new();
+    io::copy(&mut file, &mut h)?;
+    if h.finalize()[..] != image {
+        return Err("worker build mismatch".into());
+    }
+    file.rewind()?;
+    verify_signature(path, &file, Some(certificate))?;
+    // The launcher rehashes the final locked copy against the same build pin.
+    Ok(crate::Image {
+        path: path.to_owned(),
+        digest: image,
+    })
+}
+
+fn verify_signature(path: &Path, file: &File, expected: Option<[u8; 32]>) -> Result<()> {
     let name = wide(path);
     let mut item = WINTRUST_FILE_INFO {
         cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -157,6 +227,7 @@ fn signed(path: &Path, file: &File) -> Result<()> {
             std::ptr::from_mut(&mut data).cast(),
         )
     };
+    let matched = rc == 0 && expected.is_none_or(|pin| publisher(data.hWVTStateData) == Some(pin));
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     unsafe {
         WinVerifyTrust(
@@ -167,6 +238,9 @@ fn signed(path: &Path, file: &File) -> Result<()> {
     };
     if rc != 0 {
         return Err(format!("Authenticode rejected {rc:#x}").into());
+    }
+    if !matched {
+        return Err("worker publisher mismatch".into());
     }
     Ok(())
 }
@@ -536,6 +610,38 @@ fn archive(ar: &mut File, anchor: &str, external: &Path, pins: &mut Pins) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn worker_pin_alone_cannot_authorize_an_unsigned_file() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let exe = d.path().join("witchup-file-worker.exe");
+        let bytes = b"not a signed worker";
+        let pin = Sha256::digest(bytes).into();
+        fs::write(&exe, bytes)?;
+        assert!(signed_worker(&exe, pin, [0; 32]).is_err());
+        assert!(
+            signed_worker(&exe, [1; 32], [2; 32])
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("build mismatch")
+        );
+        assert!(
+            signed_worker(&exe, pin, [2; 32])
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Authenticode rejected")
+        );
+        fs::hard_link(&exe, d.path().join("alias"))?;
+        assert!(
+            signed_worker(&exe, pin, [2; 32])
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("unsupported worker")
+        );
+        Ok(())
+    }
     #[test]
     fn no_generic_redirect_or_wrapper_exception() -> Result<()> {
         let d = tempfile::Builder::new().prefix("独立 工具 ").tempdir()?;

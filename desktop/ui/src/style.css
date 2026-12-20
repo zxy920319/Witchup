@@ -55,6 +55,15 @@ svg {
   height: 18px;
   flex-shrink: 0;
 }
+aside .panel-link {
+  margin-top: auto;
+}
+aside {
+  overflow-y: auto;
+}
+aside > button {
+  flex-shrink: 0;
+}
 aside {
   position: fixed;
   inset: 0 auto 0 0;

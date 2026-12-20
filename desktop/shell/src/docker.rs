@@ -1,0 +1,101 @@
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use witchup_core::tools::docker::{Inventory, inventory};
+#[derive(Default)]
+pub(super) struct Session {
+    next: AtomicU64,
+    loaded: Mutex<Option<Arc<Inventory>>>,
+    operation: Mutex<()>,
+}
+impl Session {
+    pub(super) fn clear(&self) {
+        self.next.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut slot) = self.loaded.lock() {
+            *slot = None
+        }
+    }
+    fn valid(&self, d: &Desktop, w: &tauri::WebviewWindow, id: u64) -> bool {
+        w.label() == "main"
+            && w.is_visible().unwrap_or(false)
+            && self.next.load(Ordering::Acquire) == id
+            && d.job.lock().is_ok_and(|j| !j.paused && !j.quitting)
+    }
+}
+#[tauri::command]
+pub fn close_docker(state: State<'_, Arc<Desktop>>, window: tauri::WebviewWindow) {
+    if window.label() == "main" {
+        state.docker.clear()
+    }
+}
+#[tauri::command]
+pub async fn read_docker(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<(u64, Arc<Inventory>)>, ()> {
+    let d = state.inner().clone();
+    if window.label() != "main" {
+        return Err(());
+    }
+    d.docker.clear();
+    let id = d.docker.next.load(Ordering::Acquire);
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = &d.docker;
+        let _lock = s.operation.try_lock().map_err(|_| ())?;
+        let valid = || s.valid(&d, &window, id);
+        if !valid()
+            || !cleanup::confirm_action(
+                &window,
+                "仅本次通过已核验的 Docker 工具读取本机容器、镜像、卷与容量？不连接远端，不读取个人配置，不清理资源。",
+                windows_sys::w!("读取本机 Docker"),
+            )
+            || !valid()
+        {
+            return Ok(None);
+        }
+        let view = Arc::new(inventory(valid).map_err(|_| ())?);
+        let rows = view.clone();
+        let mut slot = s.loaded.lock().map_err(|_| ())?;
+        if s.next.load(Ordering::Acquire) != id {
+            return Ok(None);
+        }
+        *slot = Some(view);
+        Ok(Some((id, rows)))
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Remove { index: usize },
+    PruneCache,
+}
+#[tauri::command]
+pub async fn docker_action(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    generation: u64,
+    action: Action,
+) -> Result<&'static str, ()> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = &d.docker;
+        let _lock = s.operation.try_lock().map_err(|_| ())?;
+        let valid =
+            || s.valid(&d, &window, generation) && d.job.lock().is_ok_and(|j| !j.delegated());
+        if !valid() {
+            return Err(());
+        }
+        let view = s.loaded.lock().map_err(|_| ())?.take().ok_or(())?;
+        let index = match action {
+            Action::Remove { index } => Some(index),
+            Action::PruneCache => None,
+        };
+        view.apply(&d.dir, index, valid, |message| {
+            cleanup::confirm_action(&window, message, windows_sys::w!("确认本机 Docker 操作"))
+        })
+        .map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}

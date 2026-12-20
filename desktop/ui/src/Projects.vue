@@ -1,0 +1,237 @@
+<script setup lang="ts">
+import { computed, ref, onBeforeUnmount } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+const props = defineProps<{ scan: number | null }>();
+type Revision = { id: number[]; version: number };
+type Project = Revision & { name: string; root: number[]; archived: boolean };
+type Page = {
+  files: { path: string; bytes: number; duplicate: boolean }[];
+  folders: { name: string; files: number; bytes: number }[];
+  device: string;
+  change: { added: number; removed: number; delta: number } | null;
+  more: boolean;
+};
+type View = {
+  items: Project[];
+  choices: { label: string | null; id: number[] }[];
+  page: Page | null;
+};
+const data = ref<View>(),
+  busy = ref(false),
+  error = ref(""),
+  root = ref<number[] | null>(null),
+  name = ref(""),
+  rev = ref<Revision | null>(null),
+  filter = ref(""),
+  offset = ref(0),
+  mode = ref("files");
+const unchanged = computed(
+  () =>
+    !!data.value?.items.some(
+      (p) =>
+        !p.archived &&
+        p.id.join() === rev.value?.id.join() &&
+        p.version === rev.value?.version &&
+        p.root.join() === root.value?.join() &&
+        p.name === name.value,
+    ),
+);
+let generation = 0;
+function clear() {
+  generation++;
+  data.value = undefined;
+  error.value = "";
+  select();
+}
+function select(item?: Project) {
+  rev.value = item ? { id: item.id, version: item.version } : null;
+  root.value = item?.root ?? null;
+  name.value = item?.name ?? "";
+  filter.value = "";
+  reset();
+}
+function reset() {
+  offset.value = 0;
+  if (data.value) data.value.page = null;
+}
+async function run(kind: string, start = 0) {
+  if (busy.value || (["archive", "search"].includes(kind) && !unchanged.value))
+    return;
+  const seq = ++generation;
+  busy.value = true;
+  error.value = "";
+  reset();
+  const action =
+    kind === "save"
+      ? { kind, name: name.value, root: root.value, rev: rev.value }
+      : kind === "archive"
+        ? { kind, rev: rev.value }
+        : kind === "search"
+          ? {
+              kind,
+              query: {
+                rev: rev.value,
+                scan: props.scan,
+                filter: filter.value,
+                offset: start,
+                folders: mode.value === "folders",
+                duplicates: mode.value === "duplicates",
+              },
+            }
+          : { kind };
+  try {
+    const result = await invoke<View>("project_index", { action });
+    if (seq !== generation) return;
+    data.value = result;
+    offset.value = start;
+    if (kind !== "search") select();
+  } catch (e) {
+    if (seq === generation) {
+      clear();
+      error.value = String(e);
+    }
+  } finally {
+    busy.value = false;
+  }
+}
+function toggle(e: Event) {
+  clear();
+  if ((e.target as HTMLDetailsElement).open) void run("list");
+}
+function hide() {
+  if (document.hidden) clear();
+}
+document.addEventListener("visibilitychange", hide);
+onBeforeUnmount(() => {
+  clear();
+  document.removeEventListener("visibilitychange", hide);
+});
+</script>
+<template>
+  <details data-projects @toggle="toggle">
+    <summary>本机项目与索引</summary>
+    <p>
+      从已保存目录登记项目。归档保留实际文件。查询只读取与此项目匹配的最新快照。
+    </p>
+    <button :disabled="busy" @click="run('list')">刷新登记</button>
+    <p v-if="error" role="alert">{{ error }}</p>
+    <fieldset v-if="data" :disabled="busy">
+      <div class="tools">
+        <button @click="select()">新建</button>
+        <button
+          v-for="p in data.items"
+          :key="p.id.join()"
+          :disabled="p.archived"
+          @click="select(p)"
+        >
+          {{ p.name }} ·
+          {{
+            p.id
+              .slice(0, 4)
+              .map((n) => n.toString(16).padStart(2, "0"))
+              .join("")
+          }}
+          · v{{ p.version }}{{ p.archived ? " 已归档" : "" }}
+        </button>
+      </div>
+      <div class="tools">
+        <input
+          v-model="name"
+          maxlength="100"
+          placeholder="项目名称"
+          @input="reset"
+        />
+        <select v-model="root" @change="reset">
+          <option :value="null">选择已保存目录</option>
+          <option
+            v-for="c in data.choices"
+            :key="c.id.join()"
+            :value="c.id"
+            :disabled="!c.label"
+          >
+            {{ c.label || "不可读" }}
+          </option>
+        </select>
+        <button :disabled="!root || !name.trim()" @click="run('save')">
+          {{ rev ? "更新登记" : "保存登记" }}
+        </button>
+        <button v-if="rev" :disabled="!unchanged" @click="run('archive')">
+          归档
+        </button>
+      </div>
+      <p v-if="rev && !unchanged">请先保存登记，或重新选择原项目后查询。</p>
+      <div v-if="rev && unchanged" class="tools">
+        <select
+          v-model="mode"
+          @change="
+            filter = '';
+            reset();
+          "
+        >
+          <option value="files">文件</option>
+          <option value="folders">子目录</option>
+          <option value="duplicates">重复项</option>
+        </select>
+        <input
+          v-model="filter"
+          :placeholder="
+            mode === 'folders' ? '目录前缀，以反斜杠结尾' : '筛选文件路径'
+          "
+          @input="reset"
+        />
+        <button data-query :disabled="!scan" @click="run('search')">
+          查询已登记范围
+        </button>
+      </div>
+      <template v-if="data.page">
+        <p>
+          {{ data.page.device }} · 扫描 #{{ scan }}
+          <span v-if="data.page.change"
+            >新增 {{ data.page.change.added }} · 移除
+            {{ data.page.change.removed }} · 变化
+            {{ data.page.change.delta }} 字节</span
+          ><span v-else>暂无可比较的基线</span>
+        </p>
+        <ul>
+          <li v-for="r in data.page.files" :key="r.path">
+            {{ r.path }} · {{ r.bytes }} 字节 {{ r.duplicate ? "· 重复" : "" }}
+          </li>
+          <li v-for="r in data.page.folders" :key="r.name">
+            {{ r.name || "目录直属文件" }} · {{ r.files }} 项 ·
+            {{ r.bytes }} 字节
+          </li>
+        </ul>
+        <button :disabled="!offset" @click="run('search', offset - 50)">
+          上一页
+        </button>
+        <button :disabled="!data.page.more" @click="run('search', offset + 50)">
+          下一页
+        </button>
+      </template>
+    </fieldset>
+  </details>
+</template>
+<style scoped>
+details {
+  font-size: 14px;
+  padding: 8px 0;
+}
+summary {
+  cursor: pointer;
+  color: #543794;
+  font-weight: 600;
+}
+fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+select {
+  max-width: 320px;
+}
+ul {
+  max-height: 230px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+</style>

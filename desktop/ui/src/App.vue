@@ -1,7 +1,22 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch, nextTick } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import Report from "./Report.vue";
+import Environment from "./Environment.vue";
+import ExplainScan from "./ExplainScan.vue";
+import ModelReview from "./ModelReview.vue";
+import Processes from "./Processes.vue";
+import Applications from "./Applications.vue";
+import Observer from "./Observer.vue";
+import LocalEdits from "./LocalEdits.vue";
+import Projects from "./Projects.vue";
+import ScanChoices from "./ScanChoices.vue";
+import DiskScan from "./DiskScan.vue";
+import DeskPanel from "./DeskPanel.vue";
+import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
   Activity,
+  Cpu,
+  Boxes,
   FolderSync,
   ListChecks,
   HardDrive,
@@ -20,6 +35,9 @@ import {
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
 import SpaceMap from "./SpaceMap.vue";
+import type { Metric } from "./monitor";
+const metric = ref<Metric | "gpu" | "receive" | "send" | "read" | "write">("cpu");
+const historyLimit = ref(30);
 import SavedAnswer from "./SavedAnswer.vue";
 import Proposal from "./Proposal.vue";
 import TaskHistory from "./TaskHistory.vue";
@@ -28,11 +46,22 @@ const saved = ref<InstanceType<typeof SavedAnswer>>();
 import FileReview from "./FileReview.vue";
 import Staging from "./Staging.vue";
 import Cleanup from "./Cleanup.vue";
-const cleaning = ref(false);
-const staging = ref(false);
-const tasks = ref(false);
+type Section =
+  | "files"
+  | "history"
+  | "monitor"
+  | "staging"
+  | "cleanup"
+  | "apps"
+  | "tasks"
+  | "observe"
+  | "edits"
+  | "report"
+  | "environment"
+  | "processes";
+const section = ref<Section>("files");
 const folders = ref(false);
-const monitoring = ref(false);
+const monitoring = computed(() => section.value === "monitor");
 const monitorActive = ref(false);
 const stopStatus = ref("");
 const retryStop = ref(false);
@@ -45,7 +74,7 @@ const historyPoint = ref<{ id: number; top: number }>();
 function openResult(id: number) {
   if (store.last?.id !== id) return;
   historyPoint.value = { id, top: window.scrollY };
-  historyView.value = false;
+  section.value = "files";
   nextTick(() =>
     document.querySelector<HTMLElement>("[data-back-history]")?.focus(),
   );
@@ -53,7 +82,7 @@ function openResult(id: number) {
 function backToHistory() {
   const saved = historyPoint.value;
   historyPoint.value = undefined;
-  historyView.value = true;
+  section.value = "history";
   nextTick(() => {
     if (!saved) return;
     document
@@ -70,8 +99,8 @@ function openInventory(history: boolean, modelsOnly = false) {
     top: window.scrollY,
     focus: document.activeElement as HTMLElement | null,
   };
-  monitoring.value = false;
-  historyView.value = history;
+
+  section.value = history ? "history" : "files";
   if (!history) void store.showModels(modelsOnly);
   nextTick(() => {
     window.scrollTo(0, 0);
@@ -79,9 +108,9 @@ function openInventory(history: boolean, modelsOnly = false) {
   });
 }
 function openMonitor() {
-  tasks.value = cleaning.value = staging.value = false;
+
   historyPoint.value = undefined;
-  monitoring.value = true;
+  section.value = "monitor";
   const saved = returnPoint;
   returnPoint = null;
   if (saved)
@@ -97,10 +126,14 @@ const startupChecks = {
   unavailable: "启动时未能核对 Hub 执行记录。本机盘点仍可使用。",
 };
 const store = useInventory();
-const historyView = ref(false);
-const hash = ref(false);
-const reconcile = ref(false);
-const search = ref<HTMLInputElement>();
+const historyView = computed(() => section.value === "history");
+const hash = ref(localStorage.getItem("inventory.hash") === "true");
+const reconcile = ref(localStorage.getItem("inventory.reconcile") === "true");
+watch([hash, reconcile], () => {
+  localStorage.setItem("inventory.hash", String(hash.value));
+  localStorage.setItem("inventory.reconcile", String(reconcile.value));
+});
+const panel = ref<InstanceType<typeof DeskPanel>>();
 const size = (n: number | null) => {
   if (n === null) return "未知";
   const index =
@@ -119,7 +152,7 @@ const labels: Record<string, string> = {
   running: "扫描中",
   interrupted: "已中断",
   offline: "卷离线",
-  partial: "部分离线",
+  partial: "部分完成",
   cancelled: "已取消",
   other: "普通文件",
   model: "模型",
@@ -164,47 +197,102 @@ watch(
     debounce = window.setTimeout(() => store.load(), 180);
   },
 );
-watch(
-  () => store.minimum,
-  () => {
-    clearTimeout(debounce);
-    void store.load();
-  },
-);
+watch([() => store.modelsOnly, () => store.minimum], () => {
+  clearTimeout(debounce);
+  void store.load();
+});
+async function showTasks() {
+  section.value = "tasks";
+  await nextTick();
+  document.querySelector<HTMLElement>("[data-tasks]")?.focus();
+}
 function keys(e: KeyboardEvent) {
-  if (e.altKey && e.key === "Home") {
-    cleaning.value = false;
-    staging.value = false;
-    tasks.value = false;
-    folders.value = false;
+  if (
+    !panel.value?.$el.isConnected ||
+    e.defaultPrevented ||
+    e.isComposing ||
+    e.metaKey ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  const plain = !e.altKey && !e.ctrlKey && !e.shiftKey;
+  const page =
+    plain && e.key === "F1"
+      ? "help"
+      : e.altKey && !e.ctrlKey && !e.shiftKey && e.key === "Home"
+        ? "inbox"
+        : e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === "e"
+          ? "access"
+          : null;
+  if (page) {
+    e.preventDefault();
+    if (!e.repeat) panel.value?.open(page);
+    return;
   }
-  if (tasks.value || staging.value || cleaning.value) return;
+  const filter = document.querySelector<HTMLInputElement>(
+    "main input[data-filter]",
+  );
   if (
     e.ctrlKey &&
-    e.key === "f" &&
-    !folders.value &&
-    !historyView.value &&
-    !monitoring.value
+    !e.altKey &&
+    !e.shiftKey &&
+    e.key.toLowerCase() === "f" &&
+    filter
   ) {
     e.preventDefault();
-    search.value?.focus();
+    filter.focus();
+    filter.select();
+    return;
   }
-  if (e.altKey && e.key === "Home") {
-    historyPoint.value = undefined;
-    historyView.value = false;
-    monitoring.value = false;
+  if (!plain) return;
+  const focus = document.activeElement;
+  if (e.key === "Escape" && filter && focus === filter) {
+    e.preventDefault();
+    filter.value = "";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    return;
   }
-  if (e.key === "Escape" && !monitoring.value) {
-    store.filter = "";
-    search.value?.blur();
+  const details = focus?.closest<HTMLDetailsElement>(
+    "main td details[open],main details.install[open]",
+  );
+  if (e.key === "Escape" && details) {
+    e.preventDefault();
+    details.open = false;
+    details.querySelector("summary")?.focus();
+    return;
+  }
+  if (!focus?.matches("main [data-child],main td details summary")) return;
+  if (e.key === "Enter" && focus instanceof HTMLElement) {
+    e.preventDefault();
+    if (!e.repeat) focus.click();
+    return;
+  }
+  if (e.key === "Backspace" && focus.matches("[data-child]")) {
+    e.preventDefault();
+    document.querySelector<HTMLButtonElement>("[data-parent]")?.click();
+    return;
+  }
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const list = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        "main [data-child],main td details summary",
+      ),
+    );
+    const index = list.findIndex((node) => node === focus);
+    e.preventDefault();
+    list[index + (e.key === "ArrowUp" ? -1 : 1)]?.focus();
   }
 }
 function visibilityChanged() {
   store.invalidateSnapshot();
   if (!document.hidden) void store.refresh(true);
 }
+function trayScan() {
+  if (!document.querySelector("dialog[open]")) void store.start(false, false);
+}
 onMounted(() => {
   document.addEventListener("visibilitychange", visibilityChanged);
+  window.addEventListener("witchup-tray-scan", trayScan);
   void tick();
   window.addEventListener("keydown", keys);
 });
@@ -214,6 +302,7 @@ onUnmounted(() => {
   clearTimeout(timer);
   clearTimeout(debounce);
   window.removeEventListener("keydown", keys);
+  window.removeEventListener("witchup-tray-scan", trayScan);
 });
 </script>
 <template>
@@ -235,37 +324,22 @@ onUnmounted(() => {
     </div>
     <p>本机存储</p>
     <button
-      :class="{
-        selected:
-          !historyView && !monitoring && !tasks && !staging && !cleaning,
-      }"
-      @click="
-        historyPoint = undefined;
-        historyView = false;
-        monitoring = false;
-        tasks = false;
-        cleaning = false;
-        staging = false;
-      "
+      :class="{ selected: section === 'files' }"
+      @click="section = 'files'"
     >
       <HardDrive />文件盘点
     </button>
     <button
-      :class="{
-        selected: historyView && !monitoring && !tasks && !staging && !cleaning,
-      }"
-      @click="
-        historyPoint = undefined;
-        historyView = true;
-        monitoring = false;
-        tasks = false;
-        cleaning = false;
-        staging = false;
-      "
+      :class="{ selected: section === 'history' }"
+      @click="section = 'history'"
     >
       <History />扫描历史
     </button>
-    <button data-monitor :class="{ selected: monitoring }" @click="openMonitor">
+    <button
+      data-monitor
+      :class="{ selected: section === 'monitor' }"
+      @click="openMonitor()"
+    >
       <Activity />本机监控
     </button>
     <button
@@ -282,45 +356,77 @@ onUnmounted(() => {
     }}</small>
     <button
       data-staging
-      :class="{ selected: staging }"
-      @click="
-        tasks = false;
-        monitoring = false;
-        cleaning = false;
-        staging = true;
-      "
+      :class="{ selected: section === 'staging' }"
+      @click="section = 'staging'"
     >
       <FolderSync />跨卷暂存
     </button>
     <button
       data-cleanup
-      :class="{ selected: cleaning }"
-      @click="
-        tasks = false;
-        monitoring = false;
-        staging = false;
-        cleaning = true;
-      "
+      :class="{ selected: section === 'cleanup' }"
+      @click="section = 'cleanup'"
     >
       <ShieldCheck />清理与恢复
     </button>
+    <button
+      data-apps
+      :class="{ selected: section === 'apps' }"
+      @click="section = 'apps'"
+    >
+      <Boxes />安装清单
+    </button>
+    <button
+      data-processes
+      :class="{ selected: section === 'processes' }"
+      @click="section = 'processes'"
+    >
+      <Cpu />本机进程
+    </button>
+    <button
+      data-environment
+      :class="{ selected: section === 'environment' }"
+      @click="section = 'environment'"
+    >
+      <Boxes />工具环境
+    </button>
+    <button
+      data-report
+      :class="{ selected: section === 'report' }"
+      @click="section = 'report'"
+    >
+      <Clock3 />巡检与报告<span v-if="store.state.capacity_notice" role="alert">
+        · 容量提醒</span
+      >
+    </button>
+    <button
+      data-editor
+      :class="{ selected: section === 'edits' }"
+      @click="section = 'edits'"
+    >
+      <Files />文本编辑
+    </button>
     <p>Assistant</p>
     <button
+      data-observe
+      :class="{ selected: section === 'observe' }"
+      @click="section = 'observe'"
+    >
+      <Clock3 />授权观察
+    </button>
+    <button
       data-tasks
-      :class="{ selected: tasks }"
-      @click="
-        tasks = true;
-        cleaning = false;
-        staging = false;
-        monitoring = false;
-      "
+      :class="{ selected: section === 'tasks' }"
+      @click="section = 'tasks'"
     >
       <ListChecks />受托任务{{
         store.state.batch?.length ? " · " + store.state.batch.length : ""
       }}
     </button>
     <SavedAnswer ref="saved" />
-    <small><ShieldCheck />文件操作需授权</small>
+    <button class="panel-link" @click="panel?.open('inbox')">设备收件箱</button>
+    <button @click="panel?.open('help')">快捷键 · F1</button>
+    <button @click="panel?.open('access')"><ShieldCheck />执行与权限</button>
+    <button @click="invoke('quit_desktop')">退出 Witchup</button>
   </aside>
   <Proposal
     v-if="store.state.proposal"
@@ -333,7 +439,7 @@ onUnmounted(() => {
   <LocalMonitor
     v-if="monitoring || monitorActive"
     v-show="monitoring"
-    ref="monitor"
+    ref="monitor" v-model:metric="metric" v-model:limit="historyLimit"
     :visible="monitoring"
     @active="monitorActive = $event"
     @stopping="updateStop"
@@ -344,9 +450,24 @@ onUnmounted(() => {
     :native="store.state.proposal?.native"
     :last="store.last"
   />
-  <Cleanup v-if="cleaning" />
-  <Staging v-else-if="staging" />
-  <TaskHistory v-else-if="tasks" @open="saved?.select($event)" />
+  <Observer v-if="section === 'observe'" /><LocalEdits
+    v-else-if="section === 'edits'"
+  />
+  <Report
+    v-else-if="section === 'report'"
+    :size="size"
+    :notice="store.state.capacity_notice"
+  />
+  <Environment
+    v-else-if="section === 'environment'"
+    :id="store.last?.id ?? null"
+    :key="store.last?.id"
+  />
+  <Processes v-else-if="section === 'processes'" :size="size" />
+  <Applications v-else-if="section === 'apps'" :size="size" />
+  <Cleanup v-else-if="section === 'cleanup'" />
+  <Staging v-else-if="section === 'staging'" />
+  <TaskHistory v-else-if="section === 'tasks'" @open="saved?.select($event)" />
   <main v-else-if="!monitoring">
     <button v-if="historyPoint" data-back-history @click="backToHistory">
       <ChevronLeft />返回扫描历史
@@ -369,7 +490,7 @@ onUnmounted(() => {
             ? "最近 50 次扫描记录"
             : store.last
               ? "盘点开始于 " + date(store.last.started)
-              : "选择一个本地文件夹，查看空间占用。"
+              : "扫描本地磁盘，或单独选择文件夹。"
         }}</span>
       </div>
       <button
@@ -382,10 +503,8 @@ onUnmounted(() => {
       </button>
       <button
         v-else
-        class="primary"
-        :disabled="
-          store.stale || store.busy || store.state.paused || !store.state.ready
-        "
+        :class="historyView ? 'primary' : 'outline'"
+        :disabled="store.busy || store.state.paused || !store.state.ready"
         @click="store.start(hash, hash && reconcile)"
       >
         <FolderOpen />{{ store.pending ? "等待选择…" : "选择文件夹" }}
@@ -424,6 +543,12 @@ onUnmounted(() => {
       <progress />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
       {{ size(store.state.progress?.bytes || 0) }}
     </div>
+    <DiskScan
+      v-if="!historyView"
+      :hash="hash"
+      :reconcile="reconcile"
+      :size="size"
+    />
     <label v-if="!historyView"
       ><input
         type="checkbox"
@@ -439,11 +564,17 @@ onUnmounted(() => {
         >生成两次记录，无法确认未变化的文件会重新计算哈希</span
       >
     </label>
+    <Projects
+      v-if="!historyView && !store.archived"
+      :key="store.last?.id"
+      :scan="store.last?.id ?? null"
+    />
+    <ScanChoices v-if="!historyView" :hash="hash" :reconcile="reconcile" />
     <p role="status" v-if="store.history[0]?.status === 'offline'">
       卷离线，本次未更新盘点。恢复后请重新选择目录。
     </p>
     <p role="status" v-if="!historyView && store.last?.status === 'partial'">
-      部分文件离线，当前仅显示可读取的项目。已保留上次完整基线，本次不统计增减。
+      部分项目离线或读取失败，当前仅显示可读取的项目。本次不更新完整基线，也不统计增减。<span v-if="store.history.some(row => row.status === 'complete')">已保留上次完整基线</span>
     </p>
     <template v-if="historyView">
       <section v-if="store.history.length">
@@ -451,6 +582,7 @@ onUnmounted(() => {
           <thead>
             <tr>
               <th>开始时间</th>
+              <th>扫描范围 · 最近 10 次保留明细</th>
               <th>状态</th>
               <th>文件数</th>
               <th>逻辑大小</th>
@@ -460,16 +592,22 @@ onUnmounted(() => {
           <tbody>
             <tr v-for="row in store.history" :key="row.id">
               <td>
+                <span v-if="row.id === store.last?.id">{{ date(row.started) }} · </span><button v-if="row.id === store.last?.id" :data-scan-row="row.id" @click="openResult(row.id)">查看明细</button>
+                <span v-else tabindex="-1" :data-scan-row="row.id">{{ date(row.started) }}</span>
+              </td>
+              <td style="white-space: normal; overflow-wrap: anywhere">
+                {{ row.quick ? "快速 · " : ""
+                }}{{ row.ranges?.join("、") || "未记录范围" }}
                 <button
-                  v-if="row.id === store.last?.id"
-                  :data-scan-row="row.id"
-                  @click="openResult(row.id)"
+                  v-if="row.available && row.id !== store.last?.id"
+                  @click="
+                    folders = false;
+                    section = 'files';
+                    store.reopen(row.id);
+                  "
                 >
-                  {{ date(row.started) }} · 查看明细
-                </button>
-                <span v-else tabindex="-1" :data-scan-row="row.id">{{
-                  date(row.started)
-                }}</span>
+                  查看明细</button
+                ><small v-else>仅摘要</small>
               </td>
               <td>{{ labels[row.status] }}</td>
               <template
@@ -493,6 +631,17 @@ onUnmounted(() => {
       </section>
     </template>
     <template v-else-if="store.last">
+      <p class="notice" v-if="store.last.quick">
+        快速盘点 · 仅供查看。未读取文件内容，未核实分配空间。
+      </p>
+      <p class="notice" v-if="store.archived">
+        历史快照 · 只读
+        <button @click="store.reopen(null)">返回最新结果</button>
+      </p>
+      <p style="overflow-wrap: anywhere">
+        {{ date(store.last.started) }} ·
+        {{ store.last.ranges?.join("、") || "未记录范围" }}
+      </p>
       <div class="stats">
         <div>
           <span>文件数</span
@@ -505,6 +654,13 @@ onUnmounted(() => {
           <span>分配空间</span><strong>{{ size(store.last.allocated) }}</strong>
         </div>
       </div>
+      <ExplainScan
+        v-if="!store.archived"
+        :key="store.last.id"
+        :id="store.last.id"
+        :started="store.last.started"
+        :status="store.last.status"
+      />
       <p class="meta" v-if="store.last.usn_checked">
         已核对 {{ store.last.usn_checked }} 个文件的 USN，复用
         {{ store.last.reused }} 个哈希
@@ -561,9 +717,16 @@ onUnmounted(() => {
           <label v-if="store.duplicates"
             ><input type="checkbox" v-model="store.large" />至少 16 MiB</label
           >
+          <label
+            ><input
+              data-model-filter
+              type="checkbox"
+              v-model="store.modelsOnly"
+            />模型候选</label
+          >
           <div class="search">
             <Search /><input
-              ref="search"
+              data-filter
               v-model="store.filter"
               type="search"
               placeholder="搜索相对路径"
@@ -583,6 +746,17 @@ onUnmounted(() => {
         />
         <p v-if="store.duplicates" class="meta">
           按本次扫描中已核对的相同内容筛选。未启用内容检测时没有匹配项。
+        </p>
+        <ModelReview
+          v-if="store.modelsOnly && !store.archived"
+          :key="
+            [store.last.id, store.files.map((f) => f.entry).join(',')].join(':')
+          "
+          :id="store.last.id"
+          :files="store.files"
+        />
+        <p v-if="store.modelsOnly" class="meta">
+          按当前扫描的相对路径、扩展名和大小筛选。精度来自文件名，未解析模型张量。
         </p>
         <table>
           <thead>
@@ -605,7 +779,9 @@ onUnmounted(() => {
               <td>
                 {{
                   file.duplicate && !store.modelsOnly
-                    ? "内容重复"
+                    ? file.group_id
+                      ? "重复组 " + file.group_id
+                      : "内容重复"
                     : labels[file.category]
                 }}
               </td>
@@ -613,7 +789,15 @@ onUnmounted(() => {
               <td>{{ size(file.bytes) }}</td>
               <td>{{ size(file.allocated) }}</td>
               <td>
-                <FileReview
+                <span
+                  v-if="
+                    store.archived ||
+                    store.last.quick ||
+                    (store.last.ranges?.length ?? 0) > 1
+                  "
+                  >只读</span
+                ><FileReview
+                  v-else
                   :key="store.last.id + '-' + file.entry"
                   :file="file"
                   :id="store.last.id"
@@ -646,4 +830,5 @@ onUnmounted(() => {
       <span>文件保留在原位置。关闭窗口后，扫描会在托盘中继续。</span>
     </section>
   </main>
+  <DeskPanel ref="panel" @tasks="showTasks" />
 </template>
