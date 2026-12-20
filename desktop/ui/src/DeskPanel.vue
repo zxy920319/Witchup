@@ -34,6 +34,12 @@ const summary = computed(() => {
     pending: phases.filter((p) => p === "review" || p === "change_review")
       .length,
     running: phases.filter((p) => p === "running").length,
+    starting: phases.filter((p) => p === "starting").length,
+    stopping: phases.filter((p) => p === "stopping").length,
+    applying: phases.filter((p) => p === "applying").length,
+    checking: phases.filter(
+      (p) => p === "checking" || p === "waiting" || p === "reconciling",
+    ).length,
     unknown: phases.filter((p) => p === "unknown" || p === "stopped_pending")
       .length,
   };
@@ -102,6 +108,12 @@ defineExpose({ open });
         <p>
           本机受托请求 · 待审批 {{ summary.pending }} · 运行中
           {{ summary.running }} · 待核对 {{ summary.unknown }}
+          <span v-if="summary.starting"> · 启动中 {{ summary.starting }}</span>
+          <span v-if="summary.stopping"> · 停止中 {{ summary.stopping }}</span>
+          <span v-if="summary.applying"> · 写入中 {{ summary.applying }}</span>
+          <span v-if="summary.checking">
+            · 等待或核对中 {{ summary.checking }}</span
+          >
         </p>
         <p>
           文件盘点 · {{ inventory.state.busy ? "处理中" : "空闲" }} ·

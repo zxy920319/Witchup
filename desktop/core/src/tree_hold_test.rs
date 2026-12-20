@@ -68,6 +68,16 @@ fn reversible_checkout() -> Result<()> {
         &["worktree", "add", "-b", "task", tree.to_str().unwrap()],
     );
     let head = git(&tree, &["rev-parse", "HEAD"]);
+    let status = |root: &Path| {
+        Selection::finished(root, true)?.checkout_status(
+            &Selection::finished(&repo, true)?,
+            dir,
+            &image,
+            || true,
+        )
+    };
+    assert_eq!(status(&repo)?, "main");
+    assert_eq!(status(&tree)?, "clean");
     let target = Target {
         workspace: [1; 16],
         project: [2; 16],
@@ -192,10 +202,12 @@ fn reversible_checkout() -> Result<()> {
     remote.included = Some(true);
     git(&repo, &["worktree", "lock", tree.to_str().unwrap()]);
     assert!(prepare(&tree, Some(&remote)).is_err());
+    assert_eq!(status(&tree)?, "locked");
     git(&repo, &["worktree", "unlock", tree.to_str().unwrap()]);
     git(&tree, &["switch", "--detach"]);
     assert!(prepare(&tree, Some(&remote)).is_err());
     assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(status(&tree)?, "detached");
     git(&tree, &["switch", "task"]);
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -203,6 +215,7 @@ fn reversible_checkout() -> Result<()> {
             .read(true)
             .share_mode(0)
             .open(tree.join("src.md"))?;
+        assert_eq!(status(&tree)?, "open");
         assert!(prepare(&tree, Some(&remote)).is_err());
     }
     assert_eq!(counts()?, (1, 0));
@@ -215,9 +228,11 @@ fn reversible_checkout() -> Result<()> {
     assert_eq!(git(&tree, &["status", "--porcelain"]), "");
     assert!(plan.apply(&live).is_err());
     assert!(prepare(&tree, Some(&remote)).is_err());
+    assert_eq!(status(&tree)?, "extra");
     assert_eq!(fs::read(tree.join(".env"))?, b"secret fixture");
     fs::remove_file(tree.join(".env"))?;
     fs::write(tree.join("src/test.txt"), b"changed")?;
+    assert_eq!(status(&tree)?, "dirty");
     assert!(prepare(&tree, Some(&remote)).is_err());
     git(&tree, &["add", "."]);
     assert!(prepare(&tree, Some(&remote)).is_err());

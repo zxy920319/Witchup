@@ -344,6 +344,68 @@ pub async fn completed_estimate(
     }).await.map_err(|_|"interrupted")?
 }
 #[tauri::command]
+pub async fn checkout_status(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<&'static str>, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || inspect_checkout(&d, &window))
+        .await
+        .map_err(|_| "interrupted")?
+}
+fn inspect_checkout(
+    d: &Desktop,
+    window: &tauri::WebviewWindow,
+) -> Result<Option<&'static str>, String> {
+    use witchup_core::review::Selection;
+    let _lock = d.cleanup.try_lock().map_err(|_| "busy")?;
+    let live = || check(window, d);
+    if !live() {
+        return Err("busy".to_owned());
+    }
+    let Some(root) = rfd::FileDialog::new()
+        .set_title("选择已完工的工作树")
+        .pick_folder()
+    else {
+        return Ok(None);
+    };
+    if !live() {
+        return Ok(None);
+    }
+    let Some(main) = rfd::FileDialog::new()
+        .set_title("选择对应主仓库，检查主仓库时请重复选择")
+        .pick_folder()
+    else {
+        return Ok(None);
+    };
+    if [&root, &main]
+        .iter()
+        .any(|p| p.to_str().is_none_or(|s| s.chars().any(char::is_control)))
+    {
+        return Err("invalid path".to_owned());
+    }
+    let question = format!(
+        "确认任务已完工，允许只读检查本地 Git 登记、提交、索引、工作区文件摘要和占用？\n工作树 {}\n主仓库 {}\n不联网，不执行 Git，不登记或回收目录。",
+        root.display(),
+        main.display()
+    );
+    if !live()
+        || !confirm_action(window, &question, windows_sys::w!("工作树状态 · 只读"))
+        || !live()
+    {
+        return Ok(None);
+    }
+    let tree = Selection::finished(&root, true).map_err(|_| "scope")?;
+    let repo = Selection::finished(&main, true).map_err(|_| "repository")?;
+    let result = tree
+        .checkout_status(&repo, &d.dir, &image()?, live)
+        .map_err(|_| "unknown")?;
+    if !live() {
+        return Err("revoked".into());
+    }
+    Ok(Some(result))
+}
+#[tauri::command]
 pub async fn local_delivery(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,

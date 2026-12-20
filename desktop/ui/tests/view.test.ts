@@ -1119,3 +1119,112 @@ it("tray scan requests fresh metadata-only consent once and never reuses a saved
   await flushPromises();
   expect(mock).toHaveBeenCalledTimes(1);
 });
+it("explains checkout protection without invoking any action", async () => {
+  const states = [
+    "main",
+    "locked",
+    "dirty",
+    "open",
+    "extra",
+    "detached",
+    "clean",
+  ];
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") return init;
+    if (op === "cleanup_records") return { holds: [], rules: [] };
+    if (op === "checkout_status") return states.shift();
+    return [];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  for (const reason of [
+    "这是主仓库",
+    "已被 Git 锁定",
+    "未提交修改",
+    "文件正在使用",
+    "未跟踪",
+    "游离 HEAD",
+    "文件内容一致",
+  ]) {
+    await v.get("[data-checkout-status]").trigger("click");
+    await flushPromises();
+    expect(v.text()).toContain(reason);
+  }
+  expect(
+    mock.mock.calls.filter(
+      ([op]) => op === "completed_tree" || op === "remote_delivery",
+    ),
+  ).toHaveLength(0);
+  v.unmount();
+});
+it("refreshes the inbox between groups without duplicate requests or stale quota", async () => {
+  let seq = 0;
+  const runs = [
+    ["review", "change_review", "running"],
+    ["review", "stopping"],
+    ["applying", "starting", "reconciling"],
+  ];
+  const free = [40, 30, null];
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") {
+      const cards = runs[seq].map((phase, i) => ({
+        card: { request: String(i + 1), phase },
+      }));
+      return { ...init, sequence: seq + 1, batch: [...cards, cards[0]] };
+    }
+    if (op === "selected_capacity") {
+      const n = free[seq];
+      if (n === null) throw new Error("offline");
+      return [
+        { drive: "C", total: String(100 * 2 ** 30), free: String(n * 2 ** 30) },
+      ];
+    }
+    return [];
+  });
+  const v = mount(App, { attachTo: document.body });
+  await flushPromises();
+  try {
+    const dialog = v.get('dialog[aria-labelledby="desk-title"]')
+      .element as HTMLDialogElement;
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+      dialog.dispatchEvent(new Event("close"));
+    };
+    for (seq = 0; seq < 3; seq++) {
+      await v.findAll("aside button")[1].trigger("click");
+      await useInventory().refresh();
+      await v.findAll("aside button")[0].trigger("click");
+      await v
+        .findAll("aside button")
+        .find((b) => b.text().includes("设备收件箱"))!
+        .trigger("click");
+      await flushPromises();
+      const panel = v.get('dialog[aria-labelledby="desk-title"]');
+      expect(panel.text()).toContain("待审批 " + (2 - seq));
+      expect(panel.text()).toContain("运行中 " + Number(seq === 0));
+      if (seq === 1) expect(panel.text()).toContain("停止中 1");
+      if (seq === 2)
+        for (const label of ["启动中 1", "写入中 1", "等待或核对中 1"])
+          expect(panel.text()).toContain(label);
+      expect(panel.find("progress").exists()).toBe(false);
+      await panel
+        .findAll("button")
+        .find((b) => b.text().includes("核对磁盘容量"))!
+        .trigger("click");
+      await flushPromises();
+      if (seq === 2) {
+        expect(panel.text()).toContain("容量不可用");
+        expect(panel.find("progress").exists()).toBe(false);
+      } else expect(panel.text()).toContain(free[seq] + ".00 GiB");
+      dialog.close();
+      await flushPromises();
+    }
+  } finally {
+    v.unmount();
+  }
+});

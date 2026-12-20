@@ -174,6 +174,37 @@ async function checkRemote() {
     busy.value = false;
   }
 }
+async function checkoutStatus() {
+  if (busy.value || inventory.busy) return;
+  busy.value = true;
+  discard();
+  estimate.value = null;
+  delivery.value = "";
+  localHead.value = "";
+  remote.value = "";
+  const labels: Record<string, string> = {
+    main: "这是主仓库，未检查其工作区文件。",
+    clean: "附加工作树的索引、提交和文件内容一致。占用检查仅反映当前时刻。",
+    detached: "工作树处于游离 HEAD 状态。",
+    locked: "工作树已被 Git 锁定。",
+    busy: "Git 正在操作或存在锁文件。",
+    open: "文件正在使用，无法取得独占读取权限。",
+    dirty: "发现未提交修改、暂存变更或缺失文件。",
+    extra: "发现受保护、未跟踪或被忽略的项目。",
+    changed: "检查期间状态发生变化，请重试。",
+  };
+  try {
+    const status = await invoke<string | null>("checkout_status");
+    if (active && status)
+      delivery.value = labels[status] ?? "无法核实工作树状态。";
+  } catch {
+    if (active)
+      delivery.value =
+        "未能确认工作树状态。请检查仓库对应关系、占用或保护范围。";
+  } finally {
+    busy.value = false;
+  }
+}
 async function checkDelivery() {
   if (busy.value || inventory.busy) return;
   busy.value = true;
@@ -674,7 +705,14 @@ async function act(action: string, id = 0) {
           仅为逻辑大小。占用为检查时的共享冲突数，无法证明没有任务运行。尚未核验工具、交付或可恢复性，不能据此判断可释放空间。
         </p>
       </div>
-      <h3>本地提交核对</h3>
+      <h3>工作树状态与本地提交</h3>
+      <button
+        data-checkout-status
+        :disabled="busy || inventory.busy"
+        @click="checkoutStatus"
+      >
+        只读检查工作树状态…
+      </button>
       <p>
         以主仓库当前检出的分支为目标。此检查不联网，不能确认远端 PR
         已合并或授权移除工作树。

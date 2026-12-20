@@ -34,6 +34,61 @@ struct Inspect<'a> {
     state: &'a Path,
     image: &'a Image,
 }
+impl Selection {
+    /// Diagnostic only. Always re-run the independent hold checks on apply.
+    pub fn checkout_status(
+        &self,
+        main: &Selection,
+        state: &Path,
+        image: &Image,
+        live: impl Fn() -> bool,
+    ) -> Result<&'static str> {
+        if !live() {
+            return Err("revoked".into());
+        }
+        check_scope(state, &self.root, &main.root)?;
+        let admin = git_dir(&self.root, &main.root)?;
+        let _admin = local_directory(&admin)?;
+        if self.root == main.root {
+            marker_text(&admin.join("HEAD"))?;
+            return Ok("main");
+        }
+        let current = marker_text(&admin.join("HEAD"))?;
+        if current.len() == 40 && current.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok("detached");
+        }
+        let inspect = Inspect {
+            original: &self.root,
+            repo: &main.root,
+            state,
+            image,
+        };
+        let result = inspect.preview(&self.root, None, &live);
+        if !live() {
+            return Err("revoked".into());
+        }
+        match result {
+            Ok(observation) if observation.fence.unchanged() => Ok("clean"),
+            Ok(_) => Ok("changed"),
+            Err(e)
+                if e.downcast_ref::<io::Error>()
+                    .is_some_and(|e| matches!(e.raw_os_error(), Some(32 | 33))) =>
+            {
+                Ok("open")
+            }
+            Err(e) => match e.to_string().as_str() {
+                "git locked" => Ok("locked"),
+                "git busy" | "ref busy" => Ok("busy"),
+                "modified file" | "staged changes" | "missing file" | "unexpected file type" => {
+                    Ok("dirty")
+                }
+                "protected" | "untracked or ignored entry" => Ok("extra"),
+                "unstable preview" | "tip changed" => Ok("changed"),
+                _ => Err(e),
+            },
+        }
+    }
+}
 fn marker(token: &str) -> String {
     format!("Witchup temporary hold {token}\n")
 }

@@ -600,6 +600,7 @@ fn main() {
             cleanup::weight_action,
             cleanup::completed_estimate,
             cleanup::completed_dependencies,
+            cleanup::checkout_status,
             cleanup::local_delivery,
             cleanup::completed_tree,
             cleanup::remote_delivery,
