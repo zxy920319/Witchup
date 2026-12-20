@@ -72,6 +72,11 @@ Assert-LocalFolder $data
 if (!(Test-Path -LiteralPath (Join-Path $data 'witchup.db') -PathType Leaf)) { throw 'Missing desktop state' }
 $gate=[IO.File]::Open((Join-Path $data 'update.lock'),'Open','ReadWrite','None')
 try {
+    $prior=Get-Content -LiteralPath $Baseline -Raw | ConvertFrom-Json
+    if ($prior.stage -eq 'BeforeUpdate' -and
+        ($prior.version -ne $From.ToString() -or $prior.inventory -ne $FromManifest)) {
+        throw 'Update baseline is for a different source package'
+    }
     $intent=[ordered]@{
         from=$From.ToString(); to=$To.ToString(); old=$FromManifest; target=$ToManifest
         package=$PackageSha256; publisher=$SignerThumbprint; internal=[bool]$InternalSigned

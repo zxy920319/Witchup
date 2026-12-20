@@ -87,6 +87,13 @@ The installed mode checks registration and preserved settings before running the
 
 ### Switch a registered per-user installation
 
+For an existing installation without a pre-install baseline, capture its current registration and preserved settings before switching. Store this file outside the program directory. It only covers changes since this capture. Clean installation and uninstall checks still require the original Before record.
+
+```powershell
+./check-machine.ps1 BeforeUpdate $installedDirectory -Version $installedVersion -SignerThumbprint $approvedPublisher |
+    Out-File -LiteralPath $originalBaseline -Encoding utf8 -NoClobber
+```
+
 The switch controller is pending validation. It requires a source and target built with the startup gate and quiescence command. Earlier fixtures cannot be upgraded by this controller. Start from an independently approved release and an original clean machine baseline. Use the update preparation panel to stop accepting new work, resolve any pending receipts and exit Desktop. Launch the coordinator separately from the installation directory.
 
 ```powershell

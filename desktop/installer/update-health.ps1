@@ -60,7 +60,9 @@ try {
         Lock-Component $name $record[0].sha256
     }
     if (!$PayloadOnly) {
-        $machine=& "$PSScriptRoot/check-machine.ps1" Installed $root -Version $Version -Baseline $Baseline -SignerThumbprint $SignerThumbprint -InternalSigned:$InternalSigned | ConvertFrom-Json
+        $prior=Get-Content -LiteralPath $Baseline -Raw | ConvertFrom-Json
+        $stage=if ($prior.stage -eq 'BeforeUpdate') { 'Updated' } else { 'Installed' }
+        $machine=& "$PSScriptRoot/check-machine.ps1" $stage $root -Version $Version -Baseline $Baseline -SignerThumbprint $SignerThumbprint -InternalSigned:$InternalSigned | ConvertFrom-Json
         if ($machine.products -ne 1) { throw 'Unexpected product registration' }
     }
     $hostReport=Invoke-Probe 'witchup-desktop.exe' '--self-check' | ConvertFrom-Json
