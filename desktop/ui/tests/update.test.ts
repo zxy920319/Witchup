@@ -5,6 +5,35 @@ import { beforeEach, expect, it, vi } from "vitest";
 import UpdateCheck from "../src/UpdateCheck.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
+it("keeps receipts visible during drain and allows explicit release after a lost reply", async () => {
+  const view = mount(UpdateCheck);
+  const activity = {
+    scans: false,
+    transfers: false,
+    holds: false,
+    delegations: false,
+    approvals: false,
+    receipts: true,
+    unknown: false,
+  };
+  call
+    .mockResolvedValueOnce({ draining: true, activity })
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValueOnce({ draining: false, activity });
+  await view.get("[data-drain]").trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("待补报事件");
+  await view.get("[data-resume]").trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("暂勿安装");
+  await view.get("[data-resume]").trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("未启用更新暂停");
+  expect(call.mock.calls).toEqual(
+    [true, false, false].map((enable) => ["update_drain", { enable }]),
+  );
+  view.unmount();
+});
 it("reports preserved Skill differences and unknown optional tools without granting access", async () => {
   call.mockResolvedValueOnce({
     installation: { client: "matched", skill_revision: "different_preserved" },

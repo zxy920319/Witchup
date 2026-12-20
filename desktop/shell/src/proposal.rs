@@ -341,6 +341,7 @@ pub fn load_schedule(d: Arc<Desktop>) {
 }
 fn can_schedule(job: &Job, request: &str) -> bool {
     !job.paused
+        && !job.draining()
         && !job.quitting
         && !job.pairing_busy
         && job.card.is_none()

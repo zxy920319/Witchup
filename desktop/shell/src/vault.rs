@@ -139,6 +139,7 @@ pub async fn stage_copy(
     let active = {
         let mut j = state.job.lock().unwrap();
         if j.paused
+            || j.draining()
             || j.quitting
             || j.copy_stop.is_some()
             || j.grant.is_some()
