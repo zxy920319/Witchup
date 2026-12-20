@@ -22,6 +22,7 @@ fn database(dir: &Path) -> Result<Connection> {
       CREATE TABLE IF NOT EXISTS cleanup_audit(
       id INTEGER PRIMARY KEY,object TEXT NOT NULL,action TEXT NOT NULL,outcome TEXT NOT NULL,
       at INTEGER NOT NULL DEFAULT(unixepoch()));
+      CREATE TABLE IF NOT EXISTS cleanup_links(operation INTEGER PRIMARY KEY,hold INTEGER UNIQUE NOT NULL);
       CREATE TABLE IF NOT EXISTS local_holds(
       id INTEGER PRIMARY KEY AUTOINCREMENT,scope BLOB NOT NULL,relative TEXT NOT NULL,
       stamp BLOB NOT NULL,digest BLOB NOT NULL,bytes INTEGER NOT NULL,
@@ -59,13 +60,21 @@ pub(crate) fn audited<T>(
     action: &str,
     work: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
+    tracked(dir, object, action, |_| work())
+}
+fn tracked<T>(
+    dir: &Path,
+    object: String,
+    action: &str,
+    work: impl FnOnce(i64) -> Result<T>,
+) -> Result<T> {
     let c = database(dir)?;
     c.execute(
         "INSERT INTO cleanup_audit(object,action,outcome) VALUES(?,?,'unconfirmed')",
         params![object, action],
     )?;
     let op = c.last_insert_rowid();
-    let result = work();
+    let result = work(op);
     c.execute(
         "UPDATE cleanup_audit SET outcome=? WHERE id=?",
         params![if result.is_ok() { "verified" } else { "failed" }, op],
@@ -106,6 +115,18 @@ fn list_rules(c: &Connection, include_expired: bool) -> Result<Vec<Rule>> {
             })?
             .collect::<rusqlite::Result<_>>()?,
     )
+}
+#[derive(Serialize)]
+pub struct Operation {
+    pub audit: Audit,
+    pub hold: Option<i64>,
+    pub phase: Option<String>,
+}
+pub fn operation(dir: &Path, id: i64) -> Result<Operation> {
+    if id <= 0 {
+        return Err("invalid operation".into());
+    }
+    Ok(database(dir)?.query_row("SELECT a.id,a.object,a.action,a.outcome,a.at,h.id,h.phase FROM cleanup_audit a LEFT JOIN cleanup_links l ON l.operation=a.id LEFT JOIN local_holds h ON h.id=CASE WHEN a.action IN ('restore','expire','purge','low') AND a.object GLOB '#[0-9]*' THEN CAST(substr(a.object,2) AS INTEGER) ELSE l.hold END WHERE a.id=?",[id],|r|Ok(Operation{audit:Audit{id:r.get(0)?,object:r.get(1)?,action:r.get(2)?,outcome:r.get(3)?,at:r.get(4)?},hold:r.get(5)?,phase:r.get(6)?}))?)
 }
 pub fn records(dir: &Path) -> Result<Records> {
     let c = database(dir)?;
@@ -353,11 +374,11 @@ impl Preview {
         cancelled(dir, format!("{}-{}", self.id, row.entry), "hold")
     }
     pub fn apply(&self, dir: &Path, image: &Image, row: &Candidate) -> Result<i64> {
-        audited(dir, format!("{}-{}", self.id, row.entry), "hold", || {
-            self.move_one(dir, image, row)
+        tracked(dir, format!("{}-{}", self.id, row.entry), "hold", |op| {
+            self.move_one(dir, image, row, op)
         })
     }
-    fn move_one(&self, dir: &Path, image: &Image, row: &Candidate) -> Result<i64> {
+    fn move_one(&self, dir: &Path, image: &Image, row: &Candidate, op: i64) -> Result<i64> {
         self.grant.check_root()?;
         let p = relative_path(&self.grant, &row.relative)?;
         let parent = p.parent().ok_or("parent")?;
@@ -372,10 +393,17 @@ impl Preview {
         if eligible(dir, &p, &self.rs, &f) != Some(row.kind) {
             return Err("not eligible".into());
         }
-        isolate(&self.grant, &c, parent, &f, row)
+        isolate(&self.grant, &c, parent, &f, row, op)
     }
 }
-fn isolate(grant: &Grant, c: &Connection, parent: &Path, f: &File, row: &Candidate) -> Result<i64> {
+fn isolate(
+    grant: &Grant,
+    c: &Connection,
+    parent: &Path,
+    f: &File,
+    row: &Candidate,
+    op: i64,
+) -> Result<i64> {
     let folder = parent.join(".witchup-vault-hold");
     if !folder.try_exists()? {
         fs::create_dir(&folder)?
@@ -383,8 +411,11 @@ fn isolate(grant: &Grant, c: &Connection, parent: &Path, f: &File, row: &Candida
     let _pins2 = local_directory(&folder)?;
     let token: String = c.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
     let dst = folder.join(format!("{token}.hold"));
-    c.execute("INSERT INTO local_holds(scope,relative,stamp,digest,bytes,token,phase) VALUES(?,?,?,?,?,?,'pending')",params![grant.scope()?,row.relative,row.stamp,row.digest,row.bytes,token])?;
-    let id = c.last_insert_rowid();
+    let tx = c.unchecked_transaction()?;
+    tx.execute("INSERT INTO local_holds(scope,relative,stamp,digest,bytes,token,phase) VALUES(?,?,?,?,?,?,'pending')",params![grant.scope()?,row.relative,row.stamp,row.digest,row.bytes,token])?;
+    let id = tx.last_insert_rowid();
+    tx.execute("INSERT INTO cleanup_links VALUES(?,?)", params![op, id])?;
+    tx.commit()?;
     grant.check_root()?;
     #[cfg(test)]
     interruption(1);
@@ -597,6 +628,11 @@ mod recovery_tests {
             assert_eq!(list.holds.len(), 1);
             assert_eq!(list.audit[0].outcome, "unconfirmed");
             let held = &list.holds[0];
+            let first = list.audit.last().unwrap().id;
+            let evidence = operation(&dir, first)?;
+            assert_eq!(evidence.hold, Some(held.id));
+            assert_eq!(evidence.phase.as_ref(), Some(&held.phase));
+            assert!(operation(&dir, i64::MAX).is_err());
             if point >= 5 {
                 assert_eq!(held.phase, "purging");
                 assert!(Disposal::review(&dir, &root, held.id, Mode::Held).is_err());
@@ -624,6 +660,8 @@ mod recovery_tests {
             crate::recover(&dir)?;
             let after = records(&dir)?;
             assert!(after.holds.is_empty());
+            assert_eq!(operation(&dir, first)?.phase.as_deref(), Some("restored"));
+            assert_eq!(operation(&dir, after.audit[0].id)?.hold, Some(held.id));
             assert_eq!(after.audit[0].outcome, "verified");
             assert!(!serde_json::to_string(&after.audit)?.contains("sample.tmp"));
             assert!(restore(&dir, &root, held.id, &image).is_err());

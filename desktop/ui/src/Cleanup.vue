@@ -323,7 +323,51 @@ async function probe(id: number) {
     busy.value = false;
   }
 }
+const operationId = ref<number>();
+type Operation = {
+  audit: Audit;
+  hold: number | null;
+  phase: string | null;
+};
+const operation = ref<Operation>();
+const operationError = ref("");
+const phases: Record<string, string> = {
+  pending: "隔离待核对",
+  held: "已隔离",
+  returning: "恢复待核对",
+  restored: "已恢复",
+  purging: "清除待核对",
+  purged: "已清除",
+  downloaded: "已重新下载",
+};
+let operationSeq = 0;
+async function lookup(id?: number) {
+  const n = ++operationSeq;
+  operation.value = undefined;
+  operationError.value = "";
+  if (!id || !Number.isSafeInteger(id) || id < 1) {
+    operationError.value = "请输入有效的操作号";
+    return;
+  }
+  operationId.value = id;
+  try {
+    const result = await invoke<Operation>("cleanup_operation", { id });
+    if (
+      active &&
+      n === operationSeq &&
+      operationId.value === id &&
+      result.audit.id === id
+    )
+      operation.value = result;
+  } catch {
+    if (active && n === operationSeq)
+      operationError.value = "找不到此操作或记录不可用";
+  }
+}
 async function load() {
+  operationSeq++;
+  operation.value = undefined;
+  operationError.value = "";
   locations.value = {};
   try {
     records.value = await invoke("cleanup_records");
@@ -733,10 +777,36 @@ async function act(action: string, id = 0) {
         <span>最多 100 条 · 仅本机</span>
       </div>
       <p>
-        隔离记录使用扫描号和条目号，恢复记录使用隔离编号。中断时的记录保留原状态，请以最新核验为准。
+        依操作号核对当时结果和关联隔离记录的当前状态。旧记录缺少关联时请查隔离区。
+      </p>
+      <div class="tools">
+        <input
+          v-model.number="operationId"
+          type="number"
+          min="1"
+          aria-label="操作号"
+          @input="
+            operationSeq++;
+            operation = undefined;
+            operationError = '';
+          "
+        />
+        <button :disabled="busy" @click="lookup(operationId)">查询操作</button>
+      </div>
+      <p v-if="operationError" role="alert">{{ operationError }}</p>
+      <p v-if="operation" data-operation-result>
+        操作 #{{ operation.audit.id }} ·
+        {{ actions[operation.audit.action] || "操作" }} ·
+        {{ outcomes[operation.audit.outcome] || "待核对" }}
+        <span v-if="operation.hold">
+          · 隔离 #{{ operation.hold }} ·
+          {{ phases[operation.phase || ""] || "未知" }}</span
+        >
       </p>
       <div class="line" v-for="a in records.audit" :key="a.id">
-        <span>{{ actions[a.action] || "操作" }} {{ a.object }}</span>
+        <button data-operation :disabled="busy" @click="lookup(a.id)">
+          #{{ a.id }} {{ actions[a.action] || "操作" }} {{ a.object }}
+        </button>
         <span>{{ outcomes[a.outcome] || "待核对" }}</span>
         <time>{{ new Date(a.at * 1000).toLocaleString("zh-CN") }}</time>
       </div>

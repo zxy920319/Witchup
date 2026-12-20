@@ -983,3 +983,36 @@ it("separates diff-only evidence from build, tests and confirmed delivery", asyn
   expect(v.findAll("article")).toHaveLength(1);
   v.unmount();
 });
+it("looks up an operation without triggering another move", async () => {
+  const audit = {
+    id: 81,
+    object: "3-2",
+    action: "hold",
+    outcome: "verified",
+    at: 100,
+  };
+  mock.mockImplementation(
+    async (op) =>
+      ({
+        snapshot: init,
+        scans: [summary],
+        results: [row],
+        cleanup_records: { holds: [], rules: [], audit: [audit] },
+        cleanup_operation: { audit, hold: 3, phase: "restored" },
+      })[op as string],
+  );
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  await v.get("[data-operation]").trigger("click");
+  await flushPromises();
+  expect(v.get("[data-operation-result]").text()).toContain("隔离 #3 · 已恢复");
+  expect(mock).toHaveBeenCalledWith("cleanup_operation", { id: 81 });
+  expect(
+    mock.mock.calls.some(
+      (c) => c[0] === "cleanup_hold" || c[0] === "cleanup_pick",
+    ),
+  ).toBe(false);
+  v.unmount();
+});

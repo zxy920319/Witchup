@@ -59,6 +59,17 @@ fn confirm(message: String) -> bool {
         == rfd::MessageDialogResult::Ok
 }
 #[tauri::command]
+pub fn cleanup_operation(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+) -> Result<api::Operation, String> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err("hidden".into());
+    }
+    api::operation(&state.dir, id).map_err(|_| "unavailable".into())
+}
+#[tauri::command]
 pub fn cleanup_records(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
@@ -262,8 +273,8 @@ pub async fn cleanup_hold(
             .collect::<Vec<_>>()
             .join("\n");
         let msg = format!(
-            "将 {} 个文件移至同卷隔离区，可按原路径恢复。共 {} 字节。\n{}",
-            rows.len(),
+            "将 {} 个文件移至同卷隔离区，可按原路径恢复。\n根目录：{}\n共 {} 字节。\n{}",
+            rows.len(),preview.root().display(),
             rows.iter().map(|r| r.bytes).sum::<u64>(),
             files
         );

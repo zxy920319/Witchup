@@ -236,7 +236,7 @@ impl Target<'_> {
             cancelled(dir, object, operation)?;
             return Ok(false);
         }
-        audited(dir, object, operation, || {
+        tracked(dir, object, operation, |op| {
             let pins = local_directory(&grant.root)?;
             crate::coordinator::Ledger::require_idle(dir, &pins)?;
             crate::transfer::single_stream(&path)?;
@@ -267,7 +267,7 @@ impl Target<'_> {
                     )?;
                 }
                 Action::Hold { .. } => {
-                    let held = isolate(&grant, &c, &grant.root, &f, &row)?;
+                    let held = isolate(&grant, &c, &grant.root, &f, &row, op)?;
                     recovery::record(&c, held, registration.as_deref().ok_or("missing source")?)?;
                 }
                 Action::Disable { .. } | Action::Enable => {

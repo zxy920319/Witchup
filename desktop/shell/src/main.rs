@@ -508,6 +508,7 @@ fn main() {
             scans,
             results,
             cleanup::cleanup_discard,
+            cleanup::cleanup_operation,
             cleanup::cleanup_records,
             cleanup::file_preference,
             cleanup::weight_action,

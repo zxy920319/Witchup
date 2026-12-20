@@ -285,6 +285,20 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let run = scan(&state.dir, &image, &grant, |_| {})?;
     state.job.lock().unwrap().sequence += 1;
     let p = holds::Preview::inspect(&state.dir, &folder, run.id)?;
+    if std::fs::read(&path)? != b"fixture" || !holds::records(&state.dir)?.holds.is_empty() {
+        return Ok(119);
+    }
+    if tauri::async_runtime::block_on(cleanup::cleanup_hold(
+        app.state(),
+        w.clone(),
+        u64::MAX,
+        vec![p.rows[0].entry],
+        Some(true),
+    ))
+    .is_ok()
+    {
+        return Ok(121);
+    }
     let id = p.apply(&state.dir, &image, p.rows.first().ok_or("missing preview")?)?;
     w.eval("document.querySelector('[data-cleanup]')?.click()")?;
     if !until(|| {
@@ -303,13 +317,21 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     {
         return Ok(102);
     }
+    w.eval("document.querySelectorAll('[data-operation]')[1]?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('[data-operation-result]')?.innerText.includes('已恢复'))location.hash='linked-operation'");
+        w.url()
+            .is_ok_and(|s| s.fragment() == Some("linked-operation"))
+    }) {
+        return Ok(120);
+    }
     w.eval("document.querySelector('[data-monitor]')?.click()")?;
     if !until(|| {
         let _=w.eval(r#"(() => {
             const get = selector => document.querySelector(selector);
             const start = get('[data-start-monitor]');
             const limit = get('[data-sample-limit]');
-            if(location.hash==='#restored' && start){
+            if(location.hash==='#linked-operation' && start){
                 start.click();location.hash='sampling';
             }else if(location.hash==='#sampling' && limit && document.querySelectorAll('main tbody tr').length>=2){
                 get('[data-metric=memory]').click();
