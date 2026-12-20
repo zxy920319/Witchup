@@ -181,6 +181,7 @@ pub mod cache;
 #[path = "cleanup.rs"]
 pub mod cleanup;
 pub mod edits;
+mod journal;
 pub mod observer;
 pub mod projects;
 mod quick;
@@ -194,6 +195,7 @@ pub struct Grant {
     extra: Vec<Grant>,
     prefix: String,
     quick: bool,
+    journal: bool,
     minimum: u64,
     collection: Option<bool>,
     pins: Arc<Vec<File>>,
@@ -319,6 +321,11 @@ impl Grant {
     }
     pub fn allows_hashing(&self) -> bool {
         self.active() && self.hash
+    }
+    /// Only after separate confirmation of volume-wide nameless USN access.
+    pub fn allow_journal(mut self) -> Self {
+        self.journal = self.quick && self.extra.is_empty();
+        self
     }
     pub fn quick(mut self) -> Result<Self> {
         if self.roots().any(|g| g.hash || g.collection.is_some()) {
@@ -502,6 +509,7 @@ impl Grant {
             prefix: String::new(),
             minimum: 0,
             quick: false,
+            journal: false,
             collection: None,
             pins,
             _exclusion_pins: Arc::new(exclusion_pins),
@@ -929,7 +937,7 @@ fn run_scan(
         };
         progress(&summary, worker.as_ref());
         if grant.quick {
-            quick::index(grant, &tx, &mut summary, |s| progress(s, None))?;
+            journal::index(grant, &tx, &mut summary, previous, |s| progress(s, None))?;
         } else {
             for grant in grant.roots() {
                 Walker {
@@ -968,6 +976,7 @@ fn run_scan(
             && summary.errors == 0
             && summary.offline == 0
             && summary.links == 0
+            && summary.change.is_none()
         {
             summary.change = crate::store::difference(&tx, previous, id)?;
         }

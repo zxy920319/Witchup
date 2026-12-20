@@ -90,11 +90,10 @@ fn walk(
     Ok(())
 }
 
-pub(super) fn index(
-    g: &Grant,
-    tx: &rusqlite::Transaction<'_>,
-    summary: &mut Summary,
-    mut progress: impl FnMut(&Summary),
+pub(super) fn insert_rows(
+    tx: &rusqlite::Connection,
+    id: i64,
+    rows: &[(String, u64, &'static str)],
 ) -> Result<()> {
     const WIDTH: usize = 64;
     let sql = format!(
@@ -104,6 +103,27 @@ pub(super) fn index(
     let mut bulk = tx.prepare_cached(&sql)?;
     let mut single =
         tx.prepare_cached("INSERT INTO entries(run,path,bytes,category) VALUES(?,?,?,?)")?;
+    let (chunks, tail) = rows.as_chunks::<WIDTH>();
+    for chunk in chunks {
+        let params = chunk
+            .iter()
+            .flat_map(|(label, bytes, kind)| -> [&dyn rusqlite::ToSql; 4] {
+                [&id, label, bytes, kind]
+            });
+        bulk.execute(rusqlite::params_from_iter(params))?;
+    }
+    for (label, bytes, kind) in tail {
+        single.execute(params![id, label, bytes, kind])?;
+    }
+    Ok(())
+}
+
+pub(super) fn index(
+    g: &Grant,
+    tx: &rusqlite::Transaction<'_>,
+    summary: &mut Summary,
+    mut progress: impl FnMut(&Summary),
+) -> Result<()> {
     let roots = g.roots().collect::<Vec<_>>();
     // Bounded backpressure. Only the coordinator writes SQLite.
     for chunk in roots.chunks(4) {
@@ -126,18 +146,7 @@ pub(super) fn index(
                 summary.links += batch.links;
                 summary.offline += batch.offline;
                 summary.errors += batch.errors;
-                let (chunks, tail) = batch.rows.as_chunks::<WIDTH>();
-                for chunk in chunks {
-                    let params = chunk.iter().flat_map(
-                        |(label, bytes, kind)| -> [&dyn rusqlite::ToSql; 4] {
-                            [&summary.id, label, bytes, kind]
-                        },
-                    );
-                    bulk.execute(rusqlite::params_from_iter(params))?;
-                }
-                for (label, bytes, kind) in tail {
-                    single.execute(params![summary.id, label, bytes, kind])?;
-                }
+                insert_rows(tx, summary.id, &batch.rows)?;
                 summary.files += batch.rows.len() as u64;
                 for (_, bytes, _) in batch.rows {
                     summary.bytes = summary.bytes.checked_add(bytes).ok_or("size overflow")?;
@@ -309,7 +318,7 @@ fn quick_scopes_and_cancellation() -> Result<()> {
 }
 
 #[test]
-#[ignore = "generates 50,000 local files and requires the release worker"]
+#[ignore = "reads nameless volume USN records, generates 50,000 files and requires the release worker"]
 fn restart_speed() -> Result<()> {
     let base = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
@@ -328,8 +337,9 @@ fn restart_speed() -> Result<()> {
             fs::write(d.join(format!("{j}.txt")), [42; 128])?;
         }
     }
-    for round in 0..3 {
+    for round in 0..6 {
         let state = tempfile::tempdir_in(&base)?;
+        let control = tempfile::tempdir_in(&base)?;
         for phase in ["first", "unchanged", "changed"] {
             if phase == "changed" {
                 fs::write(root.join("dir-1/0.txt"), [0; 17])?;
@@ -338,16 +348,39 @@ fn restart_speed() -> Result<()> {
                 fs::rename(root.join("dir-4/1.txt"), root.join("dir-5/moved.txt"))?;
                 fs::rename(root.join("dir-6"), root.join("renamed"))?;
             }
-            let start = std::time::Instant::now();
-            let g = Grant::local(root, &[], false)?.quick()?;
-            let s = scan(state.path(), &image, &g, |_| {})?;
-            println!(
-                "{round} {phase} {:.2} ms",
-                start.elapsed().as_secs_f64() * 1000.
-            );
+            let measure = |dir: &Path, journal: bool| -> Result<Summary> {
+                let start = std::time::Instant::now();
+                let g = Grant::local(root, &[], false)?.quick()?;
+                let g = if journal { g.allow_journal() } else { g };
+                let s = scan(dir, &image, &g, |_| {})?;
+                println!(
+                    "{round} {phase} journal={journal} {:.2} ms dirs={:?}",
+                    start.elapsed().as_secs_f64() * 1000.,
+                    s.journal_directories
+                );
+                Ok(s)
+            };
+            let (s, ordinary) = if round % 2 == 0 {
+                (
+                    measure(state.path(), true)?,
+                    measure(control.path(), false)?,
+                )
+            } else {
+                let ordinary = measure(control.path(), false)?;
+                (measure(state.path(), true)?, ordinary)
+            };
+            assert_eq!(s.change, ordinary.change);
             assert_eq!(
                 (s.files, s.bytes, s.errors),
                 (50000, if phase == "changed" { 6399816 } else { 6400000 }, 0)
+            );
+            assert_eq!(
+                s.journal_directories,
+                Some(match phase {
+                    "first" => 501,
+                    "unchanged" => 0,
+                    _ => 7,
+                })
             );
             if phase != "first" {
                 let change = s.change.as_ref().unwrap();

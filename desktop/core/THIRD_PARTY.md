@@ -6,6 +6,8 @@ The read-only quick inventory adapts the size extraction from [listing.rs](https
 
 The separate refresh implementation uses [FSCTL_READ_FILE_USN_DATA](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_read_file_usn_data) on eligible file handles and nonrecursive notification signals on selected directories. It does not import the upstream volume reader. Every review repeats enumeration. Missing or unsupported records, missing watches, dirty directories, expired continuity and incomplete baselines fall back to hashing. No journal cursor survives the one-shot grant.
 
+The separately confirmed quick inventory in src/scan/journal.rs adapts the unprivileged journal query, cursor checks and parent reference matching in [usn.rs](https://github.com/gelenmedya/rustyfiles/blob/76e90a074bd2736c75bd75fd30eada474cd88429/crates/rf-win/src/usn.rs) and restart strategy in [indexer.rs](https://github.com/gelenmedya/rustyfiles/blob/76e90a074bd2736c75bd75fd30eada474cd88429/crates/rf-win/src/indexer.rs) under the same license. Witchup uses the pinned root handle, accepts only nameless V2 records, matches hard links, validates the stored manifest and never starts a watcher or privileged helper. See validation/vault-scan-speed.md for tests. The one-shot hash review above remains separate.
+
 MIT License
 
 Copyright (c) 2026 Özer Güzel (gelenmedya)

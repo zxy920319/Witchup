@@ -53,6 +53,11 @@ pub async fn scan_disks(
         let grant=if quick.unwrap_or(false){grant.quick().map_err(|_|"快速盘点不能同时查重")?}else{grant};
         let names=grant.ranges().join("\n");
         if !visible(&window)||!cleanup::confirm_action(&window,&format!("合并扫描以下位置？\n{names}\n{mode}。查重下限 {minimum} MiB。跳过受保护位置和链接，不会修改文件。"),windows_sys::w!("确认磁盘扫描"))||!visible(&window){return Ok(false)}
+        let grant = if quick.unwrap_or(false) && grant.ranges().len() == 1 && visible(&window)
+            && cleanup::confirm_action(&window,"本次允许读取所在卷的无文件名 USN 变更记录吗？记录包含所选目录以外的文件和父目录编号。仅保存授权范围内的索引和编号。拒绝则按原范围完整盘点。",windows_sys::w!("可选的 NTFS 增量盘点")) {
+            grant.allow_journal()
+        } else { grant };
+        if !visible(&window) {return Ok(false)}
         begin_combined(&d,image,grant,reconcile,tracked)
     }).await.map_err(|_|"扫描准备中断")?
 }
