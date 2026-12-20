@@ -66,6 +66,25 @@ fn nested_manual_removal() -> Result<()> {
     exercise(1, true)
 }
 fn exercise(interruption: u8, nested: bool) -> Result<()> {
+    run_checkout(interruption, nested, None)
+}
+#[test]
+fn joint_manual_finish_manual_remove() -> Result<()> {
+    run_checkout(1, true, Some(false))
+}
+#[test]
+fn joint_manual_finish_auto_remove() -> Result<()> {
+    run_checkout(0, true, Some(false))
+}
+#[test]
+fn joint_auto_finish_manual_remove() -> Result<()> {
+    run_checkout(1, true, Some(true))
+}
+#[test]
+fn joint_auto_finish_auto_remove() -> Result<()> {
+    run_checkout(0, true, Some(true))
+}
+fn run_checkout(interruption: u8, nested: bool, automatic: Option<bool>) -> Result<()> {
     let path = std::env::current_exe()?
         .ancestors()
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
@@ -216,9 +235,14 @@ fn exercise(interruption: u8, nested: bool) -> Result<()> {
     };
     ledger.record(&k, Event::Approved, bound.fingerprint(), live)?;
     let db = control(dir)?;
-    db.execute(
-        "UPDATE turns SET phase='started' WHERE execution=?",
-        [k.execution],
+    ledger.receipt(
+        &k,
+        witchup_file_worker::Launch {
+            pid: 42,
+            created: 123,
+        },
+        [42; 32],
+        live,
     )?;
     let after = [14; 32];
     ledger.record(&k, Event::Result, after, live)?;
@@ -397,6 +421,64 @@ fn exercise(interruption: u8, nested: bool) -> Result<()> {
             checks: Some(0),
         })
     };
+    if let Some(finish) = automatic {
+        use crate::tools::proposal::completion;
+        let remove = interruption == 0;
+        if remove {
+            load()?.choose(dir, true, |_| true)?;
+        }
+        assert_eq!(load()?.automatic(), remove);
+        assert!(!completion::read(dir, k.execution)?.enabled);
+        let done = std::cell::Cell::new(false);
+        let evidence = || {
+            if done.get() {
+                query()
+            } else {
+                Err("not done".into())
+            }
+        };
+        let before = load()?.verify_and_remove(dir, &image, false, &live, evidence, |_| panic!());
+        assert!(!before.unwrap_or(false) && tree.exists());
+        done.set(completion::simulated_completion(
+            dir,
+            k.execution,
+            finish,
+            || {
+                assert!(!finish);
+                true
+            },
+        )?);
+        assert!(done.get());
+        assert_eq!(
+            completion::read(dir, k.execution)?.state,
+            if finish { "done" } else { "off" }
+        );
+        assert_eq!(load()?.automatic(), remove);
+        fs::write(tree.join("unexpected"), "keep")?;
+        assert!(
+            load()?
+                .verify_and_remove(dir, &image, !remove, &live, evidence, |_| panic!())
+                .is_err()
+        );
+        assert!(done.get() && tree.exists());
+        fs::remove_file(tree.join("unexpected"))?;
+        let removed =
+            load()?.verify_and_remove(dir, &image, false, &live, evidence, |_| panic!())?;
+        assert_eq!(removed, remove);
+        if !remove {
+            assert!(tree.exists());
+            assert!(load()?.verify_and_remove(dir, &image, true, &live, evidence, |_| true)?);
+        }
+        assert!(!tree.exists());
+        assert_eq!(load()?.status(), "removed");
+        assert_eq!(git(&repo, &["rev-parse", &source]), head);
+        assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains(&source));
+        fs::create_dir(&tree)?;
+        fs::write(tree.join("keep"), "keep")?;
+        assert!(!load()?.verify_and_remove(dir, &image, false, &live, evidence, |_| panic!())?);
+        assert!(tree.join("keep").exists());
+        return Ok(());
+    }
     if nested {
         let c = control(dir)?;
         let saved: Vec<u8> =
