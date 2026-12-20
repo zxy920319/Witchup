@@ -254,6 +254,10 @@ const bytes = computed(
     ) || 0,
 );
 const actions: Record<string, string> = {
+  weight_register: "登记模型来源",
+  weight_hold: "隔离模型",
+  weight_disable: "停用模型",
+  weight_enable: "启用模型",
   preference: "文件偏好",
   hold: "隔离",
   restore: "恢复",

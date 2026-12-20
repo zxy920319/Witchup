@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WeightActions from "./WeightActions.vue";
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{
@@ -102,9 +103,11 @@ onBeforeUnmount(() => {
     >
       <option value="workflow">核对工作流依赖</option>
       <option value="catalog">替换本机建议目录</option>
+      <option value="weight">独立模型管理</option>
       <option value="read">查看建议与记录实测</option>
     </select>
-    <template v-if="kind === 'read'">
+    <WeightActions v-if="kind === 'weight'" :id="id" :files="files" />
+    <template v-else-if="kind === 'read'">
       <select
         data-model
         aria-label="本页模型"

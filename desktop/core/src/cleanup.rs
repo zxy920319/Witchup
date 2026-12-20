@@ -3,6 +3,8 @@
 mod preference;
 #[path = "purge.rs"]
 mod purge;
+#[path = "weight.rs"]
+pub mod weight;
 use super::*;
 pub use preference::prefer;
 pub use purge::{Disposal, Mode};
@@ -365,24 +367,27 @@ impl Preview {
         if eligible(dir, &p, &self.rs, &f) != Some(row.kind) {
             return Err("not eligible".into());
         }
-        let folder = parent.join(".witchup-vault-hold");
-        if !folder.try_exists()? {
-            fs::create_dir(&folder)?
-        }
-        let _pins2 = local_directory(&folder)?;
-        let token: String = c.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
-        let dst = folder.join(format!("{token}.hold"));
-        c.execute("INSERT INTO local_holds(scope,relative,stamp,digest,bytes,token,phase) VALUES(?,?,?,?,?,?,'pending')",params![self.grant.scope()?,row.relative,row.stamp,row.digest,row.bytes,token])?;
-        let id = c.last_insert_rowid();
-        self.grant.check_root()?;
-        #[cfg(test)]
-        interruption(1);
-        rename(&f, &dst)?;
-        #[cfg(test)]
-        interruption(2);
-        c.execute("UPDATE local_holds SET phase='held' WHERE id=?", [id])?;
-        Ok(id)
+        isolate(&self.grant, &c, parent, &f, row)
     }
+}
+fn isolate(grant: &Grant, c: &Connection, parent: &Path, f: &File, row: &Candidate) -> Result<i64> {
+    let folder = parent.join(".witchup-vault-hold");
+    if !folder.try_exists()? {
+        fs::create_dir(&folder)?
+    }
+    let _pins2 = local_directory(&folder)?;
+    let token: String = c.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+    let dst = folder.join(format!("{token}.hold"));
+    c.execute("INSERT INTO local_holds(scope,relative,stamp,digest,bytes,token,phase) VALUES(?,?,?,?,?,?,'pending')",params![grant.scope()?,row.relative,row.stamp,row.digest,row.bytes,token])?;
+    let id = c.last_insert_rowid();
+    grant.check_root()?;
+    #[cfg(test)]
+    interruption(1);
+    rename(f, &dst)?;
+    #[cfg(test)]
+    interruption(2);
+    c.execute("UPDATE local_holds SET phase='held' WHERE id=?", [id])?;
+    Ok(id)
 }
 fn verified(
     image: &Image,
@@ -519,7 +524,7 @@ fn interruption(point: u8) {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
-    fn worker() -> Result<Image> {
+    pub(super) fn worker() -> Result<Image> {
         use sha2::{Digest, Sha256};
         let path = std::env::current_exe()?
             .ancestors()

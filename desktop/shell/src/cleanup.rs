@@ -577,3 +577,49 @@ fn tree_action(
     plan.apply(&live).map_err(|_| "interrupted")?;
     Ok(Some((files, bytes)))
 }
+
+#[tauri::command]
+pub async fn weight_action(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    entry: i64,
+    action: api::weight::Action,
+) -> Result<bool, ()> {
+    let d = state.inner().clone();
+    if !check(&window, &d) {
+        return Err(());
+    }
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("选择原内容扫描的独立模型目录")
+        .pick_folder()
+        .await
+    else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut session = d.cleanup.try_lock().map_err(|_| ())?;
+        let active = || check(&window, &d);
+        if !active() {
+            return Err(());
+        }
+        session.preview = None;
+        let worker = image().map_err(|_| ())?;
+        let selected = api::weight::Target {
+            dir: &d.dir,
+            root: folder.path(),
+            image: &worker,
+            run: id,
+            entry,
+        };
+        selected
+            .apply(
+                action,
+                |msg| active() && confirm_action(&window, msg, windows_sys::w!("确认独立模型操作")),
+                active,
+            )
+            .map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}

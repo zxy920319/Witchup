@@ -475,6 +475,7 @@ fn main() {
             cleanup::cleanup_discard,
             cleanup::cleanup_records,
             cleanup::file_preference,
+            cleanup::weight_action,
             cleanup::completed_estimate,
             cleanup::completed_dependencies,
             cleanup::local_delivery,
