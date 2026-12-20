@@ -18,6 +18,8 @@ type View = {
     root: number[] | null;
     hour: number;
     alerts: boolean;
+    limit: number;
+    delta: number;
     message: string | null;
   };
   result: string | null;
@@ -28,6 +30,8 @@ const data = ref<View>(),
   period = ref("day"),
   root = ref<number[] | null>(null),
   alerts = ref(false),
+  limit = ref(100),
+  delta = ref(20),
   hour = ref(10);
 const max = computed(() =>
   Math.max(1, ...(data.value?.rows ?? []).map((r) => r.bytes)),
@@ -41,7 +45,14 @@ async function load(kind = "read") {
   error.value = "";
   const action =
     kind === "enable"
-      ? { kind, root: root.value, hour: hour.value, alerts: alerts.value }
+      ? {
+          kind,
+          root: root.value,
+          hour: hour.value,
+          alerts: alerts.value,
+          limit: alerts.value ? limit.value : 100,
+          delta: alerts.value ? delta.value : 20,
+        }
       : kind === "export"
         ? { kind, scan: data.value?.rows.at(-1)?.scan }
         : { kind };
@@ -77,6 +88,10 @@ onMounted(() => load());
                 : "未安排扫描"
             }}{{ data.plan.alerts ? " · 容量提醒已开" : "" }}</strong
           >
+          <p v-if="data.plan.alerts">
+            可用空间低于 {{ data.plan.limit }} GiB 或一天减少至少
+            {{ data.plan.delta }} GiB
+          </p>
           <button data-stop :disabled="busy" @click="load('stop')">
             停止巡检和提醒
           </button></template
@@ -101,17 +116,39 @@ onMounted(() => load());
             <input v-model.number="hour" type="number" min="0" max="23"
           /></label>
           <label><input v-model="alerts" type="checkbox" /> C 盘容量提醒</label>
+          <template v-if="alerts">
+            <label
+              >剩余不足（GiB）<input
+                type="number"
+                v-model.number="limit"
+                min="1"
+                data-limit
+            /></label>
+            <label
+              >一天减少至少（GiB）<input
+                type="number"
+                v-model.number="delta"
+                min="1"
+                data-delta
+            /></label>
+          </template>
           <button
             data-arm
-            :disabled="busy || (!root && !alerts)"
+            :disabled="
+              busy ||
+              (!root && !alerts) ||
+              (alerts &&
+                ![limit, delta].every(
+                  (n) => Number.isInteger(n) && n >= 1 && n <= 4294967295,
+                ))
+            "
             @click="load('enable')"
           >
             确认本次授权
           </button>
         </template>
         <p>
-          从文件盘点页保存目录。错过时间会在当天空闲时补扫元数据。容量低于 100
-          GiB 或一天内减少至少 20 GiB 时在应用内提醒。
+          从文件盘点页保存目录。错过时间会在当天空闲时补扫元数据。启用容量提醒后每十分钟核对一次，应用内提醒间隔超过一小时。
         </p>
       </section>
       <nav>

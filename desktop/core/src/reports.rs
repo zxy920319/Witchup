@@ -31,7 +31,13 @@ pub fn due(
     Ok(true)
 }
 const G: u64 = 1 << 30;
-pub fn capacity(dir: &Path, now: i64) -> Result<Option<String>> {
+#[derive(Debug, PartialEq)]
+pub enum Capacity {
+    Clear,
+    Suppressed,
+    Notice(String),
+}
+pub fn capacity(dir: &Path, now: i64, limit: u32, delta: u32) -> Result<Capacity> {
     let mut free = 0;
     if unsafe {
         windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
@@ -44,9 +50,12 @@ pub fn capacity(dir: &Path, now: i64) -> Result<Option<String>> {
     {
         return Err(std::io::Error::last_os_error().into());
     }
-    sample(dir, now, free)
+    sample(dir, now, free, limit, delta)
 }
-fn sample(dir: &Path, now: i64, free: u64) -> Result<Option<String>> {
+fn sample(dir: &Path, now: i64, free: u64, limit: u32, delta: u32) -> Result<Capacity> {
+    if limit == 0 || delta == 0 {
+        return Err("invalid threshold".into());
+    }
     let mut c = db(dir)?;
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute("DELETE FROM disk_samples WHERE t<=?1-86400 OR t>?1", [now])?;
@@ -56,7 +65,7 @@ fn sample(dir: &Path, now: i64, free: u64) -> Result<Option<String>> {
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if last.is_some_and(|t| now - t < 600) {
-        return Ok(None);
+        return Ok(Capacity::Suppressed);
     }
     let old: Option<u64> = tx
         .query_row(
@@ -66,11 +75,11 @@ fn sample(dir: &Path, now: i64, free: u64) -> Result<Option<String>> {
         )
         .optional()?;
     let mut notes = Vec::new();
-    if free < 100 * G {
-        notes.push("C 盘可用空间低于 100 GiB")
+    if free < u64::from(limit) * G {
+        notes.push(format!("C 盘可用空间低于 {limit} GiB"))
     }
-    if old.is_some_and(|x| x.saturating_sub(free) >= 20 * G) {
-        notes.push("24 小时内可用空间减少至少 20 GiB")
+    if old.is_some_and(|x| x.saturating_sub(free) >= u64::from(delta) * G) {
+        notes.push(format!("24 小时内可用空间减少至少 {delta} GiB"))
     }
     let send = !notes.is_empty() && alert.is_none_or(|t| now - t > 3600);
     tx.execute(
@@ -78,7 +87,13 @@ fn sample(dir: &Path, now: i64, free: u64) -> Result<Option<String>> {
         params![now, free, send],
     )?;
     tx.commit()?;
-    Ok(send.then(|| notes.join(" · ")))
+    Ok(if send {
+        Capacity::Notice(notes.join(" · "))
+    } else if notes.is_empty() {
+        Capacity::Clear
+    } else {
+        Capacity::Suppressed
+    })
 }
 #[derive(Serialize, serde::Deserialize, Copy, Clone)]
 #[serde(rename_all = "lowercase")]
@@ -196,12 +211,22 @@ mod tests {
     fn alerts_window() -> Result<()> {
         let d = tempfile::tempdir()?;
         let p = d.path();
-        assert_eq!(sample(p, 0, 120 * G)?, None);
-        assert!(sample(p, 600, 100 * G)?.unwrap().starts_with("24"));
-        assert_eq!(sample(p, 4200, 99 * G)?, None);
-        assert!(sample(p, 4800, 99 * G)?.unwrap().contains('·'));
-        assert_eq!(sample(p, 86400, 100 * G)?, None);
-        assert!(sample(p, 87000, 99 * G)?.unwrap().starts_with("C 盘"));
+        use Capacity::*;
+        assert_eq!(sample(p, 0, 120 * G, 100, 20)?, Clear);
+        assert!(matches!(sample(p,600,100*G,100,20)?,Notice(s) if s.starts_with("24")));
+        assert_eq!(sample(p, 4200, 99 * G, 100, 20)?, Suppressed);
+        assert!(matches!(sample(p,4800,99*G,100,20)?,Notice(s) if s.contains('·')));
+        assert_eq!(sample(p, 86400, 100 * G, 100, 20)?, Clear);
+        assert!(matches!(sample(p,87000,99*G,100,20)?,Notice(s) if s.starts_with("C 盘")));
+        let other = tempfile::tempdir()?;
+        let p = other.path();
+        assert!(sample(p, 0, 120 * G, 0, 3).is_err());
+        assert_eq!(sample(p, 0, 120 * G, 110, 3)?, Clear);
+        assert!(matches!(sample(p,600,117*G,110,3)?,Notice(s) if s.contains("3 GiB")));
+        assert_eq!(sample(p, 1200, 120 * G, 110, 3)?, Clear);
+        assert!(
+            matches!(sample(p,4800,109*G,110,3)?,Notice(s) if s.contains("110 GiB")&&s.contains("3 GiB"))
+        );
         Ok(())
     }
     #[test]

@@ -22,3 +22,49 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(old, "DATA", Path(tmp)),
     assert [len(list(folder.glob(f"*-{p}报.md"))) for p in "日周月"] == [3, 2, 2]
     assert "包含 2 天" in (folder/"2026-01-26-周报.md").read_text(encoding="utf8")
 print("legacy alerts=5; daily=3 weekly=2 monthly=2; repeated date deduplicated")
+
+# Invoke only the timer callback. No tray, monitor process, workers or persistent settings.
+import ast
+import time
+from unittest.mock import Mock
+tree = ast.parse((Path(sys.argv[1])/"witchup_vault/monitor.py").read_bytes())
+tick, = (m for m in ast.walk(tree) if isinstance(m, ast.FunctionDef) and m.name == "tick")
+def panel():
+    obj = Mock(busy=False, next_poll=0, next_alert=0, roots=[], flows=[])
+    obj.notifications.empty.return_value = True
+    obj.opts = {"online": Mock()}
+    return obj
+
+prefs = {"daily":True,"hour":10}
+clock = Mock()
+cal = Mock()
+ns = dict(sv=old, time=clock, datetime=cal, o=SimpleNamespace(pref=prefs.get,setting=prefs.__setitem__),
+          Studio=SimpleNamespace(unique=lambda paths:paths), Path=Path)
+exec(compile(ast.Module([tick],[]), "old timer", "exec"), ns)
+ui = panel()
+for day, offset, busy in [(1,0,False),(1,4000,True),(1,8000,False),(1,9000,False),(2,4000,False)]:
+    if offset == 9000:
+        assert ui.task.call_count == 1
+        ui = panel()
+    now = datetime.datetime(2026,2,day,9) + datetime.timedelta(seconds=offset)
+    clock.time.return_value = now.timestamp()
+    cal.date.today.return_value = now.date()
+    clock.localtime.return_value = now.timetuple()
+    ui.busy = busy
+    ns["tick"](ui)
+assert ui.task.call_count == 1 and prefs["ran"] == "2026-02-02"
+for limit, delta, cases in [
+    (100,20,[(0,120,0),(600,100,1),(4200,99,1),(4800,99,2),(86400,100,2),(87000,99,3)]),
+    (110,3,[(0,120,0),(600,117,1),(1200,120,1),(4800,109,2)])
+]:
+    ui=panel()
+    prefs.clear()
+    prefs.update(alerts=True,limit=limit,delta=delta)
+    with patch.object(old.o,"pref",prefs.get), patch.object(old.o,"setting",prefs.__setitem__), \
+            patch.object(old,"time",clock), patch.object(old.shutil,"disk_usage") as disk:
+        for offset, free, count in cases:
+            clock.time.return_value=100000+offset
+            disk.return_value=SimpleNamespace(free=free*g)
+            ns["tick"](ui)
+            assert ui.notify.call_count == count, (offset,ui.notify.call_count,count)
+print("legacy timer: missed hour, busy, restart, next day; default 3 and custom 2 notifications")

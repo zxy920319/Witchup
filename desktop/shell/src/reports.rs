@@ -8,6 +8,8 @@ pub(super) struct Plan {
     pub root: Option<[u8; 16]>,
     hour: u8,
     alerts: bool,
+    limit: u32,
+    delta: u32,
     pub(super) notice: Option<String>,
     message: Option<&'static str>,
     #[serde(skip)]
@@ -42,12 +44,13 @@ pub(super) fn tick(d: &Arc<Desktop>) {
         j.patrol.clone()
     };
     if plan.alerts && now >= plan.next {
-        let alert = reports::capacity(&d.dir, now as i64);
+        let alert = reports::capacity(&d.dir, now as i64, plan.limit, plan.delta);
         let mut j = d.job.lock().unwrap();
         j.patrol.next = now + 600;
         j.sequence += 1;
         match alert {
-            Ok(Some(s)) => j.patrol.notice = Some(s),
+            Ok(reports::Capacity::Notice(s)) => j.patrol.notice = Some(s),
+            Ok(reports::Capacity::Clear) => j.patrol.notice = None,
             Err(_) => j.patrol.notice = Some("无法读取 C 盘容量".into()),
             _ => {}
         }
@@ -81,6 +84,8 @@ pub enum Action {
         root: Option<[u8; 16]>,
         hour: u8,
         alerts: bool,
+        limit: u32,
+        delta: u32,
     },
     Export {
         scan: i64,
@@ -132,8 +137,19 @@ fn run(
             j.sequence += 1;
             result = Some("已停止巡检和提醒")
         }
-        Action::Enable { root, hour, alerts } => {
-            if hour > 23 || (!alerts && root.is_none()) || std::env::args_os().len() != 1 {
+        Action::Enable {
+            root,
+            hour,
+            alerts,
+            limit,
+            delta,
+        } => {
+            if limit == 0
+                || delta == 0
+                || hour > 23
+                || (!alerts && root.is_none())
+                || std::env::args_os().len() != 1
+            {
                 return Err("请从普通桌面入口设置有效巡检".into());
             }
             let mut j = d.job.lock().unwrap();
@@ -154,7 +170,7 @@ fn run(
                 ));
             }
             if alerts {
-                note.push_str("每十分钟读取 C 盘可用空间，保留一天样本。")
+                note.push_str(&format!("每十分钟读取 C 盘可用空间，保留一天样本。低于 {limit} GiB 或一天减少至少 {delta} GiB 时在应用内提醒。"))
             }
             if cleanup::confirm_action(w, &note, windows_sys::w!("确认本次巡检授权")) && visible()
             {
@@ -163,6 +179,8 @@ fn run(
                     root,
                     hour,
                     alerts,
+                    limit,
+                    delta,
                     ..Plan::default()
                 };
                 result = Some("本次运行已授权")
