@@ -165,9 +165,11 @@ async function checkRemote() {
     ].join(" · ");
   } catch (reason) {
     remote.value =
-      reason === "no_unique_pull"
-        ? "未查到唯一的当前交付，请检查绑定或同时填写要核对的 PR 链接。"
-        : "远端状态未知。请检查 PR 链接、工单号、客户端绑定与网络。";
+      reason === "historical_delivery"
+        ? "该工单只有历史交付，无法关联当前快照。未查询 GitHub。"
+        : reason === "no_unique_pull"
+          ? "未查到唯一的当前交付，请检查绑定或同时填写要核对的 PR 链接。"
+          : "远端状态未知。请检查 PR 链接、工单号、客户端绑定与网络。";
   } finally {
     busy.value = false;
   }

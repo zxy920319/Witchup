@@ -456,7 +456,7 @@ pub async fn remote_delivery(
             let key=ticket.as_deref().ok_or("invalid")?;
             let project=witchup_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
             if !live()||!confirm(format!("只读查询项目 {project} 的工单 {key}，查找当前交付对应的唯一 PR？访问 GitHub 前将再次确认。")){return Ok(None)}
-            PullRequest::discover(key,live).map_err(|_|"no_unique_pull")?
+            PullRequest::current_pull(key,live).map_err(|_|"no_unique_pull")?.ok_or("historical_delivery")?
         }else{url};
         let request=PullRequest::parse(&url).map_err(|_|"invalid")?;
         let prompt=format!("允许本次使用已安装的 GitHub CLI 联网只读查询以下 PR 及其目标分支的提交关系？\n{url}\n同时比对本机工单交付回执，不改变工单状态。不发送本地路径、分支、文件或提交编号。");

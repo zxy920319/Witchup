@@ -104,7 +104,12 @@ impl PullRequest {
     }
     fn associate(&self, dir: &Path, e: &mut RemoteEvidence) -> Result<()> {
         e.ticket = None;
-        if e.state == "merged" && e.included == Some(true) && e.merge.is_some() {
+        if e.state == "merged"
+            && e.repo_id != 0
+            && e.source_id == e.repo_id
+            && e.included == Some(true)
+            && e.merge.as_deref().is_some_and(valid_oid)
+        {
             let (commit, pr) = self.publication_proofs(&e.target, &e.head)?;
             if let Some(t) =
                 crate::coordinator::Ledger::open(dir)?.delivery_candidate(commit, pr)?
@@ -130,12 +135,20 @@ impl PullRequest {
     /// A unique delivery is a locator only. Ask again before contacting
     /// GitHub and revalidate the trace during verification.
     pub fn discover(key: &str, live: impl Fn() -> bool) -> Result<String> {
+        Self::current_pull(key, live)?.ok_or_else(|| "no current delivery".into())
+    }
+    /// None means Hub explicitly marked every recorded delivery historical.
+    /// No historical locator may be used for a network query or checkout hold.
+    pub fn current_pull(key: &str, live: impl Fn() -> bool) -> Result<Option<String>> {
         let (repo, trace) = crate::tools::proposal::evidence::trace(key, &live)?;
-        let mut current = trace["Deliveries"]
-            .as_array()
-            .ok_or("no deliveries")?
-            .iter()
-            .filter(|v| v["Current"] == true);
+        if !live() {
+            return Err("cancelled".into());
+        }
+        let rows = trace["Deliveries"].as_array().ok_or("no deliveries")?;
+        if !rows.is_empty() && rows.iter().all(|d| d["Current"] == false) {
+            return Ok(None);
+        }
+        let mut current = rows.iter().filter(|v| v["Current"] == true);
         let git = &current.next().ok_or("missing delivery")?["Git"];
         let [item] = git["Merges"].as_array().ok_or("missing pulls")?.as_slice() else {
             return Err("select one pull".into());
@@ -151,7 +164,7 @@ impl PullRequest {
         let number = item["pr"].as_u64().ok_or("missing number")?;
         let url = format!("https://github.com/{name}/pull/{number}");
         Self::parse(&url)?;
-        Ok(url)
+        Ok(Some(url))
     }
     pub fn hub_delivery(
         &self,
@@ -517,6 +530,8 @@ mod tests {
             if i == 1 {
                 for damage in [
                     "DELETE FROM turn_events WHERE kind='unit'",
+                    "DELETE FROM turn_events WHERE kind='acceptance'",
+                    "UPDATE turn_events SET proof=zeroblob(32) WHERE kind='unit'",
                     "UPDATE turn_events SET proof=zeroblob(32) WHERE kind='integration'",
                     "UPDATE turn_events SET proof=zeroblob(31) WHERE kind='build'",
                     "UPDATE turn_events SET ack=0 WHERE kind='exit_ok'",
@@ -538,6 +553,22 @@ mod tests {
                 }
             }
             assert_eq!(ledger.existing(&k)?.as_deref(), Some("review"));
+            for state in ["draft", "open", "closed"] {
+                e.state = state;
+                p.associate(dir.path(), &mut e)?;
+                assert!(e.ticket.is_none());
+            }
+            e.state = "merged";
+            for source in [0, 2] {
+                e.source_id = source;
+                p.associate(dir.path(), &mut e)?;
+                assert!(e.ticket.is_none());
+            }
+            e.source_id = 1;
+            e.merge = Some("invalid".into());
+            p.associate(dir.path(), &mut e)?;
+            assert!(e.ticket.is_none());
+            e.merge = Some("2".repeat(40));
             other.associate(dir.path(), &mut e)?;
             assert!(e.ticket.is_none());
             e.included = Some(false);
@@ -553,6 +584,19 @@ mod tests {
             assert!(e.ticket.is_none());
             e.head = head.clone();
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "explicit read-only Hub verification of a historical delivery"]
+    fn historical_delivery_is_not_current() -> Result<()> {
+        let key = std::env::var("WITCHUP_TEST_TICKET")?;
+        let (repo, trace) = crate::tools::proposal::evidence::trace(&key, || true)?;
+        let rows = trace["Deliveries"].as_array().ok_or("missing history")?;
+        assert!(!rows.is_empty() && rows.iter().all(|d| d["Current"] == false));
+        assert!(rows.iter().any(|d| d["Git"]["Repository"] == repo["id"]
+            && d["Git"]["Snapshot"] != trace["Steps"][0]["Snapshot"]));
+        assert!(PullRequest::current_pull(&key, || true)?.is_none());
+        assert!(PullRequest::discover(&key, || true).is_err());
         Ok(())
     }
     #[test]

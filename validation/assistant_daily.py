@@ -29,7 +29,14 @@ def check(repo, variant, rev):
         """], cwd=root, env=env, check=True)
         assert not (home / "assistant.dpapi").exists()
         print(variant, rev, "missing runtime refused without binding", flush=True)
-        for script in ("assistant_boundaries.mjs", "followup.mjs"):
+        # Replace only the three imported transports in the temporary copy.
+        # The real legacy gate and readback logic run without any external calls.
+        delivery = (root / "delivery.ts").read_text(encoding="utf-8").splitlines()
+        assert delivery[:3] == ["import {execFileSync} from 'node:child_process'",
+                                "import {git} from './development.ts'", "import {witch} from './dispatch.ts'"]
+        (root / "delivery_fixture.ts").write_text(
+            "const {execFileSync,git,witch} = globalThis.fixture\n" + "\n".join(delivery[3:]), encoding="utf-8")
+        for script in ("assistant_boundaries.mjs", "followup.mjs", "delivery_parity.mjs"):
             subprocess.run(["node", "--input-type=module", "-e",
                             Path(__file__).with_name(script).read_text(encoding="utf8")],
                            cwd=root, env={**env, "FIXTURE_VARIANT": variant}, check=True, timeout=30)

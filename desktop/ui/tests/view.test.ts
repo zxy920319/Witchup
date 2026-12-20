@@ -811,6 +811,12 @@ it("only queries an explicit pull and clears evidence on changes", async () => {
     url: "",
     ticket: "TEST-1",
   });
+  mock.mockRejectedValueOnce("historical_delivery");
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.get("[data-remote-status]").text()).toContain("只有历史交付");
+  expect(v.get("[data-remote-status]").text()).toContain("未查询 GitHub");
+  expect(v.text()).not.toContain("Hub 当前交付已匹配");
   v.unmount();
 });
 it("requires a ticket for checkout parking and recovers offline without sending paths", async () => {
