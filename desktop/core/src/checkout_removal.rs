@@ -310,7 +310,12 @@ impl CheckoutRemoval {
         let binding = remote.binding.as_ref().ok_or("missing binding")?;
         crate::tools::proposal::evidence::require_done(
             key,
-            &binding.ticket,
+            (
+                &binding.ticket,
+                &binding.execution,
+                &binding.snapshot,
+                &binding.digest,
+            ),
             &remote.source,
             &remote.target,
             live,

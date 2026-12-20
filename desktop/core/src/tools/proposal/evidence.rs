@@ -35,16 +35,16 @@ pub(crate) fn trace(key: &str, live: impl Fn() -> bool) -> Result<(Value, Value)
 }
 pub(crate) fn require_done(
     key: &str,
-    id: &str,
+    binding: (&str, &str, &str, &str),
     branch: &str,
     target: &str,
     live: &dyn Fn() -> bool,
 ) -> Result<()> {
-    read_trace(key, Some((id, branch, target)), live).map(|_| ())
+    read_trace(key, Some((binding, branch, target)), live).map(|_| ())
 }
 fn read_trace(
     key: &str,
-    done: Option<(&str, &str, &str)>,
+    done: Option<((&str, &str, &str, &str), &str, &str)>,
     live: &dyn Fn() -> bool,
 ) -> Result<(Value, Value)> {
     let project = evidence_project(key)?;
@@ -123,7 +123,21 @@ fn read_trace(
     {
         return Err("changed ticket".into());
     }
-    if let Some((id, branch, target)) = done {
+    if let Some((binding, branch, target)) = done {
+        let (id, execution, snapshot, digest) = binding;
+        let mut current = result["evidence"]["Deliveries"]
+            .as_array()
+            .ok_or("missing deliveries")?
+            .iter()
+            .filter(|v| v["Current"] == true);
+        let row = current.next().ok_or("no current delivery")?;
+        if current.next().is_some()
+            || row["Execution"] != execution
+            || row["Git"]["Snapshot"] != snapshot
+            || row["Digest"] != digest
+        {
+            return Err("delivery changed".into());
+        }
         let now = read("context", json!({"ticket_id":ticket}))?;
         let task = &now["context"]["ticket"];
         if ticket != id
@@ -132,7 +146,8 @@ fn read_trace(
             || now["state"] != "done"
             || task["id"] != id
             || task["project_id"] != project
-            || task["board_state"] != "done"
+            // board_state belongs to the frozen task definition.
+            || now["snapshot_id"] != snapshot
             || task["work_branch"] != branch
             || task["target_branch"] != target
             || status["context"]["project_scopes"]["read"] != true
