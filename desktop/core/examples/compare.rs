@@ -87,6 +87,46 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    if env::args().nth(1).as_deref() == Some("--temp-rules") {
+        use witchup_core::cleanup;
+        let temp = root.join("Temp");
+        let state = root.join("probe-state");
+        let protected = temp.join("protected");
+        if env::var_os("LOCALAPPDATA").as_deref() != Some(root.as_os_str())
+            || !state.is_dir()
+            || state.symlink_metadata()?.file_type().is_symlink()
+            || fs::canonicalize(&state)? != fs::canonicalize(&root)?.join("probe-state")
+        {
+            return Err("isolated fixture required".into());
+        }
+        let rules = cleanup::records(&state)?.rules;
+        match env::args().nth(2).as_deref() {
+            Some("protect") if rules.is_empty() => {
+                cleanup::add(&state, &protected, "protect")?;
+                cleanup::add(&state, &protected.join("child"), "allow")?;
+            }
+            Some("remove") if rules.len() == 2 => {
+                let rule = rules
+                    .iter()
+                    .find(|r| r.kind == "protect")
+                    .ok_or("missing")?;
+                cleanup::remove(&state, rule.id)?;
+            }
+            Some("read") => {}
+            _ => return Err("unexpected state".into()),
+        }
+        let grant = Grant::local(&temp, std::slice::from_ref(&state), true)?;
+        let run = scan(&state, &image, &grant, |_| {})?;
+        let p = cleanup::Preview::inspect(&state, &temp, run.id)?;
+        assert!(p.rows.iter().all(|r| r.allocated.is_some()));
+        let choices = p
+            .rows
+            .iter()
+            .map(|r| (&r.relative, r.kind))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        println!("{}", serde_json::to_string(&choices)?);
+        return Ok(());
+    }
     if env::args().nth(1).as_deref() == Some("--cleanup") {
         use witchup_core::cleanup;
         let state = dir.path();

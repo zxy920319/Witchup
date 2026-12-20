@@ -12,7 +12,13 @@ type Held = {
   phase: string;
   at: number;
 };
-type Row = { entry: number; relative: string; bytes: number; kind: string };
+type Row = {
+  entry: number;
+  relative: string;
+  bytes: number;
+  allocated: number | null;
+  kind: string;
+};
 type Preview = { number: number; rows: Row[] };
 const names: Record<string, string> = {
   protect: "保护",
@@ -251,13 +257,20 @@ const preview = ref<Preview>(),
   busy = ref(false),
   message = ref(""),
   failed = ref<string[]>([]);
-const bytes = computed(
+const chosen = computed(
   () =>
-    preview.value?.rows.reduce(
-      (n, r) => n + (selected.value.includes(r.entry) ? r.bytes : 0),
-      0,
-    ) || 0,
+    preview.value?.rows.filter((r) => selected.value.includes(r.entry)) ?? [],
 );
+const bytes = computed(() => chosen.value.reduce((n, r) => n + r.bytes, 0));
+const allocated = computed(() => {
+  let total = 0;
+  for (const row of chosen.value) {
+    if (row.allocated == null || !Number.isSafeInteger(total + row.allocated))
+      return null;
+    total += row.allocated;
+  }
+  return total;
+});
 const actions: Record<string, string> = {
   weight_recover: "重新下载模型",
   weight_register: "登记模型来源",
@@ -467,6 +480,21 @@ async function act(action: string, id = 0) {
           确认隔离
         </button>
       </div>
+      <details v-if="chosen.length" data-picked>
+        <summary>
+          已选明细 · 扫描时磁盘占用
+          {{
+            allocated == null ? "未知" : allocated.toLocaleString() + " 字节"
+          }}
+          · 隔离立即释放 0 字节
+        </summary>
+        <ul>
+          <li v-for="item in chosen" :key="item.entry">
+            {{ item.relative }} · 逻辑大小
+            {{ item.bytes.toLocaleString() }} 字节
+          </li>
+        </ul>
+      </details>
       <div v-if="low.length" class="tools disposal">
         <button
           data-all-low

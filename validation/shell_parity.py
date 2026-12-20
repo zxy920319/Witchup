@@ -114,3 +114,31 @@ tree.delete.assert_called_with(*tree.get_children.return_value)
 tree.insert.assert_called_once_with("", "end", iid="2000", values=["new.txt"], tags=())
 tree.selection_set.assert_called_with("2000")
 print("legacy delayed batch cancelled, 1/2001 selected by original index")
+
+# Logical size and allocation are deliberately different.
+maintenance = module("maintenance")
+callbacks = [n for n in ast.walk(maintenance) if isinstance(n, ast.FunctionDef)
+             and n.name in ("flip", "update_preview", "marklow")]
+assert len(callbacks) == 3
+ui = Mock()
+ui.todo = [dict(p="one.tmp", kind="低风险", bytes=12, allocated=8),
+           dict(p="two.log", kind="人工复核", bytes=5, allocated=4)]
+ui.mark = {"one.tmp", "two.log"}
+ui.rows = [[["☑"]], [["☑"]]]
+ui.tree.selection.return_value = ("0",)
+ui.tree.set.side_effect = lambda *args: "☐"
+fixture = dict(self=ui, size=lambda n: str(n) + " B")
+exec(compile(ast.Module(callbacks, []), "old cleanup", "exec"), fixture)
+ui.update_preview.side_effect = lambda: fixture["update_preview"](ui)
+ui.update_preview()
+assert "已选 2 项" in ui.summary.set.call_args.args[0]
+assert "回收 12 B" in ui.summary.set.call_args.args[0]
+fixture["flip"](SimpleNamespace(keysym="space"))
+assert ui.mark == {"two.log"} and ui.rows[0][0][0] == "☐"
+assert "已选 1 项" in ui.summary.set.call_args.args[0]
+assert "回收 4 B" in ui.summary.set.call_args.args[0]
+assert "隔离立即回收 0 B" in ui.summary.set.call_args.args[0]
+fixture["marklow"](ui)
+assert ui.mark == {"one.tmp"}
+ui.show.assert_called_once_with("清理预览")
+print("legacy selected 2 -> 1, allocated 12 -> 4, explicit low selection and preview")

@@ -369,8 +369,8 @@ it("requires local setup before asking for dispatch, without sending the plan", 
 it("starts cleanup with no selection and submits only the remaining entry", async () => {
   const records = { rules: [], holds: [] };
   const rows = [
-    { entry: 1, relative: "one.tmp", kind: "low", bytes: 12 },
-    { entry: 2, relative: "two.log", kind: "review", bytes: 5 },
+    { entry: 1, relative: "one.tmp", kind: "low", bytes: 12, allocated: 8 },
+    { entry: 2, relative: "two.log", kind: "review", bytes: 5, allocated: 4 },
   ];
   mock.mockImplementation(
     async (name) =>
@@ -394,7 +394,14 @@ it("starts cleanup with no selection and submits only the remaining entry", asyn
   expect(inputs).toHaveLength(2);
   await inputs[0].setValue(true);
   await inputs[1].setValue(true);
+  expect(v.text()).toContain("已选 2 项 · 17 字节");
+  expect(v.get("[data-picked]").text()).toContain("磁盘占用 12 字节");
+  expect(v.findAll("[data-picked] li")).toHaveLength(2);
   await inputs[0].setValue(false);
+  expect(v.get("[data-picked]").text()).toContain("磁盘占用 4 字节");
+  expect(v.get("[data-picked]").text()).toContain("隔离立即释放 0 字节");
+  expect(v.get("[data-picked]").text()).toContain("two.log");
+  expect(v.get("[data-picked]").text()).not.toContain("one.tmp");
   expect(v.text()).toContain("已选 1 项 · 5 字节");
   await v.get("main section button").trigger("click");
   await flushPromises();
@@ -578,6 +585,12 @@ it("keeps expiry manual and only submits explicitly selected low risk rows", asy
   await flushPromises();
   expect(v.get("[data-delete-low]").attributes("disabled")).toBeDefined();
   await v.findAll("main section label input")[1].setValue(true);
+  expect(v.get("[data-delete-low]").attributes("disabled")).toBeDefined();
+  await v.get("[data-all-low]").trigger("click");
+  expect(v.get("[data-picked]").text()).toContain("磁盘占用 未知");
+  await v.get("[data-preview]").trigger("click");
+  await flushPromises();
+  expect(v.find("[data-picked]").exists()).toBe(false);
   expect(v.get("[data-delete-low]").attributes("disabled")).toBeDefined();
   await v.get("[data-all-low]").trigger("click");
   expect(v.text()).toContain("已选 1 项 · 3 字节");

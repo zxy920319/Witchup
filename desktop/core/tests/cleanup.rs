@@ -362,3 +362,38 @@ fn parity_hold_lifecycle() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn preview_rejects_replaced_parent_even_if_target_is_the_same_file() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let data = tempfile::tempdir()?;
+    let root = data.path();
+    let image = image();
+    let child = root.join("child");
+    let path = child.join("30.tmp");
+    fs::create_dir(&child)?;
+    sample(&path, 30)?;
+    add(dir, root, "allow")?;
+    let run = scan(
+        dir,
+        &image,
+        &Grant::local(root, &[dir.into()], true)?,
+        |_| {},
+    )?;
+    let preview = Preview::inspect(dir, root, run.id)?;
+    assert_eq!(preview.rows.len(), 1);
+    let id = fs::metadata(&path)?.modified()?;
+    fs::rename(&child, root.join("moved"))?;
+    let status = std::process::Command::new("cmd.exe")
+        .current_dir(root)
+        .args(["/d", "/c", "mklink", "/J", "child", "moved"])
+        .output()?
+        .status;
+    assert!(status.success());
+    assert_eq!(fs::metadata(&path)?.modified()?, id);
+    assert!(preview.apply(dir, &image, &preview.rows[0]).is_err());
+    assert_eq!(fs::read(root.join("moved/30.tmp"))?, b"fixture");
+    assert!(records(dir)?.holds.is_empty());
+    Ok(())
+}

@@ -285,6 +285,7 @@ pub struct Candidate {
     pub entry: i64,
     pub relative: String,
     pub bytes: u64,
+    pub allocated: Option<u64>,
     pub kind: &'static str,
     #[serde(skip)]
     stamp: [u8; 32],
@@ -328,7 +329,7 @@ impl Preview {
         }
         let rs = rules(&database(dir)?)?;
         let rows = crate::store::published(dir, id, |tx| {
-            let mut s=tx.prepare("SELECT e.rowid,e.path,e.bytes,l.stamp,e.digest FROM entries e JOIN locations l ON l.run=e.run AND l.entry=e.rowid WHERE e.run=? AND length(e.digest)=32 AND l.advice!='protect' ORDER BY e.allocated DESC,e.path")?;
+            let mut s=tx.prepare("SELECT e.rowid,e.path,e.bytes,l.stamp,e.digest,e.allocated FROM entries e JOIN locations l ON l.run=e.run AND l.entry=e.rowid WHERE e.run=? AND length(e.digest)=32 AND l.advice!='protect' ORDER BY e.allocated DESC,e.path")?;
             let mut cursor = s.query([id])?;
             let mut rows = Vec::new();
             while let Some(r) = cursor.next()? {
@@ -349,6 +350,7 @@ impl Preview {
                         entry: r.get(0)?,
                         relative,
                         bytes: r.get(2)?,
+                        allocated: r.get(5)?,
                         kind,
                         stamp,
                         digest: r.get(4)?,

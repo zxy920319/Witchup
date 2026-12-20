@@ -143,6 +143,77 @@ def parity_hold_lifecycle():
         print("legacy busy skipped, conflict retained, exact restore, tamper denied twice, one purged")
 
 
+def changed_parent():
+    from witchup_vault import ops
+    import time
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp, tempfile.TemporaryDirectory() as state:
+        base = Path(tmp)
+        with patch.object(ops, "ROOT", Path(state)):
+            ops.rule(base, "白名单")
+            child = base / "child"
+            child.mkdir()
+            path = child / "30.tmp"
+            path.write_bytes(b"fixture")
+            stamp = time.time() - 30 * 86400 - 30
+            os.utime(path, (stamp, stamp))
+            ticket = ops.ticket(path, "低风险")
+            assert ops.check_ticket(ticket) == path
+            child.rename(base / "moved")
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", "child", "moved"],
+                           cwd=base, check=True, capture_output=True)
+            assert path.samefile(base / "moved" / "30.tmp")
+            try:
+                ops.check_ticket(ticket)
+            except ValueError:
+                assert path.read_bytes() == b"fixture"
+            else:
+                raise AssertionError("changed parent unexpectedly accepted")
+            print("legacy same file via switched parent rejected")
+
+
+def temp_rules():
+    changed_parent()
+    import time
+    from unittest.mock import patch
+    from witchup_vault import ops
+    with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
+        base = Path(tmp).resolve()
+        (base / "probe-state").mkdir()
+        root = base / "Temp"
+        child = root / "protected" / "child"
+        child.mkdir(parents=True)
+        now = time.time()
+        paths = []
+        for ext in ("tmp", "dmp", "log", "crdownload", "part", "incomplete", "pyc", "db", "txt"):
+            for days in (13, 14, 29, 30, 31):
+                path = root / f"{days}.{ext}"
+                path.write_bytes(b"fixture")
+                stamp = now - days * 86400 - 10
+                os.utime(path, (stamp, stamp))
+                paths.append(path)
+        hidden = child / "hidden.tmp"
+        hidden.write_bytes(b"fixture")
+        os.utime(hidden, (stamp, stamp))
+        paths.append(hidden)
+        with patch.object(ops, "L", base), patch.object(ops, "ROOT", base / "legacy"):
+            for mode, count in [("protect", 28), ("read", 28), ("remove", 29), ("read", 29)]:
+                if mode == "protect":
+                    ops.rule(child.parent, "保护")
+                    ops.rule(child, "白名单")
+                elif mode == "remove":
+                    ops.rule(child.parent, "移除")
+                rules = ops.rules()
+                expected = {str(p.relative_to(root)): {"低风险":"low", "人工复核":"review"}[kind]
+                            for p in paths if (kind := ops.category(p, rules, now))}
+                actual = json.loads(subprocess.check_output(
+                    [SCAN.with_name("compare.exe"), "--temp-rules", mode],
+                    cwd=base, env=dict(os.environ, LOCALAPPDATA=str(base))))
+                assert actual == expected and len(actual) == count, (mode, actual, expected)
+                assert all(p.read_bytes() == b"fixture" for p in paths)
+                print("legacy and desktop Temp", mode, count)
+
+
 def cleanup():
     from witchup_vault import ops
     import time
@@ -474,7 +545,11 @@ def main(repo):
         if "--profile" in sys.argv:
             profile()
             return
+        if "--rules" in sys.argv:
+            temp_rules()
+            return
         if "--daily" in sys.argv:
+            temp_rules()
             trend()
             daily()
             advice()
