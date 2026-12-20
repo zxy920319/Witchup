@@ -87,6 +87,13 @@ The installed mode checks registration and preserved settings before running the
 
 ### Switch a registered per-user installation
 
+For an existing installation without a pre-install baseline, capture its current registration and preserved settings before switching. Store this file outside the program directory. It only covers changes since this capture. Clean installation and uninstall checks still require the original Before record.
+
+```powershell
+./check-machine.ps1 BeforeUpdate $installedDirectory -Version $installedVersion -SignerThumbprint $approvedPublisher |
+    Out-File -LiteralPath $originalBaseline -Encoding utf8 -NoClobber
+```
+
 The switch controller is pending validation. It requires a source and target built with the startup gate and quiescence command. Earlier fixtures cannot be upgraded by this controller. Start from an independently approved release and an original clean machine baseline. Use the update preparation panel to stop accepting new work, resolve any pending receipts and exit Desktop. Launch the coordinator separately from the installation directory.
 
 ```powershell
@@ -105,7 +112,7 @@ $switch = @{
 
 The controller holds the startup gate while it checks the installed product, fingerprints closed databases and runs a single Windows Installer transaction. A pending marker prevents normal startup after an interruption. Only a verified target or a verified original installation with unchanged data clears the marker. Failure after MSI commit is not permission to uninstall or downgrade. Keep the current databases, original packages, update record and installer log for recovery.
 
-If a recorded installer exit needs reconciliation, use `./switch-update.ps1 @switch -Recover` with the original inputs. This path does not invoke msiexec. A restart request requires a new boot before recovery. Missing installer exit evidence, changed data or a failed health probe keeps startup blocked pending manual reconciliation. Never clear a pending marker to force startup.
+If an installer exit needs reconciliation, use `./switch-update.ps1 @switch -Recover` with the original inputs. This path does not invoke msiexec. A restart request or missing exit receipt requires a new Windows boot before recovery. The updater compares the recorded process ID and creation time to distinguish an active installer. After a reboot without an exit receipt it reports only the verified installed state and leaves the exit code null. Changed data, an unknown manifest or a failed health probe keeps startup blocked pending manual reconciliation. Never clear a pending marker to force startup.
 
 ## Rehearsal results
 

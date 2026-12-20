@@ -2,7 +2,7 @@
 # Read-only lifecycle assertions for the test user. Never launch a registered path.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Before','Installed','Removed')][string]$Stage,
+    [Parameter(Mandatory)][ValidateSet('Before','Installed','Removed','BeforeUpdate','Updated')][string]$Stage,
     [Parameter(Mandatory)][string]$Directory,
     [string]$Version,
     [string]$SignerThumbprint,
@@ -44,10 +44,15 @@ $state = [ordered]@{
     skill = Get-FileDigest (Join-Path $HOME '.agents\skills\witchup\SKILL.md')
     client = Get-FileDigest (Join-Path $HOME '.local\bin\witchup.exe')
 }
-if ($Stage -ne 'Before') {
-    if (!$Baseline) { throw 'Baseline from Before is required' }
+if ($Stage -notin 'Before','BeforeUpdate') {
+    if (!$Baseline) { throw 'A prior baseline is required' }
     $before = Get-Content -LiteralPath $Baseline -Raw | ConvertFrom-Json
-    if ($before.stage -ne 'Before') { throw 'Expected a clean baseline' }
+    if ($Stage -eq 'Updated') {
+        if ($before.stage -ne 'BeforeUpdate' -or $before.products -ne 1 -or
+            $before.publisher -ne $SignerThumbprint -or $before.internal -ne [bool]$InternalSigned) {
+            throw 'Unexpected update baseline or publishing channel'
+        }
+    } elseif ($before.stage -ne 'Before') { throw 'Expected a clean baseline' }
     foreach ($name in $state.Keys) {
         if ($before.state.$name -ne $state[$name]) { throw "Unexpected change to $name" }
     }
@@ -80,7 +85,7 @@ if ($products.Count -eq 1) {
 $keyPath = 'HKCU:\Software\Witchup\DesktopPreview'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Witchup Desktop Preview.lnk'
 $files = 'witchup-desktop.exe','witchup-file-worker.exe','components.json','Recovery.txt','ThirdPartyNotices.txt'
-if ($Stage -eq 'Installed') {
+if ($Stage -in 'Installed','BeforeUpdate','Updated') {
     if (!$Version -or $SignerThumbprint -notmatch '^[0-9a-f]{40}$' -or $products.Count -ne 1) {
         throw 'Expected version, signer and exactly one installed product'
     }
@@ -90,6 +95,7 @@ if ($Stage -eq 'Installed') {
         $values.Manifest -ne $Version -or !(Test-Path -LiteralPath $shortcut -PathType Leaf)) {
         throw 'Installed version, location or shortcut mismatch'
     }
+    & (Join-Path $PSScriptRoot 'check-shortcut.ps1') $shortcut $dir
     foreach ($name in $files) {
         $file = Join-Path $dir $name
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $name" }
@@ -115,4 +121,11 @@ if ($Stage -eq 'Installed') {
         if (Test-Path -LiteralPath (Join-Path $dir $name)) { throw "Unexpected $name" }
     }
 }
-[ordered]@{ stage=$Stage; state=$state; products=$products.Count } | ConvertTo-Json
+$record=[ordered]@{ stage=$Stage; state=$state; products=$products.Count }
+if ($Stage -eq 'BeforeUpdate') {
+    $record.publisher=$SignerThumbprint
+    $record.internal=[bool]$InternalSigned
+    $record.version=$Version
+    $record.inventory=Get-FileDigest (Join-Path $dir 'components.json')
+}
+$record | ConvertTo-Json

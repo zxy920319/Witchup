@@ -121,6 +121,20 @@ try {
     if ($LASTEXITCODE) {throw 'WiX link failed'}
     & "$PSScriptRoot/check-layout.ps1" -Msi $msi -Version $version
     Set-PackageSignature $msi
+    # Save the exact post-signing digests for independent release approval.
+    # This unsigned handoff is never itself a trusted update source.
+    if (!$Rehearsal) {
+        [ordered]@{
+            schema=1
+            version=$version
+            channel=$(if ($InternalVerifier) { 'internal' } else { 'release' })
+            package=[IO.Path]::GetFileName($msi)
+            sha256=(Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash
+            manifest_sha256=(Get-FileHash -LiteralPath (Join-Path $payload 'components.json') -Algorithm SHA256).Hash
+            publisher=$SignerThumbprint
+            commit=$manifest.source_commit
+        } | ConvertTo-Json | Set-Content -LiteralPath "$msi.release.json" -Encoding utf8NoBOM
+    }
     Write-Output $msi
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
