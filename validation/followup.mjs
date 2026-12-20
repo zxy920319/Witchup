@@ -40,3 +40,37 @@ assert.equal(calls,6)
 assert.deepEqual(readdirSync('.'),before)
 console.log('PASS legacy explanation',process.env.FIXTURE_VARIANT,
   'history=0/2/4/6/6 changed=denied fresh=0')
+for (const [action, fields, missing] of [
+  ['vault.summary', {files:4, bytes:20, tools:{}}, {files:0}],
+  ['vault.project', {conflicts:1, staged:2, ahead:1, behind:0, committed:now}, {ahead:null, behind:null}],
+  ['home.cpu', {}, {count:2}],
+  ['home.sensor', {unit:'°C', metric:'温度', minimum:10}, {count:0}],
+  ['home.device', {readings:[{metric:'温度', sample:{...initial, unit:'°C'}}]}, {readings:[]}],
+]) {
+  const data = {...initial,source:action.startsWith('home.')?'Home':'Vault',...fields}
+  let row = data, sent = 0
+  const start = () => conversation(action, 'fixture', async () => ({data:row}), async (_, body) => {
+    sent++
+    assert(!JSON.stringify(body.messages).includes('excluded-marker'))
+    return {choices:[{message:{content:JSON.stringify(answer)}}]}
+  })
+  const check = start()
+  await check('current')
+  row = {...data,target:'other'}
+  await assert.rejects(check('changed'),/denied/)
+  row = {...data,captured:now-601}
+  await assert.rejects(start()('expired'),/expired/)
+  assert.equal(sent,1)
+  row = {...data,...missing}
+  if (action.startsWith('vault.')) {
+    const reply = await start()('sparse')
+    if(action==='vault.project') assert.match(reply.answer.decision,/未知/)
+    assert.equal(sent,2)
+  } else {
+    if(action==='home.device') assert.match((await start()('empty')).answer.decision,/没有足够/)
+    else await assert.rejects(start()('empty'),/stale/)
+    assert.equal(sent,1)
+  }
+  console.log('PASS legacy evidence', action, 'stale changed sparse', sent)
+}
+assert.deepEqual(readdirSync('.'),before)

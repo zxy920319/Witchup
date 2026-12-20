@@ -10,10 +10,7 @@ use sha2::Digest;
 use std::{
     fs::File,
     io::{Read, Seek, Write},
-    os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    },
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     process::Command,
 };
@@ -24,27 +21,7 @@ const REF: &str = "refs/heads/codex/assistant-056-codex-turn";
 const REMOTE: &str = "https://github.com/zxy920319/Witchup.git";
 const FILE: &str = "desktop/core/src/store.rs";
 const OLD: &str = "if filter.len() > 512 {\n        return Err(\"filter too long\".into());";
-fn identity(f: &File) -> Result<[u8; 32]> {
-    let mut id = FILE_ID_INFO::default();
-    if unsafe {
-        GetFileInformationByHandleEx(
-            f.as_raw_handle(),
-            FileIdInfo,
-            std::ptr::from_mut(&mut id).cast(),
-            size_of_val(&id) as u32,
-        )
-    } == 0
-    {
-        return Err("unavailable identity".into());
-    }
-    Ok(hash(
-        [
-            id.VolumeSerialNumber.to_le_bytes().as_slice(),
-            &id.FileId.Identifier,
-        ]
-        .concat(),
-    ))
-}
+use crate::review::checkout_identity as identity;
 fn read(mut f: &File) -> Result<Vec<u8>> {
     f.rewind()?;
     let mut data = Vec::new();
@@ -84,6 +61,9 @@ impl Tree {
             .ancestors()
             .nth(2)
             .ok_or("build root")?;
+        Self::inspect(repo, base, option_env!("WITCHUP_CODEX_SOURCE"), write)
+    }
+    fn inspect(repo: &Path, base: &str, expected: Option<&str>, write: bool) -> Result<Self> {
         let root = repo.join(TREE);
         let git = repo.join(".git");
         let admin = git.join("worktrees/056-codex");
@@ -147,9 +127,7 @@ impl Tree {
             return Err("redirected or shared source".into());
         }
         let data = read(&source)?;
-        if option_env!("WITCHUP_CODEX_SOURCE")
-            != Some(format!("{:x}", sha2::Sha256::digest(&data)).as_str())
-        {
+        if expected != Some(format!("{:x}", sha2::Sha256::digest(&data)).as_str()) {
             return Err("unreviewed preimage".into());
         }
         let change = replacement(&data)?;
@@ -176,6 +154,18 @@ impl Tree {
             ..self.baseline
         }
     }
+    fn verify_written(&self) -> Result<[u8; 32]> {
+        // The same exclusive handle and pinned parent survive until the ledger
+        // records the verified change. Also recheck the link count on exit.
+        if links(&self.source)? != 1
+            || read(&self.source)? != self.change
+            || hash([self.baseline.workspace, identity(&self.source)?].concat())
+                != self.baseline.file
+        {
+            return Err("write not confirmed".into());
+        }
+        Ok(hash(&self.change))
+    }
     pub fn write(&mut self, live: impl Fn() -> bool) -> Result<[u8; 32]> {
         self.source.rewind()?;
         if !live()
@@ -191,15 +181,114 @@ impl Tree {
         self.source.write_all(&self.change)?;
         self.source.set_len(self.change.len() as u64)?;
         self.source.sync_all()?;
-        if read(&self.source)? != self.change {
-            return Err("write not confirmed".into());
-        }
-        Ok(hash(&self.change))
+        self.verify_written()
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pinned_checkout_drift_stop_and_apply() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let repo = temp.path();
+        let git = |args: &[&str]| -> Result<String> {
+            let out = Command::new(r"C:\Program Files\Git\cmd\git.exe")
+                .current_dir(repo)
+                .env_clear()
+                .env("SYSTEMROOT", std::env::var("SYSTEMROOT")?)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "NUL")
+                .args([
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "core.autocrlf=false",
+                ])
+                .args(args)
+                .output()?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).into_owned().into());
+            }
+            Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+        };
+        let source = repo.join(FILE);
+        std::fs::create_dir_all(source.parent().unwrap())?;
+        std::fs::write(&source, OLD)?;
+        git(&["init", "-b", "main"])?;
+        git(&["add", FILE])?;
+        git(&["commit", "-m", "fixture"])?;
+        let base = git(&["rev-parse", "HEAD"])?;
+        git(&["remote", "add", "origin", REMOTE])?;
+        git(&[
+            "worktree",
+            "add",
+            "-b",
+            REF.strip_prefix("refs/heads/").unwrap(),
+            TREE,
+            &base,
+        ])?;
+        let checkout = repo.join(TREE).join(FILE);
+        let digest = format!("{:x}", sha2::Sha256::digest(OLD));
+        let canonical =
+            std::path::PathBuf::from(git(&["rev-parse", "--show-toplevel"])?.replace('/', "\\"));
+        let check = || Tree::inspect(&canonical, &base, Some(&digest), true);
+        let reviewed = check()?.baseline;
+        let parked = repo.join("parked");
+        std::fs::rename(&checkout, &parked)?;
+        std::fs::write(&checkout, OLD)?;
+        let replaced = check()?.baseline;
+        assert_eq!(reviewed.contents, replaced.contents);
+        assert_ne!(reviewed.fingerprint(), replaced.fingerprint());
+        std::fs::remove_file(&checkout)?;
+        std::fs::rename(parked, &checkout)?;
+        assert_eq!(reviewed.fingerprint(), check()?.baseline.fingerprint());
+        git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/other.git",
+        ])?;
+        assert!(matches!(check(),Err(e) if e.to_string()=="wrong remote"));
+        git(&["remote", "set-url", "origin", REMOTE])?;
+        git(&["-C", TREE, "commit", "--allow-empty", "-m", "drift"])?;
+        assert!(matches!(check(),Err(e) if e.to_string()=="wrong branch or baseline"));
+        git(&["update-ref", REF, &base])?;
+        std::fs::write(&checkout, "other")?;
+        assert!(matches!(check(),Err(e) if e.to_string()=="unreviewed preimage"));
+        std::fs::write(&checkout, OLD)?;
+        {
+            let mut selected = check()?;
+            let calls = std::cell::Cell::new(0);
+            assert!(
+                selected
+                    .write(|| {
+                        calls.set(calls.get() + 1);
+                        calls.get() == 1
+                    })
+                    .is_err()
+            );
+            assert_eq!(calls.get(), 2);
+            assert_eq!(read(&selected.source)?, OLD.as_bytes());
+            assert!(selected.verify_written().is_err());
+            assert_eq!(selected.write(|| true)?, hash(&selected.change));
+            assert!(selected.write(|| true).is_err());
+            selected.source.rewind()?;
+            selected.source.write_all(b"x")?;
+            assert!(selected.verify_written().is_err());
+            selected.source.rewind()?;
+            selected.source.write_all(&selected.change)?;
+            selected.source.sync_all()?;
+            selected.verify_written()?;
+        }
+        assert_eq!(std::fs::read(checkout)?, replacement(OLD.as_bytes())?);
+        assert!(check().is_err());
+        assert_eq!(std::fs::read_to_string(source)?, OLD);
+        assert_eq!(git(&["rev-parse", "HEAD"])?, base);
+        assert!(git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty());
+        Ok(())
+    }
     #[test]
     fn one_exact_hunk_and_preserve_line_endings() {
         for newline in ["\r\n", "\n"] {

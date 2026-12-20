@@ -411,6 +411,7 @@ pub struct Worker {
     pub launch: Launch,
     pub input: PipeWriter,
     pub output: PipeReader,
+    pub(crate) replies: Option<crate::protocol::Replies>,
     process: OwnedHandle,
     job: OwnedHandle,
     _sid: Sid,
@@ -521,6 +522,7 @@ impl Worker {
                 launch,
                 input,
                 output,
+                replies: None,
                 process,
                 job,
                 _image: image,
@@ -602,6 +604,10 @@ impl Worker {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        let _ = self.stop();
+        if self.stop().is_ok()
+            && let Some(reader) = self.replies.take()
+        {
+            reader.close()
+        }
     }
 }

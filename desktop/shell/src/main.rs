@@ -15,10 +15,37 @@ use witchup_core::monitor::{Local, Reading};
 use witchup_core::tools::bridge::Observation;
 use witchup_core::{Grant, Image, Item, Summary, history, recover, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
+fn worker_image() -> witchup_core::Result<Image> {
+    let path = std::env::current_exe()?.with_file_name("witchup-file-worker.exe");
+    let digest = PIN.ok_or("worker unavailable")?;
+    match WORKER_CERT {
+        Some(cert) => witchup_core::tools::package::signed_worker(&path, digest, cert),
+        None if cfg!(debug_assertions) => Ok(Image { path, digest }),
+        None => Err("unsigned build".into()),
+    }
+}
+mod activity;
+mod applications;
+mod choices;
 mod cleanup;
+mod diagnostics;
+mod docker;
+mod edits;
+mod environment;
+mod explain;
+mod legacy;
+mod local_task;
+mod model_review;
+mod observe;
+mod processes;
+mod projects;
 mod proposal;
+mod reports;
+mod resident;
+mod service;
 #[cfg(feature = "smoke")]
 mod smoke;
+mod startup;
 mod vault;
 
 #[derive(Default)]
@@ -31,6 +58,10 @@ struct Job {
     handoff_check: Option<Observation>,
     schedule: Option<witchup_core::tools::proposal::Schedule>,
     pairing_busy: bool,
+    service: witchup_core::service::Service,
+    scan_job: service::Ticket,
+    patrol: reports::Plan,
+    binding_event: Option<proposal::BindingEvent>,
     schedule_error: bool,
     copy: vault::CopyState,
     copy_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -38,6 +69,9 @@ struct Job {
     startup_check: Option<Observation>,
     grant: Option<Grant>,
     scan_generation: u64,
+    saved_root: Option<[u8; 16]>,
+    pending_roots: Vec<[u8; 16]>,
+    model_lists: Vec<([u8; 16], witchup_core::saved::ModelList)>,
     last: Option<Summary>,
     sequence: u64,
     paused: bool,
@@ -54,6 +88,16 @@ struct Desktop {
     monitor: Mutex<Local>,
     revoked: Mutex<Option<tauri::ipc::Channel<u64>>>,
     background: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    observer: observe::Panel,
+    editor: edits::Editor,
+    local_task: local_task::Scope,
+    processes: processes::Session,
+    resident: resident::Session,
+    docker: docker::Session,
+    activity: activity::Tracker,
+    explain: explain::Panel,
+    app_generation: std::sync::atomic::AtomicU64,
+    candidates: Mutex<witchup_core::tools::Registry>,
     dir: PathBuf,
     job: Mutex<Job>,
 }
@@ -597,10 +641,14 @@ fn end_subscription(state: &Desktop, expected: Option<u64>, notify: bool) -> Res
 #[derive(Serialize)]
 struct View {
     scan_generation: Option<u64>,
+    capacity_notice: Option<String>,
+    remaining_roots: usize,
+    model_batch: Option<u64>,
     batch: Vec<proposal::batch::Row>,
     handoff_check: Option<Observation>,
     schedule: Option<witchup_core::tools::proposal::Schedule>,
     pairing: bool,
+    binding_event: Option<proposal::BindingEvent>,
     schedule_error: bool,
     copy: vault::CopyState,
     proposal: Option<proposal::Card>,
@@ -627,11 +675,15 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
     let (batch, sequence) = proposal::batch::snapshot(&job);
     View {
         scan_generation: job.active_scan(),
+        remaining_roots: job.pending_roots.len(),
+        model_batch: (job.grant.is_none() && job.model_lists.len() > 1).then_some(job.scan_job.id),
+        capacity_notice: job.patrol.notice.clone(),
         batch,
         proposal: job.card.as_ref().map(proposal::Card::for_view),
         handoff_check: job.handoff_check,
         schedule: job.schedule.clone(),
         pairing: job.pairing_busy,
+        binding_event: job.binding_event,
         schedule_error: job.schedule_error,
         copy: job.copy.clone(),
         startup_check: job.startup_check,
@@ -640,7 +692,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         progress: job.last.clone(),
         sequence,
         failure: job.failure,
-        ready: distribution_ready(),
+        ready: distribution_ready() && crate::product_enabled(),
     }
 }
 #[tauri::command]
@@ -685,7 +737,7 @@ async fn results(
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let rows = witchup_core::selected_page(&dir, id, &filter, offset, models, duplicate_min)
+        let rows = witchup_core::history_page(&dir, id, &filter, offset, models, duplicate_min)
             .map_err(|_| "索引不可用，请重新扫描".to_owned())?;
         #[cfg(feature = "smoke")]
         if !rows.is_empty() {
@@ -712,20 +764,16 @@ async fn folders(
 }
 #[tauri::command]
 async fn pick_scan(
+    minimum: Option<u64>,
     state: State<'_, Arc<Desktop>>,
     hash: bool,
     reconcile: bool,
     exclude_private: bool,
 ) -> Result<bool, String> {
-    if !distribution_ready() {
+    if !distribution_ready() || !crate::product_enabled() {
         return Err("文件组件未验证，请使用原安装包修复后重新启动。".into());
     }
-    let image = Image {
-        path: std::env::current_exe()
-            .map_err(|_| "无法定位程序")?
-            .with_file_name("witchup-file-worker.exe"),
-        digest: PIN.ok_or("缺少匹配的文件组件")?,
-    };
+    let image = worker_image().map_err(|_| "文件组件缺失、版本不匹配或签名未受信任")?;
     let Some(folder) = rfd::AsyncFileDialog::new()
         .set_title("选择本次允许扫描的本地目录")
         .pick_folder()
@@ -738,14 +786,9 @@ async fn pick_scan(
     };
     let grant = Grant::inventory(folder.path(), &state.dir, &private, hash)
         .map_err(|_| "目录不可用或受保护。排除项必须是所选目录内的子目录。")?;
-    begin_scan(
-        state.inner().clone(),
-        image,
-        grant,
-        hash && reconcile,
-        |_| {},
-    )?;
-    Ok(true)
+    let grant =
+        Grant::combine(vec![grant], minimum.unwrap_or_default()).map_err(|_| "查重下限无效")?;
+    begin_scan(state.inner().clone(), image, grant, reconcile, None)
 }
 async fn private_roots(root: &std::path::Path, enabled: bool) -> Option<Vec<PathBuf>> {
     if !enabled {
@@ -759,35 +802,120 @@ async fn private_roots(root: &std::path::Path, enabled: bool) -> Option<Vec<Path
     (!items.is_empty()).then(|| items.iter().map(|i| i.path().to_owned()).collect())
 }
 fn begin_scan(
-    desktop: Arc<Desktop>,
+    state: Arc<Desktop>,
     image: Image,
     grant: Grant,
     reconcile: bool,
+    choice: Option<[u8; 16]>,
+) -> Result<bool, String> {
+    begin_selected(state, image, grant, reconcile, choice, Vec::new())
+}
+fn begin_selected(
+    state: Arc<Desktop>,
+    image: Image,
+    grant: Grant,
+    reconcile: bool,
+    choice: Option<[u8; 16]>,
+    remaining: Vec<([u8; 16], Grant)>,
+) -> Result<bool, String> {
+    run_selected(state, image, grant, reconcile, choice, remaining, |_| {})
+}
+#[cfg(feature = "smoke")]
+fn monitor_begin_scan(
+    state: Arc<Desktop>,
+    image: Image,
+    grant: Grant,
+    reconcile: bool,
+    observed: impl FnMut(&Summary) + Send + 'static,
+) -> Result<bool, String> {
+    run_selected(state, image, grant, reconcile, None, Vec::new(), observed)
+}
+fn run_selected(
+    state: Arc<Desktop>,
+    image: Image,
+    mut grant: Grant,
+    reconcile: bool,
+    choice: Option<[u8; 16]>,
+    mut remaining: Vec<([u8; 16], Grant)>,
     mut observed: impl FnMut(&Summary) + Send + 'static,
-) -> Result<(), String> {
-    desktop.job.lock().unwrap().admit_scan(grant.clone())?;
+) -> Result<bool, String> {
+    remaining.reverse();
+    {
+        let mut j = state.job.lock().unwrap();
+        j.admit_scan(grant.clone())?;
+        j.scan_job.begin();
+        j.model_lists.clear();
+        j.saved_root = choice;
+        j.pending_roots = remaining.iter().map(|(id, _)| *id).collect();
+    }
+    let desktop = state;
     tauri::async_runtime::spawn_blocking(move || {
-        let progress = |s: &Summary| {
+        let mut collecting = !remaining.is_empty();
+        let mut partial = false;
+        loop {
+            let progress = |s: &Summary| {
+                let mut j = desktop.job.lock().unwrap();
+                if grant.active() {
+                    j.last = Some(s.clone());
+                    j.sequence += 1;
+                    drop(j);
+                    observed(s);
+                }
+            };
+            let res = if reconcile {
+                witchup_core::scan_reconciled(&desktop.dir, &image, &grant, progress)
+            } else {
+                scan(&desktop.dir, &image, &grant, progress)
+            };
+            let model_list = if collecting {
+                res.as_ref().ok().and_then(|s| {
+                    witchup_core::saved::ModelList::capture(&desktop.dir, &grant, s).ok()
+                })
+            } else {
+                None
+            };
             let mut j = desktop.job.lock().unwrap();
-            if grant.active() {
-                j.last = Some(s.clone());
-                j.sequence += 1;
-                drop(j);
-                observed(s);
+            if let (Some(id), Some(list)) = (j.saved_root, model_list) {
+                j.model_lists.push((id, list))
+            } else {
+                collecting = false;
+                j.model_lists.clear()
             }
-        };
-        let res = if reconcile {
-            witchup_core::scan_reconciled(&desktop.dir, &image, &grant, progress)
-        } else {
-            scan(&desktop.dir, &image, &grant, progress)
-        };
-        let mut j = desktop.job.lock().unwrap();
-        j.failure = res.is_err() && grant.active();
-        j.grant = None;
-        j.last = None;
-        j.sequence += 1;
+            j.last = None;
+            j.sequence += 1;
+            if let Ok(summary) = &res {
+                partial |= summary.status != "complete";
+                if grant.active()
+                    && !j.quitting
+                    && !j.paused
+                    && let Some((id, next)) = remaining.pop()
+                {
+                    j.pending_roots.pop();
+                    j.saved_root = Some(id);
+                    grant = next;
+                    j.grant = Some(grant.clone());
+                    continue;
+                }
+            }
+            let stopped = !remaining.is_empty() && (!grant.active() || j.quitting || j.paused);
+            j.pending_roots.clear();
+            if stopped || !grant.active() || res.is_err() {
+                j.model_lists.clear()
+            }
+            if stopped {
+                j.scan_job.cancelled()
+            } else {
+                j.scan_job.finish(&res, grant.active(), partial)
+            }
+            j.failure = res.is_err() && grant.active();
+            j.grant = None;
+            j.pending_roots.clear();
+            j.saved_root = None;
+            j.patrol.running = false;
+            break;
+        }
     });
-    Ok(())
+    Ok(true)
 }
 fn stop(d: &Desktop) {
     let mut j = d.job.lock().unwrap();
@@ -906,6 +1034,12 @@ fn tray_action(app: &AppHandle, action: &str) {
     let d = app.state::<Arc<Desktop>>();
     match action {
         "open" => show(app),
+        "scan" => {
+            show(app);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.eval("window.dispatchEvent(new Event('witchup-tray-scan'))");
+            }
+        }
         "cancel" => stop(&d),
         "stop_monitor" => {
             let _ = revoke_local(&d, None);
@@ -917,6 +1051,9 @@ fn tray_action(app: &AppHandle, action: &str) {
                 return;
             }
             j.paused = !j.paused;
+            if j.paused {
+                d.local_task.stop();
+            }
             for slot in &j.batch {
                 slot.pause(j.paused)
             }
@@ -996,7 +1133,40 @@ fn distribution_ready() -> bool {
         VERIFIED.get().copied().unwrap_or(false)
     }
 }
+#[tauri::command]
+fn quit_desktop(window: tauri::WebviewWindow) {
+    if window.label() == "main" && window.is_visible().unwrap_or(false) {
+        tray_action(window.app_handle(), "exit");
+    }
+}
+fn startup_guidance(version: Option<&str>) -> &'static str {
+    if version.is_none_or(|v| v.trim().is_empty()) {
+        "无法检测到可用的 Microsoft Edge WebView2 运行时。请从微软官方渠道安装或修复 WebView2 Evergreen Runtime，再重新打开 Witchup。"
+    } else {
+        "已检测到 WebView2 运行时。请检查本机数据目录是否可读写，以及 WebView2 能否正常启动。"
+    }
+}
+
+fn product_enabled() -> bool {
+    cfg!(debug_assertions) || cfg!(feature = "local-rc") && WORKER_CERT.is_some() && PIN.is_some()
+}
+
 fn main() {
+    #[cfg(feature = "local-rc")]
+    let _identity = match WORKER_CERT
+        .and_then(|cert| witchup_core::tools::package::signed_desktop(cert).ok())
+    {
+        Some(pins) if worker_image().is_ok() => pins,
+        _ => std::process::exit(86),
+    };
+    #[cfg(feature = "smoke")]
+    if std::env::args_os().skip(1).eq(["--verify-worker"]) {
+        std::process::exit(if WORKER_CERT.is_some() && worker_image().is_ok() {
+            0
+        } else {
+            86
+        })
+    }
     let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
         std::process::exit(2)
     };
@@ -1026,6 +1196,9 @@ fn main() {
             std::process::exit(20);
         }
         let _ = VERIFIED.set(status == distribution::Status::Verified);
+    }
+    if let Some(code) = legacy::route() {
+        std::process::exit(code)
     }
     if cfg!(debug_assertions) && std::env::args_os().nth(1).is_some_and(|s| s == "--canary") {
         let p = "read-only.probe";
@@ -1091,18 +1264,34 @@ fn main() {
                 monitor: Mutex::default(),
                 revoked: Mutex::default(),
                 background: Mutex::default(),
+                observer: Default::default(),
+                editor: Default::default(),
+                local_task: Default::default(),
+                processes: Default::default(),
+                resident: Default::default(),
+                docker: Default::default(),
+                activity: Default::default(),
+                explain: Default::default(),
+                candidates: Mutex::default(),
+                app_generation: Default::default(),
                 cleanup: Mutex::default(),
                 dir,
                 job: Mutex::default(),
             }));
+            if crate::product_enabled() && std::env::args_os().len() == 1 {
+                reports::timer(app.state::<Arc<Desktop>>().inner().clone());
+            }
+            if crate::product_enabled() && std::env::args_os().skip(1).eq(["--local-service"]) {
+                service::listen(app.state::<Arc<Desktop>>().inner().clone());
+            }
             // Only a native launcher may select a scoped plan, never the WebView.
-            if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
+            if crate::product_enabled() && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
                 proposal::batch::load(app.state::<Arc<Desktop>>().inner().clone())
-            } else if cfg!(debug_assertions)
+            } else if crate::product_enabled()
                 && std::env::args_os().any(|a| a == "--desktop-proposal")
             {
                 proposal::start(app.state::<Arc<Desktop>>().inner().clone(), input);
-            } else if cfg!(debug_assertions)
+            } else if crate::product_enabled()
                 && std::env::args_os().skip(1).eq(["--desktop-schedule"])
             {
                 proposal::load_schedule(app.state::<Arc<Desktop>>().inner().clone());
@@ -1148,6 +1337,7 @@ fn main() {
             }
             let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
             let open = item("open", "打开 Witchup")?;
+            let scan_folder = item("scan", "选择目录盘点（仅文件属性）…")?;
             let pause = item("pause", "暂停或恢复新任务")?;
             let stop_turn = item("stop_turn", "停止本次受托任务")?;
             let cancel = item("cancel", "取消当前扫描")?;
@@ -1155,7 +1345,15 @@ fn main() {
             let quit = item("exit", "退出 Witchup")?;
             let menu = Menu::with_items(
                 app,
-                &[&open, &stop_monitor, &pause, &cancel, &stop_turn, &quit],
+                &[
+                    &open,
+                    &scan_folder,
+                    &stop_monitor,
+                    &pause,
+                    &cancel,
+                    &stop_turn,
+                    &quit,
+                ],
             )?;
             TrayIconBuilder::with_id("witchup")
                 .tooltip("Witchup")
@@ -1201,6 +1399,18 @@ fn main() {
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                if let Some(state) = w.try_state::<Arc<Desktop>>() {
+                    state.local_task.stop();
+                }
+                if let Some(state) = w.try_state::<Arc<Desktop>>() {
+                    state.processes.clear();
+                    state.resident.clear();
+                    state.docker.clear();
+                    state.activity.stop();
+                    state.explain.clear();
+                    state.editor.clear();
+                    state.observer.stop();
+                }
                 if w.hide().is_ok()
                     && let Some(state) = w.try_state::<Arc<Desktop>>()
                 {
@@ -1219,10 +1429,38 @@ fn main() {
             invalidate_binding,
             recheck_binding,
             revoke_monitor,
+            quit_desktop,
+            processes::read_processes,
+            processes::process_action,
+            processes::close_processes,
+            resident::read_models,
+            resident::close_models,
+            model_review::model_review,
+            model_review::model_publishers,
+            observe::observe_local,
+            observe::stop_observing,
+            edits::local_edits,
+            local_task::local_task,
+            local_task::end_local_task,
+            edits::close_editor,
+            environment::environment_action,
+            explain::ticket_review,
+            explain::explain_local,
+            explain::close_explanation,
+            activity::start_activity,
+            activity::stop_activity,
+            activity::sample_activity,
+            activity::activity_history,
+            docker::read_docker,
+            docker::close_docker,
+            docker::docker_action,
+            resident::unload_model,
             snapshot,
             proposal::batch::batch_action,
             proposal::batch::batch_start,
             proposal::pair_local,
+            proposal::disconnect_local,
+            proposal::probe_local,
             proposal::dispatch,
             proposal::approve_proposal,
             proposal::apply_filter_change,
@@ -1233,18 +1471,45 @@ fn main() {
             results,
             space_map,
             cleanup::cleanup_discard,
+            cleanup::cleanup_operation,
             cleanup::cleanup_records,
+            cleanup::file_preference,
+            cleanup::weight_action,
+            cleanup::completed_estimate,
+            cleanup::completed_dependencies,
+            cleanup::checkout_status,
+            cleanup::local_delivery,
+            cleanup::completed_tree,
+            cleanup::remote_delivery,
             cleanup::cleanup_pick,
             cleanup::cleanup_probe,
             cleanup::cleanup_hold,
             vault::locate,
             vault::stage_copy,
+            vault::review_backups,
             vault::cancel_copy,
             folders,
             proposal::recent_tasks,
             proposal::selected_answer,
             pick_scan,
+            reports::patrol,
+            startup::login_entry,
+            startup::uri_entry,
+            service::local_status,
+            projects::project_index,
+            choices::scan_choices,
+            choices::list_disks,
+            choices::scan_disks,
+            choices::batch_models,
+            choices::scan_choice,
             cancel,
+            diagnostics::inspect_install,
+            diagnostics::selected_capacity,
+            applications::installed,
+            applications::cache_preview,
+            applications::cache_apply,
+            applications::clear_installed,
+            applications::app_settings,
             start_local,
             read_local,
             local_residents,
@@ -1268,7 +1533,20 @@ fn main() {
     } else {
         rfd::MessageDialog::new()
             .set_title("Witchup 无法启动")
-            .set_description("请检查 WebView2 运行时及本机数据目录是否可用。")
+            .set_description(startup_guidance(tauri::webview_version().ok().as_deref()))
             .show();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn runtime_guidance_works_without_a_webview() {
+        for value in [None, Some("  ")] {
+            assert!(super::startup_guidance(value).contains("安装或修复 WebView2"));
+        }
+        let detected = super::startup_guidance(Some("123.0.0.0"));
+        assert!(detected.contains("数据目录"));
+        assert!(!detected.contains("安装或修复"));
     }
 }

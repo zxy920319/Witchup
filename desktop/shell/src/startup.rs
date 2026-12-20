@@ -1,0 +1,294 @@
+//! An explicit per-user setting. Never modify legacy entries.
+use super::*;
+use std::io;
+use winreg::{
+    HKCU, RegKey,
+    enums::{KEY_QUERY_VALUE, KEY_SET_VALUE},
+    transaction::Transaction,
+    types::ToRegValue,
+};
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const NAME: &str = "Witchup Desktop";
+fn command(path: &str) -> Option<String> {
+    let cmd = format!("\"{path}\"");
+    (path.ends_with(r"\witchup-desktop.exe")
+        && path.as_bytes().get(1..3) == Some(b":\\")
+        && path.as_bytes()[0].is_ascii_alphabetic()
+        && !path[3..].contains([':', '/'])
+        && !path.split('\\').any(|p| p == "." || p == "..")
+        && !path.starts_with('\\')
+        && !path.contains(['"', '%'])
+        && !path.chars().any(char::is_control)
+        && cmd.encode_utf16().count() < 260)
+        .then_some(cmd)
+}
+fn present(key: &RegKey, name: &str, cmd: &str) -> io::Result<bool> {
+    match key.get_raw_value(name) {
+        Ok(v) if v == cmd.to_reg_value() => Ok(true),
+        Ok(_) => Err(io::Error::other("different login entry")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+fn apply(key: &RegKey, cmd: &str, enable: bool) -> io::Result<()> {
+    if present(key, NAME, cmd)? == enable {
+        return Ok(());
+    }
+    if enable {
+        for other in ["Witchup Vault", "DiskSense", "Witchup Assistant", "Witchup"] {
+            if present(key, other, cmd)? {
+                return Err(io::Error::other("legacy login entry"));
+            }
+        }
+        key.set_value(NAME, &cmd)?;
+    } else {
+        key.delete_value(NAME)?
+    }
+    if present(key, NAME, cmd)? != enable {
+        return Err(io::Error::other("verification failed"));
+    }
+    Ok(())
+}
+fn previous(key: &RegKey) -> io::Result<String> {
+    let value: String = key.get_value(NAME)?;
+    let path = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .ok_or_else(|| io::Error::other("not quoted"))?;
+    if command(path).as_deref() != Some(&value) || !present(key, NAME, &value)? {
+        return Err(io::Error::other("unknown command"));
+    }
+    Ok(value)
+}
+fn replace(key: &RegKey, old: &str, new: &str) -> io::Result<()> {
+    if previous(key)? != old {
+        return Err(io::Error::other("changed"));
+    }
+    key.delete_value(NAME)?;
+    apply(key, new, true)
+}
+#[tauri::command]
+pub async fn login_entry(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<Desktop>>,
+    enable: Option<bool>,
+    repair: Option<bool>,
+) -> Result<bool, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || edit(&window, &d, enable, repair == Some(true)))
+        .await
+        .map_err(|_| "登录设置中断")?
+}
+fn edit(
+    w: &tauri::WebviewWindow,
+    d: &Desktop,
+    enable: Option<bool>,
+    repair: bool,
+) -> Result<bool, String> {
+    let visible = || w.label() == "main" && w.is_visible().unwrap_or(false);
+    if !visible() || cfg!(feature = "smoke") {
+        return Err("当前窗口不可用".into());
+    }
+    let _guard = d.candidates.try_lock().map_err(|_| "请稍后重试")?;
+    let cmd = std::env::current_exe()
+        .ok()
+        .and_then(|p| command(p.to_str()?))
+        .ok_or("程序路径不适用")?;
+    let read = || {
+        HKCU.open_subkey_with_flags(RUN, KEY_QUERY_VALUE)
+            .and_then(|key| present(&key, NAME, &cmd))
+            .map_err(|_| "登录项不可用或属于其他安装".to_string())
+    };
+    let old = if repair && enable == Some(true) {
+        Some(
+            HKCU.open_subkey_with_flags(RUN, KEY_QUERY_VALUE)
+                .and_then(|k| previous(&k))
+                .map_err(|_| "无法识别原登录命令，已保留")?,
+        )
+    } else {
+        None
+    };
+    let before = match &old {
+        Some(v) => v == &cmd,
+        None => read()?,
+    };
+    let Some(on) = enable else { return Ok(before) };
+    if before == on {
+        return Ok(before);
+    }
+    let note = if on && WORKER_CERT.is_none() {
+        "此构建未配置正式签名校验。登录 Windows 时打开下列本机程序？只在你信任该目录且能防止程序被替换时启用。不授权文件或工具访问。"
+    } else if on {
+        "登录 Windows 时打开此应用？不自动授予文件或工具权限。"
+    } else {
+        "移除此应用的登录启动项？"
+    };
+    let prompt = match &old {
+        Some(v) => format!("将登录项从 {v} 改到当前安装？\n{note}\n{cmd}"),
+        None => format!("{note}\n{cmd}"),
+    };
+    if !cleanup::confirm_action(w, &prompt, windows_sys::w!("确认登录启动设置")) || !visible()
+    {
+        return read();
+    }
+    let _pins = if on {
+        worker_image().map_err(|_| "文件组件未验证")?;
+        Some(
+            witchup_core::tools::package::login_image(WORKER_CERT)
+                .map_err(|_| "当前程序路径、身份或签名未核验")?,
+        )
+    } else {
+        None
+    };
+    let tx = Transaction::new().map_err(|_| "系统不支持安全修改")?;
+    let key = HKCU
+        .open_subkey_transacted_with_flags(RUN, &tx, KEY_QUERY_VALUE | KEY_SET_VALUE)
+        .map_err(|_| "登录项不可写")?;
+    match old {
+        Some(v) => replace(&key, &v, &cmd),
+        None => apply(&key, &cmd, on),
+    }
+    .map_err(|_| "其他安装或旧启动项冲突，未修改")?;
+    if !visible() {
+        return Err("已取消".into());
+    }
+    tx.commit().map_err(|_| "设置未确认，请重新读取")?;
+    read()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fixed_command() {
+        assert_eq!(
+            command(r"C:\Program Files\Witchup\witchup-desktop.exe").unwrap(),
+            r#""C:\Program Files\Witchup\witchup-desktop.exe""#
+        );
+        for v in [
+            r"\\remote\witchup-desktop.exe",
+            r"C:\%PATH%\witchup-desktop.exe",
+            r"C:\witchup-desktop.exe --anything",
+            r"folder\witchup-desktop.exe",
+            r"C:\..\witchup-desktop.exe",
+        ] {
+            assert!(command(v).is_none())
+        }
+    }
+    #[test]
+    #[ignore = "temporary transaction only, never touches the Run key"]
+    fn isolated_registry() -> io::Result<()> {
+        let path = format!(
+            r"Software\WitchupTest-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let tx = Transaction::new()?;
+        let (key, _) = HKCU.create_subkey_transacted(&path, &tx)?;
+        let cmd = command(r"C:\fixture\witchup-desktop.exe").unwrap();
+        for on in [true, true, false, false] {
+            apply(&key, &cmd, on)?;
+            assert_eq!(present(&key, NAME, &cmd)?, on)
+        }
+        let moved = command(r"D:\fixture\witchup-desktop.exe").unwrap();
+        apply(&key, &cmd, true)?;
+        replace(&key, &cmd, &moved)?;
+        assert!(replace(&key, &cmd, &moved).is_err());
+        assert!(present(&key, NAME, &moved)?);
+        apply(&key, &moved, false)?;
+        key.set_value("Witchup Vault", &"other")?;
+        assert!(apply(&key, &cmd, true).is_err());
+        key.set_value(NAME, &"other")?;
+        assert!(apply(&key, &cmd, false).is_err());
+        drop(key);
+        tx.rollback()?;
+        assert!(HKCU.open_subkey(&path).is_err());
+        Ok(())
+    }
+}
+fn handler(root: &RegKey, path: &str, image: &str) -> io::Result<&'static str> {
+    let k = match root.open_subkey(path) {
+        Ok(k) => k,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("missing"),
+        Err(e) => return Err(e),
+    };
+    let exact = || -> io::Result<bool> {
+        let shell = k.open_subkey("shell")?;
+        let verb = shell.open_subkey("open")?;
+        let command = verb.open_subkey("command")?;
+        let expected = format!(r#""{image}" open-uri "%1""#);
+        let empty = |key: &RegKey, name: &str| {
+            key.get_raw_value(name)
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        };
+        Ok(present(&k, "URL Protocol", "")?
+            && present(&command, "", &expected)?
+            && empty(&command, "DelegateExecute")
+            && empty(&verb, "ExplorerCommandHandler")
+            && empty(&shell, "")
+            && verb
+                .open_subkey("ddeexec")
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
+    };
+    Ok(if exact().unwrap_or(false) {
+        "verified"
+    } else {
+        "conflict"
+    })
+}
+fn current_handler(image: &str) -> witchup_core::Result<&'static str> {
+    let local = handler(HKCU, r"Software\Classes\witchup-core", image)?;
+    let effective = handler(winreg::HKCR, "witchup-core", image)?;
+    Ok(if local == effective {
+        local
+    } else {
+        "conflict"
+    })
+}
+#[tauri::command]
+pub async fn uri_entry(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<Desktop>>,
+    register: bool,
+) -> Result<&'static str, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||{
+ let live=||window.label()=="main"&&window.is_visible().unwrap_or(false)&&cfg!(debug_assertions)&&!cfg!(feature="smoke");
+ if !live(){return Err("窗口不可用".to_owned())}
+ let _guard=d.candidates.try_lock().map_err(|_|"请稍后再试")?;
+ witchup_core::tools::skill_sync::uri_handler(current_handler,register,|p|cleanup::confirm_action(&window,&format!("允许此 CLI 为当前 Windows 用户注册 witchup-core 链接？今后浏览器可请求启动 CLI。本次不打开链接。\n{p}"),windows_sys::w!("确认注册启动器")),live).map_err(|_|"无法核验 CLI 或注册结果，请重新检查。".to_owned())
+ }).await.map_err(|_|"操作中断")?
+}
+#[test]
+#[ignore = "reads only the registered handler and verifies pinned CLI, no activation"]
+fn installed_handler_readonly() -> witchup_core::Result<()> {
+    let state = witchup_core::tools::skill_sync::uri_handler(
+        current_handler,
+        false,
+        |_| panic!(),
+        || true,
+    )?;
+    println!("handler={state}");
+    Ok(())
+}
+#[test]
+#[ignore = "isolated transaction without shell registration"]
+fn handler_fixture() -> io::Result<()> {
+    let tx = Transaction::new()?;
+    let path = format!(r"Software\WitchupURI{}", std::process::id());
+    let (base, _) = HKCU.create_subkey_transacted(path, &tx)?;
+    let image = r"C:\Example Folder\witchup.exe";
+    assert_eq!(handler(&base, "fixture", image)?, "missing");
+    let (k, _) = base.create_subkey("fixture")?;
+    k.set_value("URL Protocol", &"")?;
+    let (cmd, _) = k.create_subkey(r"shell\open\command")?;
+    cmd.set_value("", &r#""C:\old\witchup.exe" open-uri "%1""#)?;
+    assert_eq!(handler(&base, "fixture", image)?, "conflict");
+    cmd.set_value("", &format!(r#""{image}" open-uri "%1""#))?;
+    assert_eq!(handler(&base, "fixture", image)?, "verified");
+    cmd.set_value("DelegateExecute", &"other")?;
+    assert_eq!(handler(&base, "fixture", image)?, "conflict");
+    tx.rollback()
+}

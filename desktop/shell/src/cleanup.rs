@@ -10,8 +10,8 @@ pub struct List {
     number: u64,
     rows: Vec<Candidate>,
 }
-fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
-    if !cfg!(debug_assertions) || w.label() != "main" || !w.is_visible().unwrap_or(false) {
+pub(super) fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
+    if !crate::product_enabled() || w.label() != "main" || !w.is_visible().unwrap_or(false) {
         return false;
     }
     let j = d.job.lock().unwrap();
@@ -23,12 +23,37 @@ fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
         && !j.delegated()
 }
 fn image() -> Result<Image, String> {
-    Ok(Image {
-        path: std::env::current_exe()
-            .map_err(|_| "missing host")?
-            .with_file_name("witchup-file-worker.exe"),
-        digest: PIN.ok_or("missing worker")?,
-    })
+    worker_image().map_err(|_| "unverified worker".to_owned())
+}
+fn confirm_deletion(window: &tauri::WebviewWindow, message: &str) -> bool {
+    confirm_action(window, message, windows_sys::w!("确认永久清除 · 无法撤销"))
+}
+pub(super) fn confirm_action(
+    window: &tauri::WebviewWindow,
+    message: &str,
+    title: *const u16,
+) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    // Keep No focused. Refuse ambiguous, truncated or bidirectional labels.
+    if message.encode_utf16().count() > 1800
+        || message
+            .chars()
+            .any(|c| matches!(c,'\0'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    {
+        return false;
+    }
+    let Ok(owner) = window.hwnd() else {
+        return false;
+    };
+    let text = message.encode_utf16().chain([0]).collect::<Vec<_>>();
+    unsafe {
+        MessageBoxW(
+            owner.0,
+            text.as_ptr(),
+            title,
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDYES
+    }
 }
 fn confirm(message: String) -> bool {
     rfd::MessageDialog::new()
@@ -37,6 +62,17 @@ fn confirm(message: String) -> bool {
         .set_buttons(rfd::MessageButtons::OkCancel)
         .show()
         == rfd::MessageDialogResult::Ok
+}
+#[tauri::command]
+pub fn cleanup_operation(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+) -> Result<api::Operation, String> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err("hidden".into());
+    }
+    api::operation(&state.dir, id).map_err(|_| "unavailable".into())
 }
 #[tauri::command]
 pub fn cleanup_records(
@@ -90,7 +126,7 @@ pub async fn cleanup_pick(
     }
     let title = match action.as_str() {
         "preview" => "选择最近一次内容扫描的根目录",
-        "restore" => "重新选择隔离时的扫描根目录",
+        "restore" | "purge" | "expire" | "recover_weight" => "重新选择隔离时的扫描根目录",
         "protect" => "选择需要保护的目录",
         "exclude" => "选择要排除的目录",
         "allow" => "选择清理白名单目录",
@@ -125,10 +161,25 @@ pub async fn cleanup_pick(
             s.preview = Some(preview);
             return Ok(Some(list));
         }
+        if action=="recover_weight"{
+            let done=api::weight::recovery::recover(&d.dir,&path,id,&image()?,|msg|check(&window,&d)&&confirm_action(&window,msg,windows_sys::w!("确认模型下载与恢复")),&||check(&window,&d)).map_err(|_|"unconfirmed")?;
+            return Ok(done.then_some(List{number:s.number,rows:vec![]}))
+        }
+        if matches!(action.as_str(),"purge"|"expire"){
+            let (mode,reason)=if action=="expire"{(api::Mode::Expired,"已隔离至少 30 天")}else{(api::Mode::Held,"手动选择")};
+            let ticket=api::Disposal::review(&d.dir,&path,id,mode).map_err(|_|"invalid hold")?;
+            let msg=format!("{} · 隔离编号 #{}\n原目录：{}\n文件：{}\n大小：{} 字节\n\n永久清除此隔离文件？文件不会进入回收站，无法撤销。即使已登记来源，也不保证能重新下载。",reason,id,path.display(),ticket.name(),ticket.bytes());
+            if !confirm_deletion(&window,&msg) || !check(&window,&d){
+                ticket.cancel().map_err(|_|"audit")?;
+                return Ok(None)
+            }
+            ticket.confirmed(&image()?,||check(&window,&d)).map_err(|_|"not confirmed")?;
+            return Ok(Some(List{number:s.number,rows:vec![]}))
+        }
         let records = api::records(&d.dir).map_err(|_| "unavailable")?;
         let prompt = match action.as_str() {
             "remove" => format!(
-                "移除目录规则？\n{}",
+                "移除该规则或文件偏好？\n{}",
                 records
                     .rules
                     .iter()
@@ -169,11 +220,41 @@ pub async fn cleanup_pick(
     .map_err(|_| "interrupted")?
 }
 #[tauri::command]
+pub async fn file_preference(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    entry: i64,
+    choice: String,
+) -> Result<bool, ()> {
+    let d = state.inner().clone();
+    if !check(&window, &d) {
+        return Err(());
+    }
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("选择原扫描根目录以核对文件身份")
+        .pick_folder()
+        .await
+    else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move||{
+ let mut session=d.cleanup.try_lock().map_err(|_|())?;
+ if !check(&window,&d){return Err(())}
+ let changed=api::prefer(&d.dir,folder.path(),id,entry,&choice,|label,path|{
+ check(&window,&d)&&confirm_action(&window,&format!("为以下路径设置「{label}」？生效期间不列入清理预览。可在清理规则中撤销。\n{}",path.display()),windows_sys::w!("确认文件偏好"))&&check(&window,&d)
+ }).map_err(|_|())?;
+ if changed{session.preview=None}
+ Ok(changed)
+ }).await.map_err(|_|())?
+}
+#[tauri::command]
 pub async fn cleanup_hold(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     number: u64,
     entries: Vec<i64>,
+    permanent: Option<bool>,
 ) -> Result<Option<Vec<i64>>, String> {
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -187,7 +268,8 @@ pub async fn cleanup_hold(
             .iter()
             .filter(|r| entries.contains(&r.entry))
             .collect();
-        if rows.len() != entries.len() {
+        let permanent=permanent==Some(true);
+        if rows.len() != entries.len() || (permanent && rows.iter().any(|r|r.kind!="low")) {
             return Err("changed".into());
         }
         let files = rows
@@ -196,12 +278,16 @@ pub async fn cleanup_hold(
             .collect::<Vec<_>>()
             .join("\n");
         let msg = format!(
-            "将 {} 个文件移至同卷隔离区，可按原路径恢复。共 {} 字节。\n{}",
-            rows.len(),
+            "将 {} 个文件移至同卷隔离区，可按原路径恢复。\n根目录：{}\n共 {} 字节。\n{}",
+            rows.len(),preview.root().display(),
             rows.iter().map(|r| r.bytes).sum::<u64>(),
             files
         );
-        if !confirm(msg) {
+        let confirmed=if permanent {
+            let warning=format!("永久清除选中的 {} 个低风险文件？\n根目录：{}\n{}\n\n共 {} 字节。将先隔离再核验清除，不进入回收站，无法撤销。",rows.len(),preview.root().display(),files,rows.iter().map(|r|r.bytes).sum::<u64>());
+            confirm_deletion(&window,&warning)
+        }else{confirm(msg)};
+        if !confirmed {
             for r in rows {
                 preview.cancel(&d.dir, r).map_err(|_| "audit")?;
             }
@@ -213,8 +299,15 @@ pub async fn cleanup_hold(
             if !check(&window, &d) {
                 preview.cancel(&d.dir, r).map_err(|_| "audit")?;
                 failed.push(r.entry)
-            } else if preview.apply(&d.dir, &worker, r).is_err() {
-                failed.push(r.entry)
+            } else {
+                let result=preview.apply(&d.dir,&worker,r).and_then(|id|{
+                    if permanent {
+                        api::Disposal::review(&d.dir,preview.root(),id,api::Mode::LowRisk)?
+                            .confirmed(&worker,||check(&window,&d))?;
+                    }
+                    Ok(())
+                });
+                if result.is_err(){failed.push(r.entry)}
             }
         }
         Ok(Some(failed))
@@ -229,4 +322,455 @@ pub fn cleanup_discard(state: State<Arc<Desktop>>, number: u64) {
     {
         session.preview = None
     }
+}
+#[tauri::command]
+pub async fn completed_estimate(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<witchup_core::review::Estimate>, String> {
+    let d = state.inner().clone();
+    if !check(&window, &d) {
+        return Err("busy".into());
+    }
+    let Some(root) = rfd::AsyncFileDialog::new()
+        .set_title("选择已完工的单个 Git 工作树根目录")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
+        if !check(&window,&d) {return Err("busy".to_owned())}
+        let selected=root.path();
+        if !confirm(format!("确认此工作已结束，检查该目录中的共享占用、文件大小、依赖和缓存，以及当前账户默认安装位置的 pnpm 和 uv 文件是否存在（不运行工具），并在本机显示最多 50 个满 7 天且有对应源码的字节码相对路径？\n{}\n不会读取会话记录或清理文件。",selected.display())) {return Ok(None)}
+        let scope=witchup_core::review::Selection::finished(selected,true).map_err(|_|"invalid selection")?;
+        let mut result=scope.estimate(&d.dir,||check(&window,&d)).map_err(|_|"unavailable".to_owned())?;
+        result.check_default_tools().map_err(|_|"unavailable".to_owned())?;
+        if !check(&window,&d){return Err("busy".to_owned())}
+        Ok(Some(result))
+    }).await.map_err(|_|"interrupted")?
+}
+#[tauri::command]
+pub async fn checkout_status(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<&'static str>, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || inspect_checkout(&d, &window))
+        .await
+        .map_err(|_| "interrupted")?
+}
+fn inspect_checkout(
+    d: &Desktop,
+    window: &tauri::WebviewWindow,
+) -> Result<Option<&'static str>, String> {
+    use witchup_core::review::Selection;
+    let _lock = d.cleanup.try_lock().map_err(|_| "busy")?;
+    let live = || check(window, d);
+    if !live() {
+        return Err("busy".to_owned());
+    }
+    let Some(root) = rfd::FileDialog::new()
+        .set_title("选择已完工的工作树")
+        .pick_folder()
+    else {
+        return Ok(None);
+    };
+    if !live() {
+        return Ok(None);
+    }
+    let Some(main) = rfd::FileDialog::new()
+        .set_title("选择对应主仓库，检查主仓库时请重复选择")
+        .pick_folder()
+    else {
+        return Ok(None);
+    };
+    if [&root, &main]
+        .iter()
+        .any(|p| p.to_str().is_none_or(|s| s.chars().any(char::is_control)))
+    {
+        return Err("invalid path".to_owned());
+    }
+    let question = format!(
+        "确认任务已完工，允许只读检查本地 Git 登记、提交、索引、工作区文件摘要和占用？\n工作树 {}\n主仓库 {}\n不联网，不执行 Git，不登记或回收目录。",
+        root.display(),
+        main.display()
+    );
+    if !live()
+        || !confirm_action(window, &question, windows_sys::w!("工作树状态 · 只读"))
+        || !live()
+    {
+        return Ok(None);
+    }
+    let tree = Selection::finished(&root, true).map_err(|_| "scope")?;
+    let repo = Selection::finished(&main, true).map_err(|_| "repository")?;
+    let result = tree
+        .checkout_status(&repo, &d.dir, &image()?, live)
+        .map_err(|_| "unknown")?;
+    if !live() {
+        return Err("revoked".into());
+    }
+    Ok(Some(result))
+}
+#[tauri::command]
+pub async fn local_delivery(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<witchup_core::review::LocalDelivery>, String> {
+    let d = state.inner().clone();
+    if !check(&window, &d) {
+        return Err("busy".into());
+    }
+    tauri::async_runtime::spawn_blocking(move ||{
+        use witchup_core::review::Selection;
+        let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
+        let live=||check(&window,&d);
+        if !live(){return Err("busy".to_owned())}
+        let Some(root)=rfd::FileDialog::new().set_title("选择已完工的附加工作树").pick_folder() else{return Ok(None)};
+        let Some(main)=rfd::FileDialog::new().set_title("选择主仓库，以当前检出的分支为目标").pick_folder() else{return Ok(None)};
+        let question=format!("只读检查本地 Git 登记、分支及提交对象？\n完工工作树 {}\n目标仓库 {}\n不联网，不执行 Git 或仓库脚本。",root.display(),main.display());
+        if !live() || !confirm(question){return Ok(None)}
+        let scope=Selection::finished(&root,true).map_err(|_|"scope")?;
+        let repo=Selection::finished(&main,true).map_err(|_|"repository")?;
+        let result=scope.local_delivery(&repo,&d.dir,live).map_err(|_|"unknown")?;
+        if !live(){return Err("revoked".into())}
+        Ok(Some(result))
+    }).await.map_err(|_|"interrupted")?
+}
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum DependencyResult {
+    Preview {
+        included: Option<bool>,
+        files: u64,
+        bytes: u64,
+        shared: u64,
+    },
+    Bytes(u64),
+    Space(witchup_core::review::SpaceChange),
+}
+#[tauri::command]
+pub async fn completed_dependencies(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    tool: String,
+    restore: bool,
+    shared: Option<bool>,
+    compress: Option<bool>,
+    preview: Option<bool>,
+) -> Result<Option<DependencyResult>, String> {
+    let d = state.inner().clone();
+    let folder = match tool.as_str() {
+        "pnpm" => "node_modules",
+        "uv" => ".venv",
+        _ => return Err("unknown".into()),
+    };
+    let preview = preview.unwrap_or(false);
+    if !check(&window, &d) || (compress.is_some() && !restore) || (preview && restore) {
+        return Err("busy".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        use witchup_core::review::Selection;
+        let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
+        let live=||check(&window,&d);
+        if !live(){return Err("busy".to_owned())}
+        let Some(root)=rfd::FileDialog::new().set_title("选择已完工的工作树根目录").pick_folder() else{return Ok(None)};
+        let action=match compress{
+            Some(true)=>"压缩", Some(false)=>"解压",None if preview=>"本地提交关系与依赖可恢复条件（仅限附加工作树，不作任何修改）",None if restore=>"恢复",None=>"暂存"
+        };
+        let held=format!(".witchup-held-{tool}/payload");
+        let (src,dst)=if restore{(held.as_str(),folder)}else{(folder,held.as_str())};
+        let intro=format!("确认该工作已结束，允许检查文件占用、Git 标记、跟踪状态和锁，并用隔离进程校验依赖、清单、HEAD 和索引？\n{}\n预览{action} {src}，暂不移动。",root.display());
+        if !live() || !confirm(intro) {return Ok(None)}
+        let mut scope=Selection::finished(&root,true).map_err(|_|"scope")?;
+        let repo=if std::fs::symlink_metadata(root.join(".git")).is_ok_and(|m|m.is_file()){
+            let Some(main)=rfd::FileDialog::new().set_title("选择对应主仓库，核对 Git 登记、分支与锁").pick_folder() else{return Ok(None)};
+            Selection::finished(&main,true).map_err(|_|"repository")?
+        }else{Selection::finished(&root,true).map_err(|_|"repository")?};
+        if shared==Some(true){
+            let Some(cache)=rfd::FileDialog::new().set_title("仅选择对应的包缓存目录").pick_folder() else{return Ok(None)};
+            let question=format!("允许枚举此目录内的文件标识，核对只有两处链接的共享依赖？\n{}\n不会修改缓存。",cache.display());
+            if !live() || !confirm(question){return Ok(None)}
+            scope=scope.with_dependency_store(&cache).map_err(|_|"store")?;
+        }
+        let image=image()?;
+        let plan=scope.dependencies(&repo,&d.dir,&image,&tool,restore,&live).map_err(|_|"unavailable")?;
+        if preview {
+            let included=plan.preview_delivery(&live).map_err(|_|"unconfirmed")?;
+            let (files,bytes)=plan.totals();
+            return Ok(Some(DependencyResult::Preview{included,files,bytes,shared:plan.shared()}))
+        }
+        if let Some(mode)=compress{
+            let (key,bytes)=plan.compression_candidate(mode).ok_or("no_candidate")?;
+            let file=root.join(&held).join(key.strip_prefix(folder).map_err(|_|"path")?);
+            let question=format!("确认对以下单个独立暂存文件执行 NTFS {action}？\n{}\n逻辑大小 {bytes} 字节。解压需要可用空间。不会删除文件或修改共享缓存。",file.display());
+            if !live() || !confirm(question){return Ok(None)}
+            let result=plan.change_compression(mode,&live).map_err(|_|"recheck")?;
+            return Ok(Some(DependencyResult::Space(result)))
+        }
+        let (files,bytes)=plan.totals();
+        let count=plan.shared();
+        let question=format!("确认{action}以下依赖目录？\n{}\n{src} → {dst}\n{files} 个文件，共 {bytes} 字节，其中 {count} 个共享文件。在原目录下使用带 .gitignore 的暂存目录，释放空间为 0。不会安装依赖或覆盖文件。",root.display());
+        if !live() || !confirm(question){return Ok(None)}
+        plan.apply(&live).map_err(|_|"recheck")?;
+        Ok(Some(DependencyResult::Bytes(bytes)))
+    }).await.map_err(|_|"interrupted")?
+}
+
+include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
+fn confirmed_read<T>(
+    live: impl Fn() -> bool,
+    consent: impl FnOnce() -> bool,
+    read: impl FnOnce() -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    if !live() || !consent() || !live() {
+        return Ok(None);
+    }
+    let result = read()?;
+    if !live() {
+        return Err("revoked".into());
+    }
+    Ok(Some(result))
+}
+
+#[test]
+fn remote_reads_require_current_consent() {
+    use std::cell::Cell;
+    let active = Cell::new(true);
+    let count = Cell::new(0);
+    let read = || {
+        count.set(count.get() + 1);
+        Ok("observed")
+    };
+    let live = || active.get();
+    assert_eq!(confirmed_read(live, || false, read), Ok(None));
+    assert_eq!(
+        confirmed_read(
+            live,
+            || {
+                active.set(false);
+                true
+            },
+            read
+        ),
+        Ok(None)
+    );
+    assert_eq!(confirmed_read(live, || panic!("inactive"), read), Ok(None));
+    assert_eq!(count.get(), 0);
+    active.set(true);
+    assert_eq!(confirmed_read(live, || true, read), Ok(Some("observed")));
+    assert_eq!(count.get(), 1);
+    assert_eq!(
+        confirmed_read(
+            live,
+            || true,
+            || {
+                active.set(false);
+                read()
+            }
+        ),
+        Err("revoked".into())
+    );
+}
+
+#[tauri::command]
+pub async fn remote_delivery(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    url: String,
+    ticket: Option<String>,
+) -> Result<Option<witchup_core::review::RemoteEvidence>, String> {
+    let d = state.inner().clone();
+    if url.len() > 300 || !check(&window, &d) {
+        return Err("invalid".into());
+    }
+    use witchup_core::review::PullRequest;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
+        let live=||check(&window,&d);
+        let pin=GH_PIN.ok_or("missing")?;
+        let url=if url.is_empty(){
+            let key=ticket.as_deref().ok_or("invalid")?;
+            let project=witchup_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
+            let Some(found)=confirmed_read(live,||confirm(format!("只读查询项目 {project} 的工单 {key}，查找当前交付对应的唯一 PR？访问 GitHub 前将再次确认。")),
+                || PullRequest::current_pull(key,live).map_err(|_|"no_unique_pull".to_owned()))? else{return Ok(None)};
+            found.ok_or("historical_delivery")?
+        }else{url};
+        let request=PullRequest::parse(&url).map_err(|_|"invalid")?;
+        let prompt=format!("允许本次使用已安装的 GitHub CLI 联网只读查询以下 PR、来源提交的检查结果及目标分支的提交关系？\n{url}\n同时比对本机工单交付回执，不改变工单状态。不发送本地路径、分支、文件或提交编号。");
+        let prompt=if let Some(key)=&ticket{
+            let project=witchup_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
+            format!("允许使用本机 Witchup Client 只读查询项目 {project} 的工单 {key} 交付记录，并联网核对 GitHub PR {url}、检查结果和目标分支？只显示匹配状态，不上传文件或提交完成。")
+        }else{prompt};
+        confirmed_read(live,||confirm(prompt),||match ticket{
+            Some(key)=>request.hub_delivery(pin,&key,live),
+            None=>request.delivery(pin,&d.dir,live)
+        }.map_err(|_|"unknown".to_string()))
+    }).await.map_err(|_|"interrupted")?
+}
+
+#[tauri::command]
+pub async fn completed_tree(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    restore: bool,
+    ticket: String,
+    url: String,
+) -> Result<Option<(u64, u64)>, String> {
+    let d = state.inner().clone();
+    if !check(&window, &d) || url.len() > 300 || ticket.len() > 60 {
+        return Err("invalid".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || tree_action(d, window, restore, ticket, url))
+        .await
+        .map_err(|_| "interrupted")?
+}
+fn tree_action(
+    d: Arc<Desktop>,
+    window: tauri::WebviewWindow,
+    restore: bool,
+    ticket: String,
+    url: String,
+) -> Result<Option<(u64, u64)>, String> {
+    use witchup_core::review::{PullRequest, Selection, TreeHold};
+    let _lock = d.cleanup.try_lock().map_err(|_| "busy")?;
+    let live = || check(&window, &d);
+    let ask = |message: &str| {
+        live()
+            && !message.contains(['\r', '\t'])
+            && confirm_action(
+                &window,
+                message,
+                windows_sys::w!("受托工作树 · 核对单个目录"),
+            )
+            && live()
+    };
+    if !live() {
+        return Err("busy".to_string());
+    }
+    let Some(root) = rfd::FileDialog::new()
+        .set_title(if restore {
+            "选择暂存目录，若中断后仍在原位则选择原目录"
+        } else {
+            "选择已完工且停止使用的受托工作树"
+        })
+        .pick_folder()
+    else {
+        return Ok(None);
+    };
+    if !live() {
+        return Ok(None);
+    }
+    let Some(main) = rfd::FileDialog::new().set_title("选择主仓库").pick_folder() else {
+        return Ok(None);
+    };
+    let scope = format!("工作树 {}\n主仓库 {}", root.display(), main.display());
+    if !ask(&format!(
+        "{scope}\n确认任务已完工、目录无人使用，允许本次只读核对登记、提交、索引和工作区内容？"
+    )) {
+        return Ok(None);
+    }
+    let selected = Selection::finished(&root, true).map_err(|_| "scope")?;
+    let repo = Selection::finished(&main, true).map_err(|_| "scope")?;
+    let worker = image()?;
+    let request = if restore {
+        None
+    } else {
+        let project =
+            witchup_core::tools::proposal::evidence_project(&ticket).map_err(|_| "project")?;
+        if !ask(&format!(
+            "仅查询项目 {project} 的工单 {ticket} 交付证据？不会提交工单。"
+        )) {
+            return Ok(None);
+        }
+        let url = if url.is_empty() {
+            PullRequest::discover(&ticket, live).map_err(|_| "delivery")?
+        } else {
+            url
+        };
+        let pr = PullRequest::parse(&url).map_err(|_| "url")?;
+        if !ask(&format!(
+            "允许联网只读核对 {url} 的合并与检查结果及工单 {ticket}，确认暂存时再次复核？不会发送本地文件。"
+        )) {
+            return Ok(None);
+        }
+        Some(pr)
+    };
+    let query = || {
+        request
+            .as_ref()
+            .map(|pr| pr.hub_delivery(GH_PIN.ok_or("missing")?, &ticket, live))
+            .transpose()
+            .map_err(|_| "delivery")
+    };
+    let evidence = query()?;
+    let plan = TreeHold::prepare(selected, repo, &d.dir, &worker, evidence.as_ref(), &live)
+        .map_err(|_| "retain")?;
+    let (files, bytes) = plan.totals();
+    let action = if restore {
+        "恢复原目录并解除本次暂存锁"
+    } else {
+        "锁定 Git 登记，将整树移至同级暂存目录。恢复前请勿使用该工作树"
+    };
+    if !ask(&format!(
+        "{scope}\n{files} 个文件，共 {bytes} 字节。\n{action}\n目标 {}\n保留分支和所有文件，释放空间为 0。仅处理此目录，确认继续？",
+        plan.destination().display()
+    )) {
+        return Ok(None);
+    }
+    if let Some(first) = evidence {
+        let current = query()?.ok_or("delivery")?;
+        if !first.same_delivery(&current) {
+            return Err("delivery".into());
+        }
+    }
+    plan.apply(&live).map_err(|_| "interrupted")?;
+    Ok(Some((files, bytes)))
+}
+
+#[tauri::command]
+pub async fn weight_action(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    entry: i64,
+    action: api::weight::Action,
+) -> Result<bool, ()> {
+    let d = state.inner().clone();
+    if !check(&window, &d) {
+        return Err(());
+    }
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("选择原内容扫描的独立模型目录")
+        .pick_folder()
+        .await
+    else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut session = d.cleanup.try_lock().map_err(|_| ())?;
+        let active = || check(&window, &d);
+        if !active() {
+            return Err(());
+        }
+        session.preview = None;
+        let worker = image().map_err(|_| ())?;
+        let selected = api::weight::Target {
+            dir: &d.dir,
+            root: folder.path(),
+            image: &worker,
+            run: id,
+            entry,
+        };
+        selected
+            .apply(
+                action,
+                |msg| active() && confirm_action(&window, msg, windows_sys::w!("确认独立模型操作")),
+                active,
+            )
+            .map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
 }
