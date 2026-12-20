@@ -286,3 +286,79 @@ fn disposal_requires_current_manifest_and_explicit_selection() -> Result<()> {
     assert_eq!(fs::read(root.join("late.tmp"))?, b"fixture");
     Ok(())
 }
+#[test]
+fn parity_hold_lifecycle() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let data = tempfile::tempdir()?;
+    let dir = state.path();
+    let root = data.path();
+    let image = image();
+    for name in ["busy", "restore", "tamper", "purge"] {
+        sample(&root.join(format!("{name}.tmp")), 31)?;
+    }
+    add(dir, root, "allow")?;
+    let run = scan(
+        dir,
+        &image,
+        &Grant::local(root, &[dir.into()], true)?,
+        |_| {},
+    )?;
+    let p = Preview::inspect(dir, root, run.id)?;
+    assert_eq!(p.rows.len(), 4);
+    let hold = |name: &str| {
+        p.apply(
+            dir,
+            &image,
+            p.rows.iter().find(|r| r.relative == name).unwrap(),
+        )
+    };
+    let busy = fs::File::open(root.join("busy.tmp"))?;
+    p.cancel(dir, &p.rows[0])?;
+    assert!(hold("busy.tmp").is_err());
+    let good = hold("restore.tmp")?;
+    drop(busy);
+    assert_eq!(fs::read(root.join("busy.tmp"))?, b"fixture");
+    let conflict = root.join("restore.tmp");
+    fs::write(&conflict, b"conflict")?;
+    assert!(restore(dir, root, good, &image).is_err());
+    assert_eq!(fs::read(&conflict)?, b"conflict");
+    fs::rename(&conflict, root.join("user-copy"))?;
+    restore(dir, root, good, &image)?;
+    assert_eq!(fs::read(conflict)?, b"fixture");
+    let bad = hold("tamper.tmp")?;
+    let folder = root.join(".witchup-vault-hold");
+    let held = fs::read_dir(&folder)?.next().unwrap()?.path();
+    let stamp = held.metadata()?.modified()?;
+    fs::write(&held, b"changed")?;
+    fs::File::options()
+        .write(true)
+        .open(&held)?
+        .set_modified(stamp)?;
+    assert!(restore(dir, root, bad, &image).is_err());
+    assert!(
+        Disposal::review(dir, root, bad, Mode::Held)?
+            .confirmed(&image, || true)
+            .is_err()
+    );
+    assert_eq!(fs::read(&held)?, b"changed");
+    let remove = hold("purge.tmp")?;
+    Disposal::review(dir, root, remove, Mode::Held)?.confirmed(&image, || true)?;
+    assert_eq!(records(dir)?.holds.len(), 1);
+    assert_eq!(records(dir)?.holds[0].id, bad);
+    let audits = serde_json::to_value(records(dir)?.audit)?;
+    let mut previous = i64::MAX;
+    let mut outcomes = std::collections::BTreeSet::new();
+    for a in audits.as_array().unwrap() {
+        let id = a["id"].as_i64().unwrap();
+        assert!(id < previous);
+        previous = id;
+        assert_eq!(serde_json::to_value(operation(dir, id)?.audit)?, *a);
+        assert!(!a.to_string().contains(".tmp"));
+        outcomes.insert(a["outcome"].as_str().unwrap());
+    }
+    assert_eq!(
+        outcomes,
+        std::collections::BTreeSet::from(["cancelled", "failed", "verified"])
+    );
+    Ok(())
+}

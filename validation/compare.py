@@ -93,6 +93,52 @@ def advice():
         print("daily V10-11 file_review cases=45 matched", {k:list(actual.values()).count(k) for k in labels.values()})
 
 
+def parity_hold_lifecycle():
+    import time
+    from witchup_vault import ops
+    with tempfile.TemporaryDirectory(prefix="probe057-") as work, tempfile.TemporaryDirectory() as state:
+        root = Path(work)
+        ops.ROOT = Path(state)
+        ops.rule(root, "白名单")
+        tickets = {}
+        for name in ("busy", "restore", "tamper", "purge"):
+            path = root / (name + ".tmp")
+            path.write_bytes(b"fixture")
+            stamp = time.time() - 31 * 86400 - 30
+            os.utime(path, (stamp, stamp))
+            tickets[name] = ops.ticket(path, "低风险")
+        def denied(call):
+            try:
+                call()
+            except (OSError, ValueError):
+                return
+            raise AssertionError("unexpected legacy success")
+        with (root / "busy.tmp").open("rb"):
+            denied(lambda: ops.hold(tickets["busy"]))
+            good = ops.hold(tickets["restore"])
+        assert (root / "busy.tmp").read_bytes() == b"fixture"
+        conflict = root / "restore.tmp"
+        conflict.write_bytes(b"conflict")
+        denied(lambda: ops.release(good))
+        assert conflict.read_bytes() == b"conflict"
+        conflict.rename(root / "user-copy")
+        ops.release(good)
+        assert conflict.read_bytes() == b"fixture"
+        bad = ops.hold(tickets["tamper"])
+        held = Path(next(r["location"] for r in ops.vault() if r["id"] == bad))
+        assert held.resolve().is_relative_to(root.resolve())
+        stamp = held.stat().st_mtime_ns
+        held.write_bytes(b"changed")
+        os.utime(held, ns=(stamp, stamp))
+        denied(lambda: ops.release(bad))
+        denied(lambda: ops.release(bad, purge=True))
+        assert held.read_bytes() == b"changed"
+        uid = ops.hold(tickets["purge"])
+        ops.release(uid, purge=True)
+        assert [r["id"] for r in ops.vault() if r["state"] == "隔离"] == [bad]
+        print("legacy busy skipped, conflict retained, exact restore, tamper denied twice, one purged")
+
+
 def cleanup():
     from witchup_vault import ops
     import time
@@ -428,6 +474,7 @@ def main(repo):
             trend()
             daily()
             advice()
+            parity_hold_lifecycle()
             cleanup()
             legacy_dependency_plan(package)
             legacy_cache_switch(package)
