@@ -1,5 +1,6 @@
 //! Explicit local task scope. Never inherits authority from a model or a Hub text request.
 use super::*;
+pub mod stale;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,13 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
         .output()?;
     if !out.status.success() {
         return Err("Git operation refused".into());
+    }
+    if args.starts_with(&["worktree", "prune", "--dry-run"]) {
+        return Ok(format!(
+            "{}\n{}",
+            String::from_utf8(out.stdout)?,
+            String::from_utf8(out.stderr)?
+        ));
     }
     Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
 }

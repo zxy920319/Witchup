@@ -1,5 +1,7 @@
-//! Fixed default cache locations. Inventory only, no execution or deletion.
+//! Fixed default cache locations. Execution needs separate native confirmation.
+mod action;
 use super::*;
+pub use action::{Receipt, apply};
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

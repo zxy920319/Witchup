@@ -78,6 +78,6 @@ pub async fn unload_model(
  let valid=||s.valid(&d,&window,generation)&&d.job.lock().is_ok_and(|j|!j.delegated());
  if !valid(){return Err(())}
  let view=s.loaded.lock().map_err(|_|())?.take().ok_or(())?;
- view.unload(&d.dir,index,valid,|row|cleanup::confirm_action(&window,&format!("请求本机 Ollama 从内存卸载 {}？可能影响正在使用它的程序。保留文件和服务。\n摘要 {}",row.name,row.digest),windows_sys::w!("确认卸载驻留模型"))).map_err(|_|())
+ view.unload(&d.dir,index,valid,|row|cleanup::confirm_action(&window,&format!("请求本机 Ollama 从内存卸载 {}？无法检查其他程序的推理状态。仅当你确认没有其他程序使用此模型时继续，否则请取消。保留文件和服务。\n摘要 {}",row.name,row.digest),windows_sys::w!("确认卸载驻留模型"))).map_err(|_|())
  }).await.map_err(|_|())?
 }

@@ -251,6 +251,26 @@ it("requests a read-only cache preview without accepting a path or command", asy
   }
   v.unmount();
 });
+it("offers a fixed action only after complete preview and reports actual growth", async () => {
+  const v = mount(Applications, { props: { size: String } });
+  call
+    .mockResolvedValueOnce({
+      files: 3,
+      bytes: 15,
+      skipped: 0,
+      tool_found: true,
+      truncated: false,
+    })
+    .mockResolvedValueOnce({ code: 0, before: 15, after: 28 });
+  await v.get("[data-cache-preview]").trigger("click");
+  await flushPromises();
+  await v.get("[data-cache-apply]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("cache_apply", { kind: "npm" });
+  expect(v.text()).toContain("退出码 0 · 增加 13 字节");
+  expect(v.find("[data-cache-apply]").exists()).toBe(false);
+  v.unmount();
+});
 it("distinguishes an inaccessible cache from an empty one", async () => {
   const v = mount(Applications, { props: { size: () => "0" } });
   call.mockResolvedValueOnce({

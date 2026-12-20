@@ -641,6 +641,7 @@ fn main() {
             diagnostics::selected_capacity,
             applications::installed,
             applications::cache_preview,
+            applications::cache_apply,
             applications::clear_installed,
             applications::app_settings,
             start_local,

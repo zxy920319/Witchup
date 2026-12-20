@@ -34,21 +34,23 @@ onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", hide);
   end();
 });
-async function run() {
+async function run(review = false) {
   if (busy.value || document.hidden) return;
   const token = ++seq,
     starting = id.value === undefined;
   busy.value = true;
   status.value = "";
-  const request = starting
-    ? { kind: "begin", task: task.value }
-    : {
-        kind: "edit",
-        id: id.value,
-        name: name.value,
-        action: action.value,
-        text: action.value === "remove" ? "" : text.value,
-      };
+  const request = review
+    ? { kind: "review_stale" }
+    : starting
+      ? { kind: "begin", task: task.value }
+      : {
+          kind: "edit",
+          id: id.value,
+          name: name.value,
+          action: action.value,
+          text: action.value === "remove" ? "" : text.value,
+        };
   try {
     const result = await invoke<{
       id: number;
@@ -95,7 +97,10 @@ async function run() {
             <option :value="true">本次任务期间允许，最长 15 分钟</option>
           </select></label
         >
-        <button data-begin @click="run">选择仓库与存放目录…</button>
+        <button data-begin @click="run()">选择仓库与存放目录…</button>
+        <button data-stale @click="run(true)">
+          逐条核对超过七天的缺失工作树登记…
+        </button>
       </template>
       <template v-else>
         <p>{{ location }}</p>
@@ -121,7 +126,7 @@ async function run() {
         <button
           data-apply
           :disabled="!name || (!text && action !== 'remove')"
-          @click="run"
+          @click="run()"
         >
           核对并确认本次变更…
         </button>

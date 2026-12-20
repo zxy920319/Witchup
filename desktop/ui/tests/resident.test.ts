@@ -35,6 +35,16 @@ it("queries on demand, handles outages and submits just the selected slot once",
     index: 1,
   });
   expect(v.text()).toContain("模型已变化");
+  call
+    .mockResolvedValueOnce([
+      8,
+      [{ name: "test", digest: "test", size: 1, size_vram: 1 }],
+    ])
+    .mockResolvedValueOnce("busy");
+  await read();
+  await v.get("[data-unload]").trigger("click");
+  await flushPromises();
+  expect(v.get('[role="alert"]').text()).toContain("无法卸载");
   expect(v.find("table").exists()).toBe(false);
   v.unmount();
 });

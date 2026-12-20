@@ -228,6 +228,30 @@ fn visible(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
 
 mod usage;
 use witchup_core::cache;
+#[tauri::command]
+pub async fn cache_apply(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    kind: cache::Kind,
+) -> Result<Option<cache::Receipt>, ()> {
+    let d = Arc::clone(state.inner());
+    let generation = d.app_generation.load(std::sync::atomic::Ordering::Acquire);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = d.candidates.try_lock().map_err(|_| ())?;
+        let live = || {
+            generation == d.app_generation.load(std::sync::atomic::Ordering::Acquire)
+                && visible(&window, &d)
+                && d.job.lock().is_ok_and(|j| !j.delegated())
+        };
+        let image = worker_image().map_err(|_| ())?;
+        cache::apply(kind, &image, live, |msg| {
+            cleanup::confirm_action(&window, msg, windows_sys::w!("确认缓存操作"))
+        })
+        .map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
 
 #[tauri::command]
 pub async fn cache_preview(

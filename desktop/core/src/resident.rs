@@ -1,5 +1,6 @@
 //! Fixed local Ollama endpoint. No redirects, proxies, prompts or pull requests.
 use crate::Result;
+pub(crate) static INFERENCE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -142,10 +143,16 @@ impl Loaded {
         confirm: impl FnOnce(&Resident) -> bool,
     ) -> Result<&'static str> {
         let row = self.models.get(index).ok_or("no model")?;
+        if INFERENCE.try_write().is_err() {
+            return Ok("busy");
+        }
         let allowed = || active() && self.at.elapsed().as_secs() < 60;
         if !allowed() || !confirm(row) || !allowed() {
             return Ok("cancelled");
         }
+        let Ok(_exclusive) = INFERENCE.try_write() else {
+            return Ok("busy");
+        };
         let conn = rusqlite::Connection::open(dir.join("witchup.db"))?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS unload_log(at INTEGER NOT NULL,identity BLOB NOT NULL,status TEXT NOT NULL)")?;
         let identity = Sha256::digest(format!("{}\0{}", row.name, row.digest));
@@ -254,6 +261,24 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(run(false), "cancelled");
+        let mut inference = Some(INFERENCE.read().unwrap());
+        assert_eq!(run(true), "busy");
+        drop(inference.take());
+        assert_eq!(
+            view.release(
+                addr,
+                dir.path(),
+                0,
+                || true,
+                |_| {
+                    inference = Some(INFERENCE.read().unwrap());
+                    true
+                }
+            )
+            .unwrap(),
+            "busy"
+        );
+        drop(inference);
         assert_eq!(run(true), "changed");
         assert_eq!(run(true), "released");
         assert!(list(addr).is_err());

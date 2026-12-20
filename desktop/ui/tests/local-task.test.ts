@@ -4,6 +4,19 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
 import LocalTask from "../src/LocalTask.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+it("requests native registration review without passing a target", async () => {
+  const v = mount(LocalTask);
+  const call = vi
+    .mocked(invoke)
+    .mockResolvedValueOnce({ id: 0, message: "保留分支", ended: true });
+  await v.get("[data-stale]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith("local_task", {
+    request: { kind: "review_stale" },
+  });
+  expect(v.text()).toContain("保留分支");
+  v.unmount();
+});
 it("ends one-shot approval and ignores late replies after stop", async () => {
   const call = vi.mocked(invoke).mockResolvedValue(undefined);
   const v = mount(LocalTask);

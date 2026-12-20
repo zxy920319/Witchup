@@ -1,4 +1,53 @@
 use super::*;
+
+#[test]
+#[ignore = "requires an explicitly selected local compatible model on loopback"]
+fn offline_model_roundtrip() -> Result<()> {
+    let endpoint = Endpoint {
+        protocol: Protocol::Compatible,
+        port: 8080,
+    };
+    let addr = endpoint.addr()?;
+    let fixture = std::env::var("WITCHUP_TEST_LOCAL_MODEL")?;
+    let model = endpoint
+        .models()?
+        .into_iter()
+        .find(|m| m.name == fixture)
+        .ok_or("missing fixture")?;
+    let s = Settings {
+        endpoint,
+        model,
+        timeout: 120,
+    };
+    let messages = vec![
+        json!({"role":"user","content":"Return only the JSON object {\"sum\":5} for 2+3. /no_think"}),
+    ];
+    let answer = s.chat(addr, messages, || true)?;
+    assert_eq!(serde_json::from_str::<Value>(&answer)?, json!({"sum":5}));
+    let temp = tempfile::tempdir()?;
+    s.save(temp.path())?;
+    let restored = settings(temp.path())?.ok_or("missing saved provider")?;
+    let history = VecDeque::new();
+    let assessment = restored.infer(
+        addr,
+        Input {
+            facts: Facts::Inventory {
+                files: 3,
+                bytes: 42,
+                allocated: None,
+                links: 0,
+                errors: 1,
+                offline: 0,
+                excluded: 2,
+            },
+            history: &history,
+            question: "本次结果是否完整？",
+        },
+        || true,
+    )?;
+    assert!(assessment.valid());
+    Ok(())
+}
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 

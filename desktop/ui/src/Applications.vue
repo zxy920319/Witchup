@@ -41,8 +41,32 @@ const policies = {
 };
 const kind = ref<keyof typeof policies>("npm");
 const cache = ref<CachePreview>();
+const receipt = ref("");
+async function applyCache() {
+  if (busy.value || !cache.value) return;
+  const id = ++generation;
+  busy.value = true;
+  cache.value = undefined;
+  error.value = "";
+  try {
+    const r = await invoke<{
+      code: number | null;
+      before: number;
+      after: number | null;
+    } | null>("cache_apply", { kind: kind.value });
+    if (id !== generation) return;
+    receipt.value = !r
+      ? "已取消，未运行命令"
+      : `退出码 ${r.code ?? "未知"} · ${r.after === null ? "变化未确认" : (r.before >= r.after ? "减少 " : "增加 ") + Math.abs(r.before - r.after) + " 字节"}`;
+  } catch {
+    if (id === generation) error.value = "未确认执行结果，请重新核对缓存。";
+  } finally {
+    busy.value = false;
+  }
+}
 async function preview() {
   if (busy.value) return;
+  receipt.value = "";
   const id = ++generation;
   error.value = "";
   busy.value = true;
@@ -84,6 +108,7 @@ function clear() {
   stale.value = false;
   generation++;
   report.value = undefined;
+  receipt.value = "";
   cache.value = undefined;
   query.value = "";
   error.value = "";
@@ -170,7 +195,10 @@ async function settings() {
           aria-label="缓存工具"
           v-model="kind"
           :disabled="busy"
-          @change="cache = undefined"
+          @change="
+            cache = undefined;
+            receipt = '';
+          "
         >
           <option v-for="(_, name) in policies" :key="name" :value="name">
             {{ name }}
@@ -181,10 +209,10 @@ async function settings() {
         </button>
       </div>
       <p>
-        旧版操作为
+        可选操作为
         {{
           policies[kind]
-        }}。本页只统计默认目录，不运行命令。逻辑大小不代表可释放空间。
+        }}。仅限默认目录，执行前另行确认。逻辑大小不代表可释放空间。
       </p>
       <p v-if="cache" role="status">
         <span v-if="cache.unavailable">默认缓存目录不可用，无法统计。</span
@@ -199,6 +227,20 @@ async function settings() {
             : "常用位置未找到工具，可能未安装或使用了其他位置。"
         }}
       </p>
+      <button
+        v-if="
+          cache?.tool_found &&
+          !cache.unavailable &&
+          !cache.truncated &&
+          !cache.skipped
+        "
+        data-cache-apply
+        :disabled="busy"
+        @click="applyCache"
+      >
+        核对并执行 {{ policies[kind] }}
+      </button>
+      <p v-if="receipt" role="status">{{ receipt }}</p>
     </details>
     <section v-if="report">
       <div class="tools">

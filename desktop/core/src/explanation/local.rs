@@ -206,6 +206,9 @@ impl Settings {
         messages: Vec<Value>,
         valid: impl Fn() -> bool,
     ) -> Result<String> {
+        let _inference = crate::resident::INFERENCE
+            .try_read()
+            .map_err(|_| "model release in progress")?;
         if !valid() || !self.endpoint.list(addr)?.contains(&self.model) || !valid() {
             return Err("missing model".into());
         }

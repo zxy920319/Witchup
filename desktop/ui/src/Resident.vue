@@ -7,6 +7,7 @@ type View = [
   { name: string; digest: string; size: number; size_vram: number }[],
 ];
 const outcomes = {
+  busy: "本机正在推理或释放模型，暂时无法卸载。请稍后重试。",
   cancelled: "已取消",
   released: "已确认从驻留列表移除",
   changed: "模型已变化，未操作",
@@ -78,7 +79,7 @@ onBeforeUnmount(() => {
       查询驻留模型
     </button>
     <button v-if="view" class="outline" @click="clear">清空模型列表</button>
-    <p v-if="busy || info" role="status">
+    <p v-if="busy || info" :role="info === outcomes.busy ? 'alert' : 'status'">
       {{ busy ? "等待本机确认或核对…" : info }}
     </p>
     <p v-if="view && !view[1].length">当前没有驻留模型</p>
