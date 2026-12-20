@@ -16,7 +16,7 @@ impl Cursor {
             && self.next <= j.NextUsn
     }
 }
-fn query(root: &File) -> Result<USN_JOURNAL_DATA_V0> {
+pub(super) fn query(root: &File) -> Result<USN_JOURNAL_DATA_V0> {
     let mut j = USN_JOURNAL_DATA_V0::default();
     let mut got = 0;
     let size = size_of_val(&j) as u32;
@@ -63,10 +63,15 @@ fn records(mut b: &[u8], mut visit: impl FnMut(u64, u64)) -> Result<()> {
 #[derive(Serialize, Deserialize, Default)]
 struct Directory {
     id: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    retry: bool,
     children: Vec<String>,
     files: Vec<u64>,
     excluded: u64,
     bytes: u64,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 type Tree = HashMap<String, Directory>;
 #[derive(Serialize, Deserialize)]
@@ -83,74 +88,90 @@ impl Snapshot {
         if self.cursor.next == j.NextUsn {
             return Ok(HashSet::new());
         }
-        // Retain only matches. A write through a different hard link also
-        // invalidates every authorized parent of that file reference.
-        let capacity = self.tree.values().map(|d| d.files.len() + 1).sum();
-        let mut owners = HashMap::<u64, u64>::with_capacity(capacity);
-        let mut aliases = HashMap::<u64, Vec<u64>>::new();
+        // Keep only changed IDs in memory. All aliases are checked against
+        // the compact per-directory lists, including out-of-scope writes.
+        let mut changed = HashSet::new();
+        replay(g, root, &self.cursor, j, |file, parent| {
+            changed.insert(file);
+            changed.insert(parent);
+        })?;
+        let mut dirty = HashSet::new();
         for d in self.tree.values() {
             g.check()?;
-            owners.insert(d.id, d.id);
-            for &f in &d.files {
-                if let Some(other) = owners.insert(f, d.id) {
-                    aliases.entry(f).or_default().push(other);
-                }
+            if changed.contains(&d.id) || d.files.iter().any(|id| changed.contains(id)) {
+                dirty.insert(d.id);
             }
         }
-        let mut dirty = HashSet::new();
-        let mut req = READ_USN_JOURNAL_DATA_V1 {
-            StartUsn: self.cursor.next,
-            ReasonMask: u32::MAX,
-            UsnJournalID: self.cursor.id,
-            MinMajorVersion: 2,
-            MaxMajorVersion: 2,
-            ..Default::default()
-        };
-        let mut buf = vec![0u8; 65536];
-        for _ in 0..256 {
-            if req.StartUsn == j.NextUsn {
-                return Ok(dirty);
-            }
-            g.check()?;
-            let mut got = 0;
-            if unsafe {
-                DeviceIoControl(
-                    root.as_raw_handle(),
-                    FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
-                    std::ptr::from_ref(&req).cast(),
-                    size_of_val(&req) as u32,
-                    buf.as_mut_ptr().cast(),
-                    buf.len() as u32,
-                    &mut got,
-                    std::ptr::null_mut(),
-                )
-            } == 0
-                || got < 8
-            {
-                return Err("journal unavailable".into());
-            }
-            let next = i64::from_le_bytes(field(&buf, 0)?);
-            if next <= req.StartUsn {
-                return Err("journal stalled".into());
-            }
-            records(&buf[8..got as usize], |file, parent| {
-                if owners.get(&parent) == Some(&parent) {
-                    dirty.insert(parent);
-                }
-                if let Some(&owner) = owners.get(&file) {
-                    dirty.insert(owner);
-                    if let Some(extra) = aliases.remove(&file) {
-                        dirty.extend(extra);
-                    }
-                }
-            })?;
-            req.StartUsn = next.min(j.NextUsn);
-        }
-        Err("journal replay budget exceeded".into())
+        Ok(dirty)
     }
 }
 
-fn identity(handle: &File) -> Result<u64> {
+pub(super) fn changes(
+    g: &Grant,
+    from: &USN_JOURNAL_DATA_V0,
+    visit: impl FnMut(u64, u64),
+) -> Result<USN_JOURNAL_DATA_V0> {
+    let root = g.pins.last().ok_or("missing pin")?;
+    let end = query(root)?;
+    let cursor = Cursor {
+        id: from.UsnJournalID,
+        next: from.NextUsn,
+    };
+    if !cursor.valid(&end) {
+        return Err("journal gap".into());
+    }
+    replay(g, root, &cursor, &end, visit)?;
+    Ok(end)
+}
+fn replay(
+    g: &Grant,
+    root: &File,
+    cursor: &Cursor,
+    j: &USN_JOURNAL_DATA_V0,
+    mut visit: impl FnMut(u64, u64),
+) -> Result<()> {
+    let mut req = READ_USN_JOURNAL_DATA_V1 {
+        StartUsn: cursor.next,
+        ReasonMask: u32::MAX,
+        UsnJournalID: cursor.id,
+        MinMajorVersion: 2,
+        MaxMajorVersion: 2,
+        ..Default::default()
+    };
+    let mut buf = vec![0u8; 65536];
+    for _ in 0..256 {
+        if req.StartUsn == j.NextUsn {
+            return Ok(());
+        }
+        g.check()?;
+        let mut got = 0;
+        if unsafe {
+            DeviceIoControl(
+                root.as_raw_handle(),
+                FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
+                std::ptr::from_ref(&req).cast(),
+                size_of_val(&req) as u32,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        } == 0
+            || got < 8
+        {
+            return Err("journal unavailable".into());
+        }
+        let next = i64::from_le_bytes(field(&buf, 0)?);
+        if next <= req.StartUsn {
+            return Err("journal stalled".into());
+        }
+        records(&buf[8..got as usize], &mut visit)?;
+        req.StartUsn = next.min(j.NextUsn);
+    }
+    Err("journal replay budget exceeded".into())
+}
+
+pub(super) fn identity(handle: &File) -> Result<u64> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error().into());
@@ -226,6 +247,7 @@ struct Walk<'a> {
     next: Tree,
     listed: usize,
     rows: Vec<(String, u64, &'static str)>,
+    compare: bool,
     matched: u64,
     resized: u64,
     progress: &'a mut dyn FnMut(&Summary),
@@ -245,8 +267,8 @@ impl Walk<'_> {
         let cached = self
             .old
             .remove(&rel)
-            .filter(|d| d.id == id && !self.dirty.contains(&id));
-        let d = if let Some(d) = cached {
+            .filter(|d| !d.retry && d.id == id && !self.dirty.contains(&id));
+        let mut d = if let Some(d) = cached {
             if !d.files.is_empty() {
                 // In binary collation ']' immediately follows '\'. Restrict
                 // the index range first and then exclude deeper descendants.
@@ -278,7 +300,7 @@ impl Walk<'_> {
             let mut lookup = self
                 .tx
                 .prepare_cached("SELECT bytes FROM entries WHERE run=? AND path=?")?;
-            list(handle, |name, attr, bytes, file| {
+            let mut visit = |name: String, attr: u32, bytes: u64, file: u64| -> Result<()> {
                 self.g.check()?;
                 if private(&name)
                     || !self.g.excludes.is_empty()
@@ -293,15 +315,24 @@ impl Walk<'_> {
                         )
                 {
                     d.excluded += 1;
-                } else if attr & (BLOCK | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                    return Err("unsupported entry".into());
+                } else if attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    d.retry = true;
+                    self.summary.links += 1;
+                } else if attr & BLOCK != 0 {
+                    d.retry = true;
+                    self.summary.offline += 1;
                 } else if attr & FILE_ATTRIBUTE_DIRECTORY != 0 {
                     d.children.push(name);
                 } else {
                     let label = format!("{prefix}{name}");
                     let path = Path::new(&label);
+                    let bytes = if bytes == 0 {
+                        quick::check_empty(&self.g.root.join(path))
+                    } else {
+                        bytes
+                    };
                     let kind = crate::models::category(path, bytes, category(path));
-                    if self.previous != 0
+                    if self.compare
                         && let Some(old) = lookup
                             .query_row(params![self.previous, label], |r| r.get::<_, u64>(0))
                             .optional()?
@@ -318,7 +349,22 @@ impl Walk<'_> {
                     d.bytes = d.bytes.checked_add(bytes).ok_or("size overflow")?;
                 }
                 Ok(())
-            })?;
+            };
+            // Only use projected metadata after opening this directory as
+            // the caller. The volume root and ambiguous attributes use Win32.
+            if depth != 0
+                && let Some(entries) = self
+                    .g
+                    .layout
+                    .as_ref()
+                    .and_then(|table| table.children_by_id(id))
+            {
+                for entry in entries {
+                    visit(entry.name.clone(), entry.attr, entry.bytes, entry.id)?;
+                }
+            } else {
+                list(handle, visit)?;
+            }
             d
         };
         self.summary.files += d.files.len() as u64;
@@ -347,8 +393,16 @@ impl Walk<'_> {
             {
                 return Err("excluded child".into());
             }
-            let pin = open(&path, true)?;
+            // Relist this parent next time without persisting denied names.
+            let Ok(pin) = open(&path, true) else {
+                d.retry = true;
+                self.summary.errors += 1;
+                continue;
+            };
             self.walk(&pin, child, depth + 1)?;
+        }
+        if d.retry {
+            d.children.clear();
         }
         self.next.insert(rel, d);
         Ok(())
@@ -358,17 +412,48 @@ impl Walk<'_> {
 // is never an authority for a new grant or a path outside the pinned tree.
 fn seal_key(g: &Grant, run: i64) -> Result<[u8; 32]> {
     let mut hash = Sha256::new();
-    hash.update(b"quick-journal-v1");
+    hash.update(b"quick-journal-v3");
     hash.update(g.scope()?);
     hash.update(g.root.to_str().ok_or("invalid root")?);
     hash.update(run.to_le_bytes());
     Ok(hash.finalize().into())
 }
 
+// Bound both the stored blob and its expanded representation.
+const MAX_JSON: usize = 192 * 1024 * 1024;
+fn encode(snapshot: &Snapshot) -> Result<Vec<u8>> {
+    use std::io::Write;
+    let data = serde_json::to_vec(snapshot)?;
+    if data.len() > MAX_JSON {
+        return Err("large snapshot".into());
+    }
+    if data.len() < 65536 {
+        return Ok(data);
+    }
+    let mut out = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    out.write_all(&data)?;
+    Ok(out.finish()?)
+}
+fn decode(data: &[u8]) -> Result<Snapshot> {
+    use std::io::Read;
+    if data.first() == Some(&b'{') {
+        return Ok(serde_json::from_slice(data)?);
+    }
+    let mut json = Vec::new();
+    flate2::read::ZlibDecoder::new(data)
+        .take(MAX_JSON as u64 + 1)
+        .read_to_end(&mut json)?;
+    if json.len() > MAX_JSON {
+        return Err("large snapshot".into());
+    }
+    Ok(serde_json::from_slice(&json)?)
+}
+
 fn attempt(
     g: &Grant,
     tx: &rusqlite::Connection,
     s: &mut Summary,
+    seed: Option<(i64, u64, u64)>,
     previous: Option<(i64, u64, u64)>,
     progress: &mut dyn FnMut(&Summary),
 ) -> Result<usize> {
@@ -394,7 +479,7 @@ fn attempt(
     let mut old = Tree::new();
     let mut dirty = HashSet::new();
     let mut prior = 0;
-    if let Some((id, files, bytes)) = previous {
+    if let Some((id, files, bytes)) = seed {
         let saved=tx.query_row(
             "SELECT data,digest FROM quick_journal JOIN checkpoint USING(run)
              WHERE run=? AND files=? AND bytes=? AND length(data)<=67108864 AND length(digest)<=131072",
@@ -404,13 +489,16 @@ fn attempt(
         if let Some((data, digest)) = saved
             && let Ok(expected) = crate::coordinator::local_data(seal_key(g, id)?, &digest, false)
             && Sha256::digest(&data)[..] == expected
-            && let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&data)
+            && let Ok(snapshot) = decode(&data)
             && let Ok(matches) = snapshot.dirty(g, root, &start)
         {
             prior = id;
             dirty = matches;
             old = snapshot.tree;
         }
+    }
+    if g.mft.is_some() && g.layout.is_none() && prior == 0 {
+        return Err("cold MFT scan".into());
     }
     let mut walk = Walk {
         g,
@@ -422,6 +510,7 @@ fn attempt(
         next: Tree::new(),
         listed: 0,
         rows: Vec::with_capacity(512),
+        compare: previous.is_some_and(|(id, _, _)| id == prior),
         matched: 0,
         resized: 0,
         progress,
@@ -443,7 +532,7 @@ fn attempt(
     {
         return Err("scope changed during scan".into());
     }
-    let data = serde_json::to_vec(&snapshot)?;
+    let data = encode(&snapshot)?;
     if data.len() > 67108864 {
         return Err("large snapshot".into());
     }
@@ -464,6 +553,9 @@ fn attempt(
     // copied row is an exact match; only freshly listed paths need lookups.
     if let Some((id, files, bytes)) = previous
         && prior == id
+        && walk.summary.errors == 0
+        && walk.summary.links == 0
+        && walk.summary.offline == 0
     {
         let s = walk.summary;
         s.change = Some(crate::store::Change {
@@ -483,28 +575,46 @@ pub(super) fn index(
     g: &Grant,
     tx: &rusqlite::Transaction<'_>,
     s: &mut Summary,
+    seed: Option<(i64, u64, u64)>,
     previous: Option<(i64, u64, u64)>,
     mut progress: impl FnMut(&Summary),
 ) -> Result<()> {
-    if g.journal && g.extra.is_empty() {
-        tx.execute_batch("SAVEPOINT journal_walk")?;
-        let mut candidate = s.clone();
-        match attempt(g, tx, &mut candidate, previous, &mut progress) {
-            Ok(listed) => {
-                tx.execute_batch("RELEASE journal_walk")?;
-                candidate.journal_directories = Some(listed);
-                *s = candidate;
-                return Ok(());
-            }
-            Err(_e) => {
-                #[cfg(test)]
-                eprintln!("journal fallback: {_e}");
-                tx.execute_batch("ROLLBACK TO journal_walk; RELEASE journal_walk")?;
-                g.check()?;
-            }
+    if let Some(request) = &g.mft {
+        s.mft_directories = Some(0);
+        if !request.take() {
+            return quick::index(g, tx, s, progress);
         }
+        if seed.is_some() && try_index(g, tx, s, seed, previous, &mut progress)? {
+            return Ok(());
+        }
+        g.check_root()?;
+        return mft::index(g, tx, s, progress);
+    }
+    if g.journal && g.extra.is_empty() && try_index(g, tx, s, seed, previous, &mut progress)? {
+        return Ok(());
     }
     quick::index(g, tx, s, progress)
+}
+
+pub(super) fn try_index(
+    g: &Grant,
+    tx: &rusqlite::Transaction<'_>,
+    s: &mut Summary,
+    seed: Option<(i64, u64, u64)>,
+    previous: Option<(i64, u64, u64)>,
+    progress: &mut dyn FnMut(&Summary),
+) -> Result<bool> {
+    tx.execute_batch("SAVEPOINT journal_walk")?;
+    let mut candidate = s.clone();
+    if let Ok(listed) = attempt(g, tx, &mut candidate, seed, previous, progress) {
+        tx.execute_batch("RELEASE journal_walk")?;
+        candidate.journal_directories = Some(listed);
+        *s = candidate;
+        return Ok(true);
+    }
+    tx.execute_batch("ROLLBACK TO journal_walk; RELEASE journal_walk")?;
+    g.check()?;
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -645,9 +755,9 @@ mod tests {
                 idx.query_row("SELECT data FROM quick_journal WHERE run=?", [id], |r| {
                     r.get(0)
                 })?;
-            let mut snapshot: Snapshot = serde_json::from_slice(&data)?;
+            let mut snapshot = decode(&data)?;
             snapshot.cursor.id ^= 1;
-            let data = serde_json::to_vec(&snapshot)?;
+            let data = encode(&snapshot)?;
             let tag = crate::coordinator::local_data(
                 seal_key(&grant()?, id)?,
                 &Sha256::digest(&data),

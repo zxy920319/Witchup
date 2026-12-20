@@ -8,6 +8,8 @@ pub struct Summary {
     pub quick: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub journal_directories: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mft_directories: Option<usize>,
     pub id: i64,
     pub status: String,
     pub files: u64,
@@ -154,6 +156,8 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
  CREATE INDEX IF NOT EXISTS by_digest ON entries(run,digest);
  CREATE TABLE IF NOT EXISTS quick_journal(run INTEGER PRIMARY KEY,data BLOB NOT NULL,digest BLOB NOT NULL,listed INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS checkpoint(run INTEGER PRIMARY KEY,files INTEGER,bytes INTEGER);
+ CREATE TABLE IF NOT EXISTS mft_usage(run INTEGER PRIMARY KEY,used INTEGER NOT NULL);
+ CREATE TRIGGER IF NOT EXISTS forget_mft AFTER DELETE ON checkpoint BEGIN DELETE FROM mft_usage WHERE run=OLD.run; END;
  CREATE TRIGGER IF NOT EXISTS forget_journal AFTER DELETE ON checkpoint BEGIN DELETE FROM quick_journal WHERE run=OLD.run; END;
  -- Publish the checkpoint last. A later edit invalidates the affected
  -- snapshot even when its row count and total size stay unchanged.
@@ -180,6 +184,13 @@ pub fn history(dir: &Path) -> Result<Vec<Summary>> {
     Ok(stmt
         .query_map([], |r| {
             Ok(Summary {
+                mft_directories: idx
+                    .query_row(
+                        "SELECT used FROM mft_usage JOIN checkpoint USING(run) WHERE run=?",
+                        [r.get::<_, i64>(0)?],
+                        |row| row.get(0),
+                    )
+                    .optional()?,
                 journal_directories: idx
                     .query_row(
                         "SELECT listed FROM quick_journal JOIN checkpoint USING(run) WHERE run=?",

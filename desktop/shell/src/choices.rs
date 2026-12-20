@@ -1,18 +1,33 @@
 use super::*;
 use witchup_core::saved::{self, Choice};
 
+#[derive(serde::Serialize)]
+pub struct DriveChoice {
+    #[serde(flatten)]
+    disk: saved::disks::Disk,
+    mft: bool,
+}
 #[tauri::command]
 pub async fn list_disks(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
-) -> Result<Vec<saved::disks::Disk>, String> {
+) -> Result<Vec<DriveChoice>, String> {
     if !visible(&window) {
         return Err("窗口不可用".into());
     }
     let d = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || saved::disks::list(&d.dir))
-        .await
-        .map_err(|_| "无法读取磁盘容量".into())
+    tauri::async_runtime::spawn_blocking(move || {
+        let mft = MFT_PIN.is_some()
+            && WORKER_CERT.is_some()
+            && std::env::current_exe()
+                .is_ok_and(|exe| exe.with_file_name("WuMode-MFT.exe").is_file());
+        saved::disks::list(&d.dir)
+            .into_iter()
+            .map(|disk| DriveChoice { disk, mft })
+            .collect()
+    })
+    .await
+    .map_err(|_| "无法读取磁盘容量".into())
 }
 
 #[tauri::command]
@@ -22,6 +37,7 @@ pub async fn scan_disks(
     window: tauri::WebviewWindow,
     selection: Vec<(char, String)>,
     quick: Option<bool>,
+    mft: Option<bool>,
     extra: Option<Vec<[u8; 16]>>,
     minimum: Option<u64>,
     collection: Option<String>,
@@ -53,7 +69,13 @@ pub async fn scan_disks(
         let grant=if quick.unwrap_or(false){grant.quick().map_err(|_|"快速盘点不能同时查重")?}else{grant};
         let names=grant.ranges().join("\n");
         if !visible(&window)||!cleanup::confirm_action(&window,&format!("合并扫描以下位置？\n{names}\n{mode}。查重下限 {minimum} MiB。跳过受保护位置和链接，不会修改文件。"),windows_sys::w!("确认磁盘扫描"))||!visible(&window){return Ok(false)}
-        let grant = if quick.unwrap_or(false) && grant.ranges().len() == 1 && visible(&window)
+        let grant = if mft.unwrap_or(false) {
+            if selection.len()!=1 || !quick.unwrap_or(false) || grant.ranges().len()!=1 || !visible(&window){return Err("MFT 仅限单个本地磁盘的快速盘点".into())}
+            if let (Some(pin),Some(cert))=(MFT_PIN,WORKER_CERT)
+                && cleanup::confirm_action(&window,&format!("本次允许读取 {} 盘无文件名的 USN 变更记录并复用本地索引吗？无法复用时，独立组件可请求管理员权限读取整卷 NTFS 文件名、编号、属性与大小，包括私密及无访问权目录的元数据。仅在本地保存普通权限允许的盘点结果和编号。拒绝或失败则使用普通快速盘点。",selection[0].0),windows_sys::w!("可选的 MFT 盘点")) {
+                grant.allow_mft(pin,cert).map_err(|_|"MFT 范围无效")?
+            } else {grant}
+        } else if quick.unwrap_or(false) && grant.ranges().len() == 1 && visible(&window)
             && cleanup::confirm_action(&window,"本次允许读取所在卷的无文件名 USN 变更记录吗？记录包含所选目录以外的文件和父目录编号。仅保存授权范围内的索引和编号。拒绝则按原范围完整盘点。",windows_sys::w!("可选的 NTFS 增量盘点")) {
             grant.allow_journal()
         } else { grant };

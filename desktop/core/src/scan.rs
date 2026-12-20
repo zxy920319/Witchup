@@ -182,6 +182,7 @@ pub mod cache;
 pub mod cleanup;
 pub mod edits;
 mod journal;
+pub mod mft;
 pub mod observer;
 pub mod projects;
 mod quick;
@@ -196,6 +197,8 @@ pub struct Grant {
     prefix: String,
     quick: bool,
     journal: bool,
+    mft: Option<mft::Request>,
+    layout: Option<Arc<mft::Table>>,
     minimum: u64,
     collection: Option<bool>,
     pins: Arc<Vec<File>>,
@@ -510,6 +513,8 @@ impl Grant {
             minimum: 0,
             quick: false,
             journal: false,
+            mft: None,
+            layout: None,
             collection: None,
             pins,
             _exclusion_pins: Arc::new(exclusion_pins),
@@ -937,7 +942,17 @@ fn run_scan(
         };
         progress(&summary, worker.as_ref());
         if grant.quick {
-            journal::index(grant, &tx, &mut summary, previous, |s| progress(s, None))?;
+            // A partial inventory may seed a directory cache, never a comparison.
+            let seed = if grant.journal || grant.mft.is_some() {
+                c.query_row(
+                    "SELECT id,files,bytes FROM scans JOIN baselines USING(id) JOIN scan_policy USING(id)
+                     WHERE policy=4 AND scope=?1 AND status IN ('complete','partial')
+                     ORDER BY id DESC LIMIT 1",
+                    params![scope],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ).optional()?
+            } else { None };
+            journal::index(grant, &tx, &mut summary, seed, previous, |s| progress(s, None))?;
         } else {
             for grant in grant.roots() {
                 Walker {
@@ -972,6 +987,9 @@ fn run_scan(
             "INSERT INTO checkpoint VALUES(?,?,?)",
             params![id, summary.files, summary.bytes],
         )?;
+        if let Some(used) = summary.mft_directories {
+            tx.execute("INSERT INTO mft_usage VALUES(?,?)", params![id, used])?;
+        }
         if let Some(previous) = previous
             && summary.errors == 0
             && summary.offline == 0

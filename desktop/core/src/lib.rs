@@ -24,7 +24,7 @@ pub mod transfer;
 mod unique;
 pub mod update;
 pub use scan::{Grant, Image, scan, scan_measured, scan_reconciled};
-pub use scan::{cache, cleanup, edits, observer, projects, saved};
+pub use scan::{cache, cleanup, edits, mft, observer, projects, saved};
 pub use store::{
     Folder, Item, SpaceEntry, Summary, folders, history, history_page, model_page, page, recover,
     selected_page, space_page,

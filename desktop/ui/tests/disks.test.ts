@@ -116,3 +116,27 @@ it("passes the same threshold to a folder pick, never to metadata scans", async 
   });
   v.unmount();
 });
+
+it("requests MFT only for one explicit scan on a capable drive", async () => {
+  call.mockResolvedValueOnce(rows.map((r) => ({ ...r, mft: true })));
+  const v = mount(DiskScan, {
+    props: { hash: false, reconcile: false, size: String },
+  });
+  await flushPromises();
+  expect(v.get("[data-mft]").element).toHaveProperty("checked", false);
+  await v.get("[data-mft]").setValue(true);
+  await v.get("[data-all]").trigger("click");
+  expect(v.find("[data-mft]").exists()).toBe(false);
+  await v.findAll("input")[1].setValue(false);
+  expect(v.get("[data-mft]").element).toHaveProperty("checked", false);
+  await v.get("[data-mft]").setValue(true);
+  call.mockResolvedValueOnce(false);
+  await v.get("[data-start-disks]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith(
+    "scan_disks",
+    expect.objectContaining({ quick: true, mft: true }),
+  );
+  expect(v.get("[data-mft]").element).toHaveProperty("checked", false);
+  v.unmount();
+});

@@ -247,7 +247,11 @@ pub fn signed_worker(path: &Path, image: [u8; 32], certificate: [u8; 32]) -> Res
     })
 }
 
-fn verify_pinned_signature(path: &Path, file: &File, expected: Option<[u8; 32]>) -> Result<()> {
+pub(crate) fn verify_pinned_signature(
+    path: &Path,
+    file: &File,
+    expected: Option<[u8; 32]>,
+) -> Result<()> {
     verify_publisher(path, file, |data| {
         expected.is_none_or(|pin| publisher(data.hWVTStateData) == Some(pin))
     })
