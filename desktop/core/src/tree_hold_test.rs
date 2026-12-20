@@ -35,6 +35,9 @@ fn git(root: &Path, args: &[&str]) -> String {
         "{args:?} {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    if args.contains(&"--dry-run") {
+        assert!(out.stderr.is_empty(), "unexpected Git prune diagnostic");
+    }
     String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
 }
 
@@ -220,6 +223,25 @@ fn reversible_checkout() -> Result<()> {
     }
     assert_eq!(counts()?, (1, 0));
     assert!(tree.is_dir() && !held.exists());
+    let stale = prepare(&tree, Some(&remote))?;
+    git(&tree, &["switch", "-c", "different"]);
+    git(&tree, &["commit", "--allow-empty", "-m", "after review"]);
+    assert_ne!(git(&tree, &["rev-parse", "HEAD"]), head);
+    assert!(stale.apply(&live).is_err());
+    assert_eq!(counts()?, (1, 0));
+    assert!(!held.exists());
+    git(&tree, &["switch", "task"]);
+    let busy_plan = prepare(&tree, Some(&remote))?;
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _busy = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(tree.join("src.md"))?;
+        assert!(busy_plan.apply(&live).is_err());
+    }
+    assert_eq!(counts()?, (1, 0));
+    assert!(tree.is_dir() && !held.exists());
     let plan = prepare(&tree, Some(&remote))?;
     assert_eq!(counts()?, (1, 0));
     assert_eq!(plan.totals(), (2, 8));
@@ -247,6 +269,20 @@ fn reversible_checkout() -> Result<()> {
 
     prepare(&tree, Some(&remote))?.apply(&live)?;
     assert!(held.is_dir() && !tree.exists());
+    // A parked checkout must survive even the most aggressive Git dry run.
+    assert_eq!(
+        git(
+            &repo,
+            &[
+                "worktree",
+                "prune",
+                "--dry-run",
+                "--verbose",
+                "--expire=now"
+            ]
+        ),
+        ""
+    );
     assert!(Ledger::require_idle(dir, &local_directory(&held.join("src"))?).is_err());
     let marker = repo.join(".git/worktrees/task/locked");
     let swapped = marker.with_file_name("original-lock");

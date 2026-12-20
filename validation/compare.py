@@ -418,6 +418,7 @@ def finished_estimate():
         new = json.loads(subprocess.check_output([SCAN.with_name("compare.exe"), "--finished"], cwd=root))
         assert not links and (new["total"], new["dependencies"]) == (total, deps), new
         assert new["pnpm"] and new["uv"] and new["candidates"] == 1 and new["bytecode"] == 5
+        assert new["samples"] == [[str(Path("__pycache__") / eligible[0]), 5]]
         assert before == {p:p.read_bytes() for p in root.rglob("*") if p.is_file()}
         print(f"finished total={total} deps={deps} caches={len(legacy['CACHES'])} age=6/7/8 eligible=1 unchanged")
 

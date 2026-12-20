@@ -124,6 +124,38 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(projects, "run", isolate
     # No system Git config or personal projects. Fail after registration repair,
     # verify the original is usable, then relocate a second time.
     (base/"unreachable").rename(remote)
+    # Recycle only this clean, freshly generated checkout, then recreate it.
+    with patch.object(projects, "busy", return_value=False):
+        approved = projects.inspect_tree(task)
+        assert Path(approved["path"]).resolve() == base.resolve()/"task"
+        assert Path(approved["main"]).resolve() == base.resolve()/"repo"
+        assert approved["head"] == head
+        assert git(task, "status", "--porcelain", "--ignored") == ""
+        assert not task.is_junction() and not task.is_symlink()
+        assert (task/"src.md").read_bytes() == b"docs"
+        projects.recycle(approved)
+        assert not task.exists() and git(repo, "rev-parse", "task") == head
+        git(repo, "worktree", "add", str(task), "task")
+        assert git(task, "rev-parse", "HEAD") == head
+        assert (task/"src.md").read_bytes() == b"docs"
+        assert (task/"src/test.txt").read_bytes() == b"data"
+        print("legacy clean merged fixture recycled, re-added same branch and restored two files")
+    # Stale preview must fail once the registered path is present again.
+    marker = repo/".git/worktrees/detached/gitdir"
+    assert marker.is_file() and Path(marker.read_text().strip()).samefile(detached/".git")
+    import os
+    stamp = time.time() - 31*ops.DAY
+    for item in (marker, marker.with_name('index')):
+        os.utime(item, (stamp, stamp))
+    detached.rename(base/"relocated")
+    stale = projects.prune(repo)
+    assert "detached" in stale and "task" not in stale, stale
+    (base/"relocated").rename(detached)
+    denied(lambda: projects.prune(repo, stale), "重新预览")
+    assert projects.prune(repo) == ""
+    assert git(detached,"rev-parse","HEAD") == head
+    assert git(task,"rev-parse","HEAD") == head
+    print("legacy stale dry run, returned checkout invalidates prior approval")
     with tempfile.TemporaryDirectory(dir=Path("target").resolve()) as dst, \
          patch.object(projects, "busy", return_value=False):
         target = Path(dst)/"copy"

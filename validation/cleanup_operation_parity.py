@@ -30,7 +30,8 @@ import time
 with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as state, \
         patch.object(old.ops, "ROOT", Path(state)), patch.object(old.core, "DATA", Path(state)), \
         patch.object(old, "verify_person", return_value=True) as confirm:
-    root = Path(work)
+    root = Path(work)/'selected'
+    root.mkdir()
     old.ops.rule(root, "白名单")
     path = root / "sample.tmp"
     path.write_bytes(b"known")
@@ -46,6 +47,14 @@ with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as sta
         assert log and old.dispatch(action, args) == result
         assert old.dispatch("operation", {"id": result["operation"]}) == result
         assert old.dispatch("log", {})["items"] == log
+        if expected_state == "held":
+            absent = root.with_name("detached")
+            root.rename(absent)
+            assert old.ops.vault()[0]["id"] == result["id"]
+            assert old.ops.vault()[0]["state"] == "隔离"
+            assert not Path(old.ops.vault()[0]["location"]).exists()
+            absent.rename(root)
+            assert Path(old.ops.vault()[0]["location"]).is_file()
         args = {"id": result["id"]}
     assert confirm.call_count == 2 and path.read_bytes() == b"known"
     assert old.dispatch("operation", {"id": "missing"})["code"] == "not_found"

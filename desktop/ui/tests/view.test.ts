@@ -539,6 +539,42 @@ it("keeps interrupted moves visible until an explicit restore", async () => {
   expect(mock.mock.calls.some(([op]) => op === "cleanup_pick")).toBe(false);
   v.unmount();
 });
+it("updates the 30 day boundary without initiating cleanup", async () => {
+  const now = Date.now();
+  const at = Math.floor(now / 1000) - 30 * 86400 + 1;
+  const holds = [
+    { id: 7, relative: "boundary.tmp", bytes: 1, phase: "held", at },
+  ];
+  mock.mockImplementation(
+    async (op) =>
+      ({
+        snapshot: init,
+        scans: [summary],
+        results: [row],
+        cleanup_records: { holds, rules: [], audit: [] },
+      })[op as string],
+  );
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  vi.setSystemTime(now);
+  const v = mount(App);
+  try {
+    await flushPromises();
+    await v.get("[data-cleanup]").trigger("click");
+    await flushPromises();
+    expect((v.get("[data-due]").element as HTMLInputElement).checked).toBe(
+      false,
+    );
+    await v.get("[data-due]").setValue(true);
+    expect(v.text()).toContain("暂无到期文件");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(v.text()).toContain("boundary.tmp");
+    expect(v.findAll("[data-purge]")).toHaveLength(1);
+    expect(mock.mock.calls.some(([op]) => op === "cleanup_pick")).toBe(false);
+  } finally {
+    v.unmount();
+    vi.useRealTimers();
+  }
+});
 it("keeps expiry manual and only submits explicitly selected low risk rows", async () => {
   const rows = [
     { entry: 1, kind: "low", relative: "a.tmp", bytes: 3 },
@@ -655,6 +691,7 @@ it("only estimates finished work on demand without invoking cleanup", async () =
               dependencies: 19,
               bytecode: 5,
               candidates: 1,
+              samples: [["__pycache__\\app.b.pyc", 5]],
               skipped: 1,
               pnpm: true,
               uv: false,
@@ -672,6 +709,7 @@ it("only estimates finished work on demand without invoking cleanup", async () =
   await flushPromises();
   expect(v.text()).toContain("依赖及缓存 19 字节");
   expect(v.text()).toContain("pnpm 齐全");
+  expect(v.text()).toContain("app.b.pyc");
   expect(
     mock.mock.calls.some(
       ([op]) => op === "cleanup_hold" || op === "cleanup_pick",
@@ -1037,6 +1075,54 @@ it("separates diff-only evidence from build, tests and confirmed delivery", asyn
   await v.get('[aria-label="记录筛选"]').setValue("unknown");
   expect(v.findAll("article")).toHaveLength(1);
   v.unmount();
+});
+it("distinguishes an unavailable drive from a missing item and clears stale probes", async () => {
+  const hold = {
+    id: 3,
+    relative: "sample.tmp",
+    bytes: 5,
+    phase: "held",
+    at: 100,
+  };
+  let state = "online";
+  mock.mockImplementation(async (op) => {
+    if (op === "cleanup_probe") {
+      if (state === "offline") throw Error("unavailable");
+      return state === "online";
+    }
+    return {
+      snapshot: init,
+      scans: [summary],
+      results: [row],
+      cleanup_records: { holds: [hold], rules: [], audit: [] },
+    }[op as string];
+  });
+  const v = mount(App);
+  await flushPromises();
+  await v.get("[data-cleanup]").trigger("click");
+  await flushPromises();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    for (const [next, message] of [
+      ["online", "检查时隔离文件在位"],
+      ["offline", "无法确认位置"],
+      ["absent", "未找到隔离文件"],
+      ["online", "检查时隔离文件在位"],
+    ]) {
+      state = next;
+      await v.get("[data-probe]").trigger("click");
+      await flushPromises();
+      expect(v.text()).toContain(message);
+      expect(v.text().includes("检查时隔离文件在位")).toBe(next === "online");
+      expect(v.text()).toContain("sample.tmp");
+    }
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(v.text()).not.toContain("检查时隔离文件在位");
+    expect(v.text()).toContain("sample.tmp");
+  } finally {
+    v.unmount();
+    vi.useRealTimers();
+  }
 });
 it("looks up an operation without triggering another move", async () => {
   const audit = {

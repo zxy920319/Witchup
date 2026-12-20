@@ -10,6 +10,7 @@ pub struct Estimate {
     pub dependencies: u64,
     pub bytecode: u64,
     pub candidates: u64,
+    pub samples: Vec<(String, u64)>,
     pub skipped: u64,
     pub busy: u64,
     pub pnpm: bool,
@@ -23,6 +24,7 @@ fn marker(path: &Path) -> Result<Option<bool>> {
     }
 }
 struct Walk<'a> {
+    selected: &'a Path,
     skipped_roots: &'a [PathBuf],
     left: usize,
     out: Estimate,
@@ -105,7 +107,8 @@ impl Walk<'_> {
             if cached {
                 add(&mut self.out.dependencies, m.len())?;
             }
-            if root.ends_with("__pycache__")
+            if depth > 0
+                && root.ends_with("__pycache__")
                 && name.ends_with(".pyc")
                 && m.modified()?
                     .elapsed()
@@ -119,6 +122,16 @@ impl Walk<'_> {
             {
                 self.out.candidates += 1;
                 add(&mut self.out.bytecode, m.len())?;
+                if self.out.samples.len() < 50
+                    && let Some(relative) = path.strip_prefix(self.selected)?.to_str()
+                    && relative.len() <= 512
+                    && !relative.chars().any(|c| {
+                        c.is_control()
+                            || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                    })
+                {
+                    self.out.samples.push((relative.to_owned(), m.len()));
+                }
             }
         }
         Ok(())
@@ -144,6 +157,7 @@ impl Selection {
         };
         let has = |file: &str| open(&self.root.join(file), false).is_ok();
         let mut walker = Walk {
+            selected: &self.root,
             skipped_roots: &excluded,
             left: 100_000,
             out: Estimate {

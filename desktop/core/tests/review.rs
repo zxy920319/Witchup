@@ -232,7 +232,17 @@ fn metadata_only_after_completion() -> Result<()> {
         ),
         ("linked", 22, 19, 1, 5, 1)
     );
+    assert_eq!(
+        result.samples,
+        vec![(r"__pycache__\app.b.pyc".to_owned(), 5)]
+    );
     assert!(result.pnpm && !result.uv);
+    fs::write(cache.join(".git"), b"nested")?;
+    assert_eq!(scope.estimate(dir, || true)?.candidates, 0);
+    // A selected checkout named __pycache__ cannot use source files above it.
+    let nested = Selection::finished(&cache, true)?;
+    assert_eq!(nested.estimate(dir, || true)?.candidates, 0);
+    fs::remove_file(cache.join(".git"))?;
     assert!(scope.estimate(dir, || false).is_err());
     witchup_core::cleanup::add(dir, &modules, "protect")?;
     assert_eq!(scope.estimate(dir, || true)?.dependencies, 15);

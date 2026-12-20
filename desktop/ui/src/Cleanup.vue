@@ -53,6 +53,7 @@ type Estimate = {
   dependencies: number;
   bytecode: number;
   candidates: number;
+  samples: [string, number][];
   skipped: number;
   busy: number;
   pnpm: boolean;
@@ -271,6 +272,19 @@ async function moveDependencies(restore: boolean, compress?: boolean) {
     busy.value = false;
   }
 }
+let estimateVersion = 0;
+function clearEstimate() {
+  estimateVersion++;
+  estimate.value = null;
+}
+function hideEstimate() {
+  if (document.hidden) clearEstimate();
+}
+onMounted(() => document.addEventListener("visibilitychange", hideEstimate));
+onUnmounted(() => {
+  document.removeEventListener("visibilitychange", hideEstimate);
+  clearEstimate();
+});
 async function inspectTree() {
   delivery.value = "";
   if (busy.value) return;
@@ -279,7 +293,10 @@ async function inspectTree() {
   discard();
   message.value = "";
   try {
-    estimate.value = await invoke<Estimate | null>("completed_estimate");
+    const version = ++estimateVersion;
+    const result = await invoke<Estimate | null>("completed_estimate");
+    if (active && !document.hidden && version === estimateVersion)
+      estimate.value = result;
   } catch {
     message.value =
       "无法完成估算，请核对本机工作树根目录、保护规则和访问权限。";
@@ -334,8 +351,20 @@ const onlyLow = computed(
     selected.value.every((id) => low.value.some((r) => r.entry === id)),
 );
 const dueOnly = ref(false);
+const expiryClock = ref(Date.now());
 const due = (h: Held) =>
-  h.phase === "held" && h.at > 0 && h.at * 1000 <= Date.now() - 30 * 86400000;
+  h.phase === "held" &&
+  h.at > 0 &&
+  h.at * 1000 <= expiryClock.value - 30 * 86400000;
+watch(dueOnly, (enabled, _, onCleanup) => {
+  if (!enabled) return;
+  expiryClock.value = Date.now();
+  // Only refresh eligibility. Deletion always requires the native confirmation.
+  const timer = window.setInterval(() => {
+    expiryClock.value = Date.now();
+  }, 1000);
+  onCleanup(() => clearInterval(timer));
+});
 const shown = computed(() =>
   records.value.holds.filter((h) => !dueOnly.value || due(h)),
 );
@@ -354,20 +383,42 @@ onUnmounted(() => {
   discard();
 });
 const locations = ref<Record<number, string>>({});
+let locationTimer = 0;
+function resetLocations() {
+  clearTimeout(locationTimer);
+  locations.value = {};
+}
+function hideLocations() {
+  if (document.hidden) resetLocations();
+}
+onMounted(() => document.addEventListener("visibilitychange", hideLocations));
+onUnmounted(() => {
+  document.removeEventListener("visibilitychange", hideLocations);
+  resetLocations();
+});
 async function probe(id: number) {
   if (busy.value) return;
   busy.value = true;
-  delete locations.value[id];
+  resetLocations();
+  const current = locations.value;
   try {
     const result = await invoke<boolean | null>("cleanup_probe", { id });
-    if (result !== null)
+    if (
+      result !== null &&
+      active &&
+      current === locations.value &&
+      !document.hidden
+    )
       locations.value[id] = result
-        ? "隔离文件在位，恢复时将核对内容。"
+        ? "检查时隔离文件在位，恢复时将核对内容。"
         : "此位置未找到隔离文件，请核对原位置。";
   } catch {
-    locations.value[id] =
-      "无法确认位置，请检查原卷是否在线、根目录或访问权限。";
+    if (active && current === locations.value && !document.hidden)
+      locations.value[id] =
+        "无法确认位置，请检查原卷是否在线、根目录或访问权限。";
   } finally {
+    if (active && current === locations.value)
+      locationTimer = window.setTimeout(resetLocations, 15000);
     busy.value = false;
   }
 }
@@ -416,7 +467,7 @@ async function load() {
   operationSeq++;
   operation.value = undefined;
   operationError.value = "";
-  locations.value = {};
+  resetLocations();
   try {
     records.value = await invoke("cleanup_records");
   } catch {
@@ -603,7 +654,9 @@ async function act(action: string, id = 0) {
           >
         </div>
         <span role="status">{{ locations[h.id] }}</span>
-        <button :disabled="busy" @click="probe(h.id)">检查位置</button>
+        <button data-probe :disabled="busy" @click="probe(h.id)">
+          检查位置
+        </button>
         <button :disabled="busy" @click="act('restore', h.id)">
           {{ h.phase === "held" ? "恢复原位置" : "核对并恢复" }}
         </button>
@@ -697,6 +750,21 @@ async function act(action: string, id = 0) {
           }}
           字节）。
         </p>
+        <details v-if="estimate.candidates">
+          <summary>
+            查看字节码候选 · 显示 {{ estimate.samples.length }} /
+            {{ estimate.candidates }} 项
+          </summary>
+          <p>
+            仅本次预览，最多 50 项。隐藏过长或含控制符的路径。未核对 Git
+            跟踪状态，请保留源文件。
+          </p>
+          <ul>
+            <li v-for="[relative, bytes] in estimate.samples" :key="relative">
+              <bdi>{{ relative }}</bdi> · {{ bytes.toLocaleString() }} 字节
+            </li>
+          </ul>
+        </details>
         <p>
           清单与锁文件 · pnpm {{ estimate.pnpm ? "齐全" : "未确认" }} · uv
           {{ estimate.uv ? "齐全" : "未确认" }}

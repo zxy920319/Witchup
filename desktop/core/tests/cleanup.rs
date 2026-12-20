@@ -24,7 +24,9 @@ fn scoped_cleanup_reopens_and_never_replaces() -> Result<()> {
     let state = tempfile::tempdir()?;
     let dir = state.path();
     let temp = tempfile::tempdir()?;
-    let root = temp.path();
+    let original = temp.path().join("selected");
+    fs::create_dir(&original)?;
+    let root = original.as_path();
     let image = image();
     let protected = root.join("protected");
     fs::create_dir(&protected)?;
@@ -78,6 +80,17 @@ fn scoped_cleanup_reopens_and_never_replaces() -> Result<()> {
     assert_eq!(records(dir)?.holds[0].phase, "held");
     assert!(present(dir, root, id)?);
     assert!(present(dir, &protected, id).is_err());
+    let absent = temp.path().join("detached");
+    fs::rename(root, &absent)?;
+    witchup_core::recover(dir)?;
+    assert!(present(dir, root, id).is_err());
+    assert_eq!(records(dir)?.holds[0].id, id);
+    fs::create_dir(root)?;
+    assert!(present(dir, root, id).is_err());
+    assert_eq!(records(dir)?.holds[0].phase, "held");
+    fs::remove_dir(root)?;
+    fs::rename(&absent, root)?;
+    assert!(present(dir, root, id)?);
     let folder = root.join(".witchup-vault-hold");
     let staged = root.join("offline");
     fs::rename(&folder, &staged)?;
