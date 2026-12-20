@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface Scan {
+  quick?: boolean;
   ranges?: string[];
   available?: boolean;
   id: number;

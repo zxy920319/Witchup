@@ -2,6 +2,8 @@
 
 The directory search pattern, Win32 enumeration and plain retry in src/listing.rs adapt [listing.rs](https://github.com/gelenmedya/rustyfiles/blob/76e90a074bd2736c75bd75fd30eada474cd88429/crates/rf-win/src/listing.rs) and [wide.rs](https://github.com/gelenmedya/rustyfiles/blob/76e90a074bd2736c75bd75fd30eada474cd88429/crates/rf-win/src/wide.rs) from rf-win at 76e90a074bd2736c75bd75fd30eada474cd88429. The port uses windows-sys, previously canonicalised verbatim paths and a drop guard. It omits network probing, link traversal, shell operations and volume-wide USN reads. The directory regression exercises empty, nested, excluded, linked and Unicode entries. The upstream application and its UI dependencies are not linked.
 
+The read-only quick inventory adapts the size extraction from [listing.rs](https://github.com/gelenmedya/rustyfiles/blob/76e90a074bd2736c75bd75fd30eada474cd88429/crates/rf-win/src/listing.rs) and the bounded parallel directory traversal pattern from [foldersize.rs](https://github.com/gelenmedya/rustyfiles/blob/76e90a074bd2736c75bd75fd30eada474cd88429/crates/rf-win/src/foldersize.rs). Witchup keeps parent directory pins, batches results through a bounded channel, and only parallelizes separate roots.
+
 The separate refresh implementation uses [FSCTL_READ_FILE_USN_DATA](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_read_file_usn_data) on eligible file handles and nonrecursive notification signals on selected directories. It does not import the upstream volume reader. Every review repeats enumeration. Missing or unsupported records, missing watches, dirty directories, expired continuity and incomplete baselines fall back to hashing. No journal cursor survives the one-shot grant.
 
 MIT License

@@ -184,6 +184,7 @@ pub mod cleanup;
 pub mod edits;
 pub mod observer;
 pub mod projects;
+mod quick;
 pub mod saved;
 #[derive(Clone)]
 pub struct Grant {
@@ -193,6 +194,7 @@ pub struct Grant {
     hash: bool,
     extra: Vec<Grant>,
     prefix: String,
+    quick: bool,
     minimum: u64,
     collection: Option<bool>,
     pins: Arc<Vec<File>>,
@@ -293,6 +295,13 @@ fn location_stamp(file: &File, relative: &str) -> Result<[u8; 32]> {
     Ok(h.finalize().into())
 }
 impl Grant {
+    pub fn quick(mut self) -> Result<Self> {
+        if self.roots().any(|g| g.hash || g.collection.is_some()) {
+            return Err("quick scan is metadata only".into());
+        }
+        self.quick = true;
+        Ok(self)
+    }
     pub fn collection(mut self, models: bool) -> Self {
         self.collection = Some(models);
         self
@@ -309,7 +318,8 @@ impl Grant {
         for (i, g) in roots.iter_mut().enumerate() {
             g.check()?;
             let path = PathBuf::from(g.root.to_string_lossy().to_lowercase());
-            if g.hash != hash
+            if g.quick
+                || g.hash != hash
                 || !g.prefix.is_empty()
                 || paths
                     .iter()
@@ -466,6 +476,7 @@ impl Grant {
             extra: vec![],
             prefix: String::new(),
             minimum: 0,
+            quick: false,
             collection: None,
             pins,
             _exclusion_pins: Arc::new(exclusion_pins),
@@ -848,6 +859,9 @@ fn run_scan(
             }
             scope = h.finalize().to_vec();
         }
+        if grant.quick {
+            scope.extend_from_slice(b"quick-v1");
+        }
         let sealed = crate::coordinator::local_data(
             crate::store::range_key(id),
             &serde_json::to_vec(&grant.ranges())?,
@@ -857,9 +871,9 @@ fn run_scan(
         let previous = c
             .query_row(
                 "SELECT id,files,bytes FROM scans JOIN baselines USING(id) JOIN scan_policy USING(id)
- WHERE policy=3 AND status='complete' AND scope=? AND errors=0 AND offline=0 AND links=0
+ WHERE policy=?2 AND status='complete' AND scope=?1 AND errors=0 AND offline=0 AND links=0
  ORDER BY id DESC LIMIT 1",
-                [&scope],
+                params![scope,if grant.quick{4}else{3}],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
@@ -873,7 +887,7 @@ fn run_scan(
                 grant.check()
             })
         };
-        let mut worker = if refresh.as_deref().is_some_and(Refresh::reviewing) {
+        let mut worker = if grant.quick || refresh.as_deref().is_some_and(Refresh::reviewing) {
             None
         } else {
             Some(launch()?)
@@ -884,22 +898,27 @@ fn run_scan(
             id,
             status: "running".into(),
             started: c.query_row("SELECT started FROM scans WHERE id=?", [id], |r| r.get(0))?,
-            allocated: Some(0),
+            allocated: (!grant.quick).then_some(0),
+            quick: grant.quick,
             ..Default::default()
         };
         progress(&summary, worker.as_ref());
-        for grant in grant.roots() {
-            Walker {
-                refresh: refresh.as_deref_mut(),
-                pending: Vec::with_capacity(32),
-                grant,
-                worker: &mut worker,
-                launch: &launch,
-                db: &tx,
-                summary: &mut summary,
-                progress: &mut progress,
+        if grant.quick {
+            quick::index(grant, &tx, &mut summary, |s| progress(s, None))?;
+        } else {
+            for grant in grant.roots() {
+                Walker {
+                    refresh: refresh.as_deref_mut(),
+                    pending: Vec::with_capacity(32),
+                    grant,
+                    worker: &mut worker,
+                    launch: &launch,
+                    db: &tx,
+                    summary: &mut summary,
+                    progress: &mut progress,
+                }
+                .walk(&grant.root, 0)?;
             }
-            .walk(&grant.root, 0)?;
         }
         grant.check()?;
         if let Some(worker) = worker {
@@ -933,7 +952,10 @@ fn run_scan(
         // Obtain the writer slot before the last grant check: a revoke may have
         // arrived while the control DB was busy. Roll back instead of publishing.
         let publication = c.unchecked_transaction()?;
-        publication.execute("INSERT INTO scan_policy(id,policy) VALUES(?,3)", [id])?;
+        publication.execute(
+            "INSERT INTO scan_policy(id,policy) VALUES(?,?)",
+            [id, if grant.quick { 4 } else { 3 }],
+        )?;
         let ch = summary.change.as_ref();
         publication.execute(
             "INSERT INTO baselines VALUES(?,?,?,?,?,?)",

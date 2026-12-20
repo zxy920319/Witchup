@@ -21,6 +21,7 @@ pub async fn scan_disks(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     selection: Vec<(char, String)>,
+    quick: Option<bool>,
     extra: Option<Vec<[u8; 16]>>,
     minimum: Option<u64>,
     collection: Option<String>,
@@ -49,6 +50,7 @@ pub async fn scan_disks(
           roots=roots.into_iter().map(|g|g.collection(kind=="models")).collect();
         }
         let grant=Grant::combine(roots,minimum).map_err(|_|"请核对扫描范围，已选整盘时无需重复选择盘内目录")?;
+        let grant=if quick.unwrap_or(false){grant.quick().map_err(|_|"快速盘点不能同时查重")?}else{grant};
         let names=grant.ranges().join("\n");
         if !visible(&window)||!cleanup::confirm_action(&window,&format!("合并扫描以下位置？\n{names}\n{mode}。查重下限 {minimum} MiB。跳过受保护位置和链接，不会修改文件。"),windows_sys::w!("确认磁盘扫描"))||!visible(&window){return Ok(false)}
         begin_combined(&d,image,grant,reconcile,tracked)

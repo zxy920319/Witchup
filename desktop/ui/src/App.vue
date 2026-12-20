@@ -484,7 +484,8 @@ onUnmounted(() => {
             <tr v-for="row in store.history" :key="row.id">
               <td>{{ date(row.started) }}</td>
               <td style="white-space: normal; overflow-wrap: anywhere">
-                {{ row.ranges?.join("、") || "未记录范围" }}
+                {{ row.quick ? "快速 · " : ""
+                }}{{ row.ranges?.join("、") || "未记录范围" }}
                 <button
                   v-if="row.available"
                   @click="
@@ -518,6 +519,9 @@ onUnmounted(() => {
       </section>
     </template>
     <template v-else-if="store.last">
+      <p class="notice" v-if="store.last.quick">
+        快速盘点 · 仅供查看。未读取文件内容，未核实分配空间。
+      </p>
       <p class="notice" v-if="store.archived">
         历史快照 · 只读
         <button @click="store.reopen(null)">返回最新结果</button>
@@ -655,7 +659,11 @@ onUnmounted(() => {
               <td>{{ size(file.allocated) }}</td>
               <td>
                 <span
-                  v-if="store.archived || (store.last.ranges?.length ?? 0) > 1"
+                  v-if="
+                    store.archived ||
+                    store.last.quick ||
+                    (store.last.ranges?.length ?? 0) > 1
+                  "
                   >只读</span
                 ><FileReview
                   v-else

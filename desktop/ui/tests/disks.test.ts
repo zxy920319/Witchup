@@ -40,6 +40,7 @@ it("defaults to C, runs only after a click and restores confirmed disk selection
       ["C", "C1"],
       ["D", "D1"],
     ],
+    quick: true,
     hash: false,
     reconcile: false,
   });

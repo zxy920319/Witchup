@@ -5,6 +5,7 @@ use std::path::Path;
 
 #[derive(Default, Serialize, Clone, Debug)]
 pub struct Summary {
+    pub quick: bool,
     pub id: i64,
     pub status: String,
     pub files: u64,
@@ -172,8 +173,8 @@ pub(crate) fn range_key(id: i64) -> [u8; 32] {
 pub fn history(dir: &Path) -> Result<Vec<Summary>> {
     let c = control(dir)?;
     let idx = inventory(dir)?;
-    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified,coalesce(checked,0),coalesce(reused,0),sealed
-        FROM scans LEFT JOIN scan_ranges USING(id) LEFT JOIN scan_reuse USING(id) LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
+    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified,coalesce(checked,0),coalesce(reused,0),sealed,coalesce(policy=4,0)
+        FROM scans LEFT JOIN scan_policy USING(id) LEFT JOIN scan_ranges USING(id) LEFT JOIN scan_reuse USING(id) LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
     Ok(stmt
         .query_map([], |r| {
             Ok(Summary {
@@ -186,6 +187,7 @@ pub fn history(dir: &Path) -> Result<Vec<Summary>> {
                 links: r.get(6)?,
                 offline: r.get(7)?,
                 errors: r.get(8)?,
+                quick: r.get(19)?,
                 available: idx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=? AND files=? AND bytes=?)",
                     params![

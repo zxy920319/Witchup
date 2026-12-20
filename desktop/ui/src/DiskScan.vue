@@ -16,6 +16,7 @@ const store = useInventory(),
   loading = ref(false),
   starting = ref(false),
   error = ref("");
+const quick = ref(true);
 const key = "inventory.drives.v1";
 const locked = computed(() => store.busy || store.state.busy || starting.value);
 const selected = computed(() =>
@@ -147,6 +148,9 @@ async function start() {
   try {
     if (
       await invoke<boolean>("scan_disks", {
+        ...(mode.value === "files" && !hash && quick.value
+          ? { quick: true }
+          : {}),
         selection: mode.value === "files" ? selection : [],
         hash,
         reconcile: hash && props.reconcile,
@@ -295,6 +299,15 @@ onBeforeUnmount(() => {
         <small>可用 {{ size(disk.free) }} / {{ size(disk.total) }}</small>
       </label>
     </div>
+    <label v-if="mode === 'files' && !hash"
+      ><input
+        type="checkbox"
+        v-model="quick"
+        :disabled="locked"
+      />快速盘点（开始扫描）<span
+        >读取目录列表和逻辑大小。需要分配空间与文件操作时，请取消勾选。</span
+      ></label
+    >
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="mode !== 'files'">
       请设置本预设的目录，独立扫描，不含上方磁盘。已选
