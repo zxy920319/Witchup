@@ -221,8 +221,10 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !until(|| {
         let _=w.eval(r#"if(!location.hash && document.querySelectorAll('tbody tr').length===2){
         document.querySelector('[data-duplicates]')?.click();location.hash='filter'
-        }else if(location.hash==='#filter' && document.querySelectorAll('tbody tr').length===2 && document.querySelector('tbody')?.innerText.includes('内容重复')){
-        document.querySelector('[data-folders]')?.click();location.hash='root'
+        }else if(location.hash==='#filter'){
+        const groups=Array.from(document.querySelectorAll('tbody tr td:nth-child(2)'),cell=>cell.textContent.trim());
+        if(groups.length===2 && /^重复组 [1-9]\d*$/.test(groups[0]) && groups[0]===groups[1]){
+        document.querySelector('[data-folders]')?.click();location.hash='root'}
         }else if(location.hash==='#root' && document.querySelector('[data-child]')?.textContent.includes('parent')){
         document.querySelector('[data-child]').click();location.hash='parent'
         }else if(location.hash==='#parent' && document.querySelector('[data-child]')?.textContent.includes('child')){
