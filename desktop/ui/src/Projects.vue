@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onBeforeUnmount } from "vue";
+import { computed, ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{ scan: number | null }>();
 type Revision = { id: number[]; version: number };
@@ -25,6 +25,17 @@ const data = ref<View>(),
   filter = ref(""),
   offset = ref(0),
   mode = ref("files");
+const unchanged = computed(
+  () =>
+    !!data.value?.items.some(
+      (p) =>
+        !p.archived &&
+        p.id.join() === rev.value?.id.join() &&
+        p.version === rev.value?.version &&
+        p.root.join() === root.value?.join() &&
+        p.name === name.value,
+    ),
+);
 let generation = 0;
 function clear() {
   generation++;
@@ -44,7 +55,8 @@ function reset() {
   if (data.value) data.value.page = null;
 }
 async function run(kind: string, start = 0) {
-  if (busy.value) return;
+  if (busy.value || (["archive", "search"].includes(kind) && !unchanged.value))
+    return;
   const seq = ++generation;
   busy.value = true;
   error.value = "";
@@ -112,7 +124,14 @@ onBeforeUnmount(() => {
           :disabled="p.archived"
           @click="select(p)"
         >
-          {{ p.name }} · v{{ p.version }}{{ p.archived ? " 已归档" : "" }}
+          {{ p.name }} ·
+          {{
+            p.id
+              .slice(0, 4)
+              .map((n) => n.toString(16).padStart(2, "0"))
+              .join("")
+          }}
+          · v{{ p.version }}{{ p.archived ? " 已归档" : "" }}
         </button>
       </div>
       <div class="tools">
@@ -136,9 +155,12 @@ onBeforeUnmount(() => {
         <button :disabled="!root || !name.trim()" @click="run('save')">
           {{ rev ? "更新登记" : "保存登记" }}
         </button>
-        <button v-if="rev" @click="run('archive')">归档</button>
+        <button v-if="rev" :disabled="!unchanged" @click="run('archive')">
+          归档
+        </button>
       </div>
-      <div v-if="rev" class="tools">
+      <p v-if="rev && !unchanged">请先保存登记，或重新选择原项目后查询。</p>
+      <div v-if="rev && unchanged" class="tools">
         <select
           v-model="mode"
           @change="

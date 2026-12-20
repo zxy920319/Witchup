@@ -55,7 +55,7 @@ impl Menu {
         for p in projects::list(dir)?.into_iter().filter(|p| !p.archived) {
             let choice = Choice {
                 token: c.query_row("SELECT lower(hex(randomblob(32)))", [], |r| r.get(0))?,
-                name: p.name,
+                name: p.label(),
             };
             targets.push(Target {
                 choice,
@@ -141,6 +141,57 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_name_different_roots() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let dir = d.path();
+        let a = tempfile::tempdir()?;
+        let b = tempfile::tempdir()?;
+        let c = control(dir)?;
+        for (i, p) in [(1, a.path()), (2, b.path())] {
+            let root = saved::remember(dir, p)?;
+            projects::update(dir, None, Some(("same".into(), root)), |_, _| true)?;
+            assert!(projects::update(dir, None, Some(("SAME".into(), root)), |_, _| true).is_err());
+            c.execute(
+                "INSERT INTO scans(id,status,files,bytes) VALUES(?,'complete',?,1)",
+                [i, i],
+            )?;
+            c.execute("INSERT INTO scan_policy VALUES(?,3)", [i])?;
+            let scope = saved::authorize(dir, root, false, |_| true)?.scope()?;
+            c.execute(
+                "INSERT INTO baselines(id,scope) VALUES(?,?)",
+                rusqlite::params![i, scope],
+            )?;
+        }
+        let items = projects::list(dir)?;
+        assert_eq!(items.len(), 2);
+        assert_ne!(items[0].label(), items[1].label());
+        for p in items {
+            let m = Menu::open(dir)?;
+            let token = m
+                .list()
+                .into_iter()
+                .find(|x| x.name == p.label())
+                .unwrap()
+                .token;
+            let path = saved::list(dir)?
+                .into_iter()
+                .find(|x| x.id == p.root)
+                .unwrap()
+                .label
+                .unwrap();
+            let expected = if path.ends_with(a.path().file_name().unwrap().to_str().unwrap()) {
+                1
+            } else {
+                2
+            };
+            let mut w = m.select(dir, &token, |name, target| {
+                name == p.label() && target == path
+            })?;
+            assert_eq!(w.poll(dir, &token, || true)?.unwrap().files, expected);
+        }
+        Ok(())
+    }
     #[test]
     fn scoped_subscription() -> Result<()> {
         let state = tempfile::tempdir()?;

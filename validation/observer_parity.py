@@ -22,6 +22,25 @@ assert len(desktop) == len(cases)
 check = """
 import home_observer as old, json, sys
 assert old.settings is None
+import targets, tempfile
+from pathlib import Path
+from unittest.mock import patch
+with tempfile.TemporaryDirectory() as work:
+    paths = [Path(work) / x / "same" for x in ("a", "b")]
+    for path in paths:
+        path.mkdir(parents=True)
+    with patch.object(targets, "roots", return_value=paths):
+        items=targets.projects()
+        assert len(items)==2 and set(items.values())==set(paths)
+        assert targets.projects()==items
+        with patch.object(targets,"git",side_effect=AssertionError("unexpected git")):
+            try:
+                targets.project_read("test","unknown")
+            except KeyError:
+                pass
+            else:
+                raise AssertionError("unknown token")
+print("same name: distinct stable choices, unknown denied")
 old.time.time = lambda: 100000
 cases, desktop = json.load(sys.stdin)
 for rows, new in zip(cases, desktop):

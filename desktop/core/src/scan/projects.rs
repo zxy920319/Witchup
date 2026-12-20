@@ -15,6 +15,14 @@ pub struct Project {
     pub root: Id,
     pub archived: bool,
 }
+impl Project {
+    pub(super) fn label(&self) -> String {
+        format!(
+            "{} · {:02x}{:02x}{:02x}{:02x}",
+            self.name, self.id[0], self.id[1], self.id[2], self.id[3]
+        )
+    }
+}
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Revision {
@@ -94,10 +102,10 @@ pub fn update(
         item.name = name;
         item.root = root;
         Some(saved::authorize(dir, root, false, |path| {
-            confirm(&item.name, path)
+            confirm(&item.label(), path)
         })?)
     } else {
-        if !confirm(&item.name, "仅归档登记，保留目录和扫描历史") {
+        if !confirm(&item.label(), "仅归档登记，保留目录和扫描历史") {
             return Err("declined".into());
         }
         item.archived = true;
@@ -117,7 +125,10 @@ pub fn update(
             [item.root],
             |r| r.get::<_, bool>(0),
         )? || records.iter().any(|r| {
-            r.id != item.id && !r.archived && r.name.to_lowercase() == item.name.to_lowercase()
+            r.id != item.id
+                && !r.archived
+                && r.root == item.root
+                && r.name.to_lowercase() == item.name.to_lowercase()
         }))
     {
         return Err("conflict".into());
@@ -165,7 +176,7 @@ pub fn query(dir: &Path, q: Query, confirm: impl FnOnce(&str, &str) -> bool) -> 
     let c = db(dir)?;
     let records = all(&c)?;
     let item = existing(&records, q.rev)?;
-    let grant = saved::authorize(dir, item.root, false, |path| confirm(&item.name, path))?;
+    let grant = saved::authorize(dir, item.root, false, |path| confirm(&item.label(), path))?;
     let check = || -> Result<()> {
         grant.check_root()?;
         existing(&all(&c)?, q.rev)?;
