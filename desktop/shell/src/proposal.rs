@@ -383,20 +383,27 @@ pub fn serve_schedule(d: Arc<Desktop>) {
                     return Err("denied");
                 }
                 let changed = matches!(action, Action::Cancel) && card.stop();
-                let phase = card.phase;
+                let progress = task::Progress {
+                    phase: card.phase,
+                    events: card
+                        .activity
+                        .iter()
+                        .map(|a| (a.number, a.at_ms, a.phase))
+                        .collect(),
+                };
                 if changed {
                     j.sequence += 1
                 }
-                return Ok(phase);
+                return Ok(progress);
             }
             if pending.is_none() {
-                return Ok(Phase::Stopped);
+                return Ok(Phase::Stopped.into());
             }
             match action {
-                Action::Status => return Ok(Phase::Waiting),
+                Action::Status => return Ok(Phase::Waiting.into()),
                 Action::Cancel => {
                     pending = None;
-                    return Ok(Phase::Stopped);
+                    return Ok(Phase::Stopped.into());
                 }
                 Action::Submit => {}
             }
@@ -421,7 +428,7 @@ pub fn serve_schedule(d: Arc<Desktop>) {
             j.sequence += 1;
             drop(j);
             launch_plan(d.clone(), bytes);
-            Ok(Phase::Checking)
+            Ok(Phase::Checking.into())
         });
         if served.is_err() {
             let mut j = d.job.lock().unwrap();

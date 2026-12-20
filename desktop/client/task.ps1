@@ -128,5 +128,5 @@ try {
         exit $code
     }
     if ($result.operationId -ne $id) { throw 'Unexpected operation reply' }
-    [ordered]@{operationId=$id;phase=$result.phase} | ConvertTo-Json -Compress
+    [ordered]@{operationId=$id;phase=$result.phase;events=$result.events;truncated=$result.truncated} | ConvertTo-Json -Depth 5 -Compress
 } finally { $pin.Dispose() }

@@ -98,9 +98,21 @@ fn send(pipe: &mut File, body: &impl Serialize) -> Option<()> {
     bytes.push(b'\n');
     pipe.write_all(&bytes).ok()
 }
+pub struct Progress {
+    pub phase: Phase,
+    pub events: Vec<(u64, Option<u64>, Phase)>,
+}
+impl From<Phase> for Progress {
+    fn from(phase: Phase) -> Self {
+        Self {
+            phase,
+            events: Vec::new(),
+        }
+    }
+}
 pub fn serve(
     schedule: &Schedule,
-    mut perform: impl FnMut(Action) -> std::result::Result<Phase, &'static str>,
+    mut perform: impl FnMut(Action) -> std::result::Result<Progress, &'static str>,
 ) -> Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
     // The launcher must capture the handle through a pipe, never a console or log.
@@ -158,7 +170,8 @@ pub fn serve(
                     json!({"error":"expired"})
                 }
                 Some(c) if c.handle == key => match perform(c.action) {
-                    Ok(phase) => json!({"operationId":key.operation_id,"phase":phase}),
+                    Ok(progress) => json!({"operationId":key.operation_id,"phase":progress.phase,
+                        "events":progress.events,"truncated":progress.events.first().is_some_and(|e|e.0>1)}),
                     Err(code) => json!({"error":code}),
                 },
                 _ => json!({"error":"denied"}),
@@ -190,12 +203,19 @@ pub fn run(action: Action) -> i32 {
         return 2;
     }
     let exchange = || -> Option<Value> {
-        let mut pipe = File::options()
+        let opened = File::options()
             .read(true)
             .write(true)
             .custom_flags(SECURITY_SQOS_PRESENT)
-            .open(name(handle.pid))
-            .ok()?;
+            .open(name(handle.pid));
+        let mut pipe = match opened {
+            Ok(pipe) => pipe,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Some(json!({"error":"offline"}));
+            }
+            Err(e) if e.raw_os_error() == Some(231) => return Some(json!({"error":"busy"})),
+            Err(_) => return Some(json!({"error":"denied"})),
+        };
         let _server = peer(&pipe, Some(handle.pid))?;
         send(&mut pipe, &Call { action, handle })?;
         let reply = read(&mut pipe)?;
@@ -210,6 +230,7 @@ pub fn run(action: Action) -> i32 {
         Some("denied") => 41,
         Some("offline") => 42,
         Some("expired") => 43,
+        Some("busy") => 45,
         _ => 44,
     }
 }
