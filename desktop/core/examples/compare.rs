@@ -2,6 +2,49 @@
 use sha2::{Digest, Sha256};
 use std::{env, fs, time::Instant};
 use witchup_core::{Grant, Image, Result, page, scan};
+use witchup_core::{Summary, observer, projects, saved};
+fn register(dir: &std::path::Path, root: &std::path::Path) -> Result<projects::Revision> {
+    let saved = saved::remember(dir, root)?;
+    let item = projects::update(dir, None, Some(("probe".into(), saved)), |_, _| true)?;
+    Ok(projects::Revision {
+        id: item.id,
+        version: item.version,
+    })
+}
+fn cross_check(
+    dir: &std::path::Path,
+    rev: projects::Revision,
+    run: &Summary,
+) -> Result<Vec<String>> {
+    let query = || projects::Query {
+        rev,
+        scan: run.id,
+        offset: 0,
+        filter: String::new(),
+        folders: false,
+        duplicates: true,
+    };
+    assert!(projects::query(dir, query(), |_, _| false).is_err());
+    let result = projects::query(dir, query(), |_, _| true)?;
+    assert!(
+        result
+            .device
+            .eq_ignore_ascii_case(&std::env::var("COMPUTERNAME")?)
+    );
+    assert_eq!(result.change, run.change);
+    let menu = observer::Menu::open(dir)?;
+    let token = menu.list()[0].token.clone();
+    let mut session = menu.select(dir, &token, |_, _| true)?;
+    let reading = session.poll(dir, &token, || true)?.ok_or("no summary")?;
+    assert_eq!(
+        (reading.scan, reading.files, reading.bytes),
+        (run.id, run.files, run.bytes)
+    );
+    assert_eq!(reading.change, run.change.as_ref().map(|c| c.delta));
+    let mut names = result.files.into_iter().map(|r| r.path).collect::<Vec<_>>();
+    names.sort();
+    Ok(names)
+}
 fn main() -> Result<()> {
     let root = env::current_dir()?;
     if !root
@@ -28,13 +71,15 @@ fn main() -> Result<()> {
     let digest = Sha256::digest(fs::read(&path)?).into();
     let image = Image { path, digest };
     if env::args().nth(1).as_deref() == Some("--trend") {
-        let grant = Grant::local(&root, &[], false)?;
+        let rev = register(dir.path(), &root)?;
+        let grant = Grant::local(&root, &[dir.path().to_owned()], false)?;
         for _ in 0..2 {
             if std::io::stdin().read_line(&mut String::new())? == 0 {
                 return Err("missing fixture".into());
             }
             let run = scan(dir.path(), &image, &grant, |_| {})?;
             assert_eq!(run.status, "complete");
+            assert!(cross_check(dir.path(), rev, &run)?.is_empty());
             let recent = witchup_core::history(dir.path())?;
             assert_eq!(recent[0].change, run.change);
             let ranking = witchup_core::folders(dir.path(), run.id, "", 0)?;
@@ -113,8 +158,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if env::args().nth(1).as_deref() == Some("--daily") {
+        let rev = register(dir.path(), &root)?;
         for hash in [false, true] {
-            let summary = scan(dir.path(), &image, &Grant::local(&root, &[], hash)?, |_| {})?;
+            let summary = scan(
+                dir.path(),
+                &image,
+                &Grant::local(&root, &[dir.path().to_owned()], hash)?,
+                |_| {},
+            )?;
             assert_eq!(summary.status, "complete");
             let mut levels = Vec::new();
             for prefix in ["", "many\\", "many\\nested\\"] {
@@ -131,6 +182,7 @@ fn main() -> Result<()> {
                     .map(|r| r.path)
                     .collect::<Vec<_>>();
             matches.sort();
+            assert_eq!(matches, cross_check(dir.path(), rev, &summary)?);
             let mut large = witchup_core::selected_page(
                 dir.path(),
                 summary.id,
