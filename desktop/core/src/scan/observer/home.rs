@@ -118,6 +118,46 @@ impl Session {
             })
             .collect()
     }
+    pub fn device_token(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        // Bind a whole-device choice to this exact set of ephemeral grants.
+        if self.tokens.is_empty() || Instant::now() >= self.expires {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"home.device/v1");
+        for token in &self.tokens {
+            hash.update(token.as_bytes())
+        }
+        Some(format!("{:x}", hash.finalize()))
+    }
+    pub fn device_summary(&self, token: &str, now: u64) -> Result<Vec<Stats>> {
+        if self.device_token().as_deref() != Some(token) {
+            return Err("unknown".into());
+        }
+        let stats = self
+            .tokens
+            .iter()
+            .map(|t| self.read(t, now))
+            .collect::<Result<Vec<_>>>()?;
+        if Instant::now() >= self.expires {
+            return Err("expired".into());
+        }
+        Ok(stats)
+    }
+    pub fn revoke(&mut self, token: &str) -> Result<()> {
+        if Instant::now() >= self.expires {
+            return Err("expired".into());
+        }
+        let idx = self
+            .tokens
+            .iter()
+            .position(|t| t == token)
+            .ok_or("unknown")?;
+        self.tokens.remove(idx);
+        self.sample.sensors.remove(idx);
+        Ok(())
+    }
     pub fn read(&self, token: &str, now: u64) -> Result<Stats> {
         let idx = self
             .tokens
@@ -184,6 +224,42 @@ mod tests {
         assert!(b.read(&key, 100000).is_err());
         a.expires = Instant::now();
         assert!(a.list().is_empty() && a.read(&key, 100000).is_err());
+        Ok(())
+    }
+    #[test]
+    fn revoke_only_selected_sensor_without_renewal() -> Result<()> {
+        let mut sample: serde_json::Value = serde_json::from_str(DATA)?;
+        sample["sensors"].as_array_mut().unwrap().push(
+            serde_json::json!({"id":"sensor.temp","unit":"°C","cpu":false,"rows":[[99100,23.5]]}),
+        );
+        let json = sample.to_string();
+        let mut a = Session::open(&json, true, |scope| {
+            scope.contains("sensor.temp") && scope.contains("sensor.pi_cpu")
+        })?;
+        let deadline = a.expires;
+        let list = a.list();
+        assert_eq!(list.len(), 2);
+        let first = &list[0].token;
+        let other = &list[1].token;
+        assert!(a.revoke("sensor.temp").is_err());
+        assert_eq!(a.read(first, 100000)?.count, 3);
+        let group = a.device_token().unwrap();
+        assert_eq!(a.device_summary(&group, 100000)?.len(), 2);
+        assert!(a.device_summary(other, 100000).is_err());
+        assert!(a.read(&group, 100000).is_err());
+        a.revoke(first)?;
+        assert!(a.device_summary(&group, 100000).is_err());
+        let next = a.device_token().unwrap();
+        let data = a.device_summary(&next, 100000)?;
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].sensor, "sensor.temp");
+        assert!(a.read(first, 100000).is_err() && a.revoke(first).is_err());
+        assert_eq!(a.list()[0].token, *other);
+        assert_eq!(a.read(other, 100000)?.latest, Some((99100, 23.5)));
+        assert_eq!(a.expires, deadline);
+        a.revoke(other)?;
+        assert!(a.device_token().is_none() && a.device_summary(&next, 100000).is_err());
+        assert!(a.list().is_empty() && a.read(other, 100000).is_err());
         Ok(())
     }
     #[test]

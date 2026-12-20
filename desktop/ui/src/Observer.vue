@@ -16,7 +16,8 @@ type Home = {
 const offline = ref(false),
   cpu = ref(false),
   input = ref(""),
-  home = ref<Home | null>(null);
+  device = ref<string>(),
+  summaries = ref<Home[]>([]);
 function switchSource() {
   stop("");
   offline.value = !offline.value;
@@ -41,19 +42,20 @@ let epoch = 0,
   expiry: number | undefined,
   deadline = 0;
 function stop(note = "已停止观察") {
-  ++epoch;
+  const stopped = ++epoch;
   window.clearTimeout(timer);
   window.clearTimeout(expiry);
   deadline = 0;
   input.value = "";
   cpu.value = false;
-  home.value = null;
+  device.value = undefined;
+  summaries.value = [];
   reading.value = null;
   choices.value = [];
   busy.value = false;
   message.value = note;
   void invoke("stop_observing").catch(() => {
-    message.value = "请关闭窗口以确保停止观察";
+    if (epoch === stopped) message.value = "请关闭窗口以确保停止观察";
   });
 }
 function hidden() {
@@ -79,10 +81,13 @@ async function run(action: string, token?: string) {
         : { action };
   input.value = "";
   cpu.value = false;
-  home.value = null;
+  device.value = undefined;
+  summaries.value = [];
   try {
     const view = await invoke<{
       home: Home | null;
+      summaries: Home[];
+      device?: string;
       choices: Choice[];
       reading: Reading | null;
     }>("observe_local", { request });
@@ -90,9 +95,19 @@ async function run(action: string, token?: string) {
     if (document.hidden || (deadline && performance.now() >= deadline))
       return stop();
     if (offline.value) {
-      if (token) {
+      device.value = view.device;
+      if (action === "home.device") {
+        if (!view.summaries?.length) return stop();
+        summaries.value = view.summaries;
+        choices.value = view.choices;
+      } else if (action === "home.revoke") {
+        if (!view.choices.length) return stop("已撤销全部传感器授权。");
+        choices.value = view.choices;
+        message.value = "已撤销所选传感器，其他授权的到期时间不变。";
+      } else if (token) {
+        choices.value = view.choices ?? [];
         if (!view.home) return stop();
-        home.value = view.home;
+        summaries.value = [view.home];
       } else {
         choices.value = view.choices;
         message.value = "请选择已确认的样本。";
@@ -132,7 +147,7 @@ async function run(action: string, token?: string) {
           仅分析手动提供的最近 24 小时样本，不连接设备。每项最多 3000 条，时间为
           Unix 秒。请勿输入凭据。
         </p>
-        <template v-if="!busy && !choices.length && !home">
+        <template v-if="!busy && !choices.length && !summaries.length">
           <textarea
             v-model="input"
             aria-label="离线样本"
@@ -148,7 +163,14 @@ async function run(action: string, token?: string) {
             核对设备与传感器
           </button></template
         >
-        <article v-if="home">
+        <button
+          v-if="device && choices.length > 1"
+          data-device
+          @click="run('home.device', device)"
+        >
+          汇总本设备已授权的 {{ choices.length }} 项
+        </button>
+        <article v-for="home in summaries" :key="home.sensor">
           <h3>{{ home.project }} / {{ home.device }} · {{ home.sensor }}</h3>
           <p>24 小时内 {{ home.count }} 条样本</p>
           <p v-if="!home.recent">样本不足或已过期，无法判断当前状态。</p>
@@ -184,17 +206,27 @@ async function run(action: string, token?: string) {
           @click="run('vault.list')"
         >
           列出已登记项目
-        </button> </template
-      ><button
-        v-for="(c, i) in choices"
-        :key="c.token"
-        data-project
-        @click="run(offline ? 'home.summary' : 'vault.project', c.token)"
-      >
-        {{ i + 1 }} · {{ c.name }}
-      </button>
+        </button>
+      </template>
+      <div v-for="(c, i) in choices" :key="c.token">
+        <button
+          data-project
+          @click="run(offline ? 'home.summary' : 'vault.project', c.token)"
+        >
+          {{ i + 1 }} · {{ c.name }}
+        </button>
+        <button
+          v-if="offline"
+          class="outline"
+          data-revoke
+          :aria-label="'撤销 ' + c.name"
+          @click="run('home.revoke', c.token)"
+        >
+          撤销
+        </button>
+      </div>
       <button
-        v-if="busy || reading || choices.length || home || input"
+        v-if="busy || reading || choices.length || summaries.length || input"
         data-stop
         @click="stop()"
       >

@@ -38,6 +38,16 @@ pub enum Action {
     List {},
     #[serde(rename = "home.open")]
     Home { input: String, cpu: bool },
+    #[serde(rename = "home.device")]
+    Device {
+        #[serde(deserialize_with = "token")]
+        token: String,
+    },
+    #[serde(rename = "home.revoke")]
+    Revoke {
+        #[serde(deserialize_with = "token")]
+        token: String,
+    },
     #[serde(rename = "home.summary")]
     Read {
         #[serde(deserialize_with = "token")]
@@ -59,6 +69,8 @@ pub struct View {
     choices: Vec<Choice>,
     reading: Option<Reading>,
     home: Option<home::Stats>,
+    device: Option<String>,
+    summaries: Vec<home::Stats>,
 }
 #[tauri::command]
 pub fn stop_observing(state: State<Arc<Desktop>>) {
@@ -98,6 +110,8 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
         choices: vec![],
         reading: None,
         home: None,
+        device: None,
+        summaries: vec![],
     };
     let prev = slot.take().filter(|(id, _)| *id == g).map(|(_, x)| x);
     let next = match (a, prev) {
@@ -131,17 +145,37 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
             view.choices = session.list();
             Selection::Home(session)
         }
+        (Action::Revoke { token }, Some(Selection::Home(mut session))) => {
+            session.revoke(&token)?;
+            view.choices = session.list();
+            if view.choices.is_empty() {
+                return Ok(view);
+            }
+            Selection::Home(session)
+        }
+        (Action::Device { token }, Some(Selection::Home(session))) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            view.summaries = session.device_summary(&token, now)?;
+            view.choices = session.list();
+            Selection::Home(session)
+        }
         (Action::Read { token }, Some(Selection::Home(session))) => {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs();
             view.home = Some(session.read(&token, now)?);
+            view.choices = session.list();
             Selection::Home(session)
         }
         _ => return Err("unknown selection".into()),
     };
     if !valid() {
         return Err("cancelled".into());
+    }
+    if let Selection::Home(ref session) = next {
+        view.device = Some(session.device_token().ok_or("expired")?);
     }
     *slot = Some((g, next));
     Ok(view)
@@ -152,7 +186,13 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
 fn rejects_invalid_observation_before_collection() {
     use serde_json::json;
     let valid = "a".repeat(64);
-    for action in ["vault.project", "vault.summary", "home.summary"] {
+    for action in [
+        "vault.project",
+        "vault.summary",
+        "home.summary",
+        "home.revoke",
+        "home.device",
+    ] {
         assert!(serde_json::from_value::<Action>(json!({"action":action,"token":valid})).is_ok());
         for bad in [
             json!(""),

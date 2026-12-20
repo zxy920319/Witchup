@@ -73,6 +73,44 @@ expired = Grant("vault.summary", "device", "alpha", "local", 0)
 reject(Subscription(Observer(expired, lambda _:True, never)).poll)
 assert not never.called
 print("summary 12/120, duplicate suppressed, revoked during poll, late reply dropped, no restart")
+# A38/39. No provider is loaded. Capture only the kind of read, never a URL.
+from types import SimpleNamespace
+available = True
+allowed = True
+accesses = []
+def adapter(script, **kwargs):
+    if script.startswith("hosts="):
+        accesses.append("catalog")
+        return [("pi","test","sensor.temp","temperature","online")] if available else []
+    if script.startswith("entities="):
+        accesses.append("group")
+        return [{"unit":"°C","count":1}]
+    assert script.startswith("entity=")
+    accesses.append("individual")
+    return "°C", [(99100,23.5)]
+with patch.object(targets,"settings",SimpleNamespace(hosts=())), patch.object(targets,"history") as history, patch.object(targets.consent,"scope") as permission:
+    permission.side_effect = lambda *args: {"project_scopes":{"read":allowed}}
+    history.return_value.remote.side_effect = adapter
+    item, = targets.route("home.list","test",None)["items"]
+    device = item["group"]
+    target = item["id"]
+    row = targets.route("home.sensor","test",target)["data"]
+    assert row["latest"] == 23.5 and row["count"] == 1
+    assert len(targets.route("home.device","test",device)["data"]["readings"]) == 1
+    available = False
+    for action, identifier in (("home.sensor",target),("home.device",device)):
+        try:
+            targets.route(action,"test",identifier)
+        except KeyError:
+            pass
+        else:
+            raise AssertionError("removed target")
+    assert accesses.count("group")==1 and accesses.count("individual")==1
+    before = len(accesses)
+    allowed = False
+    reject(lambda: targets.route("home.device","test",device))
+    assert len(accesses)==before
+print("authorized sensor and group, removed and revoked selections denied")
 old.time.time = lambda: 100000
 cases, desktop = json.load(sys.stdin)
 for rows, new in zip(cases, desktop):

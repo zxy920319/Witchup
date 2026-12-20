@@ -83,3 +83,107 @@ it("requests no Home data until opted in and clears it on a source switch", asyn
   expect(call).toHaveBeenLastCalledWith("stop_observing");
   v.unmount();
 });
+it("switches between approved sensors and revokes one without extending the original deadline", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const call = vi.mocked(invoke).mockReset().mockResolvedValue(undefined);
+  const v = mount(Observer);
+  try {
+    await v.get("button").trigger("click");
+    await v.get("textarea").setValue("fixture");
+    const choices = [
+      { name: "first", token: "one" },
+      { name: "second", token: "two" },
+    ];
+    call
+      .mockResolvedValueOnce({ choices })
+      .mockResolvedValueOnce({
+        choices,
+        home: { sensor: "sensor.first", count: 0 },
+      })
+      .mockResolvedValueOnce({
+        choices,
+        device: "both",
+        home: { sensor: "sensor.second", count: 0 },
+      })
+      .mockResolvedValueOnce({
+        choices,
+        device: "both",
+        summaries: [
+          { sensor: "sensor.first", count: 0 },
+          { sensor: "sensor.second", count: 0 },
+        ],
+      })
+      .mockResolvedValueOnce({ choices: [choices[1]] });
+    await v.get("[data-open]").trigger("click");
+    await flushPromises();
+    await v.findAll("[data-project]")[0].trigger("click");
+    await flushPromises();
+    expect(v.text()).toContain("sensor.first");
+    await v.findAll("[data-project]")[1].trigger("click");
+    await flushPromises();
+    expect(v.text()).toContain("sensor.second");
+    await v.get("[data-device]").trigger("click");
+    await flushPromises();
+    expect(call).toHaveBeenLastCalledWith("observe_local", {
+      request: { action: "home.device", token: "both" },
+    });
+    expect(v.findAll("article")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(80000);
+    await v.findAll("[data-revoke]")[0].trigger("click");
+    await flushPromises();
+    expect(call).toHaveBeenLastCalledWith("observe_local", {
+      request: { action: "home.revoke", token: "one" },
+    });
+    expect(v.findAll("[data-project]")).toHaveLength(1);
+    expect(v.text()).not.toContain("sensor.second");
+    await vi.advanceTimersByTimeAsync(40000);
+    expect(call).toHaveBeenLastCalledWith("stop_observing");
+    expect(v.findAll("[data-project]")).toHaveLength(0);
+  } finally {
+    v.unmount();
+    vi.useRealTimers();
+  }
+});
+it("rejects a late local poll after switching to a newly granted device", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const call = vi.mocked(invoke).mockReset();
+  const v = mount(Observer);
+  let resolve!: (x: unknown) => void;
+  try {
+    call
+      .mockResolvedValueOnce({ choices: [{ token: "old", name: "vault" }] })
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolve = r;
+          }),
+      )
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ choices: [{ token: "new", name: "device" }] })
+      .mockResolvedValueOnce({
+        choices: [],
+        home: { sensor: "sensor.fresh", count: 0 },
+      });
+    await v.get("[data-list]").trigger("click");
+    await flushPromises();
+    await v.get("[data-project]").trigger("click");
+    await v.get("button").trigger("click");
+    await v.get("textarea").setValue("fixture");
+    await v.get("[data-open]").trigger("click");
+    await flushPromises();
+    await v.get("[data-project]").trigger("click");
+    await flushPromises();
+    resolve({
+      reading: { project: "late-project", ttl: 100, bytes: 5, files: 1 },
+    });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(v.text()).toContain("sensor.fresh");
+    expect(v.text()).not.toContain("late-project");
+    expect(call).toHaveBeenCalledTimes(5);
+    call.mockResolvedValueOnce(undefined);
+  } finally {
+    v.unmount();
+    vi.useRealTimers();
+  }
+});
