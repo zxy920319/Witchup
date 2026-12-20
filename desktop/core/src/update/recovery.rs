@@ -12,6 +12,9 @@ use std::{
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
+    Quiescence {
+        directory: PathBuf,
+    },
     Checkpoint {
         directory: PathBuf,
     },
@@ -97,6 +100,17 @@ impl Request {
     pub(super) fn evaluate(self) -> Result<Value> {
         let mut report = json!({"activation":false,"download":false,"restore":false,"replay":false,"restore_grants":false});
         match self {
+            Self::Quiescence { directory } => {
+                // Require a cold database both before and after the read transaction.
+                // Only the external updater owns the exclusive startup gate.
+                let before = fingerprint(&directory)?;
+                let state = super::activity(&directory);
+                let after = fingerprint(&directory)?;
+                let clear = before == after && state == super::Activity::default();
+                report["decision"] = json!(if clear { "idle" } else { "defer" });
+                report["checkpoint"] = json!(after);
+                report["activity"] = serde_json::to_value(state)?;
+            }
             Self::Checkpoint { directory } => {
                 report["checkpoint"] = json!(fingerprint(&directory)?);
                 report["decision"] = json!("checkpoint_recorded");
