@@ -48,3 +48,32 @@ it("does not start an unreadable saved choice", async () => {
   expect(v.get(".choice button").attributes("disabled")).toBeDefined();
   v.unmount();
 });
+it("submits only ordered selected identities and drops selection after a refresh", async () => {
+  const v = mount(ScanChoices, { props: { hash: true, reconcile: true } });
+  const rows = [1, 2, 3].map((n) => ({
+    id: Array(16).fill(n),
+    label: "private" + n,
+  }));
+  call
+    .mockResolvedValueOnce(rows)
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(rows);
+  await v.findAll("button")[1].trigger("click");
+  await flushPromises();
+  const boxes = v.findAll("input");
+  await boxes[2].setValue(true);
+  expect(v.findAll("button")[2].attributes("disabled")).toBeDefined();
+  await boxes[0].setValue(true);
+  await v.findAll("button")[2].trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("scan_choice", {
+    id: rows[2].id,
+    additional: [rows[0].id],
+    hash: true,
+    reconcile: true,
+  });
+  await v.findAll("button")[1].trigger("click");
+  await flushPromises();
+  expect(v.findAll("button")[2].attributes("disabled")).toBeDefined();
+  v.unmount();
+});

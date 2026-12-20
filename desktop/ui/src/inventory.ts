@@ -34,6 +34,7 @@ interface FileItem {
   duplicate: boolean;
 }
 interface Snapshot {
+  remaining_roots?: number;
   handoff_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
   batch?: {
     request: string;

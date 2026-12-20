@@ -12,15 +12,14 @@ impl Ticket {
         self.state = "running";
         self.scan = None
     }
-    pub fn finish(&mut self, res: &witchup_core::Result<Summary>, active: bool) {
+    pub fn cancelled(&mut self) {
+        self.state = "cancelled";
+    }
+    pub fn finish(&mut self, res: &witchup_core::Result<Summary>, active: bool, partial: bool) {
         self.state = match res {
             Ok(s) => {
                 self.scan = Some(s.id);
-                if s.status == "complete" {
-                    "complete"
-                } else {
-                    "partial"
-                }
+                if !partial { "complete" } else { "partial" }
             }
             Err(_) if !active => "cancelled",
             Err(_) => "failed",

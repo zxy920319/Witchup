@@ -77,7 +77,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
                     if j.patrol.root == Some(id) {
                         j.patrol = Default::default();
                     }
-                    if j.saved_root == Some(id)
+                    if (j.saved_root == Some(id) || j.pending_roots.contains(&id))
                         && let Some(grant) = &j.grant
                     {
                         grant.revoke();
@@ -99,18 +99,23 @@ pub async fn scan_choice(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     id: [u8; 16],
+    additional: Option<Vec<[u8; 16]>>,
     hash: bool,
     reconcile: bool,
 ) -> Result<bool, String> {
     let d = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || start(d, &window, id, hash, reconcile))
-        .await
-        .map_err(|_| "扫描准备中断")?
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut ids = vec![id];
+        ids.extend(additional.unwrap_or_default());
+        start(d, &window, &ids, hash, reconcile)
+    })
+    .await
+    .map_err(|_| "扫描准备中断")?
 }
 fn start(
     d: Arc<Desktop>,
     w: &tauri::WebviewWindow,
-    id: [u8; 16],
+    ids: &[[u8; 16]],
     hash: bool,
     reconcile: bool,
 ) -> Result<bool, String> {
@@ -128,11 +133,16 @@ fn start(
         (true, true) => "读取文件内容查重并增量复核一次",
     };
     let mut declined = false;
-    let grant = saved::authorize(&d.dir, id, hash, |name| {
+    let mut index = 0;
+    let grant = saved::batch(&d.dir, ids, hash, |name| {
+        index += 1;
         declined = !visible(w)
             || !cleanup::confirm_action(
                 w,
-                &format!("仅本次允许扫描以下目录？\n{name}\n{detail}"),
+                &format!(
+                    "仅本次允许扫描以下目录？（{index}/{}）\n{name}\n{detail}\n全部确认后依次扫描，分别保存结果。",
+                    ids.len()
+                ),
                 windows_sys::w!("确认扫描范围"),
             )
             || !visible(w);
@@ -141,9 +151,18 @@ fn start(
     if declined {
         return Ok(false);
     }
-    let grant = grant.map_err(|_| "目录已离线、被替换或选择已失效，请重新核对")?;
+    let grant = grant.map_err(|_| "目录重叠、已离线、被替换或选择已失效，请重新核对")?;
     if !visible(w) {
         return Ok(false);
     }
-    begin_scan(d.clone(), image, grant, reconcile, Some(id))
+    let mut selected = ids.iter().copied().zip(grant);
+    let (id, first) = selected.next().ok_or("未选择目录")?;
+    begin_selected(
+        d.clone(),
+        image,
+        first,
+        reconcile,
+        Some(id),
+        selected.collect(),
+    )
 }

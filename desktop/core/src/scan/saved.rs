@@ -147,6 +147,39 @@ pub fn authorize(
     Ok(grant)
 }
 
+/// Confirm each stored identity before starting any work. No implicit
+/// authorization for descendants, duplicates or unavailable choices.
+pub fn batch(
+    dir: &Path,
+    ids: &[[u8; 16]],
+    hash: bool,
+    mut confirm: impl FnMut(&str) -> bool,
+) -> Result<Vec<Grant>> {
+    if !(1..=32).contains(&ids.len()) || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
+    {
+        return Err("invalid selection".into());
+    }
+    let mut selected: Vec<Grant> = Vec::new();
+    for &id in ids {
+        let grant = authorize(dir, id, hash, &mut confirm)?;
+        if selected
+            .iter()
+            .any(|g| g.root.starts_with(&grant.root) || grant.root.starts_with(&g.root))
+        {
+            return Err("overlapping roots".into());
+        }
+        selected.push(grant);
+    }
+    let choices = list(dir)?;
+    for (id, g) in ids.iter().zip(&selected) {
+        g.check_root()?;
+        if !choices.iter().any(|c| c.id == *id && c.label.is_some()) {
+            return Err("removed choice".into());
+        }
+    }
+    Ok(selected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +215,43 @@ mod tests {
         );
         crate::recover(dir)?;
         assert!(list(dir)?.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn batch_requires_all_confirmations_and_current_choices() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = tempfile::tempdir()?;
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        std::fs::create_dir(&a)?;
+        std::fs::create_dir(&b)?;
+        let ids = [remember(d.path(), &a)?, remember(d.path(), &b)?];
+        let parent = remember(d.path(), root.path())?;
+        assert!(batch(d.path(), &[ids[0], ids[0]], false, |_| panic!()).is_err());
+        assert!(batch(d.path(), &[parent, ids[0]], false, |_| true).is_err());
+        let mut count = 0;
+        assert!(
+            batch(d.path(), &ids, false, |_| {
+                count += 1;
+                count < 2
+            })
+            .is_err()
+        );
+        crate::recover(d.path())?;
+        assert_eq!(batch(d.path(), &ids, false, |_| true)?.len(), 2);
+        let mut idx = 0;
+        assert!(
+            batch(d.path(), &ids, false, |_| {
+                idx += 1;
+                if idx == 2 {
+                    forget(d.path(), ids[0]).unwrap()
+                }
+                true
+            })
+            .is_err()
+        );
+        assert!(batch(d.path(), &ids, false, |_| panic!()).is_err());
+        assert_eq!(batch(d.path(), &ids[1..], false, |_| true)?.len(), 1);
         Ok(())
     }
     #[test]

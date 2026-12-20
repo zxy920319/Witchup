@@ -8,13 +8,24 @@ type Choice = { id: number[]; label: string | null };
 const rows = ref<Choice[]>([]),
   busy = ref(false),
   error = ref("");
+const selected = ref<number[][]>([]);
+function select(id: number[], event: Event) {
+  const others = selected.value.filter((item) => item !== id);
+  if ((event.target as HTMLInputElement).checked) others.push(id);
+  selected.value = others;
+}
 let version = 0;
 function reset() {
   ++version;
+  selected.value = [];
   rows.value = [];
   error.value = "";
 }
-async function run(kind: "list" | "add" | "remove" | "start", id?: number[]) {
+async function run(
+  kind: "list" | "add" | "remove" | "start",
+  id?: number[],
+  additional?: number[][],
+) {
   if (busy.value) return;
   const seq = ++version;
   busy.value = true;
@@ -24,6 +35,7 @@ async function run(kind: "list" | "add" | "remove" | "start", id?: number[]) {
       if (
         await invoke<boolean>("scan_choice", {
           id,
+          ...(additional ? { additional } : {}),
           hash: props.hash,
           reconcile: props.hash && props.reconcile,
         })
@@ -33,13 +45,17 @@ async function run(kind: "list" | "add" | "remove" | "start", id?: number[]) {
       const result = await invoke<Choice[]>("scan_choices", {
         action: id ? { kind, id } : { kind },
       });
-      if (seq === version) rows.value = result;
+      if (seq === version) {
+        rows.value = result;
+        selected.value = [];
+      }
     }
   } catch (e) {
     if (seq === version) {
       error.value =
         typeof e === "string" ? e : "操作未完成，请重新打开扫描设置。";
       rows.value = [];
+      selected.value = [];
     }
   } finally {
     busy.value = false;
@@ -67,11 +83,38 @@ onBeforeUnmount(() => {
         添加目录
       </button>
       <button :disabled="busy" @click="run('list')">刷新目录</button>
+      <button
+        v-if="rows.length > 1"
+        :disabled="
+          busy ||
+          selected.length < 2 ||
+          inventory.busy ||
+          inventory.state.paused ||
+          !inventory.state.ready
+        "
+        @click="run('start', selected[0], selected.slice(1))"
+      >
+        依次扫描选中目录（{{ selected.length }}）
+      </button>
     </div>
+    <p v-if="rows.length > 1">
+      请勾选互不包含的目录。逐项确认后按勾选顺序扫描，结果分别记入历史。取消将停止剩余扫描。
+    </p>
+    <p v-if="inventory.state.remaining_roots" role="status">
+      当前目录之后还有 {{ inventory.state.remaining_roots }} 个目录待扫描
+    </p>
     <p role="status" v-if="busy || error">{{ error || "正在核对本机设置…" }}</p>
     <p v-else-if="!rows.length">暂无可显示的目录</p>
     <div v-for="row in rows" :key="row.id.join('-')" class="choice">
-      <span>{{ row.label || "当前用户无法解密此记录" }}</span>
+      <label
+        ><input
+          v-if="rows.length > 1"
+          :checked="selected.includes(row.id)"
+          @change="select(row.id, $event)"
+          type="checkbox"
+          :disabled="busy || !row.label || inventory.busy"
+        />{{ row.label || "当前用户无法解密此记录" }}</label
+      >
       <button
         :disabled="
           busy ||
@@ -105,7 +148,7 @@ summary {
   align-items: center;
   border-bottom: 1px solid #eeeaf5;
 }
-span {
+label {
   overflow-wrap: anywhere;
 }
 </style>

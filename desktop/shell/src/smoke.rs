@@ -539,6 +539,49 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !service::exercise(state.inner(), &long)? {
         return Ok(118);
     }
+    let ids = [
+        witchup_core::saved::remember(&state.dir, &root)?,
+        witchup_core::saved::remember(&state.dir, &long)?,
+    ];
+    let mut grants = witchup_core::saved::batch(&state.dir, &ids, false, |_| true)?;
+    let total = history(&state.dir)?.len();
+    begin_selected(
+        state.inner().clone(),
+        worker_image()?,
+        grants.remove(0),
+        false,
+        Some(ids[0]),
+        vec![(ids[1], grants.remove(0))],
+    )?;
+    if !until(|| state.job.lock().unwrap().grant.is_none())
+        || history(&state.dir)?.len() != total + 2
+        || history(&state.dir)?[0].files != 256
+    {
+        return Ok(127);
+    }
+    let mut reversed = witchup_core::saved::batch(&state.dir, &[ids[1], ids[0]], true, |_| true)?;
+    let prior = history(&state.dir)?[0].id;
+    begin_selected(
+        state.inner().clone(),
+        worker_image()?,
+        reversed.remove(0),
+        false,
+        Some(ids[1]),
+        vec![(ids[0], reversed.remove(0))],
+    )?;
+    stop(state.inner());
+    if !until(|| state.job.lock().unwrap().grant.is_none())
+        || !state.job.lock().unwrap().pending_roots.is_empty()
+        || history(&state.dir)?
+            .iter()
+            .any(|row| row.id > prior && (row.status == "complete" || row.status == "partial"))
+    {
+        return Ok(129);
+    }
+    witchup_core::saved::forget(&state.dir, ids[0])?;
+    if witchup_core::saved::batch(&state.dir, &ids, false, |_| true).is_ok() {
+        return Ok(128);
+    }
     Ok(0)
 }
 

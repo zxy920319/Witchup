@@ -61,6 +61,7 @@ struct Job {
     startup_check: Option<Observation>,
     grant: Option<Grant>,
     saved_root: Option<[u8; 16]>,
+    pending_roots: Vec<[u8; 16]>,
     last: Option<Summary>,
     sequence: u64,
     paused: bool,
@@ -109,6 +110,7 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
 #[derive(Serialize)]
 struct View {
     capacity_notice: Option<String>,
+    remaining_roots: usize,
     batch: Vec<proposal::batch::Row>,
     handoff_check: Option<Observation>,
     schedule: Option<witchup_core::tools::proposal::Schedule>,
@@ -134,6 +136,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
     }
     let (batch, sequence) = proposal::batch::snapshot(&job);
     View {
+        remaining_roots: job.pending_roots.len(),
         capacity_notice: job.patrol.notice.clone(),
         batch,
         proposal: job.card.clone(),
@@ -220,6 +223,17 @@ fn begin_scan(
     reconcile: bool,
     choice: Option<[u8; 16]>,
 ) -> Result<bool, String> {
+    begin_selected(state, image, grant, reconcile, choice, Vec::new())
+}
+fn begin_selected(
+    state: Arc<Desktop>,
+    image: Image,
+    mut grant: Grant,
+    reconcile: bool,
+    choice: Option<[u8; 16]>,
+    mut remaining: Vec<([u8; 16], Grant)>,
+) -> Result<bool, String> {
+    remaining.reverse();
     {
         let mut j = state.job.lock().unwrap();
         if j.quitting || j.paused || j.grant.is_some() || j.copy_stop.is_some() {
@@ -228,32 +242,57 @@ fn begin_scan(
         j.scan_job.begin();
         j.grant = Some(grant.clone());
         j.saved_root = choice;
+        j.pending_roots = remaining.iter().map(|(id, _)| *id).collect();
         j.sequence += 1;
         j.last = None;
         j.failure = false;
     }
     let desktop = state;
     tauri::async_runtime::spawn_blocking(move || {
-        let progress = |s: &Summary| {
+        let mut partial = false;
+        loop {
+            let progress = |s: &Summary| {
+                let mut j = desktop.job.lock().unwrap();
+                if grant.active() {
+                    j.last = Some(s.clone());
+                    j.sequence += 1
+                }
+            };
+            let res = if reconcile {
+                witchup_core::scan_reconciled(&desktop.dir, &image, &grant, progress)
+            } else {
+                scan(&desktop.dir, &image, &grant, progress)
+            };
             let mut j = desktop.job.lock().unwrap();
-            if grant.active() {
-                j.last = Some(s.clone());
-                j.sequence += 1
+            j.last = None;
+            j.sequence += 1;
+            if let Ok(summary) = &res {
+                partial |= summary.status != "complete";
+                if grant.active()
+                    && !j.quitting
+                    && !j.paused
+                    && let Some((id, next)) = remaining.pop()
+                {
+                    j.pending_roots.pop();
+                    j.saved_root = Some(id);
+                    grant = next;
+                    j.grant = Some(grant.clone());
+                    continue;
+                }
             }
-        };
-        let res = if reconcile {
-            witchup_core::scan_reconciled(&desktop.dir, &image, &grant, progress)
-        } else {
-            scan(&desktop.dir, &image, &grant, progress)
-        };
-        let mut j = desktop.job.lock().unwrap();
-        j.scan_job.finish(&res, grant.active());
-        j.failure = res.is_err() && grant.active();
-        j.grant = None;
-        j.saved_root = None;
-        j.patrol.running = false;
-        j.last = None;
-        j.sequence += 1;
+            let stopped = !remaining.is_empty() && (!grant.active() || j.quitting || j.paused);
+            j.pending_roots.clear();
+            if stopped {
+                j.scan_job.cancelled()
+            } else {
+                j.scan_job.finish(&res, grant.active(), partial)
+            }
+            j.failure = res.is_err() && grant.active();
+            j.grant = None;
+            j.saved_root = None;
+            j.patrol.running = false;
+            break;
+        }
     });
     Ok(true)
 }
