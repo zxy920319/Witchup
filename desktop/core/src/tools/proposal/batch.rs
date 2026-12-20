@@ -92,12 +92,13 @@ impl BatchTask {
         }
         Ok(())
     }
-    pub fn execute(&self, dir: &Path, ui: &impl Controls) -> Result<Phase> {
-        self.recheck()?;
-        if ui.cancelled() {
-            return Err("cancelled".into());
+    /// None means no delivery was attempted. Never infer this after contacting
+    /// the lease endpoint, even if a transport error looks like cancellation.
+    pub fn execute(&self, dir: &Path, ui: &impl Controls) -> Result<Option<Phase>> {
+        if ui.cancelled() || self.recheck().is_err() || ui.cancelled() {
+            return Ok(None);
         }
-        run_checked(dir, &self.plan.bytes, ui, None, || self.recheck())
+        run_checked(dir, &self.plan.bytes, ui, None, || self.recheck()).map(Some)
     }
     pub fn reconcile_stop(&self, dir: &Path) -> Result<Phase> {
         sync_stop(dir, &self.plan.bytes)

@@ -68,6 +68,14 @@ The smoke build pins a separate test child that returns one complete response an
 
 After building the regular Worker and UI, run `cargo test --locked -p witchup-desktop --features smoke --test lifetime -- --test-threads=1`. The test launches a separate fixture, checks that pausing blocks new scans while monitoring continues, then calls the same exit handler as the tray. The host checks that it released its hidden sampler. The fixture must answer a second request after Desktop exits. This checks process lifetime without accessing an installed AI tool or a real session. Rebuild the default desktop binary for interactive use.
 
+### Signed Worker rehearsal
+
+For a signed development build, provide both build-time pins as 64 hexadecimal digits from a reviewed signing record. `WITCHUP_WORKER_IMAGE_SHA256` covers the final signed Worker file. `WITCHUP_WORKER_CERT_SHA256` covers the primary publisher's DER certificate. A missing partner, zero digest or malformed pin fails the build. Keep private keys in the signing provider and keep machine-specific pins out of the repository.
+
+Build the desktop with `--features smoke` and place a copy of the desktop binary alongside the separately signed `witchup-file-worker.exe` in a disposable directory. Run the copied desktop with `--verify-worker` first. Exit 0 requires the exact file, Windows Authenticode trust and a matching primary publisher. Exit 86 means verification failed or the build lacks a publisher pin. This mode does not start the Worker. Run the same smoke binary without arguments to exercise the isolated scan. An untrusted signer, a different publisher pin and a changed file must each fail verification. The launcher checks the digest again on the locked copy before execution.
+
+The app never installs trust anchors. This exercise leaves distribution and release dispatch closed. Clear both build variables and rebuild the ordinary preview after testing.
+
 ## Boundaries
 
 - The webview requests a native picker. It cannot provide a scan path or executable. A selection authorizes one traversal. Known private roots, offline entries, links and sensitive file names are skipped. Unknown custom locations need explicit exclusions at the core boundary. Keep private data outside test roots.
@@ -265,6 +273,10 @@ After a content scan, choose 清理与恢复 and reselect the same root. Preview
 
 The coordinator journals moves before renaming by handle into a sibling .witchup-vault-hold directory on the same volume. This is reversible staging, not secure storage or permanent deletion. The isolated file worker only receives a reduced read handle. Refresh records even if the volume is offline. 检查位置 queries presence only. 恢复原位置 requires reselecting the original root, matching identity and content, and a free destination. An interrupted move may require checking both locations. No automatic expiry or purge runs.
 
+Permanent removal requires an explicit selection and a separate native warning with No as the default. Low-risk selections are staged first. The optional expiry view requires at least 30 days in quarantine. Recheck the manifest, rules, volume, file identity, exclusive access, stream count and digest before deletion by handle. A failed check can leave a staged copy to restore. If interrupted after journaling deletion, inspect the locations. An intact held copy can be restored. If both locations are missing the outcome remains unresolved and the deletion is never automatically repeated.
+
+The completed checkout view estimates logical bytes in one explicitly selected directory. It checks for a Git marker without following its contents and counts six dependency/cache directory names. Seven-day bytecode candidates require a corresponding source file. Lockfile presence is only a hint. The estimate excludes protected or inaccessible items and cannot establish session inactivity, Git cleanliness or actual space reclaimed. No dependency installation or checkout removal is authorized by this view.
+
 ### Independent text tasks
 
 Launch a fresh development instance with `--desktop-batch`. Native stdin accepts up to 65536 bytes of UTF-8 JSON, an array of 1–8 objects. Each has a plan string (canonical plan, LF, task text), session (16 UUID bytes), and optionally recipient and handoff (two distinct-purpose UUID arrays for the receiving session and idempotent request). Use already paired Codex or AGY text plans with distinct tickets, executions, worktree commitments, approval and request identifiers. DSH API consent stays single-use outside this path. No renderer-supplied commands, credentials or plan editing.
@@ -273,8 +285,68 @@ Under 受托任务 check each dependency set and select one or two concurrent sl
 
 ### Failure and concurrency checks
 
-The cleanup history displays the latest 100 operations with local numeric references. Interrupted operations stay unconfirmed in history. Reselect the original root and use 核对并恢复 to resolve a pending move. A verified original can close an interrupted restore without renaming it again. A conflict leaves both files untouched. Run the core library test `four_interruption_boundaries` after building the file worker to exercise four abrupt subprocess exits. Test-only exit points are absent from desktop builds.
+The cleanup history displays the latest 100 operations with local numeric references. Interrupted operations stay unconfirmed in history. Reselect the original root and use 核对并恢复 to resolve a pending move. A verified original can close an interrupted restore without renaming it again. A conflict leaves both files untouched. Run the core library test `six_interruption_boundaries` after building the file worker to exercise four move/restore exits and two deletion exits. Test-only exit points are absent from desktop builds.
 
 The scheduler binds the reviewed set of prerequisite ticket and completion IDs. A missing done state, absent completion, duplicate, or changed result prevents using the prior review. The Hub test `TestDeviceTicketMatrix/dependency_then_active_desktop_handoff` uses separate HTTPS clients in a disposable schema.
 
 The opt-in debug example `profiles` with feature `native-pair-test` accepts `--native-pair-test` only with explicit local authorization and WITCHUP_TEST_NATIVE_PAIR set to codex-agy. It uses both native accounts and can consume quota. This fixed-input integration exercise starts two independent jobs in the shared pool, cancels AGY and checks the surviving Codex answer after reopening the local ledger. It does not dispatch a Hub ticket. Normal tests make no such calls.
+
+### Dependency staging after completion
+
+In the cleanup view choose uv or pnpm and request a preview. Select one completed checkout. For a linked checkout, separately select the main repository. Confirm inspection and review the native count and size before approving any move. The coordinator checks the reciprocal registration, Git locks, symbolic HEAD, loose branch tip, index, local file sharing and protected paths. The pinned Worker verifies content by reduced read handles. No Git hooks, package managers or session discovery run in this path.
+
+The selected top-level .venv or node_modules is renamed to payload under .witchup-held-uv or .witchup-held-pnpm in the same checkout. A local ignore marker keeps normal Git status from reporting packages. This is a reversible change to the working directory. It frees zero bytes. Keep the checkout and the local control database together. Do not remove the checkout while dependencies are staged. After restarting, choose the same tool and checkout and request recovery. The original path must be vacant and the recorded identities, manifests, lockfile and dependency contents must still match. If verification fails or the app is interrupted, preserve both locations and inspect the operation history before retrying. The ignore marker can remain after recovery.
+
+Unverified links, missing markers, detached or packed-only refs, protected content and unavailable notifications block the action. The checks are bounded to 100,000 entries, depth 64 and 256 watched directories. A successful sharing probe cannot establish that all tools have finished. The user must confirm completion. Staging checks the selected payload and hold paths against the ordinary SHA-1 Git index (v2/v3). Unsupported or hidden entries, submodules, tracked payloads and corrupt indexes block the action. Automatic rebuild and permanent removal are outside this action.
+
+For hard-linked packages, explicitly select a separate package store. A metadata-only scan in that directory finds candidate file identities. Both names must still resolve to the same two-link file while the Worker checks its content. A third alias, a missing grant or a reparse point cannot authorize a shared file. Only the checkout directory is moved. Select the store again when restoring shared files.
+
+Optional NTFS compression and expansion operate on one confirmed standalone file of at least 64 KiB inside a verified hold. The preview selects the largest eligible file. Review its name before continuing. Shared packages are excluded. Results compare file allocation before and after the operation. A failed or interrupted verification leaves the data in place for inspection. Expansion requires free space. Compression can remain in effect after a path restore.
+
+The local commit check compares the linked checkout tip with the branch currently checked out in the selected main repository. It checks loose refs and packed refs, validates loose and packed commit IDs and follows at most 512 unique target ancestors with a 256 KiB object limit. Pack lookup accepts v2 indexes and same-pack commit deltas. Invalid indexes, absent bases and unsupported formats cannot establish ancestry. Missing or unsupported evidence can yield an unknown result. A positive result does not establish a remote PR merge, complete delivery, or permission to delete the tree. The check never contacts a remote.
+
+For an offline integration check set TEST_UV and TEST_PNPM to absolute paths of approved native executables and build the Worker. Run `cargo test --locked -p witchup-core --test review offline_dependencies -- --ignored --nocapture`. The driver generates a wheel and tarball in temporary repositories, installs without scripts or builds, stages and restores both copy-mode and hard-linked dependencies, and loads each package. Real user repositories are never used by the driver.
+
+### Reconciliation timing
+
+The profile example reports independent scans and a baseline followed by reconciliation inside one grant. The latter requires an intact checkpoint, unchanged file identity, size, attributes, timestamps, USN and a clean directory signal. An entirely verified batch reuses the first Worker's measured values after handle-based size checks. The first miss launches a fresh pinned Worker. There is no cross-grant or persistent digest cache. Compare the second pass separately from the end-to-end two-pass duration. The development profile optimizes the existing SHA-256 dependency without changing release settings.
+
+### Checking a GitHub pull request
+
+Paste a URL of the form https://github.com/owner/repository/pull/123 and confirm the native prompt. The debug host uses the installed GitHub CLI at its fixed installation path, checked against a build-time digest, with a restricted environment. An update to the CLI requires a new build. No credentials enter the WebView. This command queries only the selected GitHub pull request and, for a merged pull request, the corresponding branch and comparison. It rechecks the branch and pull before reporting inclusion. Changes, missing access or timeouts leave the result unconfirmed. The comparison with the previous local head is informational and does not establish repository ownership or grant removal authority.
+
+### Linked checkout recovery
+
+The separate checkout action in cross-volume staging requires two explicitly selected, idle linked checkouts of the same selected main repository on different volumes. Use different local branches at the same commit with matching indexes and loose branch refs. Prepare the recovery destination separately. It must already be registered with an initialized matching index, and its directory must contain only the Git marker or files from this exact interrupted queue. A normal populated checkout is unsuitable. The host checks both registrations and holds their metadata open during the operation. Only the two verified root markers are omitted. Generic directory staging still rejects Git metadata.
+
+Review the native summary before writing. Eligible untracked and ignored files are included. Protected files, links, submodules, unknown occupants or different revisions block the operation. After interruption, reselect the same roots for a fresh preview and verification of existing entries. Recovery to another volume uses a separate eligible empty checkout. The source remains available throughout. Branches, Git metadata and active paths are never switched or removed. The staged copy covers working-directory files. Keep separate backups of Git history, the index and local repository settings.
+
+### Checking a current Hub delivery
+
+In a development build, set the build-time values `WITCHUP_EVIDENCE_PROJECT` and `WITCHUP_EVIDENCE_DEVICE` to the authorized project and device UUIDs. Set `WITCHUP_EVIDENCE_CLIENT_SHA256` to the reviewed lowercase SHA-256 of the installed native Client. Keep all three out of source control. The read-only check uses the current native Agent session and the pinned Client in the user's local bin directory. It cannot pair a device, authorize a delegated run or create a missing session.
+
+Enter a ticket key alone to discover a single current PR. A second native prompt shows the resolved URL before any GitHub request. For multiple PRs, enter the ticket key alongside the specific PR link. Confirm the project, ticket and PR in the native dialog. The host resolves the ticket ID through the project overview and compares the unique current Hub delivery with the execution snapshot and GitHub response. A matching merge must be included in the target. The host re-reads Hub after the remote check. Missing or changed evidence cannot authorize cleanup. Leaving the ticket field blank selects the local receipt comparison. Neither action writes an observation, completes a ticket or publishes a branch.
+
+### Delegated checkout reservations
+
+The reviewed Codex change path records the physical directory identity after the Hub acknowledges the apply intent and before writing. A different logical worktree ID cannot reserve the same physical checkout concurrently. Task history shows the reservation. Releasing it requires a confirmed withdrawal, the matching verified-change sequence and no outstanding receipts. Unknown writes stay reserved. Releasing a reservation preserves the directory and its Git registration. External checkouts cannot enroll by being scanned.
+
+### Offline package cache rehearsal
+
+Stop all users of the source cache. Select the cache root and an empty directory on another volume. Use cache mode for the empty uv guard and a closed pnpm v11 index. The index must have the expected two tables, pass a read-only SQLite check and have no journal sidecars. Project directory symlinks remain at the source. When packages use hard links, select all matching dependency directories (1–16 disjoint roots). Each shared package file must have at most 64 names including the cache entry. Every consumer must be independently verified and held open during copying. Unknown links and active indexes block the operation. Destination files are independent.
+
+The rehearsal setting is private to the desktop test flow. To reverse it before writing to either copy, select the same roots in the same order and the same set of dependency directories in any order if applicable. This operation does not change global tool settings. Keep the originals and avoid concurrent writes. The offline test uses generated packages and local archives, so it does not measure remote cache hit rates.
+
+### Reversible delegated checkout hold
+
+Stop writers and select one completed linked checkout and its main repository in the debug desktop. Provide the Hub ticket key and optionally a PR to disambiguate. Approval is local and defaults to No. The host checks a released assignment, the current Hub delivery and GitHub inclusion, checks the local target, compares the full index tree to the commit and uses the isolated worker to compare the actual file bytes. Reconfirming triggers a second delivery check. Unregistered trees, detached or packed refs, unsupported objects (including objects above 256 KiB), converted line endings, extra entries, active locks and uncertain states are retained.
+
+A hold locks the original Git registration and moves the directory beside it with the suffix `.witchup-parked`. It frees zero bytes. Keep the directory, registration and local ledger together. Avoid Git operations on the parked tree. To recover offline, select the parked directory and the main repository. After an interruption select the original directory if it is already back in place. A conflict, changed checkout or unverified lock blocks the operation. Do not remove or replace a lock to force recovery.
+
+### Checking inactive legacy backups
+
+In staging, select closed standalone copies from a single installation. Use a separate run for each Assistant variant. The native picker allows up to 16 files totaling 64 MiB. Keep the original file names. Supported inputs include settings.json, known_runtime.json, scopes.json, bench.json, worktree-inventory-v1.json, jobs.json, win32-x64.json, job.json, home.json, timeline.sqlite, actions.db, activity.sqlite, executions.sqlite and reviews.sqlite. SQLite backups must use rollback journal format with no journal, WAL or shared memory companions. User-selected review omits device and model credentials and encrypted edit batches. It checks two repeat imports against independent memory restores and returns only aggregate counts. No pending entry enables an action.
+
+### Reviewing build inputs
+
+Build the UI, then from the repository root run `python -I validation/notices.py` or add `--release`. Keep the same configured Cargo and Rust toolchain as the desktop build. The check builds the worker first, builds the shell separately and rejects a different embedded worker digest. It compares all frontend assets with a fresh in-memory build and records compiler features, upstream references, archive checksums and notice texts under `target/attribution`. Review the limitations in [THIRD_PARTY.md](core/THIRD_PARTY.md). These files are local review material. The command does not sign, publish, package or deploy the application.

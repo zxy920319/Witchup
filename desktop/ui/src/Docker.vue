@@ -1,0 +1,168 @@
+<script setup lang="ts">
+import { ref, onBeforeUnmount } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+const kinds = { container: "容器", image: "镜像", volume: "卷" };
+type Row = {
+  kind: keyof typeof kinds;
+  id: string;
+  name: string;
+  state: string;
+  size: string;
+  eligible: boolean;
+};
+type Report = [number, { rows: Row[]; totals: string[][] }];
+type Action = { kind: "remove"; index: number } | { kind: "prune_cache" };
+const status = {
+  removed: "已确认移除",
+  cancelled: "已取消",
+  pruned: "缓存清理命令已完成，卷清单未变。请重新读取核对容量。",
+  unconfirmed: "操作未确认，请核对本机状态。不会自动重试。",
+};
+const view = ref<Report>(),
+  busy = ref(false),
+  info = ref(""),
+  page = ref(0);
+let turn = 0,
+  timer = 0;
+function reset() {
+  ++turn;
+  clearTimeout(timer);
+  if (view.value || busy.value)
+    void Promise.resolve(invoke("close_docker")).catch(() => {});
+  view.value = undefined;
+  info.value = "";
+  page.value = 0;
+}
+async function run(action?: Action) {
+  if (busy.value) return;
+  const id = ++turn;
+  const previous = view.value;
+  view.value = undefined;
+  info.value = "";
+  clearTimeout(timer);
+  busy.value = true;
+  page.value = 0;
+  try {
+    if (!action) {
+      const next = await invoke<Report | null>("read_docker");
+      if (!next || id !== turn) return;
+      view.value = next;
+      timer = window.setTimeout(() => {
+        if (turn === id) {
+          reset();
+          info.value = "快照已过期";
+        }
+      }, 120000);
+    } else if (previous) {
+      const result = await invoke<keyof typeof status>("docker_action", {
+        generation: previous[0],
+        action,
+      });
+      if (id === turn) info.value = status[result];
+    }
+  } catch {
+    if (id === turn)
+      info.value = action
+        ? status.unconfirmed
+        : "本机 Docker 不可用或版本未通过核验，其他功能仍可使用。";
+  } finally {
+    busy.value = false;
+  }
+}
+function hide() {
+  if (document.hidden) reset();
+}
+document.addEventListener("visibilitychange", hide);
+onBeforeUnmount(() => {
+  reset();
+  document.removeEventListener("visibilitychange", hide);
+});
+</script>
+<template>
+  <section>
+    <h2>本机 Docker</h2>
+    <p>
+      只连接本机管道。移除不会进入隔离区。运行中的容器和被引用的卷不能移除。
+    </p>
+    <button class="outline" data-docker :disabled="busy" @click="run()">
+      读取本机资源
+    </button>
+    <button v-if="view" class="outline" @click="reset">清空快照</button>
+    <p v-if="busy || info" role="status">
+      {{ busy ? "等待本机确认或核对…" : info }}
+    </p>
+    <template v-if="view">
+      <table>
+        <thead>
+          <tr>
+            <th>类型</th>
+            <th>数量</th>
+            <th>容量</th>
+            <th>可回收</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="group in view[1].totals" :key="group[0]">
+            <td v-for="(value, i) in group" :key="i">{{ value }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <button data-prune class="outline" @click="run({ kind: 'prune_cache' })">
+        清理超过 720 小时未用的构建缓存
+      </button>
+      <p>{{ view[1].rows.length }} 项 · 快照保留 2 分钟</p>
+      <table>
+        <thead>
+          <tr>
+            <th>类型</th>
+            <th>名称</th>
+            <th>容量</th>
+            <th>状态或驱动</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="(row, i) in view[1].rows.slice(page * 30, page * 30 + 30)"
+            :key="i"
+          >
+            <td>{{ kinds[row.kind] }}</td>
+            <td>{{ row.name }}<br />{{ row.id.slice(0, 20) }}</td>
+            <td>{{ row.size }}</td>
+            <td>{{ row.state }}</td>
+            <td>
+              <button
+                class="outline"
+                data-remove
+                :disabled="!row.eligible"
+                @click="run({ kind: 'remove', index: page * 30 + i })"
+              >
+                {{ row.eligible ? "移除" : "受保护" }}
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <footer v-if="view[1].rows.length > 30">
+        <button :disabled="!page" @click="page--">上一页</button>第
+        {{ page + 1 }} 页<button
+          :disabled="(page + 1) * 30 >= view[1].rows.length"
+          @click="page++"
+        >
+          下一页
+        </button>
+      </footer>
+    </template>
+  </section>
+</template>
+<style scoped>
+section {
+  margin-block: 1rem;
+}
+td,
+th {
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+</style>

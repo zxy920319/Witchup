@@ -4,6 +4,9 @@ use crate::{
     Result,
     scan::{links, open, private},
 };
+#[path = "github_delivery.rs"]
+mod github_delivery;
+pub use github_delivery::{PullRequest, RemoteEvidence};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -29,7 +32,28 @@ pub struct GitFacts {
     pub gitlinks_or_hidden: bool,
     pub idle: Option<bool>,
 }
+#[path = "review_estimate.rs"]
+mod estimate;
+pub use estimate::Estimate;
+#[path = "dependencies.rs"]
+mod dependencies;
+pub(crate) use dependencies::{CheckoutPair, SharedStore};
+pub(crate) fn checkout_file(p: &Path) -> Result<File> {
+    let f = dependencies::exclusive(p)?;
+    if !f.metadata()?.is_file() {
+        return Err("not a file".into());
+    }
+    Ok(f)
+}
+pub use dependencies::{DependencyPlan, LocalDelivery, SpaceChange, TreeHold};
 struct Identity(u64, [u8; 16]);
+pub(crate) fn checkout_identity(f: &File) -> Result<[u8; 32]> {
+    let Identity(volume, file) = identity(f)?;
+    let mut h = Sha256::new();
+    h.update(volume.to_le_bytes());
+    h.update(file);
+    Ok(h.finalize().into())
+}
 fn identity(f: &File) -> Result<Identity> {
     let mut id = FILE_ID_INFO::default();
     if unsafe {
@@ -88,7 +112,8 @@ fn visit(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, [u8; 32]>) -> Resu
             visit(root, &key, out)?;
             continue;
         }
-        let mut file = open(&e.path(), false)?;
+        let mut file = dependencies::exclusive(&e.path())?;
+        crate::transfer::single_stream(&e.path())?;
         if links(&file)? != 1 {
             return Err("shared file".into());
         }
@@ -107,6 +132,7 @@ fn visit(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, [u8; 32]>) -> Resu
 pub struct Selection {
     root: PathBuf,
     _pins: Vec<File>,
+    store: Option<PathBuf>,
 }
 #[derive(PartialEq, Eq)]
 pub struct Preview {
@@ -134,7 +160,11 @@ impl Selection {
         {
             return Err("outside local scope".into());
         }
-        Ok(Self { root, _pins: pins })
+        Ok(Self {
+            root,
+            _pins: pins,
+            store: None,
+        })
     }
     pub fn preview(&self, facts: GitFacts) -> Result<Preview> {
         let oid = |s: &str| {

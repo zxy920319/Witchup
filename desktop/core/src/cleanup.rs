@@ -1,16 +1,28 @@
-//! User-selected, content-verified moves. No purge operation.
+//! User-selected, content-verified moves and separately confirmed disposal.
+#[path = "activity.rs"]
+pub mod activity;
+#[path = "preference.rs"]
+mod preference;
+#[path = "purge.rs"]
+mod purge;
+#[path = "weight.rs"]
+pub mod weight;
 use super::*;
+pub use preference::prefer;
+pub use purge::{Disposal, Mode};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::os::windows::ffi::OsStrExt;
 
 fn database(dir: &Path) -> Result<Connection> {
     let c = control(dir)?;
-    c.execute_batch("CREATE TABLE IF NOT EXISTS cleanup_rules(
+    c.execute_batch("CREATE TABLE IF NOT EXISTS weight_receipts(hold INTEGER PRIMARY KEY,sealed BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS cleanup_rules(
       id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE,kind TEXT NOT NULL,identity BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS cleanup_audit(
       id INTEGER PRIMARY KEY,object TEXT NOT NULL,action TEXT NOT NULL,outcome TEXT NOT NULL,
       at INTEGER NOT NULL DEFAULT(unixepoch()));
+      CREATE TABLE IF NOT EXISTS cleanup_links(operation INTEGER PRIMARY KEY,hold INTEGER UNIQUE NOT NULL);
       CREATE TABLE IF NOT EXISTS local_holds(
       id INTEGER PRIMARY KEY AUTOINCREMENT,scope BLOB NOT NULL,relative TEXT NOT NULL,
       stamp BLOB NOT NULL,digest BLOB NOT NULL,bytes INTEGER NOT NULL,
@@ -22,6 +34,7 @@ pub struct Rule {
     pub id: i64,
     pub path: String,
     pub kind: String,
+    pub expires: Option<i64>,
     #[serde(skip)]
     identity: Vec<u8>,
 }
@@ -41,11 +54,19 @@ pub struct Audit {
     outcome: String,
     at: i64,
 }
-fn audited<T>(
+pub(crate) fn audited<T>(
     dir: &Path,
     object: String,
     action: &str,
     work: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    tracked(dir, object, action, |_| work())
+}
+fn tracked<T>(
+    dir: &Path,
+    object: String,
+    action: &str,
+    work: impl FnOnce(i64) -> Result<T>,
 ) -> Result<T> {
     let c = database(dir)?;
     c.execute(
@@ -53,7 +74,7 @@ fn audited<T>(
         params![object, action],
     )?;
     let op = c.last_insert_rowid();
-    let result = work();
+    let result = work(op);
     c.execute(
         "UPDATE cleanup_audit SET outcome=? WHERE id=?",
         params![if result.is_ok() { "verified" } else { "failed" }, op],
@@ -75,12 +96,17 @@ pub struct Records {
     pub audit: Vec<Audit>,
     pub rules: Vec<Rule>,
     pub holds: Vec<Held>,
+    pub recoverable: Vec<weight::recovery::Available>,
 }
-fn rules(c: &Connection) -> Result<Vec<Rule>> {
+pub(crate) fn rules(c: &Connection) -> Result<Vec<Rule>> {
+    list_rules(c, false)
+}
+fn list_rules(c: &Connection, include_expired: bool) -> Result<Vec<Rule>> {
     Ok(
-        c.prepare("SELECT id,path,kind,identity FROM cleanup_rules ORDER BY path")?
-            .query_map([], |r| {
+        c.prepare("SELECT id,path,kind,identity,NULL FROM cleanup_rules UNION ALL SELECT -id,path,kind,identity,expires FROM file_preferences WHERE ? OR expires IS NULL OR expires>unixepoch() ORDER BY path,id")?
+            .query_map([include_expired], |r| {
                 Ok(Rule {
+                    expires:r.get(4)?,
                     id: r.get(0)?,
                     path: r.get(1)?,
                     kind: r.get(2)?,
@@ -90,9 +116,21 @@ fn rules(c: &Connection) -> Result<Vec<Rule>> {
             .collect::<rusqlite::Result<_>>()?,
     )
 }
+#[derive(Serialize)]
+pub struct Operation {
+    pub audit: Audit,
+    pub hold: Option<i64>,
+    pub phase: Option<String>,
+}
+pub fn operation(dir: &Path, id: i64) -> Result<Operation> {
+    if id <= 0 {
+        return Err("invalid operation".into());
+    }
+    Ok(database(dir)?.query_row("SELECT a.id,a.object,a.action,a.outcome,a.at,h.id,h.phase FROM cleanup_audit a LEFT JOIN cleanup_links l ON l.operation=a.id LEFT JOIN local_holds h ON h.id=CASE WHEN a.action IN ('restore','expire','purge','low') AND a.object GLOB '#[0-9]*' THEN CAST(substr(a.object,2) AS INTEGER) ELSE l.hold END WHERE a.id=?",[id],|r|Ok(Operation{audit:Audit{id:r.get(0)?,object:r.get(1)?,action:r.get(2)?,outcome:r.get(3)?,at:r.get(4)?},hold:r.get(5)?,phase:r.get(6)?}))?)
+}
 pub fn records(dir: &Path) -> Result<Records> {
     let c = database(dir)?;
-    let holds=c.prepare("SELECT id,relative,bytes,phase,at FROM local_holds WHERE phase!='restored' ORDER BY id DESC")?.query_map([],|r|Ok(Held{id:r.get(0)?,relative:r.get(1)?,bytes:r.get(2)?,phase:r.get(3)?,at:r.get(4)?}))?.collect::<rusqlite::Result<_>>()?;
+    let holds=c.prepare("SELECT id,relative,bytes,phase,at FROM local_holds WHERE phase NOT IN ('restored','purged','downloaded') ORDER BY id DESC")?.query_map([],|r|Ok(Held{id:r.get(0)?,relative:r.get(1)?,bytes:r.get(2)?,phase:r.get(3)?,at:r.get(4)?}))?.collect::<rusqlite::Result<_>>()?;
     let audit = c
         .prepare(
             "SELECT id,object,action,outcome,at FROM cleanup_audit ORDER BY id DESC LIMIT 100",
@@ -109,11 +147,19 @@ pub fn records(dir: &Path) -> Result<Records> {
         .collect::<rusqlite::Result<_>>()?;
     Ok(Records {
         audit,
-        rules: rules(&c)?,
+        rules: list_rules(&c, true)?,
         holds,
+        recoverable: weight::recovery::available(&c)?,
     })
 }
-fn blocked(p: &Path) -> bool {
+pub(crate) fn exclusions(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(rules(&database(dir)?)?
+        .into_iter()
+        .filter(|r| r.kind != "allow")
+        .map(|r| PathBuf::from(r.path))
+        .collect())
+}
+pub(crate) fn blocked(p: &Path) -> bool {
     p.components().any(|c| {
         let v = c.as_os_str().to_string_lossy().to_lowercase();
         private(&v)
@@ -164,7 +210,12 @@ pub fn add(dir: &Path, path: &Path, kind: &str) -> Result<()> {
     Ok(())
 }
 pub fn remove(dir: &Path, id: i64) -> Result<()> {
-    if database(dir)?.execute("DELETE FROM cleanup_rules WHERE id=?", [id])? != 1 {
+    let sql = if id < 0 {
+        "DELETE FROM file_preferences WHERE -id=?"
+    } else {
+        "DELETE FROM cleanup_rules WHERE id=?"
+    };
+    if database(dir)?.execute(sql, [id])? != 1 {
         return Err("changed".into());
     }
     Ok(())
@@ -172,6 +223,14 @@ pub fn remove(dir: &Path, id: i64) -> Result<()> {
 fn eligible(dir: &Path, path: &Path, rs: &[Rule], file: &File) -> Option<&'static str> {
     if blocked(path) || links(file).ok() != Some(1) {
         return None;
+    }
+    // A temp-file rule never authorizes cleaning a Git checkout. Only
+    // inspect marker metadata, including linked worktrees and broken links.
+    for parent in path.parent()?.ancestors() {
+        match fs::symlink_metadata(parent.join(".git")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => return None,
+        }
     }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if !matches!(
@@ -226,6 +285,7 @@ pub struct Candidate {
     pub entry: i64,
     pub relative: String,
     pub bytes: u64,
+    pub allocated: Option<u64>,
     pub kind: &'static str,
     #[serde(skip)]
     stamp: [u8; 32],
@@ -269,7 +329,7 @@ impl Preview {
         }
         let rs = rules(&database(dir)?)?;
         let rows = crate::store::published(dir, id, |tx| {
-            let mut s=tx.prepare("SELECT e.rowid,e.path,e.bytes,l.stamp,e.digest FROM entries e JOIN locations l ON l.run=e.run AND l.entry=e.rowid WHERE e.run=? AND length(e.digest)=32 AND l.advice!='protect' ORDER BY e.allocated DESC,e.path")?;
+            let mut s=tx.prepare("SELECT e.rowid,e.path,e.bytes,l.stamp,e.digest,e.allocated FROM entries e JOIN locations l ON l.run=e.run AND l.entry=e.rowid WHERE e.run=? AND length(e.digest)=32 AND l.advice!='protect' ORDER BY e.allocated DESC,e.path")?;
             let mut cursor = s.query([id])?;
             let mut rows = Vec::new();
             while let Some(r) = cursor.next()? {
@@ -290,6 +350,7 @@ impl Preview {
                         entry: r.get(0)?,
                         relative,
                         bytes: r.get(2)?,
+                        allocated: r.get(5)?,
                         kind,
                         stamp,
                         digest: r.get(4)?,
@@ -308,19 +369,23 @@ impl Preview {
             rows,
         })
     }
+    pub fn root(&self) -> &Path {
+        &self.grant.root
+    }
     pub fn cancel(&self, dir: &Path, row: &Candidate) -> Result<()> {
         cancelled(dir, format!("{}-{}", self.id, row.entry), "hold")
     }
     pub fn apply(&self, dir: &Path, image: &Image, row: &Candidate) -> Result<i64> {
-        audited(dir, format!("{}-{}", self.id, row.entry), "hold", || {
-            self.move_one(dir, image, row)
+        tracked(dir, format!("{}-{}", self.id, row.entry), "hold", |op| {
+            self.move_one(dir, image, row, op)
         })
     }
-    fn move_one(&self, dir: &Path, image: &Image, row: &Candidate) -> Result<i64> {
+    fn move_one(&self, dir: &Path, image: &Image, row: &Candidate, op: i64) -> Result<i64> {
         self.grant.check_root()?;
         let p = relative_path(&self.grant, &row.relative)?;
         let parent = p.parent().ok_or("parent")?;
         let _pins = local_directory(parent)?;
+        crate::coordinator::Ledger::require_idle(dir, &_pins)?;
         let c = database(dir)?;
         if rules(&c)? != self.rs {
             return Err("rules changed".into());
@@ -330,24 +395,37 @@ impl Preview {
         if eligible(dir, &p, &self.rs, &f) != Some(row.kind) {
             return Err("not eligible".into());
         }
-        let folder = parent.join(".witchup-vault-hold");
-        if !folder.try_exists()? {
-            fs::create_dir(&folder)?
-        }
-        let _pins2 = local_directory(&folder)?;
-        let token: String = c.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
-        let dst = folder.join(format!("{token}.hold"));
-        c.execute("INSERT INTO local_holds(scope,relative,stamp,digest,bytes,token,phase) VALUES(?,?,?,?,?,?,'pending')",params![self.grant.scope()?,row.relative,row.stamp,row.digest,row.bytes,token])?;
-        let id = c.last_insert_rowid();
-        self.grant.check_root()?;
-        #[cfg(test)]
-        interruption(1);
-        rename(&f, &dst)?;
-        #[cfg(test)]
-        interruption(2);
-        c.execute("UPDATE local_holds SET phase='held' WHERE id=?", [id])?;
-        Ok(id)
+        isolate(&self.grant, &c, parent, &f, row, op)
     }
+}
+fn isolate(
+    grant: &Grant,
+    c: &Connection,
+    parent: &Path,
+    f: &File,
+    row: &Candidate,
+    op: i64,
+) -> Result<i64> {
+    let folder = parent.join(".witchup-vault-hold");
+    if !folder.try_exists()? {
+        fs::create_dir(&folder)?
+    }
+    let _pins2 = local_directory(&folder)?;
+    let token: String = c.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+    let dst = folder.join(format!("{token}.hold"));
+    let tx = c.unchecked_transaction()?;
+    tx.execute("INSERT INTO local_holds(scope,relative,stamp,digest,bytes,token,phase) VALUES(?,?,?,?,?,?,'pending')",params![grant.scope()?,row.relative,row.stamp,row.digest,row.bytes,token])?;
+    let id = tx.last_insert_rowid();
+    tx.execute("INSERT INTO cleanup_links VALUES(?,?)", params![op, id])?;
+    tx.commit()?;
+    grant.check_root()?;
+    #[cfg(test)]
+    interruption(1);
+    rename(f, &dst)?;
+    #[cfg(test)]
+    interruption(2);
+    c.execute("UPDATE local_holds SET phase='held' WHERE id=?", [id])?;
+    Ok(id)
 }
 fn verified(
     image: &Image,
@@ -382,7 +460,7 @@ fn verified(
     }
     Ok(f)
 }
-fn rename(f: &File, dst: &Path) -> Result<()> {
+pub(crate) fn rename(f: &File, dst: &Path) -> Result<()> {
     let name: Vec<u16> = dst.as_os_str().encode_wide().collect();
     let bytes = std::mem::size_of_val(name.as_slice());
     let len = std::mem::size_of::<FILE_RENAME_INFO>() + bytes;
@@ -412,7 +490,7 @@ fn rename(f: &File, dst: &Path) -> Result<()> {
 pub fn present(dir: &Path, root: &Path, id: i64) -> Result<bool> {
     let grant = Grant::local(root, &[dir.to_owned()], true)?;
     let (name, token): (String,String) = database(dir)?.query_row(
-        "SELECT relative,token FROM local_holds WHERE id=? AND scope=? AND phase IN ('pending','held','returning')",
+        "SELECT relative,token FROM local_holds WHERE id=? AND scope=? AND phase IN ('pending','held','returning','purging')",
         params![id, grant.scope()?], |r| Ok((r.get(0)?,r.get(1)?)))?;
     if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("bad locator".into());
@@ -443,13 +521,14 @@ pub fn restore(dir: &Path, root: &Path, id: i64, image: &Image) -> Result<()> {
 fn restore_one(dir: &Path, root: &Path, id: i64, image: &Image) -> Result<()> {
     let grant = Grant::local(root, &[dir.to_owned()], true)?;
     let c = database(dir)?;
-    let (name,stamp,digest,token):(String,[u8;32],[u8;32],String)=c.query_row("SELECT relative,stamp,digest,token FROM local_holds WHERE id=? AND scope=? AND phase IN ('pending','held','returning')",params![id,grant.scope()?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    let (name,stamp,digest,token):(String,[u8;32],[u8;32],String)=c.query_row("SELECT relative,stamp,digest,token FROM local_holds WHERE id=? AND scope=? AND phase IN ('pending','held','returning','purging')",params![id,grant.scope()?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("bad locator".into());
     }
     let p = relative_path(&grant, &name)?;
     let folder = p.parent().ok_or("no parent")?.join(".witchup-vault-hold");
     let _pins = local_directory(&folder)?;
+    crate::coordinator::Ledger::require_idle(dir, &_pins)?;
     let src = folder.join(format!("{token}.hold"));
     if src.try_exists()? {
         let f = verified(image, &src, &name, stamp, digest)?;
@@ -483,7 +562,7 @@ fn interruption(point: u8) {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
-    fn worker() -> Result<Image> {
+    pub(super) fn worker() -> Result<Image> {
         use sha2::{Digest, Sha256};
         let path = std::env::current_exe()?
             .ancestors()
@@ -496,7 +575,7 @@ mod recovery_tests {
         })
     }
     #[test]
-    #[ignore = "child of four_interruption_boundaries"]
+    #[ignore = "child of six_interruption_boundaries"]
     fn stopped_host() -> Result<()> {
         let dir = std::env::current_dir()?;
         let root = dir.join("files");
@@ -517,13 +596,20 @@ mod recovery_tests {
         let run = crate::scan(&db, &image, &grant, |_| {})?;
         let preview = Preview::inspect(&db, &root, run.id)?;
         let id = preview.apply(&db, &image, &preview.rows[0])?;
-        restore(&db, &root, id, &image)?;
+        if matches!(
+            std::env::var("WITCHUP_CLEANUP_FAULT").as_deref(),
+            Ok("5" | "6")
+        ) {
+            Disposal::review(&db, &root, id, Mode::Held)?.confirmed(&image, || true)?;
+        } else {
+            restore(&db, &root, id, &image)?;
+        }
         Err("fault missed".into())
     }
     #[test]
-    fn four_interruption_boundaries() -> Result<()> {
+    fn six_interruption_boundaries() -> Result<()> {
         let image = worker()?;
-        for point in 1..=4 {
+        for point in 1..=6 {
             let scope = tempfile::tempdir()?;
             let dir = scope.path().join("state");
             let root = scope.path().join("files");
@@ -544,9 +630,26 @@ mod recovery_tests {
             assert_eq!(list.holds.len(), 1);
             assert_eq!(list.audit[0].outcome, "unconfirmed");
             let held = &list.holds[0];
-            assert_eq!(held.phase, if point <= 2 { "pending" } else { "returning" });
+            let first = list.audit.last().unwrap().id;
+            let evidence = operation(&dir, first)?;
+            assert_eq!(evidence.hold, Some(held.id));
+            assert_eq!(evidence.phase.as_ref(), Some(&held.phase));
+            assert!(operation(&dir, i64::MAX).is_err());
+            if point >= 5 {
+                assert_eq!(held.phase, "purging");
+                assert!(Disposal::review(&dir, &root, held.id, Mode::Held).is_err());
+                assert_eq!(present(&dir, &root, held.id)?, point == 5);
+                if point == 6 {
+                    assert!(restore(&dir, &root, held.id, &image).is_err());
+                    assert!(!path.exists());
+                    assert_eq!(records(&dir)?.holds[0].phase, "purging");
+                    continue;
+                }
+            } else {
+                assert_eq!(held.phase, if point <= 2 { "pending" } else { "returning" });
+            }
             assert_eq!(records(&dir)?.rules.len(), 1);
-            let moved = matches!(point, 2 | 3);
+            let moved = matches!(point, 2 | 3 | 5);
             assert_eq!(present(&dir, &root, held.id)?, moved);
             assert_eq!(path.exists(), !moved);
             if moved {
@@ -559,6 +662,8 @@ mod recovery_tests {
             crate::recover(&dir)?;
             let after = records(&dir)?;
             assert!(after.holds.is_empty());
+            assert_eq!(operation(&dir, first)?.phase.as_deref(), Some("restored"));
+            assert_eq!(operation(&dir, after.audit[0].id)?.hold, Some(held.id));
             assert_eq!(after.audit[0].outcome, "verified");
             assert!(!serde_json::to_string(&after.audit)?.contains("sample.tmp"));
             assert!(restore(&dir, &root, held.id, &image).is_err());

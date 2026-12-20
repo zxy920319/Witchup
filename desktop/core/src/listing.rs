@@ -20,6 +20,10 @@ pub struct Entries {
     first: bool,
 }
 impl Entries {
+    // rf-win listing.rs: WIN32_FIND_DATAW already contains the logical size.
+    pub fn logical_size(&self) -> u64 {
+        (u64::from(self.data.nFileSizeHigh) << 32) | u64::from(self.data.nFileSizeLow)
+    }
     pub fn open(dir: &Path) -> io::Result<Self> {
         let pattern: Vec<_> = dir.join("*").as_os_str().encode_wide().chain([0]).collect();
         let mut data = WIN32_FIND_DATAW::default();

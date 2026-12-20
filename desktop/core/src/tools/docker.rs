@@ -1,0 +1,313 @@
+//! Fixed local Docker CLI. Never inherit a context, user config or credentials.
+use super::{package, process};
+use crate::Result;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+const CLI: &str = r"C:\Program Files\Docker\Docker\resources\bin\docker.exe";
+const PIN: &str = "4726a71db9216b18ca4b7608dfcd49b9ef403c2f1c15e6f576d4c4a2db2bac1e";
+const LOCAL: &str = "npipe:////./pipe/docker_engine";
+const DF: &[&str] = &[
+    "system",
+    "df",
+    "--format",
+    "{{.Type}}\t{{.TotalCount}}\t{{.Size}}\t{{.Reclaimable}}",
+];
+const CACHE: &[&str] = &["builder", "prune", "--filter", "until=720h", "--force"];
+type Query<'a> = dyn Fn(&[&str]) -> Result<String> + 'a;
+
+fn cli<T>(active: &dyn Fn() -> bool, use_client: impl FnOnce(&Query) -> Result<T>) -> Result<T> {
+    let image = Path::new(CLI);
+    let mut pins = package::Pins::default();
+    let binary = pins.file(image, PIN)?;
+    package::signed(image, &binary)?;
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    let config = home.to_str().ok_or("invalid path")?;
+    let mut env = process::environment(home)?;
+    for (key, value) in [
+        ("DOCKER_CONFIG", config),
+        ("HOME", config),
+        ("TMP", config),
+        ("TEMP", config),
+        ("DOCKER_CLI_HINTS", "false"),
+        ("DOCKER_BUILDKIT", "0"),
+    ] {
+        env.insert(key.into(), value.into());
+    }
+    use_client(&|params| {
+        let mut args = vec!["--host", LOCAL, "--config", config];
+        args.extend_from_slice(params);
+        let run = process::Run {
+            single_process: true,
+            image,
+            args: &args,
+            cwd: home,
+            env: env.clone(),
+            input: &[],
+            timeout: Duration::from_secs(if params == CACHE { 120 } else { 15 }),
+        };
+        let out = run.execute(|_| Ok(()), active)?;
+        if out.code != 0 || out.stdout.len() > 2 * 1024 * 1024 {
+            return Err("local Docker unavailable".into());
+        }
+        Ok(String::from_utf8(out.stdout)?)
+    })
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Item {
+    kind: &'static str,
+    id: String,
+    name: String,
+    size: String,
+    state: String,
+    eligible: bool,
+    #[serde(skip)]
+    stamp: Option<String>,
+}
+#[derive(Serialize)]
+pub struct Inventory {
+    pub rows: Vec<Item>,
+    pub totals: Vec<[String; 4]>,
+    #[serde(skip)]
+    engine: String,
+    #[serde(skip)]
+    at: Instant,
+}
+fn engine(q: &Query) -> Result<String> {
+    let id = q(&["info", "--format", "{{.ID}}"])?.trim().to_owned();
+    if id.len() < 8 || !safe(&id) {
+        return Err("unknown engine".into());
+    }
+    Ok(id)
+}
+fn safe(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
+}
+fn fields(s: &str) -> Result<[String; 4]> {
+    let cells = s.split('\t').map(str::to_owned).collect::<Vec<_>>();
+    if cells
+        .iter()
+        .any(|c| c.len() > 512 || c.contains(char::is_control))
+    {
+        return Err("bad fields".into());
+    }
+    cells.try_into().map_err(|_| "invalid table".into())
+}
+fn inspect(q: &Query) -> Result<Inventory> {
+    let at = Instant::now();
+    let server = engine(q)?;
+    let mut rows = Vec::new();
+    for (kind, args) in [
+        (
+            "container",
+            &[
+                "ps",
+                "-a",
+                "--no-trunc",
+                "-s",
+                "--format",
+                "{{.ID}}\t{{.Names}}\t{{.Size}}\t{{.State}}",
+            ][..],
+        ),
+        (
+            "image",
+            &[
+                "image",
+                "ls",
+                "--no-trunc",
+                "--format",
+                "{{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.Size}}\t-",
+            ][..],
+        ),
+        (
+            "volume",
+            &[
+                "volume",
+                "ls",
+                "--format",
+                "{{.Name}}\t{{.Name}}\t-\t{{.Driver}}",
+            ][..],
+        ),
+    ] {
+        for line in q(args)?.lines() {
+            if rows.len() >= 4096 {
+                return Err("too many resources".into());
+            }
+            let [id, name, size, state] = fields(line)?;
+            let hash = id.strip_prefix("sha256:").unwrap_or(&id);
+            let stamp = if kind == "volume" && state == "local" && safe(&id) && rows.len() < 128 {
+                volume(q, &id).ok()
+            } else {
+                None
+            };
+            let eligible = safe(&id)
+                && match kind {
+                    "volume" => stamp.is_some(),
+                    _ => {
+                        hash.len() == 64
+                            && hash.bytes().all(|x| x.is_ascii_hexdigit())
+                            && (kind == "image"
+                                || matches!(state.as_str(), "exited" | "created" | "dead"))
+                    }
+                };
+            rows.push(Item {
+                kind,
+                id,
+                name,
+                size,
+                state,
+                eligible,
+                stamp,
+            })
+        }
+    }
+    let totals = q(DF)?.lines().map(fields).collect::<Result<Vec<_>>>()?;
+    if totals.is_empty() || totals.len() > 32 || engine(q)? != server {
+        return Err("incomplete inventory".into());
+    }
+    Ok(Inventory {
+        rows,
+        totals,
+        engine: server,
+        at,
+    })
+}
+pub fn inventory(active: impl Fn() -> bool) -> Result<Inventory> {
+    cli(&active, inspect)
+}
+fn volume(q: &Query, id: &str) -> Result<String> {
+    if !q(&["ps", "-aq", "--filter", &format!("volume={id}")])?
+        .trim()
+        .is_empty()
+    {
+        return Err("referenced".into());
+    }
+    let created = q(&["volume", "inspect", "--format", "{{.CreatedAt}}", id])?;
+    if !created.trim().starts_with("20") || created.len() > 80 {
+        return Err("missing volume identity".into());
+    }
+    Ok(created)
+}
+impl Inventory {
+    pub fn apply(
+        &self,
+        dir: &Path,
+        index: Option<usize>,
+        active: impl Fn() -> bool,
+        confirm: impl FnOnce(&str) -> bool,
+    ) -> Result<&'static str> {
+        cli(&active, |q| self.perform(q, dir, index, &active, confirm))
+    }
+    fn perform(
+        &self,
+        q: &Query,
+        dir: &Path,
+        index: Option<usize>,
+        active: &dyn Fn() -> bool,
+        confirm: impl FnOnce(&str) -> bool,
+    ) -> Result<&'static str> {
+        let valid = || active() && self.at.elapsed().as_secs() < 120;
+        if !valid() || engine(q)? != self.engine {
+            return Err("expired".into());
+        }
+        let row = index
+            .map(|i| self.rows.get(i).filter(|r| r.eligible).ok_or("protected"))
+            .transpose()?;
+        let volume_id = || match row {
+            Some(r) if r.kind == "volume" => volume(q, &r.id).map(Some),
+            _ => Ok(None),
+        };
+        let stamp = volume_id()?;
+        if row.and_then(|r| r.stamp.as_ref()) != stamp.as_ref() {
+            return Err("replaced volume".into());
+        }
+        let (label, args) = match row {
+            Some(r) => (
+                format!(
+                    "永久移除本机 Docker {} {}？\n{}\n数据可能无法恢复。不强制删除。",
+                    r.kind, r.name, r.id
+                ),
+                vec![r.kind, "rm", r.id.as_str()],
+            ),
+            None => (
+                "永久清除本机 Docker 超过 720 小时未使用的可回收构建缓存？不清理卷、容器或镜像。"
+                    .to_owned(),
+                CACHE.to_vec(),
+            ),
+        };
+        if !valid() || !confirm(&label) || !valid() {
+            return Ok("cancelled");
+        }
+        let fresh = inspect(q)?;
+        if fresh.engine != self.engine || volume_id()? != stamp {
+            return Err("identity changed".into());
+        }
+        if let Some(r) = row {
+            let same = |list: &[Item]| {
+                list.iter()
+                    .filter(|x| x.kind == r.kind && x.id == r.id)
+                    .count()
+                    == 1
+                    && list.contains(r)
+            };
+            if !same(&fresh.rows) || !same(&self.rows) {
+                return Err("changed or ambiguous".into());
+            }
+        } else if self.totals != fresh.totals {
+            return Err("usage changed".into());
+        }
+        let db = rusqlite::Connection::open(dir.join("witchup.db"))?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS docker_actions(at INTEGER NOT NULL,kind TEXT NOT NULL,object BLOB NOT NULL,status TEXT NOT NULL)")?;
+        db.execute(
+            "INSERT INTO docker_actions VALUES(unixepoch(),?,?,'unconfirmed')",
+            rusqlite::params![
+                row.map_or("cache", |x| x.kind),
+                Sha256::digest(format!("{}{}", self.engine, label)).as_slice()
+            ],
+        )?;
+        let key = db.last_insert_rowid();
+        if !valid() || engine(q)? != self.engine || volume_id()? != stamp || !valid() {
+            return Err("expired".into());
+        }
+        let _ = q(&args)?;
+        let after = inspect(q)?;
+        let status = if after.engine != self.engine {
+            "unconfirmed"
+        } else if let Some(r) = row {
+            if after.rows.iter().any(|a| a.kind == r.kind && a.id == r.id) {
+                "unconfirmed"
+            } else {
+                "removed"
+            }
+        } else {
+            let volumes = |list: &[Item]| {
+                list.iter()
+                    .filter(|x| x.kind == "volume")
+                    .map(|x| &x.id)
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            if volumes(&after.rows) != volumes(&fresh.rows) {
+                "unconfirmed"
+            } else {
+                "pruned"
+            }
+        };
+        db.execute(
+            "UPDATE docker_actions SET status=? WHERE rowid=?",
+            rusqlite::params![status, key],
+        )?;
+        Ok(status)
+    }
+}
+#[cfg(test)]
+mod tests;

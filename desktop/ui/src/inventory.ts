@@ -3,6 +3,9 @@ import { computed, onScopeDispose, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface Scan {
+  quick?: boolean;
+  ranges?: string[];
+  available?: boolean;
   id: number;
   started: number;
   change?: {
@@ -32,9 +35,12 @@ interface FileItem {
   category: string;
   precision?: string | null;
   duplicate: boolean;
+  group_id?: number | null;
 }
 interface Snapshot {
   scan_generation?: number | null;
+  remaining_roots?: number;
+  model_batch?: number | null;
   handoff_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
   batch?: {
     request: string;
@@ -61,12 +67,18 @@ interface Snapshot {
     request: string;
     tool: string;
     paired_locally: boolean;
+    device?: string;
   } | null;
   pairing?: boolean;
+  binding_event?: {
+    state: "confirmed" | "unconfirmed" | "revoked";
+    at: number;
+  } | null;
   schedule_error?: boolean;
   proposal?: import("./Proposal.vue").Proposal | null;
   startup_check?:
     "checking" | "matched" | "expired" | "mismatch" | "unavailable" | null;
+  capacity_notice?: string | null;
   sequence: number;
   paused: boolean;
   busy: boolean;
@@ -84,17 +96,31 @@ export const useInventory = defineStore("inventory", () => {
     failure: false,
   });
   const history = ref<Scan[]>([]);
-  const last = computed(() =>
+  const latest = computed(() =>
     history.value.find(
       (s) => s.status === "complete" || s.status === "partial",
     ),
   );
+  const selected = ref<number | null>(null);
+  const last = computed(
+    () => history.value.find((s) => s.id === selected.value) ?? latest.value,
+  );
+  const archived = computed(() => last.value?.id !== latest.value?.id);
+  async function reopen(id: number | null) {
+    selected.value = id;
+    filter.value = "";
+    duplicates.value = false;
+    modelsOnly.value = false;
+    large.value = false;
+    await load();
+  }
   const files = ref<FileItem[]>([]);
   const more = ref(false);
   const error = ref("");
   const offset = ref(0);
   const duplicates = ref(false),
     large = ref(false);
+  const scanMinimum = ref(0);
   const minimum = computed(() =>
     duplicates.value ? (large.value ? 16 * 1024 * 1024 : 0) : null,
   );
@@ -213,17 +239,23 @@ export const useInventory = defineStore("inventory", () => {
       }
     }
   }
+  const lastSnapshotAt = ref(0);
   let readingHistory = false;
   async function refresh(background = false) {
     if (document.hidden) return;
     try {
+      const requestedAt = Date.now();
       const readback = await snapshot();
       if (!readback || readback.serial !== settled || document.hidden) return;
       const { next } = readback;
       const previous = state.value;
       if (next.sequence < previous.sequence) return;
+      lastSnapshotAt.value = Math.max(lastSnapshotAt.value, requestedAt);
       const changed = next.sequence > previous.sequence;
-      if (changed) state.value = next;
+      if (changed) {
+        if (previous.busy && !next.busy) selected.value = null;
+        state.value = next;
+      }
       else if (previous.proposal || next.proposal)
         state.value.proposal = next.proposal;
       const needsHistory = changed && (previous.sequence < 0 || !next.busy);
@@ -250,6 +282,7 @@ export const useInventory = defineStore("inventory", () => {
           retryHistory = true;
           return;
         }
+        if (rows.find(s => s.status === "complete" || s.status === "partial")?.id !== latest.value?.id) selected.value = null;
         history.value = rows;
         if (id !== last.value?.id) {
           await load();
@@ -278,7 +311,11 @@ export const useInventory = defineStore("inventory", () => {
     error.value = "";
     try {
       if (
-        await invoke<boolean>("pick_scan", { hash, reconcile, excludePrivate })
+        await invoke<boolean>("pick_scan", {
+          hash, excludePrivate,
+          reconcile,
+          ...(hash && scanMinimum.value ? { minimum: scanMinimum.value } : {}),
+        })
       )
         await refresh();
     } catch (e) {
@@ -301,9 +338,12 @@ export const useInventory = defineStore("inventory", () => {
   }
   return {
     invalidateSnapshot,
+    lastSnapshotAt,
     state,
     stale,
     history,
+    archived,
+    reopen,
     last,
     files,
     more,
@@ -315,6 +355,7 @@ export const useInventory = defineStore("inventory", () => {
     duplicates,
     large,
     minimum,
+    scanMinimum,
     busy,
     pending,
     load,

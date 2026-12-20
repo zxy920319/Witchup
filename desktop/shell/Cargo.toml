@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+local-rc = ["witchup-core/local-rc"]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 smoke = ["dep:tempfile"]
@@ -14,9 +15,15 @@ tauri-build = "2"
 sha2 = "0.10"
 
 [dependencies]
+sha2 = "0.10"
+winreg = { version = "0.56", features = ["transactions"] }
+windows-sys = {version="0.61",features=["Win32_UI_WindowsAndMessaging","Win32_System_Registry","Win32_System_ProcessStatus","Win32_System_Threading","Win32_UI_Shell"]}
 tempfile = {version="3", optional=true}
 witchup-core = {path="../core"}
 tauri = { version="2", features=["tray-icon"] }
 tauri-plugin-single-instance = "2"
 rfd = "0.17"
-serde = { version="1", features=["derive"] }
+serde = { version="1", features=["derive","rc"] }
+
+[dev-dependencies]
+serde_json = "1"

@@ -242,6 +242,7 @@ async function decide(
     </div>
     <div
       v-if="
+        (batch && card.phase === 'checking') ||
         ['review', 'change_review', 'starting', 'running', 'waiting'].includes(
           card.phase,
         )

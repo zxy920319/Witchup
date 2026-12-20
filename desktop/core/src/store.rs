@@ -5,6 +5,7 @@ use std::path::Path;
 
 #[derive(Default, Serialize, Clone, Debug)]
 pub struct Summary {
+    pub quick: bool,
     pub id: i64,
     pub status: String,
     pub files: u64,
@@ -16,6 +17,8 @@ pub struct Summary {
     pub usn_checked: u64,
     pub reused: u64,
     pub errors: u64,
+    pub ranges: Vec<String>,
+    pub available: bool,
     pub started: i64,
     pub change: Option<Change>,
 }
@@ -121,14 +124,18 @@ pub struct Item {
     pub category: String,
     pub precision: Option<String>,
     pub duplicate: bool,
+    pub group_id: Option<i64>,
 }
 pub(crate) fn control(dir: &Path) -> Result<Connection> {
     let c = Connection::open(dir.join("witchup.db"))?;
     c.busy_timeout(std::time::Duration::from_secs(2))?;
     c.execute_batch("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;
+ CREATE TABLE IF NOT EXISTS file_preferences(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('keep','important','mute','later30','later90')),identity BLOB NOT NULL,expires INTEGER);
+ CREATE TABLE IF NOT EXISTS scan_ranges(id INTEGER PRIMARY KEY,sealed BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY AUTOINCREMENT,started INTEGER DEFAULT(unixepoch()),
  status TEXT NOT NULL,pid INTEGER,birth INTEGER,files INTEGER DEFAULT 0,bytes INTEGER DEFAULT 0,allocated INTEGER,
  excluded INTEGER DEFAULT 0,links INTEGER DEFAULT 0,offline INTEGER DEFAULT 0,errors INTEGER DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS scan_policy(id INTEGER PRIMARY KEY,policy INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS scan_reuse(id INTEGER PRIMARY KEY,checked INTEGER NOT NULL,reused INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS baselines(id INTEGER PRIMARY KEY,scope BLOB NOT NULL,
  added INTEGER,removed INTEGER,resized INTEGER,delta INTEGER);
@@ -159,10 +166,15 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
  END;")?;
     Ok(c)
 }
+pub(crate) fn range_key(id: i64) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("scan-ranges-v1-{id}")).into()
+}
 pub fn history(dir: &Path) -> Result<Vec<Summary>> {
     let c = control(dir)?;
-    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified,coalesce(checked,0),coalesce(reused,0)
-        FROM scans LEFT JOIN scan_reuse USING(id) LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
+    let idx = inventory(dir)?;
+    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified,coalesce(checked,0),coalesce(reused,0),sealed,coalesce(policy=4,0)
+        FROM scans LEFT JOIN scan_policy USING(id) LEFT JOIN scan_ranges USING(id) LEFT JOIN scan_reuse USING(id) LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
     Ok(stmt
         .query_map([], |r| {
             Ok(Summary {
@@ -175,6 +187,23 @@ pub fn history(dir: &Path) -> Result<Vec<Summary>> {
                 links: r.get(6)?,
                 offline: r.get(7)?,
                 errors: r.get(8)?,
+                quick: r.get(19)?,
+                available: idx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=? AND files=? AND bytes=?)",
+                    params![
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, u64>(2)?,
+                        r.get::<_, u64>(3)?
+                    ],
+                    |row| row.get(0),
+                )?,
+                ranges: r
+                    .get::<_, Option<Vec<u8>>>(18)?
+                    .and_then(|b| {
+                        crate::coordinator::local_data(range_key(r.get(0).ok()?), &b, false).ok()
+                    })
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default(),
                 started: r.get(9)?,
                 change: change_at(r)?,
                 usn_checked: r.get(16)?,
@@ -191,6 +220,12 @@ pub fn recover(dir: &Path) -> Result<()> {
         "UPDATE scans SET status='interrupted' WHERE status IN ('pending','running')",
         [],
     )?;
+    // Older builds labelled access failures as complete. Correct that
+    // classification before choosing the two inventories to retain.
+    c.execute(
+        "UPDATE scans SET status='partial' WHERE status='complete' AND (errors>0 OR offline>0)",
+        [],
+    )?;
     let last = c
         .query_row(
             "SELECT max(id) FROM scans WHERE status='complete'",
@@ -205,14 +240,12 @@ pub fn recover(dir: &Path) -> Result<()> {
     )?;
     let mut idx = inventory(dir)?;
     let tx = idx.transaction()?;
-    tx.execute(
-        "DELETE FROM entries WHERE run NOT IN (?,?)",
-        [last, partial],
-    )?;
-    tx.execute(
-        "DELETE FROM checkpoint WHERE run NOT IN (?,?)",
-        [last, partial],
-    )?;
+    tx.execute_batch("CREATE TEMP TABLE keep(id INTEGER PRIMARY KEY)")?;
+    for id in c.prepare("SELECT id FROM scans JOIN scan_ranges USING(id) WHERE status IN ('complete','partial') ORDER BY id DESC LIMIT 10")?.query_map([],|r|r.get::<_,i64>(0))?{
+      tx.execute("INSERT INTO keep VALUES(?)",[id?])?;
+    }
+    tx.execute("INSERT OR IGNORE INTO keep VALUES(?),(?)", [last, partial])?;
+    tx.execute_batch("DELETE FROM entries WHERE run NOT IN (SELECT id FROM keep);DELETE FROM checkpoint WHERE run NOT IN (SELECT id FROM keep)")?;
     tx.commit()?;
     Ok(())
 }
@@ -236,7 +269,7 @@ pub fn folders(dir: &Path, id: i64, prefix: &str, offset: u32) -> Result<Vec<Fol
     {
         return Err("invalid prefix".into());
     }
-    published(dir, id, |tx| {
+    snapshot(dir, id, true, |tx| {
         // A literal index prefix only. Never resolve a renderer string on disk.
         let mut stmt=tx.prepare("WITH relative AS (
             SELECT substr(path,length(?2)+1) AS tail,bytes FROM entries
@@ -263,11 +296,37 @@ pub fn selected_page(
     models: bool,
     duplicate_min: Option<u64>,
 ) -> Result<Vec<Item>> {
+    read_page(dir, id, filter, offset, models, duplicate_min, false)
+}
+pub fn history_page(
+    dir: &Path,
+    id: i64,
+    filter: &str,
+    offset: u32,
+    models: bool,
+    duplicate_min: Option<u64>,
+) -> Result<Vec<Item>> {
+    read_page(dir, id, filter, offset, models, duplicate_min, true)
+}
+fn read_page(
+    dir: &Path,
+    id: i64,
+    filter: &str,
+    offset: u32,
+    models: bool,
+    duplicate_min: Option<u64>,
+    archive: bool,
+) -> Result<Vec<Item>> {
     if filter.len() > 512 || filter.contains('\0') {
         return Err("invalid filter".into());
     }
-    published(dir, id, |tx| {
-        let mut s=tx.prepare("SELECT e.path,e.bytes,e.allocated,e.category,EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path),e.rowid,(SELECT advice FROM locations WHERE run=e.run AND entry=e.rowid) FROM entries e WHERE run=?1 AND (?4=0 OR category IN ('model','model_partial','model_disabled','model_blob')) AND instr(lower(path),lower(?2))>0 AND (?5 IS NULL OR (e.bytes>=?5 AND EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path))) ORDER BY bytes DESC,path LIMIT 51 OFFSET ?3")?;
+    snapshot(dir, id, archive, |tx| {
+        let order = if duplicate_min.is_some() {
+            "bytes DESC,8,path"
+        } else {
+            "bytes DESC,path"
+        };
+        let mut s=tx.prepare(&format!("SELECT e.path,e.bytes,e.allocated,e.category,EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path),e.rowid,(SELECT advice FROM locations WHERE run=e.run AND entry=e.rowid),CASE WHEN ?5 IS NOT NULL THEN (SELECT min(o.rowid) FROM entries o WHERE o.run=e.run AND o.digest=e.digest) END FROM entries e WHERE run=?1 AND (?4=0 OR category IN ('model','model_partial','model_disabled','model_blob')) AND instr(lower(path),lower(?2))>0 AND (?5 IS NULL OR (e.bytes>=?5 AND EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path))) ORDER BY {order} LIMIT 51 OFFSET ?3"))?;
         Ok(
             s.query_map(params![id, filter, offset, models, duplicate_min], |r| {
                 let path: String = r.get(0)?;
@@ -279,6 +338,7 @@ pub fn selected_page(
                     allocated: r.get(2)?,
                     category,
                     duplicate: r.get(4)?,
+                    group_id: r.get(7)?,
                     entry: r.get(5)?,
                     advice: r.get(6)?,
                 })
@@ -292,12 +352,20 @@ pub(crate) fn published<T>(
     id: i64,
     read: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
 ) -> Result<T> {
+    snapshot(dir, id, false, read)
+}
+fn snapshot<T>(
+    dir: &Path,
+    id: i64,
+    archive: bool,
+    read: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+) -> Result<T> {
     let c = control(dir)?;
     let idx = inventory(dir)?;
     let valid = c
         .query_row(
-            "SELECT id,files,bytes FROM scans WHERE status IN ('complete','partial') ORDER BY id DESC LIMIT 1",
-            [],
+            "SELECT id,files,bytes FROM scans WHERE status IN ('complete','partial') AND (? IS NULL OR id=?) ORDER BY id DESC LIMIT 1",
+            params![archive.then_some(id),id],
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,

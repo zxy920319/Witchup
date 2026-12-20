@@ -29,7 +29,12 @@ fn protect(k: &Intent, tag: &[u8; 32], bytes: &[u8], seal: bool) -> Result<Vec<u
     h.update(k.request);
     h.update(k.digest);
     h.update(tag);
-    let mut entropy = h.finalize();
+    local_data(h.finalize().into(), bytes, seal)
+}
+pub(crate) fn local_data(mut entropy: [u8; 32], bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
+    if bytes.is_empty() || bytes.len() > 131072 {
+        return Err("invalid size".into());
+    }
     let extra = CRYPT_INTEGER_BLOB {
         cbData: 32,
         pbData: entropy.as_mut_ptr(),

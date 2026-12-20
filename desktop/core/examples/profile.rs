@@ -12,6 +12,7 @@ fn main() -> Result<()> {
     {
         return Err("synthetic folder required".into());
     }
+    println!("build optimized={}", !cfg!(debug_assertions));
     let state = tempfile::tempdir()?;
     let dir = state.path();
     recover(dir)?;
@@ -25,6 +26,24 @@ fn main() -> Result<()> {
         digest: Sha256::digest(fs::read(&path)?).into(),
         path,
     };
+    let t = Instant::now();
+    let mut second = None;
+    let grant = Grant::local(&root, &[], true)?;
+    let result = witchup_core::scan_reconciled(dir, &image, &grant, |s| {
+        if s.files == 0 && s.id > 1 {
+            second = Some(t.elapsed());
+        }
+    })?;
+    let elapsed = t.elapsed();
+    assert_eq!(result.files, 512);
+    assert_eq!(result.reused, 512);
+    println!(
+        "repeat checked={} reused={} two_pass_ms={:.2} reconcile_ms={:.2}",
+        result.usn_checked,
+        result.reused,
+        elapsed.as_secs_f64() * 1000.,
+        (elapsed - second.unwrap()).as_secs_f64() * 1000.
+    );
     for mode in ["meta", "hash", "cancel"] {
         let grant = Grant::local(&root, &[], mode == "hash")?;
         let mut stop = None;
