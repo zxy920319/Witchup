@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Docker from "./Docker.vue";
 import Resident from "./Resident.vue";
 import { computed, ref, onBeforeUnmount, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -284,6 +285,7 @@ onBeforeUnmount(() => {
       </footer>
     </section>
     <Resident :size="size" />
+    <Docker />
   </main>
 </template>
 <style scoped>

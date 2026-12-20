@@ -1,5 +1,6 @@
 //! Local registry and closed Windows adapters. No caller-supplied commands.
 pub mod bridge;
+pub mod docker;
 mod events;
 pub mod harness;
 pub mod package;

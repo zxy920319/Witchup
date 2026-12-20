@@ -131,7 +131,7 @@ pub(crate) fn profile() -> Result<PathBuf> {
         Ok(path)
     }
 }
-fn signed(path: &Path, file: &File) -> Result<()> {
+pub(super) fn signed(path: &Path, file: &File) -> Result<()> {
     verify_signature(path, file, None)
 }
 

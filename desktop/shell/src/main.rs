@@ -26,6 +26,7 @@ mod applications;
 mod choices;
 mod cleanup;
 mod diagnostics;
+mod docker;
 mod processes;
 mod proposal;
 mod resident;
@@ -57,6 +58,7 @@ struct Desktop {
     monitor: Mutex<Local>,
     processes: processes::Session,
     resident: resident::Session,
+    docker: docker::Session,
     app_generation: std::sync::atomic::AtomicU64,
     candidates: Mutex<witchup_core::tools::Registry>,
     dir: PathBuf,
@@ -298,6 +300,7 @@ fn main() {
                 monitor: Mutex::default(),
                 processes: Default::default(),
                 resident: Default::default(),
+                docker: Default::default(),
                 candidates: Mutex::default(),
                 app_generation: Default::default(),
                 cleanup: Mutex::default(),
@@ -440,6 +443,7 @@ fn main() {
                     local.stop();
                     state.processes.clear();
                     state.resident.clear();
+                    state.docker.clear();
                 }
                 let _ = w.hide();
             }
@@ -450,6 +454,9 @@ fn main() {
             processes::close_processes,
             resident::read_models,
             resident::close_models,
+            docker::read_docker,
+            docker::close_docker,
+            docker::docker_action,
             resident::unload_model,
             snapshot,
             proposal::batch::batch_action,
