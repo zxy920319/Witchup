@@ -1,6 +1,8 @@
 //! Explicit operations on one independently managed weight. This does not
 //! authorize generic cleanup of protected model files or repository components.
 use super::*;
+#[path = "weight_recovery.rs"]
+pub mod recovery;
 const SUFFIX: &str = ".witchup-vault-disabled";
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -24,7 +26,18 @@ fn source_ok(url: &str) -> bool {
                 && !s.contains("..")
                 && s.bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                && !s.starts_with("hf_")
+                && !s.to_ascii_lowercase().starts_with("hf_")
+                && !matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "unet"
+                        | "vae"
+                        | "text_encoder"
+                        | "transformer"
+                        | "tokenizer"
+                        | ".cache"
+                        | "snapshots"
+                        | "blobs"
+                )
         })
         && supported(parts.last().unwrap())
 }
@@ -180,6 +193,7 @@ impl Target<'_> {
             .finalize();
         let c = database(dir)?;
         c.execute_batch("CREATE TABLE IF NOT EXISTS weight_sources(identity BLOB NOT NULL PRIMARY KEY,sealed BLOB NOT NULL)")?;
+        let mut registration = None;
         let label = match &action {
             Action::Register { source } => {
                 if !source_ok(source) {
@@ -203,6 +217,7 @@ impl Target<'_> {
                 if !source_ok(&source) {
                     return Err("invalid registration".into());
                 }
+                registration = Some(source.clone());
                 format!("隔离该模型？可从隔离区恢复，不释放空间。\n已登记 {source}")
             }
         };
@@ -252,7 +267,8 @@ impl Target<'_> {
                     )?;
                 }
                 Action::Hold { .. } => {
-                    isolate(&grant, &c, &grant.root, &f, &row)?;
+                    let held = isolate(&grant, &c, &grant.root, &f, &row)?;
+                    recovery::record(&c, held, registration.as_deref().ok_or("missing source")?)?;
                 }
                 Action::Disable { .. } | Action::Enable => {
                     let next = base
@@ -367,6 +383,95 @@ fn weight_round_trip() -> Result<()> {
     assert!(present(dir, root, id)?);
     restore(dir, root, id, image)?;
     assert_eq!(fs::read(&original)?, b"fixture-weight");
+    fs::remove_dir(root.join(".witchup-vault-hold"))?;
+    let again = current()?;
+    assert!(again.apply(register(), |_| true, || true)?);
+    assert!(again.apply(hold(), |_| true, || true)?);
+    let id = records(dir)?.holds[0].id;
+    let db = database(dir)?;
+    let saved: Vec<u8> = db.query_row(
+        "SELECT sealed FROM weight_receipts WHERE hold=?",
+        [id],
+        |r| r.get(0),
+    )?;
+    db.execute(
+        "UPDATE weight_receipts SET sealed=zeroblob(4) WHERE hold=?",
+        [id],
+    )?;
+    assert!(
+        Disposal::review(dir, root, id, Mode::Held)?
+            .confirmed(image, || true)
+            .is_err()
+    );
+    assert!(present(dir, root, id)?);
+    db.execute(
+        "UPDATE weight_receipts SET sealed=? WHERE hold=?",
+        params![saved, id],
+    )?;
+    let purge = Disposal::review(dir, root, id, Mode::Held)?;
+    purge.confirmed(image, || true)?;
+    assert_eq!(records(dir)?.recoverable.len(), 1);
+    assert!(!recovery::restore_from(
+        dir,
+        root,
+        id,
+        image,
+        |_| false,
+        &|| true,
+        |_, _| panic!()
+    )?);
+    for bytes in [
+        &b"short"[..],
+        &b"fixture-weighX"[..],
+        &b"fixture-weight-long"[..],
+    ] {
+        assert!(
+            recovery::restore_from(
+                dir,
+                root,
+                id,
+                image,
+                |_| true,
+                &|| true,
+                |_, sink| sink(bytes)
+            )
+            .is_err()
+        );
+        assert!(!original.exists());
+        assert_eq!(records(dir)?.recoverable.len(), 1);
+    }
+    assert!(
+        recovery::restore_from(
+            dir,
+            root,
+            id,
+            image,
+            |_| true,
+            &|| true,
+            |_, sink| {
+                sink(b"fixture")?;
+                Err("transport interrupted".into())
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        !fs::read_dir(root)?.any(|f| f.unwrap().file_name().to_string_lossy().ends_with(".part"))
+    );
+    assert!(recovery::restore_from(
+        dir,
+        root,
+        id,
+        image,
+        |_| true,
+        &|| true,
+        |_, sink| sink(b"fixture-weight")
+    )?);
+    assert_eq!(fs::read(&original)?, b"fixture-weight");
+    assert!(records(dir)?.recoverable.is_empty());
+    assert!(
+        recovery::restore_from(dir, root, id, image, |_| true, &|| true, |_, _| panic!()).is_err()
+    );
     fs::create_dir(root.join(".git"))?;
     assert!(active.apply(register(), |_| true, || true).is_err());
     Ok(())

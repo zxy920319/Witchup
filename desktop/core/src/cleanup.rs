@@ -14,7 +14,8 @@ use std::os::windows::ffi::OsStrExt;
 
 fn database(dir: &Path) -> Result<Connection> {
     let c = control(dir)?;
-    c.execute_batch("CREATE TABLE IF NOT EXISTS cleanup_rules(
+    c.execute_batch("CREATE TABLE IF NOT EXISTS weight_receipts(hold INTEGER PRIMARY KEY,sealed BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS cleanup_rules(
       id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE,kind TEXT NOT NULL,identity BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS cleanup_audit(
       id INTEGER PRIMARY KEY,object TEXT NOT NULL,action TEXT NOT NULL,outcome TEXT NOT NULL,
@@ -84,6 +85,7 @@ pub struct Records {
     pub audit: Vec<Audit>,
     pub rules: Vec<Rule>,
     pub holds: Vec<Held>,
+    pub recoverable: Vec<weight::recovery::Available>,
 }
 pub(crate) fn rules(c: &Connection) -> Result<Vec<Rule>> {
     list_rules(c, false)
@@ -105,7 +107,7 @@ fn list_rules(c: &Connection, include_expired: bool) -> Result<Vec<Rule>> {
 }
 pub fn records(dir: &Path) -> Result<Records> {
     let c = database(dir)?;
-    let holds=c.prepare("SELECT id,relative,bytes,phase,at FROM local_holds WHERE phase NOT IN ('restored','purged') ORDER BY id DESC")?.query_map([],|r|Ok(Held{id:r.get(0)?,relative:r.get(1)?,bytes:r.get(2)?,phase:r.get(3)?,at:r.get(4)?}))?.collect::<rusqlite::Result<_>>()?;
+    let holds=c.prepare("SELECT id,relative,bytes,phase,at FROM local_holds WHERE phase NOT IN ('restored','purged','downloaded') ORDER BY id DESC")?.query_map([],|r|Ok(Held{id:r.get(0)?,relative:r.get(1)?,bytes:r.get(2)?,phase:r.get(3)?,at:r.get(4)?}))?.collect::<rusqlite::Result<_>>()?;
     let audit = c
         .prepare(
             "SELECT id,object,action,outcome,at FROM cleanup_audit ORDER BY id DESC LIMIT 100",
@@ -124,6 +126,7 @@ pub fn records(dir: &Path) -> Result<Records> {
         audit,
         rules: list_rules(&c, true)?,
         holds,
+        recoverable: weight::recovery::available(&c)?,
     })
 }
 pub(crate) fn exclusions(dir: &Path) -> Result<Vec<PathBuf>> {

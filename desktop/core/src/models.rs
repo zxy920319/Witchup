@@ -2,6 +2,7 @@
 //! Neither a model identity nor a tensor dtype can be proven by a filename.
 pub mod catalog;
 pub mod graph;
+pub(crate) mod https;
 pub mod publishers;
 pub mod review;
 use regex::Regex;

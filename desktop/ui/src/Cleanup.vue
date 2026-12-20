@@ -32,7 +32,12 @@ const outcomes: Record<string, string> = {
   failed: "未完成",
   cancelled: "已取消",
 };
-const records = ref<{ rules: Rule[]; holds: Held[]; audit?: Audit[] }>({
+const records = ref<{
+  rules: Rule[];
+  holds: Held[];
+  recoverable?: { id: number; relative: string; bytes: number }[];
+  audit?: Audit[];
+}>({
   rules: [],
   holds: [],
 });
@@ -254,6 +259,7 @@ const bytes = computed(
     ) || 0,
 );
 const actions: Record<string, string> = {
+  weight_recover: "重新下载模型",
   weight_register: "登记模型来源",
   weight_hold: "隔离模型",
   weight_disable: "停用模型",
@@ -362,7 +368,11 @@ async function act(action: string, id = 0) {
       if (result && action === "preview") {
         if (!active || inventory.last?.id !== id) discard(result);
         else preview.value = result;
-      } else if (action === "purge" || action === "expire")
+      } else if (action === "recover_weight")
+        message.value = result
+          ? "已下载并核对完整摘要，请重新扫描。"
+          : "已取消下载。";
+      else if (action === "purge" || action === "expire")
         message.value = result ? "已永久清除所选隔离文件。" : "已取消清除。";
       else if (result)
         message.value =
@@ -498,6 +508,22 @@ async function act(action: string, id = 0) {
           @click="act(dueOnly ? 'expire' : 'purge', h.id)"
         >
           {{ dueOnly ? "到期清除…" : "永久清除…" }}
+        </button>
+      </div>
+    </section>
+    <section v-if="records.recoverable?.length">
+      <h2>已清除模型 · 已登记公开来源</h2>
+      <p>
+        下载前须确认来源和原目录。文件大小与摘要均一致才恢复，同名文件不会覆盖。源不可用时保留清除记录。
+      </p>
+      <div class="line" v-for="r in records.recoverable" :key="r.id">
+        <div>{{ r.relative }} · {{ r.bytes.toLocaleString() }} 字节</div>
+        <button
+          data-recover-weight
+          :disabled="busy"
+          @click="act('recover_weight', r.id)"
+        >
+          核对来源并下载…
         </button>
       </div>
     </section>

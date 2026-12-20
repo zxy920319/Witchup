@@ -110,7 +110,7 @@ pub async fn cleanup_pick(
     }
     let title = match action.as_str() {
         "preview" => "选择最近一次内容扫描的根目录",
-        "restore" | "purge" | "expire" => "重新选择隔离时的扫描根目录",
+        "restore" | "purge" | "expire" | "recover_weight" => "重新选择隔离时的扫描根目录",
         "protect" => "选择需要保护的目录",
         "exclude" => "选择要排除的目录",
         "allow" => "选择清理白名单目录",
@@ -145,10 +145,14 @@ pub async fn cleanup_pick(
             s.preview = Some(preview);
             return Ok(Some(list));
         }
+        if action=="recover_weight"{
+            let done=api::weight::recovery::recover(&d.dir,&path,id,&image()?,|msg|check(&window,&d)&&confirm_action(&window,msg,windows_sys::w!("确认模型下载与恢复")),&||check(&window,&d)).map_err(|_|"unconfirmed")?;
+            return Ok(done.then_some(List{number:s.number,rows:vec![]}))
+        }
         if matches!(action.as_str(),"purge"|"expire"){
             let (mode,reason)=if action=="expire"{(api::Mode::Expired,"已隔离至少 30 天")}else{(api::Mode::Held,"手动选择")};
             let ticket=api::Disposal::review(&d.dir,&path,id,mode).map_err(|_|"invalid hold")?;
-            let msg=format!("{} · 隔离编号 #{}\n原目录：{}\n文件：{}\n大小：{} 字节\n\n永久清除此隔离文件？文件不会进入回收站，无法恢复。",reason,id,path.display(),ticket.name(),ticket.bytes());
+            let msg=format!("{} · 隔离编号 #{}\n原目录：{}\n文件：{}\n大小：{} 字节\n\n永久清除此隔离文件？文件不会进入回收站，无法撤销。即使已登记来源，也不保证能重新下载。",reason,id,path.display(),ticket.name(),ticket.bytes());
             if !confirm_deletion(&window,&msg) || !check(&window,&d){
                 ticket.cancel().map_err(|_|"audit")?;
                 return Ok(None)

@@ -110,7 +110,13 @@ impl Disposal {
         let path = folder.join(format!("{}.hold", m.token));
         let f = verified(image, &path, &m.name, m.stamp, m.digest)?;
         crate::transfer::single_stream(&path)?;
-        let kind = eligible(&self.dir, &original, &m.rules, &f).ok_or("protected")?;
+        let registered = self.mode == Mode::Held
+            && weight::recovery::disposable(&database(&self.dir)?, &self.grant, self.id).is_ok();
+        let kind = if registered {
+            "weight"
+        } else {
+            eligible(&self.dir, &original, &m.rules, &f).ok_or("protected")?
+        };
         if (self.mode == Mode::LowRisk && kind != "low")
             || f.metadata()?.len() != m.bytes
             || original.try_exists()?
@@ -119,6 +125,9 @@ impl Disposal {
         }
         let mut c = database(&self.dir)?;
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if registered {
+            weight::recovery::disposable(&tx, &self.grant, self.id)?;
+        }
         if read(&tx, &self.grant, self.id, self.mode)? != *m || !live() {
             return Err("changed".into());
         }
@@ -136,7 +145,7 @@ impl Disposal {
         // The journal commit released the database lock. Recheck filesystem
         // exclusions and reject even a dangling entry at the original name.
         if !matches!(std::fs::symlink_metadata(&original), Err(e) if e.kind() == io::ErrorKind::NotFound)
-            || eligible(&self.dir, &original, &m.rules, &f) != Some(kind)
+            || (!registered && eligible(&self.dir, &original, &m.rules, &f) != Some(kind))
         {
             return Err("conflict".into());
         }
