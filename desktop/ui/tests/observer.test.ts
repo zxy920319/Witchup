@@ -225,3 +225,52 @@ it("clears CPU opt-in and object choices when starting a new report", async () =
   expect(v.find("[data-project]").exists()).toBe(false);
   v.unmount();
 });
+it("binds a pasted Vault summary to the chosen scan only", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const v = mount(Observer);
+  const reading = {
+    project: "alpha",
+    scan: 1,
+    files: 12,
+    bytes: 120,
+    partial: false,
+    ttl: 100,
+    at: 1,
+  };
+  const report = {
+    source: "Vault",
+    project: "alpha",
+    files: 12,
+    bytes: 120,
+    partial: false,
+    repository: "org/repo",
+    worktrees: 1,
+    captured: 100,
+    tools: { git: "available", python: "unknown", node: "missing" },
+  };
+  const call = vi
+    .mocked(invoke)
+    .mockResolvedValue(undefined)
+    .mockResolvedValueOnce({ choices: [{ name: "alpha", token: "x" }] })
+    .mockResolvedValueOnce({ reading: { ...reading, report } })
+    .mockResolvedValueOnce({ reading: { ...reading, scan: 2 } });
+  await v.get("[data-list]").trigger("click");
+  await flushPromises();
+  await v.get("textarea").setValue(JSON.stringify(report));
+  await v.get("[data-project]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("observe_local", {
+    request: {
+      action: "vault.project",
+      token: "x",
+      report: JSON.stringify(report),
+    },
+  });
+  expect(v.text()).toContain("org/repo");
+  expect(v.text()).toContain("Python 未知");
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(v.text()).not.toContain("org/repo");
+  expect(v.text()).toContain("第 2 次");
+  v.unmount();
+  vi.useRealTimers();
+});

@@ -150,3 +150,76 @@ fn guarded_actions() -> Result<()> {
     assert!(inspect(&|_| Err("offline".into())).is_err());
     Ok(())
 }
+#[test]
+#[ignore = "explicit disposable offline container on the local engine"]
+fn disposable_container() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    cli(&|| true, |q| {
+        let created = q(&[
+            "create",
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "--tmpfs=/var/lib/postgresql/data",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--entrypoint=/bin/sleep",
+            "postgres:17-alpine3.22",
+            "90",
+        ])?;
+        let id = created.trim();
+        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid fixture identity".into());
+        }
+        let index = |list: &Inventory| {
+            list.rows
+                .iter()
+                .position(|r| r.kind == "container" && r.id == id)
+                .ok_or("missing fixture")
+        };
+        let run = || -> Result<()> {
+            let before = inspect(q)?;
+            let slot = Some(index(&before)?);
+            assert_eq!(
+                before.apply(dir.path(), slot, || true, |_| false)?,
+                "cancelled"
+            );
+            q(&["start", id])?;
+            let active = inspect(q)?;
+            let pos = index(&active)?;
+            assert_eq!(active.rows[pos].state, "running");
+            assert!(
+                active
+                    .apply(dir.path(), Some(pos), || true, |_| panic!("protected"))
+                    .is_err()
+            );
+            assert!(
+                before
+                    .apply(dir.path(), slot, || true, |prompt| prompt.contains(id))
+                    .is_err()
+            );
+            assert_eq!(
+                q(&["inspect", "--format", "{{.State.Running}}", id])?.trim(),
+                "true"
+            );
+            q(&["stop", "-t", "1", id])?;
+            let stopped = inspect(q)?;
+            let pos = index(&stopped)?;
+            assert_eq!(stopped.rows[pos].state, "exited");
+            assert_eq!(
+                stopped.apply(dir.path(), Some(pos), || true, |prompt| prompt.contains(id))?,
+                "removed"
+            );
+            assert!(index(&inspect(q)?).is_err());
+            let db = rusqlite::Connection::open(dir.path().join("witchup.db"))?;
+            assert_eq!(db.query_row("SELECT count(*) FROM docker_actions WHERE kind='container' AND status='removed'",[],|r|r.get::<_,i64>(0))?,1);
+            Ok(())
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        if !matches!(outcome, Ok(Ok(()))) {
+            let _ = q(&["stop", "-t", "1", id]);
+            let _ = q(&["container", "rm", id]);
+        }
+        outcome.unwrap_or_else(|e| std::panic::resume_unwind(e))
+    })
+}

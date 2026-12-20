@@ -9,7 +9,7 @@ pub(super) struct Panel {
 }
 enum Selection {
     Menu(Targets),
-    Watching(Watch),
+    Watching(Box<Watch>),
     Home(home::Session),
 }
 impl Panel {
@@ -55,6 +55,7 @@ pub enum Action {
     },
     #[serde(rename = "vault.project")]
     Select {
+        report: Option<String>,
         #[serde(deserialize_with = "token")]
         token: String,
     },
@@ -122,11 +123,16 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
             view.choices = m.list();
             Selection::Menu(m)
         }
-        (Action::Select { token }, Some(Selection::Menu(m))) => {
+        (Action::Select { token, report }, Some(Selection::Menu(m))) => {
             let _guard = d.candidates.try_lock().map_err(|_| "busy")?;
-            let mut watch=m.select(&d.dir,&token,|name,path|valid()&&cleanup::confirm_action(w,&format!("仅在此窗口读取该本机项目的扫描汇总，最多 120 秒？不启动扫描，不读取正文或外发。\n{name}\n{path}"),windows_sys::w!("确认项目观察"))&&valid())?;
+            let sample = report
+                .as_deref()
+                .map(witchup_core::observer::report::Report::parse)
+                .transpose()?;
+            let scope = sample.as_ref().map(|r| r.scope()).unwrap_or_default();
+            let mut watch=m.select_report(&d.dir,&token,sample,|name,path|valid()&&cleanup::confirm_action(w,&format!("{scope}仅在此窗口读取该本机项目的扫描汇总，最多 120 秒？不启动扫描，不读取正文或外发。\n{name}\n{path}"),windows_sys::w!("确认项目观察"))&&valid())?;
             view.reading = watch.poll(&d.dir, &token, valid)?;
-            Selection::Watching(watch)
+            Selection::Watching(Box::new(watch))
         }
         (Action::Poll { token }, Some(Selection::Watching(mut watch))) => {
             view.reading = watch.poll(&d.dir, &token, valid)?;

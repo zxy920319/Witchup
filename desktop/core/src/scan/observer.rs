@@ -1,5 +1,6 @@
 //! Window-local, renewable only by another native selection. No session discovery or remote grants.
 pub mod home;
+pub mod report;
 use super::*;
 use serde::Serialize;
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ pub struct Choice {
 }
 struct Target {
     choice: Choice,
+    name: String,
     rev: projects::Revision,
     root: [u8; 16],
 }
@@ -22,6 +24,7 @@ pub struct Watch {
     grant: Grant,
     expires: Instant,
     last: Option<i64>,
+    report: Option<report::Report>,
 }
 #[derive(Serialize)]
 pub struct Reading {
@@ -33,6 +36,7 @@ pub struct Reading {
     pub partial: bool,
     pub change: Option<i64>,
     pub ttl: u64,
+    pub report: Option<report::Report>,
 }
 fn check(dir: &Path, target: &Target) -> Result<()> {
     if !projects::list(dir)?.iter().any(|p| {
@@ -59,6 +63,7 @@ impl Menu {
             };
             targets.push(Target {
                 choice,
+                name: p.name,
                 rev: projects::Revision {
                     id: p.id,
                     version: p.version,
@@ -80,6 +85,15 @@ impl Menu {
         token: &str,
         approve: impl FnOnce(&str, &str) -> bool,
     ) -> Result<Watch> {
+        self.select_report(dir, token, None, approve)
+    }
+    pub fn select_report(
+        self,
+        dir: &Path,
+        token: &str,
+        report: Option<report::Report>,
+        approve: impl FnOnce(&str, &str) -> bool,
+    ) -> Result<Watch> {
         if Instant::now() >= self.expires {
             return Err("expired".into());
         }
@@ -98,6 +112,7 @@ impl Menu {
             grant,
             expires: Instant::now() + Duration::from_secs(120),
             last: None,
+            report,
         })
     }
 }
@@ -139,7 +154,7 @@ impl Watch {
         };
         valid()?;
         let c = control(dir)?;
-        let mut row:Reading=c.query_row("SELECT id,started,files,bytes,status='partial' OR errors>0 OR offline>0,delta FROM scans JOIN baselines USING(id) JOIN scan_policy USING(id) WHERE scope=? AND policy=3 AND status IN ('complete','partial') ORDER BY id DESC LIMIT 1",[self.grant.scope()?],|r|Ok(Reading{project:self.target.choice.name.clone(),scan:r.get(0)?,at:r.get(1)?,files:r.get(2)?,bytes:r.get(3)?,partial:r.get(4)?,change:r.get(5)?,ttl:0}))?;
+        let mut row:Reading=c.query_row("SELECT id,started,files,bytes,status='partial' OR errors>0 OR offline>0,delta FROM scans JOIN baselines USING(id) JOIN scan_policy USING(id) WHERE scope=? AND policy=3 AND status IN ('complete','partial') ORDER BY id DESC LIMIT 1",[self.grant.scope()?],|r|Ok(Reading{project:self.target.choice.name.clone(),scan:r.get(0)?,at:r.get(1)?,files:r.get(2)?,bytes:r.get(3)?,partial:r.get(4)?,change:r.get(5)?,ttl:0,report:None}))?;
         valid()?;
         row.ttl = self
             .expires
@@ -150,6 +165,12 @@ impl Watch {
         }
         if self.last == Some(row.scan) {
             return Ok(None);
+        }
+        if let Some(report) = self.report.take() {
+            if !report.matches(&self.target.name, &row) {
+                return Err("report mismatch".into());
+            }
+            row.report = Some(report);
         }
         self.last = Some(row.scan);
         Ok(Some(row))
@@ -236,6 +257,27 @@ mod tests {
             "INSERT INTO baselines(id,scope) VALUES(1,?)",
             [w.grant.scope()?],
         )?;
+        let compare = |raw: &str| -> Result<_> {
+            let m = Menu::open(dir)?;
+            let token = m.list()[0].token.clone();
+            let mut watch =
+                m.select_report(dir, &token, Some(report::Report::parse(raw)?), |_, _| true)?;
+            watch.poll(dir, &token, || true)
+        };
+        let raw = report::tests::SAMPLE;
+        let projected = compare(raw)?.unwrap().report.unwrap();
+        assert_eq!(
+            serde_json::to_value(projected)?,
+            serde_json::from_str::<serde_json::Value>(raw)?
+        );
+        for bad in [
+            raw.replace("alpha", "beta"),
+            raw.replace("120", "121"),
+            raw.replace("false", "true"),
+            raw.replace("12,", "13,"),
+        ] {
+            assert!(compare(&bad).is_err());
+        }
         let calls = std::cell::Cell::new(0);
         assert!(
             w.poll(dir, &token, || {

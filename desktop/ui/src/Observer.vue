@@ -30,7 +30,14 @@ function switchSource() {
   offline.value = !offline.value;
 }
 type Choice = { name: string; token: string };
+const statusLabels = { available: "可用", unknown: "未知", missing: "缺失" };
 type Reading = {
+  report?: {
+    repository: string;
+    worktrees: number;
+    captured: number;
+    tools: Record<"git" | "python" | "node", keyof typeof statusLabels>;
+  } | null;
   project: string;
   scan: number;
   at: number;
@@ -84,9 +91,11 @@ async function run(action: string, token?: string) {
   const request =
     action === "home.open"
       ? { action, input: input.value, cpu: cpu.value }
-      : token
-        ? { action, token }
-        : { action };
+      : action === "vault.project" && input.value.trim()
+        ? { action, token, report: input.value }
+        : token
+          ? { action, token }
+          : { action };
   input.value = "";
   cpu.value = false;
   device.value = undefined;
@@ -220,6 +229,18 @@ async function run(action: string, token?: string) {
       </template>
       <template v-else>
         <h2>本机项目报告</h2>
+        <label v-if="choices.length"
+          >可选 · 对照 Vault 摘要
+          <textarea
+            v-model="input"
+            aria-label="Vault 摘要"
+            rows="4"
+            maxlength="2048"
+            spellcheck="false"
+            placeholder='{"source":"Vault","project":"alpha","repository":"org/repo","files":12,"bytes":120,"worktrees":1,"partial":false,"captured":100,"tools":{"git":"available","python":"unknown","node":"missing"}}'
+          />
+          选择项目前可粘贴摘要。项目名、文件数、字节数和扫描完整性必须一致。请勿输入正文、路径或凭据。
+        </label>
         <p>
           仅显示最近一次扫描的文件统计。每 5 秒检查更新，最多 2 分钟。未核对 Git
           或 Hub，不读取正文。
@@ -267,6 +288,22 @@ async function run(action: string, token?: string) {
           {{ reading.files.toLocaleString() }} 个文件 ·
           {{ reading.bytes.toLocaleString() }} 字节
         </p>
+        <section v-if="reading.report">
+          <h3>手动摘要 · {{ reading.report.repository }}</h3>
+          <p>
+            采集于
+            {{ new Date(reading.report.captured * 1000).toLocaleString() }} ·
+            {{ reading.report.worktrees }} 个工作树
+          </p>
+          <p>
+            Git {{ statusLabels[reading.report.tools.git] }} · Python
+            {{ statusLabels[reading.report.tools.python] }} · Node
+            {{ statusLabels[reading.report.tools.node] }}
+          </p>
+          <p>
+            项目名、数量、大小和完整性与本机一致。仓库、工作树和工具来自所填摘要，未独立核实。下次扫描后清除。
+          </p>
+        </section>
         <p>容量变化（字节） {{ reading.change ?? "暂无可比扫描" }}</p>
       </article>
     </section>
