@@ -223,7 +223,20 @@ mod tests {
     #[test]
     fn scoped_review() -> Result<()> {
         let mut v = sample();
+        v["snapshot"]["Ticket"]["Definition"]["Scope"] = json!(["local"]);
+        v["snapshot"]["Ticket"]["Definition"]["out_of_scope"] = json!(["remote"]);
         let (job, body) = parse(&v.to_string())?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({"title":"Export preview","description":"预览导出","scope":["local"],"outOfScope":["remote"],"acceptance":[{"id":"AC1","text":"导出应该很快","required":true}]})
+        );
+        let title = format!("Export preview{}", "a".repeat(24000 - body.len()));
+        let mut boundary = v.clone();
+        boundary["snapshot"]["Ticket"]["Title"] = json!(title);
+        assert_eq!(parse(&boundary.to_string())?.1.len(), 24000);
+        boundary["snapshot"]["Ticket"]["Title"] = json!(format!("{title}a"));
+        assert!(parse(&boundary.to_string()).is_err());
+        validate(&job, &good().to_string())?;
         assert!(!body.contains("private") && !body.contains("reviewId"));
         v["snapshot"]["Specs"] = json!([]);
         assert!(parse(&v.to_string()).is_err());
@@ -235,6 +248,17 @@ mod tests {
         assert!(parse(&v.to_string()).is_err());
         for key in ["issues", "impact", "suggestions", "unverified", "evidence"] {
             let mut bad = good();
+            for invalid in [
+                json!(42),
+                json!({}),
+                json!([42]),
+                json!([" "]),
+                json!(["a".repeat(1501)]),
+                json!(vec!["Export"; 21]),
+            ] {
+                bad[key] = invalid;
+                assert!(validate(&job, &bad.to_string()).is_err());
+            }
             bad.as_object_mut().unwrap().remove(key);
             assert!(validate(&job, &bad.to_string()).is_err());
         }

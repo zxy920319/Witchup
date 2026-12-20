@@ -55,3 +55,29 @@ for(const field of Object.keys(answer)){
 }
 assert.equal(calls,5)
 console.log("dependencies, pool 1/2/reject 3, recipient and question/answer boundaries passed")
+import {ticketOnly} from './providers.ts'
+import {validReport} from './local.ts'
+const ticket={Ticket:{Title:"Export preview",internal:"private",Definition:{
+  Description:"预览导出",Scope:["local"],out_of_scope:["remote"],
+  Acceptance:[{ID:"AC1",Text:"导出应该很快",Required:true,secret:"private"}]}}}
+const payload=ticketOnly(ticket)
+assert.deepEqual(JSON.parse(payload),{title:"Export preview",description:"预览导出",scope:["local"],
+  outOfScope:["remote"],acceptance:[{id:"AC1",text:"导出应该很快",required:true}]})
+assert.throws(()=>ticketOnly({...ticket,Specs:[]}))
+ticket.Ticket.Title+="a".repeat(24000-Buffer.byteLength(payload))
+assert.equal(Buffer.byteLength(ticketOnly(ticket)),24000)
+ticket.Ticket.Title+="a"
+assert.throws(()=>ticketOnly(ticket),/snapshot_size/)
+const valid={issues:[],impact:[],suggestions:[],unverified:[],evidence:["导出应该很快"]}
+assert.ok(validReport(valid))
+for(const key of Object.keys(valid)){
+  const copy={...valid}
+  delete copy[key]
+  assert.equal(validReport(copy),false)
+  for(const value of [42,{},[42],[" "],["a".repeat(1501)],Array(21).fill("Export")]){
+    assert.equal(validReport({...valid,[key]:value}),false)
+  }
+}
+assert.equal(validReport({...valid,evidence:[]}),false)
+assert.equal(validReport({...valid,extra:[]}),false)
+console.log("review scope 24000/24001 and five-field validation passed")
