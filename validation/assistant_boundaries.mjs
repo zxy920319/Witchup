@@ -92,3 +92,28 @@ for (const action of ["vault.project","home.sensor","home.device"]) {
 }
 assert.throws(()=>requestFor("shell", configured, "a".repeat(64)))
 console.log(process.env.FIXTURE_VARIANT, "3 valid targets, 21 invalid targets, 1 unknown action")
+
+import {Ledger as ReplayLedger} from './ledger.ts'
+{
+  const path = "fixture-ledger.db"
+  const first = new ReplayLedger(path), second = new ReplayLedger(path)
+  const key = "02".repeat(16)
+  const input = ["C:/fixture","chat","proposal"]
+  let launches = 0
+  function start() {
+    launches++
+    assert.equal(second.launch(key,...input,start).phase, "unknown")
+    return {operationId:"fixture",session:"fixture",runtime:"fixture"}
+  }
+  const receipt = first.launch(key,...input,start)
+  assert.deepEqual(second.launch(key,...input,start),receipt)
+  first.close()
+  second.close()
+  const reopened = new ReplayLedger(path)
+  assert.deepEqual(reopened.launch(key,...input,start),receipt)
+  for(const changed of [["C:/fixture","terminal","proposal"],["C:/fixture","chat","different"],["C:/other","chat","proposal"]])
+    assert.throws(()=>reopened.launch(key,...changed,start), /request_conflict/)
+  assert.equal(launches,1)
+  reopened.close()
+  console.log(process.env.FIXTURE_VARIANT, "two connections and reopen, one launch, 3 conflicts")
+}
