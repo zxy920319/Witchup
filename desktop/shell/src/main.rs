@@ -275,6 +275,65 @@ fn show(app: &AppHandle) {
         let _ = w.set_focus();
     }
 }
+fn tray_action(app: &AppHandle, action: &str) {
+    let d = app.state::<Arc<Desktop>>();
+    match action {
+        "open" => show(app),
+        "scan" => {
+            show(app);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.eval("window.dispatchEvent(new Event('witchup-tray-scan'))");
+            }
+        }
+        "cancel" => stop(&d),
+        "stop_turn" => d.job.lock().unwrap().stop_proposal(),
+        "pause" => {
+            let mut j = d.job.lock().unwrap();
+            j.paused = !j.paused;
+            for slot in &j.batch {
+                slot.pause(j.paused)
+            }
+            j.sequence += 1;
+        }
+        "exit" => {
+            let busy = {
+                let j = d.job.lock().unwrap();
+                j.grant.is_some() || j.delegated() || j.copy_stop.is_some()
+            };
+            if busy
+                && rfd::MessageDialog::new()
+                    .set_title("退出 Witchup")
+                    .set_description("退出将停止本次受托任务、扫描和暂存，并保留本机记录。")
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show()
+                    != rfd::MessageDialogResult::Ok
+            {
+                return;
+            }
+            {
+                let mut j = d.job.lock().unwrap();
+                j.quitting = true;
+                if let Some(stop) = &j.copy_stop {
+                    stop.store(true, std::sync::atomic::Ordering::Release)
+                }
+                j.stop_proposal();
+            }
+            stop(&d);
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let d = app.state::<Arc<Desktop>>();
+                while {
+                    let j = d.job.lock().unwrap();
+                    j.grant.is_some() || j.delegated() || j.copy_stop.is_some()
+                } {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                app.exit(0);
+            });
+        }
+        _ => (),
+    }
+}
 fn startup_guidance(version: Option<&str>) -> &'static str {
     if version.is_none_or(|v| v.trim().is_empty()) {
         "无法检测到可用的 Microsoft Edge WebView2 运行时。请从微软官方渠道安装或修复 WebView2 Evergreen Runtime，再重新打开 Witchup。"
@@ -388,11 +447,15 @@ fn main() {
             }
             let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
             let open = item("open", "打开 Witchup")?;
+            let scan_folder = item("scan", "选择目录盘点（仅文件属性）…")?;
             let pause = item("pause", "暂停或恢复新任务")?;
             let stop_turn = item("stop_turn", "停止本次受托任务")?;
             let cancel = item("cancel", "取消当前扫描")?;
             let quit = item("exit", "退出 Witchup")?;
-            let menu = Menu::with_items(app, &[&open, &pause, &cancel, &stop_turn, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[&open, &scan_folder, &pause, &cancel, &stop_turn, &quit],
+            )?;
             TrayIconBuilder::with_id("witchup")
                 .tooltip("Witchup")
                 .icon(app.default_window_icon().unwrap().clone())
@@ -410,61 +473,7 @@ fn main() {
                         show(tray.app_handle())
                     }
                 })
-                .on_menu_event(|app, event| {
-                    let d = app.state::<Arc<Desktop>>();
-                    match event.id().as_ref() {
-                        "open" => show(app),
-                        "cancel" => stop(&d),
-                        "stop_turn" => d.job.lock().unwrap().stop_proposal(),
-                        "pause" => {
-                            let mut j = d.job.lock().unwrap();
-                            j.paused = !j.paused;
-                            for slot in &j.batch {
-                                slot.pause(j.paused)
-                            }
-                            j.sequence += 1;
-                        }
-                        "exit" => {
-                            let busy = {
-                                let j = d.job.lock().unwrap();
-                                j.grant.is_some() || j.delegated() || j.copy_stop.is_some()
-                            };
-                            if busy
-                                && rfd::MessageDialog::new()
-                                    .set_title("退出 Witchup")
-                                    .set_description(
-                                        "退出将停止本次受托任务、扫描和暂存，并保留本机记录。",
-                                    )
-                                    .set_buttons(rfd::MessageButtons::OkCancel)
-                                    .show()
-                                    != rfd::MessageDialogResult::Ok
-                            {
-                                return;
-                            }
-                            {
-                                let mut j = d.job.lock().unwrap();
-                                j.quitting = true;
-                                if let Some(stop) = &j.copy_stop {
-                                    stop.store(true, std::sync::atomic::Ordering::Release)
-                                }
-                                j.stop_proposal();
-                            }
-                            stop(&d);
-                            let app = app.clone();
-                            std::thread::spawn(move || {
-                                let d = app.state::<Arc<Desktop>>();
-                                while {
-                                    let j = d.job.lock().unwrap();
-                                    j.grant.is_some() || j.delegated() || j.copy_stop.is_some()
-                                } {
-                                    std::thread::sleep(std::time::Duration::from_millis(50))
-                                }
-                                app.exit(0);
-                            });
-                        }
-                        _ => (),
-                    }
-                })
+                .on_menu_event(|app, event| tray_action(app, event.id().as_ref()))
                 .build(app)?;
             #[cfg(feature = "smoke")]
             smoke::start(app.handle().clone(), tmp);

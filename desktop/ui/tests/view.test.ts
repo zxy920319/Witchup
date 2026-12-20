@@ -1095,3 +1095,21 @@ it("restores only the current native pairing and never dispatches on failure", a
   expect(v.find("[data-dispatch]").exists()).toBe(false);
   v.unmount();
 });
+it("tray scan requests fresh metadata-only consent once and never reuses a saved grant", async () => {
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce([]);
+  const app = mount(App);
+  await flushPromises();
+  mock.mockClear();
+  mock.mockResolvedValueOnce(false);
+  const fire = () => window.dispatchEvent(new Event("witchup-tray-scan"));
+  fire();
+  fire();
+  await flushPromises();
+  expect(mock.mock.calls).toEqual([
+    ["pick_scan", { hash: false, reconcile: false }],
+  ]);
+  app.unmount();
+  fire();
+  await flushPromises();
+  expect(mock).toHaveBeenCalledTimes(1);
+});

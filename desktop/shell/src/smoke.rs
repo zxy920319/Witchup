@@ -41,7 +41,11 @@ pub fn start(app: AppHandle, tmp: tempfile::TempDir) {
     thread::spawn(move || {
         let code = exercise(&app, &tmp).unwrap_or(79);
         drop(tmp);
-        app.exit(code);
+        if code == 0 && std::env::args_os().len() == 1 {
+            tray_action(&app, "exit");
+        } else {
+            app.exit(code);
+        }
     });
 }
 fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i32> {
@@ -152,6 +156,18 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if state.monitor.lock().unwrap().read(generation).is_some() {
         return Ok(81);
     }
+    tray_action(app, "open");
+    if !until(|| matches!(w.is_visible(), Ok(true))) {
+        return Ok(126);
+    }
+    w.minimize()?;
+    if !until(|| matches!(w.is_minimized(), Ok(true))) {
+        return Ok(127);
+    }
+    tray_action(app, "open");
+    if !until(|| matches!(w.is_minimized(), Ok(false)) && matches!(w.is_visible(), Ok(true))) {
+        return Ok(128);
+    }
     let root = tmp.path().join("sample");
     std::fs::create_dir(&root)?;
     std::fs::write(root.join("visible"), b"fixture")?;
@@ -187,6 +203,10 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(76);
     }
     state.job.lock().unwrap().sequence += 1;
+    w.close()?;
+    if !until(|| matches!(w.is_visible(), Ok(false))) {
+        return Ok(129);
+    }
     let mut second = Command::new(std::env::current_exe()?)
         .arg("--second")
         .spawn()?;

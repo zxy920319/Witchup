@@ -217,7 +217,11 @@ function keys(e: KeyboardEvent) {
     list[index + (e.key === "ArrowUp" ? -1 : 1)]?.focus();
   }
 }
+function trayScan() {
+  if (!document.querySelector("dialog[open]")) void store.start(false, false);
+}
 onMounted(() => {
+  window.addEventListener("witchup-tray-scan", trayScan);
   void tick();
   window.addEventListener("keydown", keys);
 });
@@ -226,6 +230,7 @@ onUnmounted(() => {
   clearTimeout(timer);
   clearTimeout(debounce);
   window.removeEventListener("keydown", keys);
+  window.removeEventListener("witchup-tray-scan", trayScan);
 });
 </script>
 <template>

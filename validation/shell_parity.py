@@ -181,3 +181,36 @@ with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as ro
         ops.release(rows[0]["note"])
         assert path.read_bytes() == b"fixture"
         print("legacy audited success and busy skip with path, cancellation not audited")
+
+# Invoke the pinned tray callbacks without creating a system icon or a real old service.
+from queue import Queue
+monitor = module("monitor")
+parts = [n for n in ast.walk(monitor) if isinstance(n, ast.FunctionDef)
+         and n.name in ("minimize", "tick", "quit")]
+assert len(parts) == 3
+ui = Mock()
+ui.busy = False
+ui.ai.service = object()
+ui.notifications = Queue()
+ui.tray = None
+ui.next_poll = float("inf")
+icon = Mock()
+tray = SimpleNamespace(Menu=lambda *pairs: dict(pairs),
+                       MenuItem=lambda title, callback, **kw: (title, callback),
+                       Icon=Mock(return_value=icon))
+env = dict(pystray=tray, icon=Mock(), threading=Mock(), time=time, datetime=__import__("datetime"))
+exec(compile(ast.Module(parts, []), "old tray", "exec"), env)
+ui.tick.side_effect = lambda: env["tick"](ui)
+ui.quit.side_effect = lambda: env["quit"](ui)
+env["minimize"](ui)
+ui.w.withdraw.assert_called_once()
+menu = tray.Icon.call_args.args[3]
+for action in ["打开 Witchup Vault", "按当前设置扫描", "退出"]:
+    menu[action]()
+    ui.tick()
+ui.w.deiconify.assert_called_once()
+ui.start.assert_called_once()
+ui.ai.disconnect.assert_called_once_with(forget=False)
+icon.stop.assert_called_once()
+ui.w.destroy.assert_called_once()
+print("legacy tray hide, show, request scan and explicit exit passed")
