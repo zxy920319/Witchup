@@ -94,3 +94,22 @@ it("combines disks and saved folders and remembers independent model choices", a
   });
   again.unmount();
 });
+
+it("passes the same threshold to a folder pick, never to metadata scans", async () => {
+  const v = await open();
+  await v.setProps({ hash: true });
+  await v.findAll("select")[1].setValue("16");
+  call.mockResolvedValue(false);
+  await useInventory().start(true);
+  expect(call).toHaveBeenLastCalledWith("pick_scan", {
+    hash: true,
+    reconcile: false,
+    minimum: 16,
+  });
+  await useInventory().start(false);
+  expect(call).toHaveBeenLastCalledWith("pick_scan", {
+    hash: false,
+    reconcile: false,
+  });
+  v.unmount();
+});

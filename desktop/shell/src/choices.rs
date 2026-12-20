@@ -161,6 +161,7 @@ pub async fn scan_choice(
     window: tauri::WebviewWindow,
     id: [u8; 16],
     additional: Option<Vec<[u8; 16]>>,
+    minimum: Option<u64>,
     hash: bool,
     reconcile: bool,
 ) -> Result<bool, String> {
@@ -168,7 +169,14 @@ pub async fn scan_choice(
     tauri::async_runtime::spawn_blocking(move || {
         let mut ids = vec![id];
         ids.extend(additional.unwrap_or_default());
-        start(d, &window, &ids, hash, reconcile)
+        start(
+            d,
+            &window,
+            &ids,
+            minimum.unwrap_or_default(),
+            hash,
+            reconcile,
+        )
     })
     .await
     .map_err(|_| "扫描准备中断")?
@@ -177,6 +185,7 @@ fn start(
     d: Arc<Desktop>,
     w: &tauri::WebviewWindow,
     ids: &[[u8; 16]],
+    minimum: u64,
     hash: bool,
     reconcile: bool,
 ) -> Result<bool, String> {
@@ -216,7 +225,7 @@ fn start(
     if !visible(w) {
         return Ok(false);
     }
-    let combined = Grant::combine(grant, 0).map_err(|_| "目录不可合并")?;
+    let combined = Grant::combine(grant, minimum).map_err(|_| "目录不可合并")?;
     begin_combined(&d, image, combined, reconcile, ids.to_vec())
 }
 // The candidates mutex excludes removal until every saved root is tracked.

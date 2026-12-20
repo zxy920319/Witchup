@@ -69,6 +69,9 @@ async function run(
           id,
           ...(additional ? { additional } : {}),
           hash: props.hash,
+          ...(props.hash && inventory.scanMinimum
+            ? { minimum: inventory.scanMinimum }
+            : {}),
           reconcile: props.hash && props.reconcile,
         })
       )

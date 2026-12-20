@@ -117,6 +117,7 @@ export const useInventory = defineStore("inventory", () => {
   const offset = ref(0);
   const duplicates = ref(false),
     large = ref(false);
+  const scanMinimum = ref(0);
   const minimum = computed(() =>
     duplicates.value ? (large.value ? 16 * 1024 * 1024 : 0) : null,
   );
@@ -179,6 +180,11 @@ export const useInventory = defineStore("inventory", () => {
         const rows = await invoke<Scan[]>("scans");
         if (state.value.sequence !== next.sequence) return;
         if (previous.busy && !next.busy) selected.value = null;
+        if (
+          rows.find((s) => s.status === "complete" || s.status === "partial")
+            ?.id !== latest.value?.id
+        )
+          selected.value = null;
         history.value = rows;
         if (id !== last.value?.id) await load();
       }
@@ -191,7 +197,13 @@ export const useInventory = defineStore("inventory", () => {
     pending.value = true;
     error.value = "";
     try {
-      if (await invoke<boolean>("pick_scan", { hash, reconcile }))
+      if (
+        await invoke<boolean>("pick_scan", {
+          hash,
+          reconcile,
+          ...(hash && scanMinimum.value ? { minimum: scanMinimum.value } : {}),
+        })
+      )
         await refresh();
     } catch (e) {
       error.value = String(e);
@@ -223,6 +235,7 @@ export const useInventory = defineStore("inventory", () => {
     duplicates,
     large,
     minimum,
+    scanMinimum,
     busy,
     pending,
     load,

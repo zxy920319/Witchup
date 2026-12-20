@@ -204,6 +204,7 @@ async fn folders(
 }
 #[tauri::command]
 async fn pick_scan(
+    minimum: Option<u64>,
     state: State<'_, Arc<Desktop>>,
     hash: bool,
     reconcile: bool,
@@ -222,6 +223,8 @@ async fn pick_scan(
     };
     let grant = Grant::local(folder.path(), std::slice::from_ref(&state.dir), hash)
         .map_err(|_| "无法读取该位置，或该目录受保护")?;
+    let grant =
+        Grant::combine(vec![grant], minimum.unwrap_or_default()).map_err(|_| "查重下限无效")?;
     begin_scan(state.inner().clone(), image, grant, reconcile, None)
 }
 fn begin_scan(

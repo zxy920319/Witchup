@@ -65,7 +65,12 @@ const mode = ref<Mode>("files"),
   choices = ref<Choice[]>([]),
   editing = ref(false),
   modelHash = ref(false),
-  minimum = ref(0),
+  minimum = computed({
+    get: () => store.scanMinimum,
+    set: (value: number) => {
+      store.scanMinimum = value;
+    },
+  }),
   catalog = ref(false),
   sessions = ref(false);
 const folders = ref<Record<Mode, string[]>>({
