@@ -5,6 +5,9 @@ use crate::{coordinator::Ledger, refresh::Refresh, tools::proposal::uuid};
 use std::io::{Read, Write};
 
 const SUFFIX: &str = ".witchup-parked";
+#[path = "checkout_removal.rs"]
+mod removal;
+pub use removal::CheckoutRemoval;
 struct Observation {
     seal: [u8; 32],
     admin: PathBuf,
@@ -118,8 +121,7 @@ fn lock_file(state: &Path, admin: &Path, token: &str) -> Result<File> {
     }
     Ok(f)
 }
-fn unlock(f: File) -> Result<()> {
-    // Only the exact private, single-stream marker opened by lock_file.
+fn delete_pinned(f: File) -> Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     if unsafe {
         SetFileInformationByHandle(
@@ -546,7 +548,7 @@ impl<'a> TreeHold<'a> {
         unchanged(&final_state)?;
         if self.recovery {
             if locked {
-                unlock(lock_file(self.state, &final_state.admin, &self.token)?)?;
+                delete_pinned(lock_file(self.state, &final_state.admin, &self.token)?)?;
             }
             #[cfg(test)]
             interrupt(4)?;

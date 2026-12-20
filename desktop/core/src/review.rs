@@ -45,7 +45,7 @@ pub(crate) fn checkout_file(p: &Path) -> Result<File> {
     }
     Ok(f)
 }
-pub use dependencies::{DependencyPlan, LocalDelivery, SpaceChange, TreeHold};
+pub use dependencies::{CheckoutRemoval, DependencyPlan, LocalDelivery, SpaceChange, TreeHold};
 struct Identity(u64, [u8; 16]);
 pub(crate) fn checkout_identity(f: &File) -> Result<[u8; 32]> {
     let Identity(volume, file) = identity(f)?;

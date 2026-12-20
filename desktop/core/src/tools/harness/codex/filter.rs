@@ -46,6 +46,8 @@ pub(in crate::tools) struct Tree {
     _refs: Vec<File>,
     source: File,
     pub baseline: Baseline,
+    pub checkout: std::path::PathBuf,
+    pub main: std::path::PathBuf,
     pub change: Vec<u8>,
 }
 impl Tree {
@@ -141,6 +143,8 @@ impl Tree {
             contents: hash(&data),
         };
         Ok(Self {
+            checkout: root,
+            main: repo.to_owned(),
             _pins: pins,
             _refs: refs,
             source,

@@ -58,6 +58,7 @@ pub struct PullRequest {
     number: u64,
 }
 #[derive(PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct HubBinding {
     pub project: String,
     pub ticket: String,

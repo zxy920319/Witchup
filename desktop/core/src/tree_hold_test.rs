@@ -43,6 +43,21 @@ fn git(root: &Path, args: &[&str]) -> String {
 
 #[test]
 fn reversible_checkout() -> Result<()> {
+    exercise(0)
+}
+#[test]
+fn removal_interrupted_before_unlink() -> Result<()> {
+    exercise(7)
+}
+#[test]
+fn removal_interrupted_after_unlink() -> Result<()> {
+    exercise(8)
+}
+#[test]
+fn manual_removal_without_automation() -> Result<()> {
+    exercise(1)
+}
+fn exercise(interruption: u8) -> Result<()> {
     let path = std::env::current_exe()?
         .ancestors()
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
@@ -191,6 +206,7 @@ fn reversible_checkout() -> Result<()> {
         ledger.acknowledge(&k, seq)?
     }
     ledger.register_checkout(&req, base, after, live)?;
+    CheckoutRemoval::register(dir, target.execution, &tree, &repo, "TEST-1")?;
     assert!(prepare(&tree, Some(&remote)).is_err());
     ledger.record(&k, Event::Applied, after, live)?;
     let seq = ledger.pending(&k)?[0].0;
@@ -323,5 +339,140 @@ fn reversible_checkout() -> Result<()> {
         assert!(!held.exists());
         assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains("locked"));
     }
+    let load = || CheckoutRemoval::load(dir, target.execution);
+    let query = || {
+        Ok(RemoteEvidence {
+            ticket: None,
+            hub_ticket: remote.hub_ticket.clone(),
+            binding: remote.binding.clone(),
+            repo_id: 1,
+            source_id: 1,
+            source: remote.source.clone(),
+            target: remote.target.clone(),
+            state: "merged",
+            head: head.clone(),
+            merge: Some(head.clone()),
+            included: Some(true),
+            checks: Some(0),
+        })
+    };
+    assert!(!load()?.automatic());
+    assert!(!load()?.verify_and_remove(dir, &image, false, &live, query, |_| panic!())?);
+    assert!(!load()?.verify_and_remove(dir, &image, true, &live, query, |_| false)?);
+    assert!(load()?.choose(dir, true, |_| true)?);
+    let old = load()?;
+    assert!(old.automatic());
+    assert_eq!(CheckoutRemoval::pending(dir)?, vec![target.execution]);
+    load()?.choose(dir, false, |_| panic!())?;
+    assert!(
+        old.verify_and_remove(dir, &image, false, &live, query, |_| panic!())
+            .is_err()
+    );
+    assert!(tree.exists());
+    load()?.choose(dir, true, |_| true)?;
+    // Reopen between the two authenticated reads. Neither a saved completion
+    // nor a successful manual confirmation should survive the second read.
+    let reads = std::cell::Cell::new(0);
+    assert!(
+        load()?
+            .verify_and_remove(
+                dir,
+                &image,
+                true,
+                &live,
+                || {
+                    reads.set(reads.get() + 1);
+                    if reads.get() == 1 {
+                        query()
+                    } else {
+                        Err("completion changed".into())
+                    }
+                },
+                |_| true
+            )
+            .is_err()
+    );
+    assert_eq!(reads.get(), 2);
+    let cancel = load()?;
+    reads.set(0);
+    assert!(
+        cancel
+            .verify_and_remove(
+                dir,
+                &image,
+                false,
+                &live,
+                || {
+                    reads.set(reads.get() + 1);
+                    if reads.get() == 2 {
+                        load()?.choose(dir, false, |_| panic!())?;
+                    }
+                    query()
+                },
+                |_| panic!()
+            )
+            .is_err()
+    );
+    assert!(!load()?.automatic());
+    assert!(tree.join("src/test.txt").exists());
+    assert!(!load()?.choose(dir, true, |_| false)?);
+    assert!(!load()?.automatic());
+    load()?.choose(dir, true, |_| true)?;
+    let job = load()?;
+    assert!(
+        job.verify_and_remove(
+            dir,
+            &image,
+            false,
+            &live,
+            || Err("offline".into()),
+            |_| panic!()
+        )
+        .is_err()
+    );
+    assert!(
+        job.verify_and_remove(dir, &image, true, &live, query, |_| {
+            fs::write(tree.join("late"), b"keep").unwrap();
+            true
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(tree.join("late"))?, b"keep");
+    fs::remove_file(tree.join("late"))?;
+    if interruption == 1 {
+        job.choose(dir, false, |_| panic!())?;
+        assert!(
+            load()?.verify_and_remove(dir, &image, true, &live, query, |description| {
+                description.contains("task") && description.contains("main")
+            })?
+        );
+    } else if interruption == 0 {
+        assert!(job.verify_and_remove(dir, &image, false, &live, query, |_| panic!())?);
+    } else {
+        STOP.set(interruption);
+        assert!(
+            job.verify_and_remove(dir, &image, true, &live, query, |_| true)
+                .is_err()
+        );
+        assert_eq!(STOP.get(), 0);
+        if interruption == 7 {
+            assert_eq!(load()?.status(), "deleting");
+            assert!(!load()?.verify_and_remove(dir, &image, true, &live, query, |_| true)?);
+            assert!(tree.join("src/test.txt").exists());
+            return Ok(());
+        }
+    }
+    assert_eq!(load()?.status(), "removed");
+    assert!(CheckoutRemoval::pending(dir)?.is_empty());
+    assert!(!tree.exists());
+    assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains("refs/heads/task"));
+    assert_eq!(git(&repo, &["rev-parse", "task"]), head);
+    fs::create_dir(&tree)?;
+    fs::write(tree.join("new"), b"keep")?;
+    assert!(
+        !old.verify_and_remove(dir, &image, true, &live, query, |_| true)
+            .unwrap_or(false)
+    );
+    assert!(tree.join("new").exists());
     Ok(())
 }

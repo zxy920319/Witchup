@@ -19,9 +19,10 @@ pub fn evidence_project(key: &str) -> Result<&'static str> {
     if !cfg!(debug_assertions)
         || key.is_empty()
         || key.len() > 60
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+        || !uuid_text(key)
+            && !key
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
     {
         return Err("invalid ticket".into());
     }
@@ -30,6 +31,22 @@ pub fn evidence_project(key: &str) -> Result<&'static str> {
         .ok_or_else(|| "missing project".into())
 }
 pub(crate) fn trace(key: &str, live: impl Fn() -> bool) -> Result<(Value, Value)> {
+    read_trace(key, None, &live)
+}
+pub(crate) fn require_done(
+    key: &str,
+    id: &str,
+    branch: &str,
+    target: &str,
+    live: &dyn Fn() -> bool,
+) -> Result<()> {
+    read_trace(key, Some((id, branch, target)), live).map(|_| ())
+}
+fn read_trace(
+    key: &str,
+    done: Option<(&str, &str, &str)>,
+    live: &dyn Fn() -> bool,
+) -> Result<(Value, Value)> {
     let project = evidence_project(key)?;
     let device = option_env!("WITCHUP_EVIDENCE_DEVICE")
         .filter(|d| uuid_text(d))
@@ -83,11 +100,19 @@ pub(crate) fn trace(key: &str, live: impl Fn() -> bool) -> Result<(Value, Value)
         .as_object()
         .ok_or("missing keys")?
         .iter()
-        .filter(|(_, name)| *name == key);
-    let (ticket, _) = ids.next().ok_or("unknown ticket")?;
+        .filter(|(id, name)| {
+            if uuid_text(key) {
+                id.as_str() == key
+            } else {
+                *name == key
+            }
+        });
+    let (ticket, name) = ids.next().ok_or("unknown ticket")?;
     if !uuid_text(ticket) || ids.next().is_some() {
         return Err("ambiguous ticket".into());
     }
+    let key = name.as_str().ok_or("missing key")?;
+    evidence_project(key)?;
     let result = read("evidence", json!({"ticket_id":ticket}))?;
     if result["session_id"] != overview["session_id"]
         || !result["session_id"].as_str().is_some_and(uuid_text)
@@ -97,6 +122,24 @@ pub(crate) fn trace(key: &str, live: impl Fn() -> bool) -> Result<(Value, Value)
         || result["evidence"]["TicketKey"] != key
     {
         return Err("changed ticket".into());
+    }
+    if let Some((id, branch, target)) = done {
+        let now = read("context", json!({"ticket_id":ticket}))?;
+        let task = &now["context"]["ticket"];
+        if ticket != id
+            || now["session_id"] != overview["session_id"]
+            || now["ticket_id"] != id
+            || now["state"] != "done"
+            || task["id"] != id
+            || task["project_id"] != project
+            || task["board_state"] != "done"
+            || task["work_branch"] != branch
+            || task["target_branch"] != target
+            || status["context"]["project_scopes"]["read"] != true
+            || !live()
+        {
+            return Err("completion changed".into());
+        }
     }
     Ok((ctx["Repository"].clone(), result["evidence"].clone()))
 }
