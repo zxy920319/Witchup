@@ -7,7 +7,35 @@ use super::{
 use crate::Result;
 use serde_json::{Value, json};
 use std::time::Duration;
-pub const CLIENT_SHA256: &str = "3bee0bff973ec86a913893c09918433b0b36c3ef551cc7aefcb1a02073633902";
+// Keep the independent CLI and the exact Skill it ships in one build-time pair.
+// Approval of the Desktop RPC transport alone does not grant management access.
+pub const CLIENT_SHA256: &str = CLIENT_PINS.0;
+pub(super) const CLIENT_PINS: (&str, &str) = match (
+    option_env!("WITCHUP_INDEPENDENT_CLIENT_SHA256"),
+    option_env!("WITCHUP_EMBEDDED_SKILL_SHA256"),
+) {
+    (None, None) => (
+        "3bee0bff973ec86a913893c09918433b0b36c3ef551cc7aefcb1a02073633902",
+        "f88eae3623f90b4d28b15b25bd5f97ea37ec8856047364b60c51e8b8a656d03c",
+    ),
+    (Some(cli), Some(skill)) if valid_digest(cli) && valid_digest(skill) => (cli, skill),
+    _ => panic!("expected both independent Client and Skill lowercase SHA-256 pins"),
+};
+
+const fn valid_digest(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    let mut nonzero = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if !c.is_ascii_digit() && !(c >= b'a' && c <= b'f') {
+            return false;
+        }
+        nonzero |= c != b'0';
+        i += 1;
+    }
+    bytes.len() == 64 && nonzero
+}
 pub mod installation;
 
 #[derive(Debug)]

@@ -69,3 +69,16 @@ Check the Windows Installer registration, the version in the program directory a
 ## Still gated
 
 A signed clean-machine lifecycle test must check install, repair, upgrade, interruption, rollback and uninstall with no Client, an existing Client and optional Client installation. Verify WebView2 recovery, single-instance behavior and preservation of independent user settings. Before activation, reconcile physical holds, live services, binding ownership, startup entries, pending receipts, disk space and post-freeze writes. The rehearsal never grants activation, even when counts balance.
+
+### Independent Client build pins
+
+For a separately reviewed CLI build, set both
+`WITCHUP_INDEPENDENT_CLIENT_SHA256` (the signed witchup.exe) and
+`WITCHUP_EMBEDDED_SKILL_SHA256` (the exact witchup/SKILL.md emitted by that
+CLI into an empty disposable profile) to lowercase SHA-256 values before
+building. Omit both to keep the previous approved pair. A partial or malformed
+pair fails compilation. Do not derive trust from PATH or an existing user Skill.
+These pins control CLI identity for inspection, native bridge, Skill sync and
+URI registration. Desktop RPC approval and the adjacent package Client retain
+their separate pins. Test the approved pair with
+`cargo test -p witchup-core --lib temporary_skill_sync -- --ignored`.
