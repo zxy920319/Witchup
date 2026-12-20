@@ -263,6 +263,11 @@ fn main() -> Result<()> {
     let summary = scan(dir.path(), &image, &Grant::local(&root, &[], true)?, |_| {})?;
     let scan_time = t.elapsed();
     let rows = page(dir.path(), summary.id, "", 0)?;
+    if env::args().nth(1).as_deref() == Some("--acl") {
+        let names = rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>();
+        println!("{}", serde_json::to_string(&(summary, names))?);
+        return Ok(());
+    }
     let protected = rows.iter().filter(|v| v.category == "protected").count();
     let twins = rows.iter().filter(|v| v.duplicate).count();
     println!(

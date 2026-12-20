@@ -31,7 +31,7 @@ pub struct Snapshot {
 }
 pub fn last(dir: &std::path::Path) -> crate::Result<Option<Snapshot>> {
     use rusqlite::OptionalExtension;
-    Ok(crate::store::control(dir)?.query_row("SELECT id,started,files,bytes FROM scans WHERE status='complete' ORDER BY id DESC LIMIT 1",[],|r|Ok(Snapshot{id:r.get(0)?,started:r.get(1)?,files:r.get(2)?,bytes:r.get(3)?})).optional()?)
+    Ok(crate::store::control(dir)?.query_row("SELECT id,started,files,bytes FROM scans WHERE status='complete' AND errors=0 AND offline=0 ORDER BY id DESC LIMIT 1",[],|r|Ok(Snapshot{id:r.get(0)?,started:r.get(1)?,files:r.get(2)?,bytes:r.get(3)?})).optional()?)
 }
 impl Service {
     // A counter alone repeats after process restart. Keep the token exactly
@@ -139,6 +139,13 @@ mod tests {
             "INSERT INTO scans(status,started,files) VALUES('complete',500,23)",
             [],
         )?;
+        c.execute(
+            "INSERT INTO scans(status,started,files,errors) VALUES('complete',600,1,1)",
+            [],
+        )?;
+        assert_eq!(last(d.path())?.unwrap().started, 500);
+        crate::store::recover(d.path())?;
+        assert_eq!(crate::history(d.path())?[0].status, "partial");
         for _ in 0..55 {
             c.execute(
                 "INSERT INTO scans(status) VALUES('interrupted'),('cancelled')",

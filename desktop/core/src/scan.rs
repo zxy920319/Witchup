@@ -808,7 +808,7 @@ fn run_scan(
         grant.check_root()?;
         // An online root with unavailable entries still has a useful
         // partial listing. It cannot supersede a complete comparison base.
-        summary.status = if summary.offline > 0 {
+        summary.status = if summary.offline > 0 || summary.errors > 0 {
             "partial"
         } else {
             "complete"

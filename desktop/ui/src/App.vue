@@ -87,7 +87,7 @@ const labels: Record<string, string> = {
   running: "扫描中",
   interrupted: "已中断",
   offline: "卷离线",
-  partial: "部分离线",
+  partial: "部分完成",
   cancelled: "已取消",
   other: "普通文件",
   model: "模型",
@@ -452,7 +452,7 @@ onUnmounted(() => {
       卷离线，本次未更新盘点。恢复后请重新选择目录。
     </p>
     <p role="status" v-if="!historyView && store.last?.status === 'partial'">
-      部分文件离线，当前仅显示可读取的项目。已保留上次完整基线，本次不统计增减。
+      部分项目离线或读取失败，当前仅显示可读取的项目。本次不更新完整基线，也不统计增减。
     </p>
     <template v-if="historyView">
       <section v-if="store.history.length">

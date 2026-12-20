@@ -193,6 +193,12 @@ pub fn recover(dir: &Path) -> Result<()> {
         "UPDATE scans SET status='interrupted' WHERE status IN ('pending','running')",
         [],
     )?;
+    // Older builds labelled access failures as complete. Correct that
+    // classification before choosing the two inventories to retain.
+    c.execute(
+        "UPDATE scans SET status='partial' WHERE status='complete' AND (errors>0 OR offline>0)",
+        [],
+    )?;
     let last = c
         .query_row(
             "SELECT max(id) FROM scans WHERE status='complete'",
