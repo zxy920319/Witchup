@@ -58,12 +58,14 @@ function Assert-LocalFolder([string]$Path) {
     }
 }
 function Save-Record([string]$Path,$Body) {
-    $stream=[IO.File]::Open($Path,'CreateNew','Write','None')
+    $pending=$Path+'.'+[guid]::NewGuid().ToString('N')+'.part'
+    $stream=[IO.File]::Open($pending,'CreateNew','Write','None')
     try {
         $bytes=[Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress))
         $stream.Write($bytes,0,$bytes.Length)
         $stream.Flush($true)
     } finally { $stream.Dispose() }
+    [IO.File]::Move($pending,$Path)
 }
 Assert-LocalFolder $root
 Assert-LocalFolder $data
@@ -83,10 +85,26 @@ try {
         if ($record.id -notmatch '^[0-9a-f]{32}$') { throw 'Invalid operation identifier' }
         $receipt=Join-Path $data "update-$($record.id).exit"
         if (!(Test-Path -LiteralPath $receipt -PathType Leaf)) {
-            throw 'Installer exit is unknown. Preserve the journal and reconcile the Windows Installer transaction manually.'
+            $started=Join-Path $data "update-$($record.id).started"
+            if ((Get-BootStamp) -eq $record.boot) {
+                if (Test-Path -LiteralPath $started -PathType Leaf) {
+                    $launch=Get-Content -LiteralPath $started -Raw | ConvertFrom-Json
+                    $active=Get-Process -Id $launch.process -ErrorAction SilentlyContinue
+                    if ($active -and $active.StartTime.ToUniversalTime().Ticks.ToString() -eq $launch.created) {
+                        throw 'The original installer is still running. Wait for it to finish.'
+                    }
+                }
+                throw 'Missing exit receipt. Restart Windows before attempting read-only recovery.'
+            }
+            # A new boot fences the prior process. Infer only the installed state,
+            # never an installer exit code. Health and data checks still follow.
+            $code=$null
+            $observed=(Get-FileHash -LiteralPath $manifest).Hash
+            if ($observed -notin $FromManifest,$ToManifest) { throw 'Neither approved installation is present' }
+        } else {
+            $code=(Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).exit
+            if ($code -isnot [long] -and $code -isnot [int]) { throw 'Invalid installer receipt' }
         }
-        $code=(Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).exit
-        if ($code -isnot [long] -and $code -isnot [int]) { throw 'Invalid installer receipt' }
     } else {
         if (Test-Path -LiteralPath $marker) { throw 'An earlier update requires recovery' }
         $path=(Resolve-Path -LiteralPath $Package).Path
@@ -113,18 +131,28 @@ try {
             Save-Record $marker $record
             $msiexec=Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
             $argsList='/i "'+$path+'" /qn /norestart REBOOT=ReallySuppress /Lwe "'+$log+'"'
-            $proc=Start-Process -FilePath $msiexec -WindowStyle Hidden -ArgumentList $argsList -Wait -PassThru
-            $code=$proc.ExitCode
+            $proc=Start-Process -FilePath $msiexec -WindowStyle Hidden -ArgumentList $argsList -PassThru
+            try {
+                if (!$proc.HasExited) {
+                    Save-Record (Join-Path $data "update-$($record.id).started") @{
+                        process=$proc.Id;created=$proc.StartTime.ToUniversalTime().Ticks.ToString()
+                    }
+                }
+            } finally {
+                $proc.WaitForExit()
+                $code=$proc.ExitCode
+                $proc.Dispose()
+            }
             Save-Record $receipt @{exit=$code}
         } finally { $packageLock.Dispose() }
     }
     if ($code -in 3010,1641 -and (!$Recover -or (Get-BootStamp) -eq $record.boot)) {
         throw 'Restart required. Keep the pending record for post-restart recovery.'
     }
-    if ($code -in 0,3010,1641) {
+    if ($code -in 0,3010,1641 -or ($null -eq $code -and $observed -eq $ToManifest)) {
         Assert-Health $To $ToManifest
         $after=Get-ColdCheckpoint $ToManifest
-        $decision='updated'
+        $decision=if ($null -eq $code) { 'target_verified_after_restart' } else { 'updated' }
     } else {
         # A failed MSI may have rolled itself back. Never assume that it did.
         Assert-Health $From $FromManifest
