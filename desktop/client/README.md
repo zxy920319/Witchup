@@ -36,3 +36,15 @@ the current Windows account, even after Desktop exits. It includes the
 project, request, phase, bounded events and observation time. The snapshot
 is historical, does not contact Hub and cannot confirm a later outcome.
 Read the approved answer in Desktop when answerAvailableInDesktop is true.
+
+Windows launch regression check
+-------------------------------
+
+Use an isolated Desktop identity and a temporary Hub binding. Start with
+Desktop closed. Invoke submit from a process that captures both stdout and
+stderr through pipes and waits for EOF (for example Go CombinedOutput).
+Require the caller to return while Desktop is still running. In separate
+processes, check status, reject a changed plan with the same operation ID,
+then cancel during review. Confirm the final declined state in status,
+history and Hub. A cancellation before approval has no execution ledger
+to recover. Never resubmit the plan to manufacture a recovery result.

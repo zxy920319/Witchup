@@ -42,8 +42,39 @@ function Start-Endpoint([string[]]$Arguments,[byte[]]$Body) {
     $info.RedirectStandardOutput=$true
     $info.WorkingDirectory=Split-Path $exe
     foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
-    $process=[Diagnostics.Process]::Start($info)
+    if ($Arguments[0] -eq '--desktop-schedule-client') {
+        # Windows can inherit the original pipe handles even when the child
+        # has redirected streams. A live Desktop would hold the caller's EOF.
+        $info.RedirectStandardError=$true
+        if (!('Witchup.LaunchStreams' -as [type])) {
+            Add-Type -Namespace Witchup -Name LaunchStreams -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern IntPtr GetStdHandle(int id);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern bool GetHandleInformation(IntPtr handle, out uint flags);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+'@
+        }
+        $restore=@()
+        try {
+            foreach ($stream in -10,-11,-12) {
+                $handle=[Witchup.LaunchStreams]::GetStdHandle($stream)
+                [uint32]$flags=0
+                if ([Witchup.LaunchStreams]::GetHandleInformation($handle,[ref]$flags) -and ($flags -band 1)) {
+                    if (![Witchup.LaunchStreams]::SetHandleInformation($handle,1,0)) { throw 'Cannot isolate Desktop streams' }
+                    $restore+=$handle
+                }
+            }
+            $process=[Diagnostics.Process]::Start($info)
+        } finally {
+            foreach ($handle in $restore) { $null=[Witchup.LaunchStreams]::SetHandleInformation($handle,1,1) }
+        }
+    } else {
+        $process=[Diagnostics.Process]::Start($info)
+    }
     try {
+        if ($info.RedirectStandardError) { $null=$process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null) }
         $process.StandardInput.BaseStream.Write($Body,0,$Body.Length)
         $process.StandardInput.Close()
         $line=$process.StandardOutput.ReadLineAsync()
