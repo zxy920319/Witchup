@@ -583,7 +583,7 @@ mod tests {
          "definition":{"acceptance":[{"id":"AC-1"}]}}}});
         Ok((req, p, ctx))
     }
-    fn status(t: Target) -> Value {
+    pub(super) fn status(t: Target) -> Value {
         json!({"session_id":"a","context":{"project_id":uuid(t.project),"access_pending":false,
        "project_scopes":{"read":true,"execution:complete":true}}})
     }
@@ -799,5 +799,78 @@ fn inspect_live_task() -> Result<()> {
     assert_eq!(ctx["execution_id"], uuid(t.execution));
     assert_eq!(ctx["snapshot_id"], uuid(t.snapshot));
     assert_eq!(ctx["row_version"], t.revision);
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicit local Desktop debug build and PowerShell 7 only"]
+fn headless_packet_roundtrip() -> Result<()> {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let host = std::env::current_exe()?
+        .ancestors()
+        .find(|p| p.ends_with("debug"))
+        .ok_or("debug build")?
+        .join("witchup-desktop.exe");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("desktop")?
+        .join("client/task.ps1");
+    let hash = format!("{:x}", Sha256::digest(std::fs::read(&host)?));
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("app.witchup.desktop.preview");
+    std::fs::create_dir(&dir)?;
+    std::fs::write(dir.join("update.lock"), [])?;
+    let (r, p, mut ctx) = tests::fixture(&dir)?;
+    let t = r.grant.offer.target;
+    let run = |expected: &str, code: i32| -> Result<()> {
+        let mut child = Command::new("pwsh")
+            .arg("-NoProfile")
+            .arg("-File")
+            .arg(&script)
+            .args(["evidence", "-OperationId", &uuid(p.execution), "-Desktop"])
+            .arg(&host)
+            .args(["-DesktopSha256", &hash])
+            .env("LOCALAPPDATA", tmp.path())
+            .env_remove("CODEX_THREAD_ID")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&p)?)?;
+        let output = child.wait_with_output()?;
+        assert_eq!(output.status.code(), Some(code));
+        let v: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(v["completion"], expected);
+        Ok(())
+    };
+    run("off", 47)?;
+    select(&dir, p.execution, 0, true, |_| true)?;
+    pause(&dir)?;
+    run("paused", 47)?;
+    let g = select(&dir, p.execution, 2, true, |_| true)?.generation;
+    deliver(
+        &db(&dir)?,
+        &r,
+        g,
+        &p,
+        |op, _| match op {
+            "status" => Ok(tests::status(t)),
+            "context" => Ok(ctx.clone()),
+            "complete" => {
+                ctx["state"] = json!("done");
+                Ok(ctx.clone())
+            }
+            _ => panic!(),
+        },
+        || Ok(()),
+    )?;
+    run("done", 0)?;
+    run("done", 0)?;
     Ok(())
 }
