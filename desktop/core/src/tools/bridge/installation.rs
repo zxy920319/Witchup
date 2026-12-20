@@ -6,7 +6,7 @@ use std::{io::Write, path::Path, ptr::null_mut};
 use windows_sys::{Win32::System::Registry::*, core::w};
 
 // Exact bytes emitted by CLIENT_SHA256 into an empty disposable profile.
-const EMBEDDED_SKILL: &str = "f88eae3623f90b4d28b15b25bd5f97ea37ec8856047364b60c51e8b8a656d03c";
+const EMBEDDED_SKILL: &str = super::CLIENT_PINS.1;
 fn skill_revision(path: &Path, expected: &str) -> &'static str {
     use sha2::{Digest, Sha256};
     use std::io::Read;

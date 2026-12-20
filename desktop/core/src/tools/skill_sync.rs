@@ -1,11 +1,11 @@
 //! Fixed bundled Skill sync. No shell, device session or arbitrary arguments.
 use super::{
+    bridge::CLIENT_SHA256,
     package::{Pins, profile},
     process::{Diagnostic, Run, environment},
 };
 use crate::Result;
 use std::{path::Path, time::Duration};
-const CLI: &str = "3bee0bff973ec86a913893c09918433b0b36c3ef551cc7aefcb1a02073633902";
 pub fn uri_handler(
     status: impl Fn(&str) -> Result<&'static str>,
     register: bool,
@@ -15,7 +15,7 @@ pub fn uri_handler(
     let home = profile()?;
     let image = home.join(r".local\bin\witchup.exe");
     let mut pins = Pins::default();
-    let _pin = pins.file(&image, CLI)?;
+    let _pin = pins.file(&image, CLIENT_SHA256)?;
     let path = image.to_str().ok_or("invalid path")?;
     let before = status(path)?;
     if before != "missing" || !register || !live() || !confirm(path) || !live() {
@@ -41,7 +41,7 @@ pub fn uri_handler(
 fn launch(home: &Path, live: impl Fn() -> bool) -> Result<&'static str> {
     let image = profile()?.join(r".local\bin\witchup.exe");
     let mut pins = Pins::default();
-    pins.file(&image, CLI)?;
+    pins.file(&image, CLIENT_SHA256)?;
     let cwd = tempfile::tempdir()?;
     pins.dir(cwd.path())?;
     pins.dir(home)?;
@@ -115,6 +115,15 @@ fn temporary_skill_sync() -> Result<()> {
     assert!(history(dir)?.is_empty());
     assert_eq!(apply_to(dir, home, || true)?, "verified");
     let before = std::fs::read(&file)?;
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&before)),
+        super::bridge::CLIENT_PINS.1
+    );
+    assert_eq!(
+        uri_handler(|_| Ok("missing"), true, |_| false, || true)?,
+        "missing"
+    );
     assert_eq!(apply_to(dir, home, || true)?, "verified");
     assert_eq!(std::fs::read(&file)?, before);
     std::fs::write(&file, b"local edit")?;
