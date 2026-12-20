@@ -464,6 +464,14 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(117);
     }
+    let long = tmp.path().join("long-job");
+    std::fs::create_dir(&long)?;
+    for i in 0..256 {
+        std::fs::write(long.join(format!("part-{i}.bin")), [1; 4096])?;
+    }
+    if !service::exercise(state.inner(), &long)? {
+        return Ok(118);
+    }
     Ok(0)
 }
 

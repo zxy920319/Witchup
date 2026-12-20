@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ServiceStatus from "./ServiceStatus.vue";
 import LoginEntry from "./LoginEntry.vue";
 import VolumeSnapshot from "./VolumeSnapshot.vue";
 import { ref, computed, onBeforeUnmount } from "vue";
@@ -109,6 +110,7 @@ defineExpose({ open });
       </template>
       <template v-if="page === 'access'">
         <LoginEntry />
+        <ServiceStatus v-if="showing" />
         <p>文件操作只使用单独授权的范围。检查工具安装不会授予执行权限。</p>
         <p>
           原生受信工具可使用当前用户权限。运行前核对任务、工具和工作目录，写入变更另行确认。

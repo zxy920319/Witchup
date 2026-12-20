@@ -13,6 +13,7 @@ pub mod reports;
 pub mod resident;
 pub mod review;
 mod scan;
+pub mod service;
 mod store;
 pub mod tools;
 pub mod transfer;

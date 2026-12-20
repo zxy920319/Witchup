@@ -35,6 +35,7 @@ mod processes;
 mod proposal;
 mod reports;
 mod resident;
+mod service;
 #[cfg(feature = "smoke")]
 mod smoke;
 mod startup;
@@ -42,6 +43,8 @@ mod vault;
 
 #[derive(Default)]
 struct Job {
+    service: witchup_core::service::Service,
+    scan_job: service::Ticket,
     patrol: reports::Plan,
     batch: Vec<proposal::batch::Slot>,
     handoff_check: Option<Observation>,
@@ -216,6 +219,7 @@ fn begin_scan(
         if j.quitting || j.paused || j.grant.is_some() || j.copy_stop.is_some() {
             return Err("当前无法开始新扫描".into());
         }
+        j.scan_job.begin();
         j.grant = Some(grant.clone());
         j.saved_root = choice;
         j.sequence += 1;
@@ -237,6 +241,7 @@ fn begin_scan(
             scan(&desktop.dir, &image, &grant, progress)
         };
         let mut j = desktop.job.lock().unwrap();
+        j.scan_job.finish(&res, grant.active());
         j.failure = res.is_err() && grant.active();
         j.grant = None;
         j.saved_root = None;
@@ -323,6 +328,9 @@ fn main() {
             }));
             if cfg!(debug_assertions) && std::env::args_os().len() == 1 {
                 reports::timer(app.state::<Arc<Desktop>>().inner().clone());
+            }
+            if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--local-service"]) {
+                service::listen(app.state::<Arc<Desktop>>().inner().clone());
             }
             // Only a native launcher may select a scoped plan, never the WebView.
             if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
@@ -520,6 +528,7 @@ fn main() {
             pick_scan,
             reports::patrol,
             startup::login_entry,
+            service::local_status,
             choices::scan_choices,
             choices::scan_choice,
             cancel,
