@@ -7,6 +7,8 @@ use super::{
 use crate::Result;
 use serde_json::{Value, json};
 use std::time::Duration;
+pub const CLIENT_SHA256: &str = "3bee0bff973ec86a913893c09918433b0b36c3ef551cc7aefcb1a02073633902";
+pub mod installation;
 
 #[derive(Debug)]
 struct Mismatch;
@@ -347,10 +349,7 @@ impl Binding {
         let home = profile()?;
         let image = home.join(r".local\bin\witchup.exe");
         let mut pins = Pins::default();
-        pins.file(
-            &image,
-            "3bee0bff973ec86a913893c09918433b0b36c3ef551cc7aefcb1a02073633902",
-        )?;
+        pins.file(&image, CLIENT_SHA256)?;
         let cwd = tempfile::tempdir()?;
         pins.dir(cwd.path())?;
         let mut env = super::process::environment(&home)?;

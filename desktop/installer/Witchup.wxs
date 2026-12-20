@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <?define Family = "ECA12882-FCC1-4D25-BA99-425069625DCC" ?>
+  <Product Id="*" Name="Witchup Desktop Preview" Language="1033"
+           Manufacturer="Witchup" Version="$(var.Version)"
+           UpgradeCode="$(var.Family)">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
+    <MajorUpgrade DowngradeErrorMessage="A newer Witchup Desktop Preview is already installed."
+                  Schedule="afterInstallInitialize" />
+    <Upgrade Id="$(var.Family)">
+      <UpgradeVersion Minimum="$(var.Version)" IncludeMinimum="yes"
+                      Maximum="$(var.Version)" IncludeMaximum="yes"
+                      OnlyDetect="yes" Property="SAME_VERSION_FOUND" />
+    </Upgrade>
+    <Condition Message="This version is already installed. Use the original package to repair it.">
+      Installed OR NOT SAME_VERSION_FOUND
+    </Condition>
+    <MediaTemplate EmbedCab="yes" />
+    <Condition Message="This package requires 64-bit Windows.">Installed OR VersionNT64</Condition>
+    <Condition Message="Install for the current user only.">Installed OR NOT ALLUSERS</Condition>
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="PREVIOUSLOCATION">
+      <RegistrySearch Id="Previous" Root="HKCU" Key="Software\Witchup\DesktopPreview"
+                      Name="InstallLocation" Type="raw" Win64="yes" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Value="[PREVIOUSLOCATION]" After="AppSearch" Sequence="both">
+      PREVIOUSLOCATION AND NOT INSTALLFOLDER
+    </SetProperty>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+          <Directory Id="INSTALLFOLDER" Name="Witchup Desktop Preview">
+            <Component Id="Desktop" Guid="03BBAADF-D288-4816-A9E8-EFF217DFFB11" Win64="yes">
+              <File Id="Host" Source="$(var.Payload)\witchup-desktop.exe" />
+              <Shortcut Directory="ProgramMenuFolder" Id="OpenDesktop" Name="Witchup Desktop Preview" Target="[#Host]" WorkingDirectory="INSTALLFOLDER" />
+              <RegistryValue Root="HKCU" Key="Software\Witchup\DesktopPreview" Name="InstallLocation"
+                             Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+            </Component>
+            <Component Id="Worker" Guid="B1C01BD6-E788-46CD-9582-A9767B7B10C6" Win64="yes">
+              <File Id="Companion" Source="$(var.Payload)\witchup-file-worker.exe" />
+              <RegistryValue Root="HKCU" Key="Software\Witchup\DesktopPreview" Name="Worker"
+                             Type="string" Value="$(var.Version)" KeyPath="yes" />
+            </Component>
+            <Component Id="Inventory" Guid="DA8754F3-62C7-41A1-BE5E-B94C87E424CC" Win64="yes">
+              <File Id="Manifest" Source="$(var.Payload)\components.json" />
+              <File Id="Notices" Source="$(var.Payload)\ThirdPartyNotices.txt" />
+              <File Id="Recovery" Source="$(var.Payload)\Recovery.txt" />
+              <RegistryValue Root="HKCU" Key="Software\Witchup\DesktopPreview" Name="Manifest"
+                             Type="string" Value="$(var.Version)" KeyPath="yes" />
+              <RemoveFolder Id="RemoveProductFolder" Directory="INSTALLFOLDER" On="uninstall" />
+            </Component>
+          </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+    <Feature Id="Complete" Title="Witchup Desktop" Level="1" Absent="disallow">
+      <ComponentRef Id="Desktop" /><ComponentRef Id="Worker" />
+      <ComponentRef Id="Inventory" />
+    </Feature>
+    <UI>
+      <UIRef Id="WixUI_InstallDir" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="3">NOT Installed</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="3">1</Publish>
+    </UI>
+  </Product>
+</Wix>

@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, fs::File, io::Read, os::windows::io::AsRawHandl
 use std::{path::PathBuf, sync::Arc};
 use windows_sys::Win32::Storage::FileSystem::*;
 type PhysicalId = (u64, [u8; 16]);
+pub mod preflight;
 mod preimage;
 mod reconcile;
 pub use reconcile::{Review, review_backups};

@@ -5,4 +5,4 @@ mod sandbox;
 pub use sandbox::RuntimeProbe;
 pub use sandbox::{Launch, Worker};
 mod protocol;
-pub use protocol::{Request, Response, serve};
+pub use protocol::{MAGIC, Request, Response, serve};

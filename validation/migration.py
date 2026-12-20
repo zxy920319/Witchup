@@ -212,7 +212,8 @@ def recover(root, project, sealed):
 
 def main():
     vault_repo, public_repo, internal_repo = sys.argv[1:4]
-    probe = Path("target/debug/examples/migrate.exe").resolve()
+    profile = "release" if "--desktop" in sys.argv else "debug"
+    probe = Path("target", profile, "examples", "migrate.exe").resolve()
     with tempfile.TemporaryDirectory(prefix="migration-") as base:
         pkg = Path(base) / "witchup_vault"
         pkg.mkdir()
@@ -246,6 +247,70 @@ def main():
                 print(sample, "legacy snapshots=2 delta=13 rules=2 held=1 active=2 events=2 project=v2 archived", flush=True)
                 if "--baseline" not in sys.argv:
                     (root / "synthetic-only").write_bytes(b"migration fixture v1")
+                    if "--desktop" in sys.argv:
+                        desktop = Path(sys.argv[sys.argv.index("--desktop") + 1]).resolve(strict=True)
+                        plan = dict(sources=[dict(role=role, root=str(folder)) for role, folder in
+                                             (("vault", root), ("vault", root), ("internal", root / "internal"),
+                                              ("public", root / "public"))],
+                                    review=str(root / ("review-" + "a" * 64 + ".dpapi")), exclusions=[])
+                        for source in plan["sources"][:2]:
+                            source["hold"] = str(root / ".witchup-vault-hold")
+                        def preflight(selection, expected=30):
+                            result = subprocess.run([desktop, "--migration-preflight"], cwd=root,
+                                                    input=json.dumps(selection).encode(), capture_output=True, timeout=60)
+                            assert b"excluded-marker" not in result.stdout + result.stderr
+                            data = json.loads(result.stdout)
+                            assert result.returncode == expected and data["cutover"] is False, data
+                            return data
+
+                        report = preflight(plan)
+                        assert (report["rows"], report["pending"], report["aliases"]) == (47, 21, 1)
+                        assert report["failed"] == report["missing"] == 0 and report["restore_verified"]
+                        assert report["holds"] == dict(verified=1, missing=0, changed=0, unexpected=0, unchecked=0)
+                        offline = dict(plan, sources=plan["sources"][:-1] +
+                                       [dict(role="public", root=str(root / "absent-volume"))])
+                        preflight(offline, 31)
+                        # Mutate only the alternate synthetic hold, leaving the original intact.
+                        alternate = root / ".disksense-hold"
+                        alternate.mkdir()
+                        fault = dict(plan, sources=[dict(s, hold=str(alternate)) if s["role"] == "vault" else s
+                                                    for s in plan["sources"]])
+                        assert preflight(fault)["holds"]["missing"] == 1
+                        (alternate / "item").write_bytes(b"changed")
+                        assert preflight(fault)["holds"]["changed"] == 1
+                        assert (alternate / "item").read_bytes() == b"changed"
+                        assert (root / ".witchup-vault-hold" / "item").read_bytes() == b"fixture"
+                        assert preflight(plan) == report
+                        resume = dict(plan, expected_checkpoint=report["checkpoint"])
+                        with (root / "writer.lock").open("a+b") as writer:
+                            import msvcrt
+                            msvcrt.locking(writer.fileno(), msvcrt.LK_NBLCK, 1)
+                            assert preflight(resume, 33)["error"] == "legacy_writer_busy"
+                            assert writer.tell() == 0
+                        assert (root / "writer.lock").read_bytes() == b""
+                        print("PASS packaged live Vault writer blocked, idle lock retained")
+                        assert preflight(resume)["matches_checkpoint"] is True
+                        preflight(dict(plan, expected_checkpoint=None), 31)
+                        # Commit a same-count update into the live synthetic WAL.
+                        # Restoring a stale snapshot must never undo that write.
+                        with db:
+                            db.execute("UPDATE rules SET rule='include' WHERE path='wal-only'")
+                        changed = preflight(resume, 32)
+                        assert changed["matches_checkpoint"] is False
+                        assert changed["domains"] == report["domains"]
+                        assert db.execute("SELECT rule FROM rules WHERE path='wal-only'").fetchone() == ("include",)
+                        with db:
+                            db.execute("INSERT INTO rules VALUES('after-freeze','exclude')")
+                        assert preflight(resume, 32)["rows"] == report["rows"] + 1
+                        assert db.execute("SELECT COUNT(*) FROM rules").fetchone() == (3,)
+                        # Only the fixture writer resets the test data for the legacy probe.
+                        with db:
+                            db.execute("DELETE FROM rules WHERE path='after-freeze'")
+                            db.execute("UPDATE rules SET rule='exclude' WHERE path='wal-only'")
+                        assert preflight(resume)["matches_checkpoint"] is True
+                        print("PASS packaged checkpoint, same-count WAL update and new rule retained")
+                        print("PASS packaged unavailable source, missing and changed hold, repeat after recovery")
+                        print("PASS packaged preflight, 47 rows, 21 pending, duplicate root collapsed, no switch")
                     subprocess.run([probe], cwd=root, check=True)
                     recover(root, project, sealed)
                 assert db.execute("SELECT COUNT(*) FROM rules").fetchone() == (2,)

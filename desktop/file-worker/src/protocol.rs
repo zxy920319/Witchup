@@ -41,7 +41,7 @@ impl Replies {
 }
 
 // A path, shell command, or caller-selected destination is never a valid request.
-const MAGIC: &[u8; 4] = b"WF01";
+pub const MAGIC: &[u8; 4] = b"WF01";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     pub job: u64,

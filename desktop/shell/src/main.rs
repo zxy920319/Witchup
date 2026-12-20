@@ -580,7 +580,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         progress: job.last.clone(),
         sequence,
         failure: job.failure,
-        ready: PIN.is_some() && crate::product_enabled(),
+        ready: distribution_ready() && crate::product_enabled(),
     }
 }
 #[tauri::command]
@@ -658,9 +658,8 @@ async fn pick_scan(
     reconcile: bool,
     exclude_private: bool,
 ) -> Result<bool, String> {
-    // The local candidate verifies both binaries before opening the WebView.
-    if !crate::product_enabled() {
-        return Err("尚未验证发布签名".into());
+    if !distribution_ready() || !crate::product_enabled() {
+        return Err("文件组件未验证，请使用原安装包修复后重新启动。".into());
     }
     let image = worker_image().map_err(|_| "文件组件缺失、版本不匹配或签名未受信任")?;
     let Some(folder) = rfd::AsyncFileDialog::new()
@@ -994,6 +993,14 @@ fn tray_action(app: &AppHandle, action: &str) {
         _ => (),
     }
 }
+static VERIFIED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn distribution_ready() -> bool {
+    if cfg!(debug_assertions) {
+        PIN.is_some()
+    } else {
+        VERIFIED.get().copied().unwrap_or(false)
+    }
+}
 #[tauri::command]
 fn quit_desktop(window: tauri::WebviewWindow) {
     if window.label() == "main" && window.is_visible().unwrap_or(false) {
@@ -1013,6 +1020,31 @@ fn product_enabled() -> bool {
 }
 
 fn main() {
+    // Diagnostic-only path must report a missing or damaged worker without launching it.
+    if std::env::args_os().skip(1).eq(["--self-check"]) {
+        use witchup_core::distribution;
+        let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
+        let status = distribution::inspect(PIN);
+        #[cfg(feature = "local-rc")]
+        let status = match status {
+            distribution::Status::Verified
+                if WORKER_CERT
+                    .and_then(|cert| witchup_core::tools::package::signed_desktop(cert).ok())
+                    .is_none() =>
+            {
+                distribution::Status::UntrustedHost
+            }
+            distribution::Status::Verified if worker_image().is_err() => {
+                distribution::Status::UntrustedWorker
+            }
+            other => other,
+        };
+        std::process::exit(distribution::diagnose(
+            status,
+            runtime.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+        ));
+    }
     #[cfg(feature = "local-rc")]
     let _identity = match WORKER_CERT
         .and_then(|cert| witchup_core::tools::package::signed_desktop(cert).ok())
@@ -1031,6 +1063,24 @@ fn main() {
     let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
         std::process::exit(2)
     };
+    if std::env::args_os().skip(1).eq(["--client-check"]) {
+        std::process::exit(witchup_core::tools::bridge::installation::run());
+    }
+    if std::env::args_os().skip(1).eq(["--migration-preflight"]) {
+        std::process::exit(witchup_core::migration::preflight::run());
+    }
+    if !cfg!(debug_assertions) {
+        use witchup_core::distribution;
+        let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
+        let status = distribution::inspect(PIN);
+        if runtime.is_none() {
+            rfd::MessageDialog::new().set_title("Witchup · 缺少 WebView2")
+              .set_description("请安装或修复 Microsoft Edge WebView2 Runtime (x64) 后重新打开。离线时请在其他设备下载 Evergreen Standalone Installer。\nhttps://developer.microsoft.com/microsoft-edge/webview2/")
+              .show();
+            std::process::exit(20);
+        }
+        let _ = VERIFIED.set(status == distribution::Status::Verified);
+    }
     if let Some(code) = legacy::route() {
         std::process::exit(code)
     }
