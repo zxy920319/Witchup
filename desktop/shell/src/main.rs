@@ -1020,6 +1020,31 @@ fn product_enabled() -> bool {
 }
 
 fn main() {
+    // Diagnostic-only path must report a missing or damaged worker without launching it.
+    if std::env::args_os().skip(1).eq(["--self-check"]) {
+        use witchup_core::distribution;
+        let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
+        let status = distribution::inspect(PIN);
+        #[cfg(feature = "local-rc")]
+        let status = match status {
+            distribution::Status::Verified
+                if WORKER_CERT
+                    .and_then(|cert| witchup_core::tools::package::signed_desktop(cert).ok())
+                    .is_none() =>
+            {
+                distribution::Status::UntrustedHost
+            }
+            distribution::Status::Verified if worker_image().is_err() => {
+                distribution::Status::UntrustedWorker
+            }
+            other => other,
+        };
+        std::process::exit(distribution::diagnose(
+            status,
+            runtime.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+        ));
+    }
     #[cfg(feature = "local-rc")]
     let _identity = match WORKER_CERT
         .and_then(|cert| witchup_core::tools::package::signed_desktop(cert).ok())
@@ -1044,16 +1069,10 @@ fn main() {
     if std::env::args_os().skip(1).eq(["--migration-preflight"]) {
         std::process::exit(witchup_core::migration::preflight::run());
     }
-    let check = std::env::args_os().skip(1).eq(["--self-check"]);
-    if check || !cfg!(debug_assertions) {
+    if !cfg!(debug_assertions) {
         use witchup_core::distribution;
         let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
         let status = distribution::inspect(PIN);
-        if check {
-            let code =
-                distribution::diagnose(status, runtime.as_deref(), env!("CARGO_PKG_VERSION"));
-            std::process::exit(code);
-        }
         if runtime.is_none() {
             rfd::MessageDialog::new().set_title("Witchup · 缺少 WebView2")
               .set_description("请安装或修复 Microsoft Edge WebView2 Runtime (x64) 后重新打开。离线时请在其他设备下载 Evergreen Standalone Installer。\nhttps://developer.microsoft.com/microsoft-edge/webview2/")

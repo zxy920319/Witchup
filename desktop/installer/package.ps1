@@ -1,11 +1,17 @@
 #requires -Version 7.2
 [CmdletBinding()]
 param([string]$WixArchive, [switch]$Rehearsal, [switch]$DownloadWix,
-      [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool, [string]$InternalVerifier)
+      [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool, [string]$InternalVerifier, [string]$ClientHash)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $previousWorker = $env:WITCHUP_PACKAGE_WORKER
+$previousCert = $env:WITCHUP_WORKER_CERT_SHA256
+$previousImage = $env:WITCHUP_WORKER_IMAGE_SHA256
+$previousClient = $env:WITCHUP_CLIENT_SHA256
+if (!$Rehearsal -and !$InternalVerifier -and ($ClientHash -notmatch '^[A-Fa-f0-9]{64}$' -or $ClientHash -match '^0+$')) {
+    throw 'A production build requires the reviewed Client SHA-256 (-ClientHash).'
+}
 if ($Rehearsal) {
     if ($SignerThumbprint -or $TimestampServer -or $SignTool -or $InternalVerifier) { throw 'Rehearsal does not sign' }
 } else {
@@ -63,7 +69,20 @@ try {
     $env:WITCHUP_PACKAGE_WORKER = Join-Path $payload 'witchup-file-worker.exe'
     Copy-Item -LiteralPath target/release/witchup-file-worker.exe -Destination $payload
     Set-PackageSignature $env:WITCHUP_PACKAGE_WORKER
-    cargo build --offline --locked --release -p witchup-desktop
+    # Rehearsals stay diagnostic-only even on a developer machine with local RC pins.
+    $env:WITCHUP_WORKER_CERT_SHA256 = $null
+    $env:WITCHUP_WORKER_IMAGE_SHA256 = $null
+    $env:WITCHUP_CLIENT_SHA256 = $null
+    $features = @()
+    if (!$Rehearsal -and !$InternalVerifier) {
+        $publisher = (Get-AuthenticodeSignature -LiteralPath $env:WITCHUP_PACKAGE_WORKER).SignerCertificate
+        if (!$publisher -or $publisher.Thumbprint -ne $SignerThumbprint) { throw 'Worker publisher mismatch' }
+        $env:WITCHUP_WORKER_CERT_SHA256 = $publisher.GetCertHashString('SHA256')
+        $env:WITCHUP_WORKER_IMAGE_SHA256 = (Get-FileHash -LiteralPath $env:WITCHUP_PACKAGE_WORKER).Hash
+        $env:WITCHUP_CLIENT_SHA256 = $ClientHash.ToLowerInvariant()
+        $features = @('--features', 'local-rc')
+    }
+    cargo build --offline --locked --release -p witchup-desktop @features
     if ($LASTEXITCODE) {throw 'Desktop build failed'}
     Copy-Item -LiteralPath target/release/witchup-desktop.exe -Destination $payload
     Set-PackageSignature (Join-Path $payload 'witchup-desktop.exe')
@@ -124,6 +143,9 @@ try {
     Write-Output $msi
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
+    $env:WITCHUP_WORKER_CERT_SHA256 = $previousCert
+    $env:WITCHUP_WORKER_IMAGE_SHA256 = $previousImage
+    $env:WITCHUP_CLIENT_SHA256 = $previousClient
     $env:WITCHUP_PACKAGE_WORKER = $previousWorker
     Pop-Location
 }
