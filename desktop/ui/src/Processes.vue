@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Resident from "./Resident.vue";
 import { computed, ref, onBeforeUnmount, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, Search } from "@lucide/vue";
@@ -282,6 +283,7 @@ onBeforeUnmount(() => {
         </button>
       </footer>
     </section>
+    <Resident :size="size" />
   </main>
 </template>
 <style scoped>

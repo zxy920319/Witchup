@@ -398,7 +398,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }
     w.eval("document.querySelector('[data-processes]')?.click()")?;
     if !until(|| {
-        let _=w.eval("if(document.querySelector('[data-read-processes]') && !document.querySelector('main table'))location.hash='process-idle'");
+        let _=w.eval("if(document.querySelector('[data-read-processes]') && document.querySelector('[data-resident]') && !document.querySelector('main table'))location.hash='process-idle'");
         w.url().is_ok_and(|s| s.fragment() == Some("process-idle"))
     }) {
         return Ok(110);

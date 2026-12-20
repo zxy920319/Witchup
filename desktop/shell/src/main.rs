@@ -28,6 +28,7 @@ mod cleanup;
 mod diagnostics;
 mod processes;
 mod proposal;
+mod resident;
 #[cfg(feature = "smoke")]
 mod smoke;
 mod vault;
@@ -55,6 +56,7 @@ struct Desktop {
     cleanup: Mutex<cleanup::Session>,
     monitor: Mutex<Local>,
     processes: processes::Session,
+    resident: resident::Session,
     app_generation: std::sync::atomic::AtomicU64,
     candidates: Mutex<witchup_core::tools::Registry>,
     dir: PathBuf,
@@ -295,6 +297,7 @@ fn main() {
             app.manage(Arc::new(Desktop {
                 monitor: Mutex::default(),
                 processes: Default::default(),
+                resident: Default::default(),
                 candidates: Mutex::default(),
                 app_generation: Default::default(),
                 cleanup: Mutex::default(),
@@ -436,6 +439,7 @@ fn main() {
                 {
                     local.stop();
                     state.processes.clear();
+                    state.resident.clear();
                 }
                 let _ = w.hide();
             }
@@ -444,6 +448,9 @@ fn main() {
             processes::read_processes,
             processes::process_action,
             processes::close_processes,
+            resident::read_models,
+            resident::close_models,
+            resident::unload_model,
             snapshot,
             proposal::batch::batch_action,
             proposal::batch::batch_start,

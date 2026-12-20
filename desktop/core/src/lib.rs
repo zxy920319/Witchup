@@ -9,6 +9,7 @@ pub mod models;
 pub mod monitor;
 pub mod processes;
 mod refresh;
+pub mod resident;
 pub mod review;
 mod scan;
 mod store;
