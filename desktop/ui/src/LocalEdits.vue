@@ -7,7 +7,36 @@ type Note = {
   items: { name: string; before: string; after: string }[];
 };
 type Draft = { key: number[]; items: [string, string][] };
-type View = { draft: Draft | null; note: Note | null; history: Note[] };
+type View = {
+  original?: [string, string];
+  draft: Draft | null;
+  note: Note | null;
+  history: Note[];
+};
+const original = ref<[string, string]>();
+let timeout: number | undefined;
+function diff(before: string, after: string) {
+  const a = before.split("\n"),
+    b = after.split("\n");
+  let start = 0,
+    end = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  while (
+    end < Math.min(a.length, b.length) - start &&
+    a[a.length - 1 - end] === b[b.length - 1 - end]
+  )
+    end++;
+  return [
+    a
+      .slice(start, a.length - end)
+      .map((line, i) => "− " + (start + i + 1) + " " + JSON.stringify(line))
+      .join("\n"),
+    b
+      .slice(start, b.length - end)
+      .map((line, i) => "+ " + (start + i + 1) + " " + JSON.stringify(line))
+      .join("\n"),
+  ];
+}
 const draft = ref<Draft>(),
   proof = ref<Note>(),
   history = ref<Note[]>([]),
@@ -24,6 +53,8 @@ const labels: Record<string, string> = {
 let generation = 0;
 function clear() {
   generation++;
+  window.clearTimeout(timeout);
+  original.value = undefined;
   draft.value = undefined;
   changes.value = [];
   proof.value = undefined;
@@ -48,23 +79,27 @@ function change(i: number, e: Event) {
       ? value.replaceAll("\n", "\r\n")
       : value;
 }
-async function run(kind: string, key?: number[]) {
+async function run(kind: string, key?: number[], index?: number) {
   if (busy.value) return;
   const g = ++generation;
   busy.value = true;
   error.value = "";
+  window.clearTimeout(timeout);
+  original.value = undefined;
   const action =
-    kind === "preview"
-      ? { kind, key: draft.value?.key, changes: changes.value }
-      : kind === "apply"
-        ? {
-            kind,
-            key: proof.value?.key,
-            after: proof.value?.items.map((i) => i.after),
-          }
-        : kind === "rollback"
-          ? { kind, key }
-          : { kind };
+    kind === "original"
+      ? { kind, key, index }
+      : kind === "preview"
+        ? { kind, key: draft.value?.key, changes: changes.value }
+        : kind === "apply"
+          ? {
+              kind,
+              key: proof.value?.key,
+              after: proof.value?.items.map((i) => i.after),
+            }
+          : kind === "rollback"
+            ? { kind, key }
+            : { kind };
   if (kind !== "preview") {
     draft.value = undefined;
     proof.value = undefined;
@@ -74,6 +109,10 @@ async function run(kind: string, key?: number[]) {
   try {
     const result = await invoke<View>("local_edits", { action });
     if (g !== generation) return;
+    if (result.original) {
+      original.value = result.original;
+      timeout = window.setTimeout(clear, 120000);
+    }
     if (result.draft) {
       draft.value = result.draft;
       changes.value = result.draft.items.map((i) => i[1]);
@@ -112,6 +151,12 @@ async function run(kind: string, key?: number[]) {
     </p>
     <p role="status">{{ error || (busy ? "正在核对…" : "") }}</p>
     <div class="batch">
+      <article v-if="original">
+        <h2>{{ original[0] }} · 写入前的原文</h2>
+        <p>仅供核对，当前文件保持不变。两分钟后或离开页面时清空。</p>
+        <button data-close-original @click="clear">清空原文</button>
+        <pre>{{ original[1] }}</pre>
+      </article>
       <div v-for="([name, text], i) in draft?.items" :key="name">
         <h2>{{ name }} · {{ text.split(/\r?\n/).length }} 行</h2>
         <div class="pair">
@@ -129,8 +174,11 @@ async function run(kind: string, key?: number[]) {
           </label>
         </div>
         <template v-if="proof?.stage === 'preview'">
-          <pre class="removed">− {{ JSON.stringify(text) }}</pre>
-          <pre class="added">+ {{ JSON.stringify(changes[i]) }}</pre>
+          <pre
+            v-for="(lines, j) in diff(text, changes[i])"
+            :key="j"
+            :class="j ? 'added' : 'removed'"
+            >{{ lines }}</pre>
         </template>
       </div>
       <div v-for="card in proof ? [proof] : history" :key="card.key.join()">
@@ -143,9 +191,17 @@ async function run(kind: string, key?: number[]) {
               .join("")
           }}
         </h2>
-        <p v-for="row in card.items" :key="row.name">
+        <p v-for="(row, index) in card.items" :key="row.name">
           {{ row.name }} · {{ row.before.slice(0, 12) }} →
           {{ row.after.slice(0, 12) }}
+          <button
+            data-original
+            v-if="['applied', 'applying', 'restoring'].includes(card.stage)"
+            :disabled="busy"
+            @click="run('original', card.key, index)"
+          >
+            只读查看备份
+          </button>
         </p>
         <button
           v-if="card.stage !== 'preview' && card.stage !== 'restored'"

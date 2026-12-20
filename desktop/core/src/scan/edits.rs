@@ -356,6 +356,12 @@ fn execute(
             return Err("changed".into());
         }
         file.rewind()?;
+        #[cfg(test)]
+        if std::env::var("WITCHUP_EDIT_FIXTURE").as_deref() == Ok("torn") {
+            file.write_all(&wanted.as_bytes()[..2])?;
+            file.sync_all()?;
+            std::process::exit(59);
+        }
         file.write_all(wanted.as_bytes())?;
         file.set_len(wanted.len() as u64)?;
         file.sync_all()?;
@@ -365,6 +371,44 @@ fn execute(
     }
     b.save(&c, if undo { "restored" } else { "applied" })?;
     Ok(b.note())
+}
+/// A torn write cannot reliably be distinguished from a later user edit.
+/// Offer the original separately without overwriting either version.
+pub fn original(
+    dir: &Path,
+    key: Key,
+    index: usize,
+    confirm: impl FnOnce(&str) -> bool,
+) -> Result<(String, String)> {
+    let c = db(dir)?;
+    let b = decode(
+        key,
+        c.query_row("SELECT sealed FROM edit_book WHERE id=?", [key], |r| {
+            r.get(0)
+        })?,
+    )?;
+    if !matches!(b.stage.as_str(), "applying" | "restoring" | "applied") {
+        return Err("not recoverable".into());
+    }
+    let item = b.items.get(index).ok_or("unknown file")?;
+    let g = Grant::local(&b.root, &[dir.to_owned()], false)?;
+    let path = target(&g.root, &item.name)?;
+    if g.scope()? != b.scope {
+        return Err("replaced directory".into());
+    }
+    allowed(dir, &g, &path)?;
+    if !confirm(&format!(
+        "{}\nSHA-256 {}",
+        path.display(),
+        digest(&item.old)
+    )) {
+        return Err("declined".into());
+    }
+    allowed(dir, &g, &path)?;
+    if checkout_identity(&pinned(&path, false)?)? != item.identity {
+        return Err("replaced file".into());
+    }
+    Ok((item.name.clone(), item.old.clone()))
 }
 pub fn rollback(
     dir: &Path,
@@ -394,7 +438,10 @@ mod tests {
     #[test]
     #[ignore = "only launched by edit_host_loss"]
     fn sacrificial_editor() -> Result<()> {
-        if std::env::var("WITCHUP_EDIT_FIXTURE").as_deref() != Ok("temporary") {
+        if !matches!(
+            std::env::var("WITCHUP_EDIT_FIXTURE").as_deref(),
+            Ok("temporary" | "torn")
+        ) {
             return Err("no fixture".into());
         }
         let root = std::env::current_dir()?;
@@ -445,6 +492,41 @@ mod tests {
         assert_eq!(fs::read(root.path().join("second.txt"))?, b"old");
         rollback(&dir, log[0].key, |_| true, || true)?;
         assert_eq!(fs::read(root.path().join("first.md"))?, b"old");
+        Ok(())
+    }
+    #[test]
+    fn torn_write_preserves_both_versions() -> Result<()> {
+        let root = tempfile::Builder::new().prefix("edit-sample-").tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--ignored",
+                "--exact",
+                "scan::edits::tests::sacrificial_editor",
+            ])
+            .current_dir(root.path())
+            .env_remove("DEEPSEEK_API_KEY")
+            .env("WITCHUP_EDIT_FIXTURE", "torn")
+            .status()?;
+        assert_eq!(status.code(), Some(59));
+        let dir = root.path().join("state");
+        crate::recover(&dir)?;
+        let key = list(&dir)?[0].key;
+        let path = root.path().join("first.md");
+        assert_eq!(fs::read(&path)?, b"ned");
+        assert!(rollback(&dir, key, |_| true, || true).is_err());
+        assert!(original(&dir, key, 0, |_| false).is_err());
+        assert!(original(&dir, key, 2, |_| panic!()).is_err());
+        assert_eq!(
+            original(&dir, key, 0, |_| true)?,
+            ("first.md".into(), "old".into())
+        );
+        assert_eq!(fs::read(&path)?, b"ned");
+        fs::write(&path, b"user revision")?;
+        assert!(rollback(&dir, key, |_| true, || true).is_err());
+        assert_eq!(fs::read(&path)?, b"user revision");
+        fs::rename(&path, root.path().join("saved.md"))?;
+        fs::write(&path, b"other")?;
+        assert!(original(&dir, key, 0, |_| true).is_err());
         Ok(())
     }
     #[test]

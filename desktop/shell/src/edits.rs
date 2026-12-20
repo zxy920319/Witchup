@@ -21,11 +21,13 @@ pub enum Action {
     Preview { key: [u8; 16], changes: Vec<String> },
     Apply { key: [u8; 16], after: Vec<String> },
     History,
+    Original { key: [u8; 16], index: usize },
     Rollback { key: [u8; 16] },
 }
 #[derive(Serialize)]
 pub struct View {
     draft: Option<edits::Draft>,
+    original: Option<(String, String)>,
     note: Option<edits::Note>,
     history: Vec<edits::Note>,
 }
@@ -76,6 +78,7 @@ fn run(
     let dir = &d.dir;
     let mut result = View {
         draft: None,
+        original: None,
         note: None,
         history: vec![],
     };
@@ -117,6 +120,12 @@ fn run(
                 |n| ask("恢复以下文件的原内容？遇到后续修改将拒绝。", n),
                 live,
             )?)
+        }
+        Action::Original { key, index } => {
+            *slot = None;
+            result.original = Some(edits::original(dir, key, index, |n| {
+                ask("仅查看此文件写入前的备份原文？不会覆盖当前文件。", n)
+            })?);
         }
         Action::History => result.history = edits::list(dir)?,
     }
