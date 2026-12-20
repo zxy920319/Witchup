@@ -126,6 +126,7 @@ pub(crate) fn control(dir: &Path) -> Result<Connection> {
     let c = Connection::open(dir.join("witchup.db"))?;
     c.busy_timeout(std::time::Duration::from_secs(2))?;
     c.execute_batch("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;
+ CREATE TABLE IF NOT EXISTS file_preferences(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('keep','important','mute','later30','later90')),identity BLOB NOT NULL,expires INTEGER);
  CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY AUTOINCREMENT,started INTEGER DEFAULT(unixepoch()),
  status TEXT NOT NULL,pid INTEGER,birth INTEGER,files INTEGER DEFAULT 0,bytes INTEGER DEFAULT 0,allocated INTEGER,
  excluded INTEGER DEFAULT 0,links INTEGER DEFAULT 0,offline INTEGER DEFAULT 0,errors INTEGER DEFAULT 0);

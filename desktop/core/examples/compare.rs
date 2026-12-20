@@ -41,6 +41,39 @@ fn main() -> Result<()> {
             .find(|r| r.relative == "30.tmp")
             .ok_or("missing")?;
         assert_eq!(fs::read(root.join("30.tmp"))?, b"fixture");
+        assert!(!cleanup::prefer(
+            state,
+            &root,
+            run.id,
+            row.entry,
+            "keep",
+            |_, _| false
+        )?);
+        for choice in ["keep", "important", "mute", "later30", "later90"] {
+            assert!(cleanup::prefer(
+                state,
+                &root,
+                run.id,
+                row.entry,
+                choice,
+                |_, _| true
+            )?);
+            assert!(p.apply(state, &image, row).is_err());
+            let next = cleanup::Preview::inspect(state, &root, run.id)?;
+            assert!(!next.rows.iter().any(|r| r.entry == row.entry));
+            let rule = cleanup::records(state)?
+                .rules
+                .into_iter()
+                .find(|r| r.kind == choice)
+                .ok_or("missing preference")?;
+            cleanup::remove(state, rule.id)?;
+            assert!(
+                cleanup::Preview::inspect(state, &root, run.id)?
+                    .rows
+                    .iter()
+                    .any(|r| r.entry == row.entry)
+            );
+        }
         let id = p.apply(state, &image, row)?;
         assert!(!root.join("30.tmp").exists());
         cleanup::restore(state, &root, id, &image)?;

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { preferences } from "./preferences";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
-type Rule = { id: number; path: string; kind: string };
+type Rule = { id: number; path: string; kind: string; expires?: number | null };
 type Held = {
   id: number;
   relative: string;
@@ -253,6 +254,7 @@ const bytes = computed(
     ) || 0,
 );
 const actions: Record<string, string> = {
+  preference: "文件偏好",
   hold: "隔离",
   restore: "恢复",
   purge: "永久清除",
@@ -513,8 +515,21 @@ async function act(action: string, id = 0) {
         30 天的 .tmp 标为低风险。
       </p>
       <div class="line" v-for="r in records.rules" :key="r.id">
-        <div>{{ names[r.kind] }} · {{ r.path }}</div>
-        <button :disabled="busy" @click="act('remove', r.id)">移除</button>
+        <div>
+          {{ names[r.kind] || preferences[r.kind] }} · {{ r.path }}
+          <span v-if="r.expires">
+            ·
+            {{
+              r.expires * 1000 <= Date.now()
+                ? "提醒已到期，请重新核对文件"
+                : "提醒日期"
+            }}
+            {{ new Date(r.expires * 1000).toLocaleDateString() }}</span
+          >
+        </div>
+        <button :disabled="busy" @click="act('remove', r.id)">
+          {{ r.id < 0 ? "撤销偏好" : "移除" }}
+        </button>
       </div>
     </section>
     <section>

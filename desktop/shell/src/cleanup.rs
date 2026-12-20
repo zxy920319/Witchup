@@ -159,7 +159,7 @@ pub async fn cleanup_pick(
         let records = api::records(&d.dir).map_err(|_| "unavailable")?;
         let prompt = match action.as_str() {
             "remove" => format!(
-                "移除目录规则？\n{}",
+                "移除该规则或文件偏好？\n{}",
                 records
                     .rules
                     .iter()
@@ -198,6 +198,35 @@ pub async fn cleanup_pick(
     })
     .await
     .map_err(|_| "interrupted")?
+}
+#[tauri::command]
+pub async fn file_preference(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    entry: i64,
+    choice: String,
+) -> Result<bool, ()> {
+    let d = state.inner().clone();
+    if !check(&window, &d) {
+        return Err(());
+    }
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("选择原扫描根目录以核对文件身份")
+        .pick_folder()
+        .await
+    else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move||{
+ let mut session=d.cleanup.try_lock().map_err(|_|())?;
+ if !check(&window,&d){return Err(())}
+ let changed=api::prefer(&d.dir,folder.path(),id,entry,&choice,|label,path|{
+ check(&window,&d)&&confirm_action(&window,&format!("为以下路径设置「{label}」？生效期间不列入清理预览。可在清理规则中撤销。\n{}",path.display()),windows_sys::w!("确认文件偏好"))&&check(&window,&d)
+ }).map_err(|_|())?;
+ if changed{session.preview=None}
+ Ok(changed)
+ }).await.map_err(|_|())?
 }
 #[tauri::command]
 pub async fn cleanup_hold(

@@ -119,6 +119,20 @@ def cleanup():
         os.utime(hidden, (stamp, stamp))
         assert not ops.category(hidden, ops.rules(), now)
         path = root / "30.tmp"
+        from unittest.mock import patch
+        for label, days in [("永久保留", None), ("重要资料", None), ("不再推荐", None),
+                            ("30 天后提醒", 30), ("90 天后提醒", 90)]:
+            with patch.object(time, "time", return_value=now):
+                ops.remember_choice(path, label)
+                assert not ops.category(path, ops.rules(), now)
+            if days:
+                with patch.object(time, "time", return_value=now + days*86400 - 1):
+                    assert ops.preferences()
+                with patch.object(time, "time", return_value=now + days*86400):
+                    assert not ops.preferences()
+            ops.remember_choice(path, "撤销偏好")
+            assert ops.category(path, ops.rules(), now) == "低风险"
+        print("legacy V76 suppression=5 undo=5 expiry=30/90")
         ops.hold(ops.ticket(path, "低风险"))
         assert not path.exists()
         uid = ops.vault()[0]["id"]

@@ -1,7 +1,10 @@
 //! User-selected, content-verified moves and separately confirmed disposal.
+#[path = "preference.rs"]
+mod preference;
 #[path = "purge.rs"]
 mod purge;
 use super::*;
+pub use preference::prefer;
 pub use purge::{Disposal, Mode};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -25,6 +28,7 @@ pub struct Rule {
     pub id: i64,
     pub path: String,
     pub kind: String,
+    pub expires: Option<i64>,
     #[serde(skip)]
     identity: Vec<u8>,
 }
@@ -80,10 +84,14 @@ pub struct Records {
     pub holds: Vec<Held>,
 }
 pub(crate) fn rules(c: &Connection) -> Result<Vec<Rule>> {
+    list_rules(c, false)
+}
+fn list_rules(c: &Connection, include_expired: bool) -> Result<Vec<Rule>> {
     Ok(
-        c.prepare("SELECT id,path,kind,identity FROM cleanup_rules ORDER BY path")?
-            .query_map([], |r| {
+        c.prepare("SELECT id,path,kind,identity,NULL FROM cleanup_rules UNION ALL SELECT -id,path,kind,identity,expires FROM file_preferences WHERE ? OR expires IS NULL OR expires>unixepoch() ORDER BY path,id")?
+            .query_map([include_expired], |r| {
                 Ok(Rule {
+                    expires:r.get(4)?,
                     id: r.get(0)?,
                     path: r.get(1)?,
                     kind: r.get(2)?,
@@ -112,7 +120,7 @@ pub fn records(dir: &Path) -> Result<Records> {
         .collect::<rusqlite::Result<_>>()?;
     Ok(Records {
         audit,
-        rules: rules(&c)?,
+        rules: list_rules(&c, true)?,
         holds,
     })
 }
@@ -174,7 +182,12 @@ pub fn add(dir: &Path, path: &Path, kind: &str) -> Result<()> {
     Ok(())
 }
 pub fn remove(dir: &Path, id: i64) -> Result<()> {
-    if database(dir)?.execute("DELETE FROM cleanup_rules WHERE id=?", [id])? != 1 {
+    let sql = if id < 0 {
+        "DELETE FROM file_preferences WHERE -id=?"
+    } else {
+        "DELETE FROM cleanup_rules WHERE id=?"
+    };
+    if database(dir)?.execute(sql, [id])? != 1 {
         return Err("changed".into());
     }
     Ok(())
