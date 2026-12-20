@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod install;
 use serde::Serialize;
 use std::{
     path::PathBuf,
@@ -1209,6 +1210,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             preview_update,
+            install::install_update,
             update_drain,
             optional_versions,
             access_status,

@@ -1,5 +1,13 @@
 # Local component comparison
 
+The installed Desktop can launch a separate update assistant from 更新准备.
+Use x64 PowerShell 7.2+ in its standard Program Files location. Select the
+independently approved .release.json from packaging, then choose the MSI for
+offline or internal releases. Online releases use the fixed GitHub location.
+The assistant survives Desktop exit and offers to reopen the verified version.
+An unsuccessful MSI can return to the previous version via Windows Installer.
+This does not support a forced downgrade after new writes.
+
 For an update with exit 0 and failed target health, run switch-update.ps1
 with the original pins and baseline, replacing -Package with -Recover
 -RepairPackage <original MSI>. This permits one forced file repair of the
