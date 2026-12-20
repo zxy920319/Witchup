@@ -1,6 +1,26 @@
 <script setup lang="ts">
 import { ref, onBeforeUnmount, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+type Home = {
+  device: string;
+  project: string;
+  sensor: string;
+  unit: string;
+  count: number;
+  latest: [number, number] | null;
+  peak: [number, number] | null;
+  median: number | null;
+  recent: boolean;
+  spike: boolean | null;
+};
+const offline = ref(false),
+  cpu = ref(false),
+  input = ref(""),
+  home = ref<Home | null>(null);
+function switchSource() {
+  stop("");
+  offline.value = !offline.value;
+}
 type Choice = { name: string; token: string };
 type Reading = {
   project: string;
@@ -25,6 +45,9 @@ function stop(note = "已停止观察") {
   window.clearTimeout(timer);
   window.clearTimeout(expiry);
   deadline = 0;
+  input.value = "";
+  cpu.value = false;
+  home.value = null;
   reading.value = null;
   choices.value = [];
   busy.value = false;
@@ -48,15 +71,33 @@ async function run(action: string, token?: string) {
   busy.value = true;
   choices.value = [];
   message.value = "";
+  const request =
+    action === "home.open"
+      ? { action, input: input.value, cpu: cpu.value }
+      : token
+        ? { action, token }
+        : { action };
+  input.value = "";
+  cpu.value = false;
+  home.value = null;
   try {
-    const view = await invoke<{ choices: Choice[]; reading: Reading | null }>(
-      "observe_local",
-      { request: token ? { action, token } : { action } },
-    );
+    const view = await invoke<{
+      home: Home | null;
+      choices: Choice[];
+      reading: Reading | null;
+    }>("observe_local", { request });
     if (id !== epoch) return;
     if (document.hidden || (deadline && performance.now() >= deadline))
       return stop();
-    if (!token) {
+    if (offline.value) {
+      if (token) {
+        if (!view.home) return stop();
+        home.value = view.home;
+      } else {
+        choices.value = view.choices;
+        message.value = "请选择已确认的样本。";
+      }
+    } else if (!token) {
       choices.value = view.choices;
       message.value = choices.value.length
         ? "请选择一个项目并核对系统确认框中的目录。"
@@ -72,7 +113,7 @@ async function run(action: string, token?: string) {
       expiry = window.setTimeout(() => stop("授权已到期，请重新选择。"), ms);
     }
   } catch {
-    if (id === epoch) stop("观察失败，请重新核对登记、权限和扫描记录。");
+    if (id === epoch) stop("观察失败，请核对输入、权限和数据来源。");
   } finally {
     if (id === epoch) busy.value = false;
   }
@@ -82,28 +123,78 @@ async function run(action: string, token?: string) {
   <main>
     <header><h1>授权观察</h1></header>
     <section>
-      <h2>本机项目报告</h2>
-      <p>
-        仅显示最近一次扫描的文件统计。每 5 秒检查更新，最多 2 分钟。未核对 Git
-        或 Hub，不读取正文。
-      </p>
-      <button
-        v-if="!busy && !reading && !choices.length"
-        data-list
-        @click="run('vault.list')"
-      >
-        列出已登记项目
+      <button @click="switchSource">
+        {{ offline ? "清空并切换到本机项目" : "清空并切换到 Home 离线报告" }}
       </button>
-      <button
+      <template v-if="offline">
+        <h2>Home 离线报告</h2>
+        <p>
+          仅分析手动提供的最近 24 小时样本，不连接设备。每项最多 3000 条，时间为
+          Unix 秒。请勿输入凭据。
+        </p>
+        <template v-if="!busy && !choices.length && !home">
+          <textarea
+            v-model="input"
+            aria-label="离线样本"
+            rows="5"
+            maxlength="524288"
+            spellcheck="false"
+            placeholder='{"project":"demo","device":"pi","sensors":[{"id":"sensor.pi_cpu","unit":"%","cpu":true,"rows":[[1700000000,25]]}]}'
+          />
+          <label
+            ><input type="checkbox" v-model="cpu" />允许此次 CPU 统计</label
+          >
+          <button :disabled="!input.trim()" data-open @click="run('home.open')">
+            核对设备与传感器
+          </button></template
+        >
+        <article v-if="home">
+          <h3>{{ home.project }} / {{ home.device }} · {{ home.sensor }}</h3>
+          <p>24 小时内 {{ home.count }} 条样本</p>
+          <p v-if="!home.recent">样本不足或已过期，无法判断当前状态。</p>
+          <template v-if="home.latest && home.peak">
+            <p>
+              最新 {{ home.latest[1] }}{{ home.unit }} ·
+              {{ new Date(home.latest[0] * 1000).toLocaleString() }}
+            </p>
+            <p>
+              中位数 {{ home.median }}{{ home.unit }} · 峰值 {{ home.peak[1]
+              }}{{ home.unit }} ·
+              {{ new Date(home.peak[0] * 1000).toLocaleString() }}
+            </p>
+            <p v-if="home.spike !== null">
+              {{
+                home.spike
+                  ? "CPU 峰值高于中位数至少 30 个百分点。"
+                  : "未达到峰值提示条件。"
+              }}仅凭 CPU 无法判定故障。
+            </p>
+          </template>
+        </article>
+      </template>
+      <template v-else>
+        <h2>本机项目报告</h2>
+        <p>
+          仅显示最近一次扫描的文件统计。每 5 秒检查更新，最多 2 分钟。未核对 Git
+          或 Hub，不读取正文。
+        </p>
+        <button
+          v-if="!busy && !reading && !choices.length"
+          data-list
+          @click="run('vault.list')"
+        >
+          列出已登记项目
+        </button> </template
+      ><button
         v-for="(c, i) in choices"
         :key="c.token"
         data-project
-        @click="run('vault.project', c.token)"
+        @click="run(offline ? 'home.summary' : 'vault.project', c.token)"
       >
         {{ i + 1 }} · {{ c.name }}
       </button>
       <button
-        v-if="busy || reading || choices.length"
+        v-if="busy || reading || choices.length || home || input"
         data-stop
         @click="stop()"
       >

@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
+use witchup_core::observer::home;
 use witchup_core::observer::{Choice, Menu as Targets, Reading, Watch};
 #[derive(Default)]
 pub(super) struct Panel {
@@ -9,6 +10,7 @@ pub(super) struct Panel {
 enum Selection {
     Menu(Targets),
     Watching(Watch),
+    Home(home::Session),
 }
 impl Panel {
     pub fn stop(&self) {
@@ -22,7 +24,11 @@ impl Panel {
 #[serde(deny_unknown_fields, tag = "action")]
 pub enum Action {
     #[serde(rename = "vault.list")]
-    List,
+    List {},
+    #[serde(rename = "home.open")]
+    Home { input: String, cpu: bool },
+    #[serde(rename = "home.summary")]
+    Read { token: String },
     #[serde(rename = "vault.project")]
     Select { token: String },
     #[serde(rename = "vault.summary")]
@@ -32,6 +38,7 @@ pub enum Action {
 pub struct View {
     choices: Vec<Choice>,
     reading: Option<Reading>,
+    home: Option<home::Stats>,
 }
 #[tauri::command]
 pub fn stop_observing(state: State<Arc<Desktop>>) {
@@ -44,7 +51,7 @@ pub async fn observe_local(
     request: Action,
 ) -> Result<View, String> {
     let d = state.inner().clone();
-    if matches!(request, Action::List) {
+    if matches!(request, Action::List {} | Action::Home { .. }) {
         d.observer.stop()
     }
     let generation = d.observer.generation.load(Ordering::Acquire);
@@ -70,10 +77,11 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
     let mut view = View {
         choices: vec![],
         reading: None,
+        home: None,
     };
     let prev = slot.take().filter(|(id, _)| *id == g).map(|(_, x)| x);
     let next = match (a, prev) {
-        (Action::List, _) => {
+        (Action::List {}, _) => {
             let m = Targets::open(&d.dir)?;
             view.choices = m.list();
             Selection::Menu(m)
@@ -87,6 +95,28 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
         (Action::Poll { token }, Some(Selection::Watching(mut watch))) => {
             view.reading = watch.poll(&d.dir, &token, valid)?;
             Selection::Watching(watch)
+        }
+        (Action::Home { input, cpu }, _) => {
+            let session = home::Session::open(&input, cpu, |scope| {
+                valid()
+                    && cleanup::confirm_action(
+                        w,
+                        &format!(
+                            "仅允许在此窗口读取下列离线样本汇总，最多 120 秒？不连接设备或写入磁盘。\n{scope}"
+                        ),
+                        windows_sys::w!("确认离线观察"),
+                    )
+                    && valid()
+            })?;
+            view.choices = session.list();
+            Selection::Home(session)
+        }
+        (Action::Read { token }, Some(Selection::Home(session))) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            view.home = Some(session.read(&token, now)?);
+            Selection::Home(session)
         }
         _ => return Err("unknown selection".into()),
     };

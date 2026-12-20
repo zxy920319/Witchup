@@ -1,4 +1,5 @@
 //! Window-local, renewable only by another native selection. No session discovery or remote grants.
+pub mod home;
 use super::*;
 use serde::Serialize;
 use std::time::{Duration, Instant};

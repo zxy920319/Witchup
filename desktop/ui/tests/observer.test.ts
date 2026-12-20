@@ -52,3 +52,34 @@ it("stops pending poll, clears results and ignores stale reply", async () => {
   v.unmount();
   vi.useRealTimers();
 });
+it("requests no Home data until opted in and clears it on a source switch", async () => {
+  const call = vi.mocked(invoke).mockReset().mockResolvedValue(undefined);
+  const v = mount(Observer);
+  await v.get("button").trigger("click");
+  expect(call).toHaveBeenLastCalledWith("stop_observing");
+  await v.get("textarea").setValue("sample");
+  call
+    .mockResolvedValueOnce({ choices: [{ token: "unique", name: "test" }] })
+    .mockResolvedValueOnce({
+      home: {
+        project: "demo",
+        sensor: "sensor.test",
+        count: 0,
+        recent: false,
+        latest: null,
+      },
+    });
+  await v.get("[data-open]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("observe_local", {
+    request: { action: "home.open", cpu: false, input: "sample" },
+  });
+  await v.get("[data-project]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("样本不足");
+  expect(v.text()).toContain("sensor.test");
+  await v.get("button").trigger("click");
+  expect(v.text()).not.toContain("sensor.test");
+  expect(call).toHaveBeenLastCalledWith("stop_observing");
+  v.unmount();
+});
