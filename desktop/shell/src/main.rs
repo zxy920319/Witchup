@@ -32,6 +32,7 @@ mod edits;
 mod environment;
 mod explain;
 mod model_review;
+mod observe;
 mod processes;
 mod projects;
 mod proposal;
@@ -66,6 +67,7 @@ struct Job {
     failure: bool,
 }
 struct Desktop {
+    observer: observe::Panel,
     editor: edits::Editor,
     cleanup: Mutex<cleanup::Session>,
     monitor: Mutex<Local>,
@@ -317,6 +319,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
+                observer: Default::default(),
                 editor: Default::default(),
                 monitor: Mutex::default(),
                 processes: Default::default(),
@@ -476,6 +479,7 @@ fn main() {
                     state.activity.stop();
                     state.explain.clear();
                     state.editor.clear();
+                    state.observer.stop();
                 }
                 let _ = w.hide();
             }
@@ -488,6 +492,8 @@ fn main() {
             resident::close_models,
             model_review::model_review,
             model_review::model_publishers,
+            observe::observe_local,
+            observe::stop_observing,
             edits::local_edits,
             edits::close_editor,
             environment::environment_action,

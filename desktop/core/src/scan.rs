@@ -181,6 +181,7 @@ pub mod cache;
 #[path = "cleanup.rs"]
 pub mod cleanup;
 pub mod edits;
+pub mod observer;
 pub mod projects;
 pub mod saved;
 #[derive(Clone)]

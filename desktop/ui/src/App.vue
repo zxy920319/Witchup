@@ -5,6 +5,7 @@ import ExplainScan from "./ExplainScan.vue";
 import ModelReview from "./ModelReview.vue";
 import Processes from "./Processes.vue";
 import Applications from "./Applications.vue";
+import Observer from "./Observer.vue";
 import LocalEdits from "./LocalEdits.vue";
 import Projects from "./Projects.vue";
 import ScanChoices from "./ScanChoices.vue";
@@ -50,6 +51,7 @@ type Section =
   | "cleanup"
   | "apps"
   | "tasks"
+  | "observe"
   | "edits"
   | "report"
   | "environment"
@@ -311,6 +313,12 @@ onUnmounted(() => {
     </button>
     <p>Assistant</p>
     <button
+      :class="{ selected: section === 'observe' }"
+      @click="section = 'observe'"
+    >
+      <Clock3 />授权观察
+    </button>
+    <button
       data-tasks
       :class="{ selected: section === 'tasks' }"
       @click="section = 'tasks'"
@@ -330,7 +338,9 @@ onUnmounted(() => {
     :paused="store.state.paused"
     @refresh="store.refresh"
   />
-  <LocalEdits v-if="section === 'edits'" />
+  <Observer v-if="section === 'observe'" /><LocalEdits
+    v-else-if="section === 'edits'"
+  />
   <Report
     v-else-if="section === 'report'"
     :size="size"
