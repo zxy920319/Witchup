@@ -169,7 +169,7 @@ impl Session {
         if input.len() > 512 * 1024 {
             return Err("size".into());
         }
-        let sample: Sample = serde_json::from_str(input)?;
+        let mut sample: Sample = serde_json::from_str(input)?;
         let valid = |id: &str| {
             !id.is_empty()
                 && id.len() <= 64
@@ -191,13 +191,16 @@ impl Session {
                 || suffix.bytes().any(|b| b.is_ascii_uppercase() || b == b'-')
                 || !seen.insert(&s.id)
                 || !UNITS.contains(&s.unit.as_str())
-                || s.cpu && (!allow_cpu || s.unit != "%")
+                || s.cpu && s.unit != "%"
                 || s.rows.len() > 3000
                 || s.rows
                     .iter()
                     .any(|(_, v)| !v.is_finite() || (s.unit == "%" && !(0.0..=100.0).contains(v)))
             {
                 return Err("denied".into());
+            }
+            if s.cpu && !allow_cpu {
+                continue;
             }
             scope.push_str(&format!(
                 "\n{} ({}) {}",
@@ -206,7 +209,8 @@ impl Session {
                 if s.cpu { "CPU" } else { "" }
             ))
         }
-        if !approve(&scope) {
+        sample.sensors.retain(|s| allow_cpu || !s.cpu);
+        if sample.sensors.is_empty() || !approve(&scope) {
             return Err("denied".into());
         }
         let mut tokens = Vec::new();
@@ -351,6 +355,30 @@ mod tests {
         assert!(b.read(&key, 100000).is_err());
         a.expires = Instant::now();
         assert!(a.list().is_empty() && a.read(&key, 100000).is_err());
+        Ok(())
+    }
+    #[test]
+    fn cpu_disabled_preserves_only_other_grants() -> Result<()> {
+        let mut sample: serde_json::Value = serde_json::from_str(DATA)?;
+        sample["sensors"].as_array_mut().unwrap().push(
+            serde_json::json!({"id":"sensor.temp","unit":"°C","cpu":false,"rows":[[99100,23.5]]}),
+        );
+        let json = sample.to_string();
+        let first = Session::open(&json, false, |summary| {
+            summary.contains("sensor.temp") && !summary.contains("pi_cpu")
+        })?;
+        assert_eq!(first.list().len(), 1);
+        let token = first.list()[0].token.clone();
+        let group = first.device_token().unwrap();
+        assert_eq!(first.device_summary(&group, 100000)?.len(), 1);
+        assert!(first.read(&token, 100000)?.sensor == "sensor.temp");
+        drop(first);
+        let next = Session::open(&json, true, |_| true)?;
+        assert_eq!(next.list().len(), 2);
+        assert!(next.read(&token, 100000).is_err());
+        assert!(next.device_summary(&group, 100000).is_err());
+        sample["sensors"][0]["unit"] = serde_json::json!("invalid");
+        assert!(Session::open(&sample.to_string(), false, |_| panic!()).is_err());
         Ok(())
     }
     #[test]

@@ -140,7 +140,12 @@ async function run(action: string, token?: string) {
       expiry = window.setTimeout(() => stop("授权已到期，请重新选择。"), ms);
     }
   } catch {
-    if (id === epoch) stop("观察失败，请核对输入、权限和数据来源。");
+    if (id === epoch)
+      stop(
+        offline.value && action === "home.open"
+          ? "请核对样本格式和授权。仅含 CPU 样本时需要单独勾选 CPU 统计。"
+          : "观察失败，请核对输入、权限和数据来源。",
+      );
   } finally {
     if (id === epoch) busy.value = false;
   }
@@ -157,7 +162,8 @@ async function run(action: string, token?: string) {
         <h2>Home 离线报告</h2>
         <p>
           仅分析手动提供的最近 24 小时样本，不连接设备。每项最多 3000 条，时间为
-          Unix 秒。请勿输入凭据。
+          Unix 秒。请勿输入凭据。未勾选 CPU 时会跳过标记为 CPU
+          的样本，其他传感器仍可核对。
         </p>
         <template v-if="!busy && !choices.length && !summaries.length">
           <textarea

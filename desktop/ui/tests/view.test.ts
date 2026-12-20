@@ -799,6 +799,7 @@ it("only queries an explicit pull and clears evidence on changes", async () => {
       return {
         ticket: "fixture",
         hub_ticket: "TEST-1",
+        checks: 0,
         state: "merged",
         target: "main",
         head: "abc",
@@ -827,6 +828,19 @@ it("only queries an explicit pull and clears evidence on changes", async () => {
     ticket: "TEST-1",
   });
   expect(v.text()).toContain("Hub 当前交付已匹配 TEST-1");
+  expect(v.text()).toContain("无远端检查记录");
+  mock.mockResolvedValueOnce({
+    state: "merged",
+    target: "main",
+    head: "abc",
+    included: true,
+    checks: null,
+    hub_ticket: "TEST-1",
+  });
+  await v.get("[data-remote-delivery]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("不能确认交付");
+  expect(v.text()).not.toContain("Hub 当前交付已匹配");
   mock.mockRejectedValueOnce("unknown");
   await v.get("[data-remote-delivery]").trigger("click");
   await flushPromises();

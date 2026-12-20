@@ -372,6 +372,7 @@ impl<'a> TreeHold<'a> {
             let binding = remote.binding.as_ref().ok_or("missing binding")?;
             if !matches_owner(owner, binding)
                 || remote.state != "merged"
+                || remote.checks.is_none()
                 || remote.included != Some(true)
                 || remote.merge.is_none()
             {

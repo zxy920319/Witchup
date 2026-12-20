@@ -109,6 +109,7 @@ fn reversible_checkout() -> Result<()> {
         head: head.clone(),
         merge: Some(head.clone()),
         included: Some(true),
+        checks: Some(0),
     };
     let live = || true;
     let prepare = |p: &Path, e: Option<&RemoteEvidence>| {
@@ -200,6 +201,9 @@ fn reversible_checkout() -> Result<()> {
     remote.binding.as_mut().unwrap().snapshot = uuid(target.snapshot);
 
     assert_eq!(counts()?, (1, 0));
+    remote.checks = None;
+    assert!(prepare(&tree, Some(&remote)).is_err());
+    remote.checks = Some(0);
     remote.included = None;
     assert!(prepare(&tree, Some(&remote)).is_err());
     remote.included = Some(true);

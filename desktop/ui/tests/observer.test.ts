@@ -196,3 +196,32 @@ it("rejects a late local poll after switching to a newly granted device", async 
     vi.useRealTimers();
   }
 });
+it("clears CPU opt-in and object choices when starting a new report", async () => {
+  const call = vi.mocked(invoke).mockReset().mockResolvedValue(undefined);
+  const v = mount(Observer);
+  expect(call).not.toHaveBeenCalled();
+  await v.get("button").trigger("click");
+  expect(v.get("[data-open]").attributes("disabled")).toBeDefined();
+  await v.get('input[type="checkbox"]').setValue(true);
+  await v.get("textarea").setValue("first");
+  call.mockResolvedValueOnce({ choices: [{ token: "one", name: "former" }] });
+  await v.get("[data-open]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("observe_local", {
+    request: { action: "home.open", cpu: true, input: "first" },
+  });
+  await v.get("[data-stop]").trigger("click");
+  expect(v.text()).not.toContain("former");
+  expect(
+    (v.get('input[type="checkbox"]').element as HTMLInputElement).checked,
+  ).toBe(false);
+  await v.get("textarea").setValue("invalid");
+  call.mockRejectedValueOnce("invalid");
+  await v.get("[data-open]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("stop_observing");
+  expect(v.text()).toContain("请核对样本格式和授权");
+  expect(v.get("textarea").element.value).toBe("");
+  expect(v.find("[data-project]").exists()).toBe(false);
+  v.unmount();
+});

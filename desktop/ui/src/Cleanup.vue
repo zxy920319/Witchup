@@ -126,6 +126,7 @@ async function checkRemote() {
       head: string;
       target: string;
       merge: string | null;
+      checks: number | null;
       included: boolean | null;
     } | null>("remote_delivery", ticket ? { url, ticket } : { url });
     if (
@@ -155,18 +156,33 @@ async function checkRemote() {
         ? "与上次本地工作树提交一致"
         : "与上次本地工作树提交不同"
       : "尚未对照本地提交";
+    const verified =
+      result.state === "merged" &&
+      result.included === true &&
+      typeof result.checks === "number" &&
+      Number.isSafeInteger(result.checks) &&
+      result.checks >= 0;
     remote.value = [
       states[result.state] || "未知",
       result.target,
       proof,
+      result.state !== "merged"
+        ? "尚未核对来源提交检查"
+        : result.checks == null
+          ? "检查失败、未完成或证据不全"
+          : result.checks === 0
+            ? "无远端检查记录"
+            : `已核对 ${result.checks} 项远端检查`,
       local,
-      ticket
-        ? result.hub_ticket === ticket
-          ? `Hub 当前交付已匹配 ${ticket}`
-          : "未匹配 Hub 当前交付"
-        : result.ticket
-          ? `匹配本机交付工单 ${result.ticket}`
-          : "未关联唯一工单",
+      !verified
+        ? "不能确认交付"
+        : ticket
+          ? result.hub_ticket === ticket
+            ? `Hub 当前交付已匹配 ${ticket}`
+            : "未匹配 Hub 当前交付"
+          : result.ticket
+            ? `匹配本机交付工单 ${result.ticket}`
+            : "未关联唯一工单",
     ].join(" · ");
   } catch (reason) {
     remote.value =

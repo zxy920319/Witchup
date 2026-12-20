@@ -102,7 +102,8 @@ pub(crate) fn trace(key: &str, live: impl Fn() -> bool) -> Result<(Value, Value)
 }
 
 pub(crate) fn matches(repo: &Value, trace: &Value, number: u64, remote: &RemoteEvidence) -> bool {
-    if remote.state != "merged"
+    if remote.checks.is_none()
+        || remote.state != "merged"
         || remote.included != Some(true)
         || remote.merge.is_none()
         || remote.repo_id == 0

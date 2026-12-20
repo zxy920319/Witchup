@@ -10,6 +10,49 @@ use std::{
 const GH: &str = r"C:\Program Files\GitHub CLI\gh.exe";
 const PR: &str = "[.number,.base.repo.full_name,.base.ref,.head.sha,.merged,.merge_commit_sha,.state,.draft,.base.repo.id,.head.repo.id,.head.ref] | @json";
 
+// A zero count is distinct from a successful run. A partial page or unknown
+// state must never establish delivery. Only the server-reported head is used.
+fn checks(
+    prefix: &str,
+    head: &str,
+    get: &impl Fn(&str, &str) -> Result<String>,
+) -> Result<Option<usize>> {
+    let path = format!("{prefix}/commits/{head}");
+    let runs = get(
+        &format!("{path}/check-runs?filter=latest&per_page=100"),
+        r#"[.total_count,(.check_runs | map(.head_sha) | unique),(.check_runs | map([.status,.conclusion]))] | @json"#,
+    )?;
+    type RunPage = (usize, Vec<String>, Vec<(String, Option<String>)>);
+    let (total, heads, results): RunPage = serde_json::from_str(&runs)?;
+    if total > 100
+        || total != results.len()
+        || (total == 0 && !heads.is_empty())
+        || (total > 0 && heads != [head])
+        || results.iter().any(|(status, c)| {
+            status != "completed"
+                || !matches!(c.as_deref(), Some("success" | "neutral" | "skipped"))
+        })
+    {
+        return Ok(None);
+    }
+    let statuses = get(
+        &format!("{path}/status?per_page=100"),
+        r#"[.sha,.total_count,.state,(.statuses|map(.state))] | @json"#,
+    )?;
+    let (sha, n, state, entries): (String, usize, String, Vec<String>) =
+        serde_json::from_str(&statuses)?;
+    if sha != head
+        || n > 100
+        || n != entries.len()
+        || entries.iter().any(|s| s != "success")
+        || (n > 0 && state != "success")
+        || (n == 0 && !matches!(state.as_str(), "pending" | "success"))
+    {
+        return Ok(None);
+    }
+    Ok(Some(n + total))
+}
+
 pub struct PullRequest {
     repo: String,
     number: u64,
@@ -39,10 +82,13 @@ pub struct RemoteEvidence {
     pub head: String,
     pub merge: Option<String>,
     pub included: Option<bool>,
+    pub checks: Option<usize>,
 }
 impl RemoteEvidence {
     pub fn same_delivery(&self, other: &Self) -> bool {
-        self.binding.is_some()
+        self.checks.is_some()
+            && self.checks == other.checks
+            && self.binding.is_some()
             && self.binding == other.binding
             && self.repo_id == other.repo_id
             && self.source_id == other.source_id
@@ -104,7 +150,8 @@ impl PullRequest {
     }
     fn associate(&self, dir: &Path, e: &mut RemoteEvidence) -> Result<()> {
         e.ticket = None;
-        if e.state == "merged"
+        if e.checks.is_some()
+            && e.state == "merged"
             && e.repo_id != 0
             && e.source_id == e.repo_id
             && e.included == Some(true)
@@ -335,6 +382,7 @@ impl PullRequest {
             _ => return Err("unknown state".into()),
         };
         let merge = merge.filter(|_| merged);
+        let mut verified = None;
         let included = if merged {
             let sha = merge
                 .as_deref()
@@ -349,6 +397,7 @@ impl PullRequest {
                 &format!("{prefix}/compare/{sha}...{tip}?per_page=1"),
                 ".status",
             )?;
+            verified = checks(&prefix, &head, &get)?;
             if get(&reference, ".object.sha")? != tip || get(&pr, PR)? != first {
                 return Err("changed".into());
             }
@@ -372,6 +421,7 @@ impl PullRequest {
             head,
             merge,
             included,
+            checks: verified,
         })
     }
 }
@@ -411,6 +461,12 @@ mod tests {
                 ])
                 .to_string());
             }
+            if url.contains("/check-runs?") {
+                return Ok("[0,[],[]]".into());
+            }
+            if url.contains("/status?") {
+                return Ok(serde_json::json!(["1".repeat(40), 0, "pending", []]).to_string());
+            }
             if url.contains("/compare/") {
                 return Ok("ahead".into());
             }
@@ -419,6 +475,44 @@ mod tests {
         };
         assert!(p.check(call).is_err());
         assert_eq!(p.check(call)?.included, Some(true));
+        Ok(())
+    }
+    #[test]
+    fn incomplete_or_failed_remote_checks_block_delivery() -> Result<()> {
+        use serde_json::json;
+        let head = "1".repeat(40);
+        let empty = json!([head, 0, "pending", []]);
+        let run = |r: serde_json::Value, s: serde_json::Value| {
+            checks("repos/example/sample", &head, &|url, _| {
+                assert!(url.contains(&head));
+                Ok(if url.contains("/check-runs?") {
+                    r.to_string()
+                } else {
+                    s.to_string()
+                })
+            })
+        };
+        let pass = json!([1, [head], [["completed", "success"]]]);
+        assert_eq!(
+            run(pass.clone(), json!([head, 1, "success", ["success"]]))?,
+            Some(2)
+        );
+        for r in [
+            json!([1, [head], [["completed", "failure"]]]),
+            json!([1, [head], [["in_progress", null]]]),
+            json!([2, [head], [["completed", "success"]]]),
+            json!([1, ["2".repeat(40)], [["completed", "success"]]]),
+        ] {
+            assert_eq!(run(r, empty.clone())?, None);
+        }
+        for s in [
+            json!([head, 1, "failure", ["failure"]]),
+            json!([head, 1, "pending", ["pending"]]),
+            json!([head, 2, "success", ["success"]]),
+            json!(["2".repeat(40), 0, "pending", []]),
+        ] {
+            assert_eq!(run(pass.clone(), s)?, None);
+        }
         Ok(())
     }
     #[test]
@@ -444,6 +538,7 @@ mod tests {
             head: head.clone(),
             merge: Some("2".repeat(40)),
             included: Some(true),
+            checks: Some(0),
         };
         let mut ledger = Ledger::open(dir.path())?;
         let db = crate::store::control(dir.path())?;
@@ -653,7 +748,10 @@ mod tests {
             let dir = tempfile::tempdir()?;
             let e = p.delivery(pin, dir.path(), || true)?;
             assert!(e.ticket.is_none());
-            println!("PR {n} {} contained={:?}", e.state, e.included);
+            println!(
+                "PR {n} {} contained={:?} checks={:?}",
+                e.state, e.included, e.checks
+            );
             if n == 2 {
                 assert_eq!(e.included, Some(true))
             } else {
