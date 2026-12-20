@@ -1,4 +1,4 @@
-//! Only the exact signed installation owns its login entry. Never modify legacy entries.
+//! An explicit per-user setting. Never modify legacy entries.
 use super::*;
 use std::io;
 use winreg::{
@@ -12,6 +12,10 @@ const NAME: &str = "Witchup Desktop";
 fn command(path: &str) -> Option<String> {
     let cmd = format!("\"{path}\"");
     (path.ends_with(r"\witchup-desktop.exe")
+        && path.as_bytes().get(1..3) == Some(b":\\")
+        && path.as_bytes()[0].is_ascii_alphabetic()
+        && !path[3..].contains([':', '/'])
+        && !path.split('\\').any(|p| p == "." || p == "..")
         && !path.starts_with('\\')
         && !path.contains(['"', '%'])
         && !path.chars().any(char::is_control)
@@ -45,18 +49,42 @@ fn apply(key: &RegKey, cmd: &str, enable: bool) -> io::Result<()> {
     }
     Ok(())
 }
+fn previous(key: &RegKey) -> io::Result<String> {
+    let value: String = key.get_value(NAME)?;
+    let path = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .ok_or_else(|| io::Error::other("not quoted"))?;
+    if command(path).as_deref() != Some(&value) || !present(key, NAME, &value)? {
+        return Err(io::Error::other("unknown command"));
+    }
+    Ok(value)
+}
+fn replace(key: &RegKey, old: &str, new: &str) -> io::Result<()> {
+    if previous(key)? != old {
+        return Err(io::Error::other("changed"));
+    }
+    key.delete_value(NAME)?;
+    apply(key, new, true)
+}
 #[tauri::command]
 pub async fn login_entry(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<Desktop>>,
     enable: Option<bool>,
+    repair: Option<bool>,
 ) -> Result<bool, String> {
     let d = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || edit(&window, &d, enable))
+    tauri::async_runtime::spawn_blocking(move || edit(&window, &d, enable, repair == Some(true)))
         .await
         .map_err(|_| "登录设置中断")?
 }
-fn edit(w: &tauri::WebviewWindow, d: &Desktop, enable: Option<bool>) -> Result<bool, String> {
+fn edit(
+    w: &tauri::WebviewWindow,
+    d: &Desktop,
+    enable: Option<bool>,
+    repair: bool,
+) -> Result<bool, String> {
     let visible = || w.label() == "main" && w.is_visible().unwrap_or(false);
     if !visible() || cfg!(feature = "smoke") {
         return Err("当前窗口不可用".into());
@@ -71,32 +99,43 @@ fn edit(w: &tauri::WebviewWindow, d: &Desktop, enable: Option<bool>) -> Result<b
             .and_then(|key| present(&key, NAME, &cmd))
             .map_err(|_| "登录项不可用或属于其他安装".to_string())
     };
-    let before = read()?;
+    let old = if repair && enable == Some(true) {
+        Some(
+            HKCU.open_subkey_with_flags(RUN, KEY_QUERY_VALUE)
+                .and_then(|k| previous(&k))
+                .map_err(|_| "无法识别原登录命令，已保留")?,
+        )
+    } else {
+        None
+    };
+    let before = match &old {
+        Some(v) => v == &cmd,
+        None => read()?,
+    };
     let Some(on) = enable else { return Ok(before) };
     if before == on {
         return Ok(before);
     }
-    let note = if on {
+    let note = if on && WORKER_CERT.is_none() {
+        "此构建未配置正式签名校验。登录 Windows 时打开下列本机程序？只在你信任该目录且能防止程序被替换时启用。不授权文件或工具访问。"
+    } else if on {
         "登录 Windows 时打开此应用？不自动授予文件或工具权限。"
     } else {
         "移除此应用的登录启动项？"
     };
-    if !cleanup::confirm_action(
-        w,
-        &format!("{note}\n{cmd}"),
-        windows_sys::w!("确认登录启动设置"),
-    ) || !visible()
+    let prompt = match &old {
+        Some(v) => format!("将登录项从 {v} 改到当前安装？\n{note}\n{cmd}"),
+        None => format!("{note}\n{cmd}"),
+    };
+    if !cleanup::confirm_action(w, &prompt, windows_sys::w!("确认登录启动设置")) || !visible()
     {
         return read();
     }
     let _pins = if on {
-        if cfg!(debug_assertions) {
-            return Err("开发版本不能启用登录启动".into());
-        }
         worker_image().map_err(|_| "文件组件未验证")?;
         Some(
-            witchup_core::tools::package::signed_desktop(WORKER_CERT.ok_or("缺少签名")?)
-                .map_err(|_| "签名未核验")?,
+            witchup_core::tools::package::login_image(WORKER_CERT)
+                .map_err(|_| "当前程序路径、身份或签名未核验")?,
         )
     } else {
         None
@@ -105,7 +144,11 @@ fn edit(w: &tauri::WebviewWindow, d: &Desktop, enable: Option<bool>) -> Result<b
     let key = HKCU
         .open_subkey_transacted_with_flags(RUN, &tx, KEY_QUERY_VALUE | KEY_SET_VALUE)
         .map_err(|_| "登录项不可写")?;
-    apply(&key, &cmd, on).map_err(|_| "其他安装或旧启动项冲突，未修改")?;
+    match old {
+        Some(v) => replace(&key, &v, &cmd),
+        None => apply(&key, &cmd, on),
+    }
+    .map_err(|_| "其他安装或旧启动项冲突，未修改")?;
     if !visible() {
         return Err("已取消".into());
     }
@@ -125,6 +168,8 @@ mod tests {
             r"\\remote\witchup-desktop.exe",
             r"C:\%PATH%\witchup-desktop.exe",
             r"C:\witchup-desktop.exe --anything",
+            r"folder\witchup-desktop.exe",
+            r"C:\..\witchup-desktop.exe",
         ] {
             assert!(command(v).is_none())
         }
@@ -147,6 +192,12 @@ mod tests {
             apply(&key, &cmd, on)?;
             assert_eq!(present(&key, NAME, &cmd)?, on)
         }
+        let moved = command(r"D:\fixture\witchup-desktop.exe").unwrap();
+        apply(&key, &cmd, true)?;
+        replace(&key, &cmd, &moved)?;
+        assert!(replace(&key, &cmd, &moved).is_err());
+        assert!(present(&key, NAME, &moved)?);
+        apply(&key, &moved, false)?;
         key.set_value("Witchup Vault", &"other")?;
         assert!(apply(&key, &cmd, true).is_err());
         key.set_value(NAME, &"other")?;

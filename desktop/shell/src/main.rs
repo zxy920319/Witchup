@@ -32,6 +32,7 @@ mod edits;
 mod environment;
 mod explain;
 mod legacy;
+mod local_task;
 mod model_review;
 mod observe;
 mod processes;
@@ -73,6 +74,7 @@ struct Job {
 struct Desktop {
     observer: observe::Panel,
     editor: edits::Editor,
+    local_task: local_task::Scope,
     cleanup: Mutex<cleanup::Session>,
     monitor: Mutex<Local>,
     processes: processes::Session,
@@ -353,6 +355,9 @@ fn tray_action(app: &AppHandle, action: &str) {
         "pause" => {
             let mut j = d.job.lock().unwrap();
             j.paused = !j.paused;
+            if j.paused {
+                d.local_task.stop();
+            }
             for slot in &j.batch {
                 slot.pause(j.paused)
             }
@@ -447,6 +452,7 @@ fn main() {
             app.manage(Arc::new(Desktop {
                 observer: Default::default(),
                 editor: Default::default(),
+                local_task: Default::default(),
                 monitor: Mutex::default(),
                 processes: Default::default(),
                 resident: Default::default(),
@@ -571,6 +577,8 @@ fn main() {
             observe::observe_local,
             observe::stop_observing,
             edits::local_edits,
+            local_task::local_task,
+            local_task::end_local_task,
             edits::close_editor,
             environment::environment_action,
             explain::ticket_review,

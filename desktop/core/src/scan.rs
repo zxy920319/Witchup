@@ -75,6 +75,7 @@ pub(crate) fn private(name: &str) -> bool {
             | "witchup.db"
             | "inventory.db"
     ) || s == ".env"
+        || s.starts_with(".witchup-held-")
         || s.starts_with(".env.")
         || [
             ".db-wal",

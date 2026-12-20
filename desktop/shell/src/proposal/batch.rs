@@ -72,6 +72,7 @@ pub fn load(d: Arc<Desktop>) {
             let host = Arc::new(Desktop {
                 observer: Default::default(),
                 editor: Default::default(),
+                local_task: Default::default(),
                 dir: d.dir.clone(),
                 job: Mutex::default(),
                 monitor: Mutex::default(),

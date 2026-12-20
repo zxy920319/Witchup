@@ -1,0 +1,86 @@
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use witchup_core::edits::task::TaskTree;
+
+#[derive(Default)]
+pub(super) struct Scope {
+    generation: AtomicU64,
+    current: Mutex<Option<(u64, bool, TaskTree)>>,
+}
+impl Scope {
+    pub fn stop(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut slot) = self.current.try_lock() {
+            *slot = None
+        }
+    }
+}
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    Begin {
+        task: bool,
+    },
+    Edit {
+        id: u64,
+        name: String,
+        action: String,
+        text: String,
+    },
+}
+#[derive(Serialize)]
+pub struct Reply {
+    id: u64,
+    message: String,
+    ended: bool,
+}
+#[tauri::command]
+pub fn end_local_task(state: State<Arc<Desktop>>, window: tauri::WebviewWindow) {
+    if window.label() == "main" {
+        state.local_task.stop()
+    }
+}
+#[tauri::command]
+pub async fn local_task(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    request: Request,
+) -> Result<Reply, String> {
+    if !cfg!(debug_assertions) || window.label() != "main" {
+        return Err("仅限调试主窗口".into());
+    }
+    let d = state.inner().clone();
+    let epoch = d.local_task.generation.load(Ordering::Acquire);
+    tauri::async_runtime::spawn_blocking(move||{
+        let scope=&d.local_task;
+        let mut slot=scope.current.try_lock().map_err(|_|"另有操作进行中")?;
+        let live=||scope.generation.load(Ordering::Acquire)==epoch&&window.is_visible().unwrap_or(false)
+            &&d.job.lock().is_ok_and(|j|!j.paused&&!j.quitting);
+        let confirm=|msg:&str|live()&&cleanup::confirm_action(&window,msg,windows_sys::w!("本机任务 · 核对授权"))&&live();
+        if !live(){return Err("授权已结束".to_owned())}
+        match request{
+            Request::Begin{task}=>{
+                if slot.as_ref().is_some_and(|(key,_,_)|*key==epoch){return Err("请先结束上一次任务".into())}
+                *slot=None;
+                let repo=rfd::FileDialog::new().set_title("选择可信的 Git 主仓库").pick_folder().ok_or("已取消")?;
+                let parent=rfd::FileDialog::new().set_title("选择独立工作树的存放目录").pick_folder().ok_or("已取消")?;
+                let policy=if task{"本次任务期间允许，最长 15 分钟"}else{"仅允许一次文件操作"};
+                if !confirm(&format!("允许检查可信本机仓库和建立独立工作树？\n{}\n{}\n{policy}。仅限此窗口和新树。每次写入另行确认，不启动模型。",repo.display(),parent.display())){return Err("已拒绝".into())}
+                let tree=TaskTree::prepare(&d.dir,&repo,&parent,confirm,live).map_err(|_|"建树未确认。请检查仓库、目录权限和 Git 登记。已建立的分支和目录会保留。")?;
+                let message=format!("{} · {policy}",tree.path().display());
+                let id=scope.generation.compare_exchange(epoch,epoch+1,Ordering::SeqCst,Ordering::SeqCst).map_err(|_|"已取消，检查 Git 登记")?+1;
+                *slot=Some((id,task,tree));
+                Ok(Reply{id,message,ended:false})
+            }
+            Request::Edit{id,name,action,text}=>{
+                if id!=epoch{return Err("旧任务已失效".into())}
+                let (key,task,tree)=slot.take().ok_or("任务已结束")?;
+                if key!=id{return Err("任务已变化".into())}
+                let result=tree.edit(&d.dir,&name,&action,&text,confirm,live);
+                if task&&live(){*slot=Some((key,task,tree))}
+                let message=result.map_err(|_|"操作未确认。请检查路径、内容、权限、工作树或备份，勿自动重试。")?;
+                Ok(Reply{id,message,ended:!task})
+            }
+        }
+    }).await.map_err(|_|"任务中断")?
+}

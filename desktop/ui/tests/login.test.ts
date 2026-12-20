@@ -30,3 +30,21 @@ it("preserves stale handlers and never registers on a check", async () => {
   expect(call.mock.calls).toEqual([["uri_entry", { register: false }]]);
   expect(v.find("[data-register]").exists()).toBe(false);
 });
+it("offers a separate repair after an installation conflict", async () => {
+  const call = vi
+    .mocked(invoke)
+    .mockClear()
+    .mockRejectedValueOnce("登录项不可用或属于其他安装")
+    .mockResolvedValueOnce(true);
+  const v = mount(Login);
+  await v.get("[data-login]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledTimes(1);
+  await v.get("[data-repair]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("login_entry", {
+    enable: true,
+    repair: true,
+  });
+  expect(v.text()).toContain("已登记");
+});

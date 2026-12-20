@@ -1,5 +1,6 @@
 //! Local, native-picker-only text batches. No path, token or text is exposed to Hub or a harness.
 use super::*;
+pub mod task;
 use crate::{
     coordinator::{Ledger, local_data},
     review::checkout_identity,

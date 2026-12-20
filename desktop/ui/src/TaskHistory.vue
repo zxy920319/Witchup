@@ -5,6 +5,7 @@ import Batch from "./Batch.vue";
 import ExternalIndex from "./ExternalIndex.vue";
 import ExplainScan from "./ExplainScan.vue";
 import TicketReview from "./TicketReview.vue";
+import LocalTask from "./LocalTask.vue";
 import Schedule from "./Schedule.vue";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
@@ -140,6 +141,7 @@ onMounted(refresh);
       </button>
     </header>
     <InstallCheck />
+    <LocalTask />
     <Batch v-if="inventory.state.batch?.length" /><Schedule v-else />
     <ExplainScan review />
     <TicketReview />

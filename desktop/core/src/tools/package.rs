@@ -165,13 +165,18 @@ fn publisher(state: windows_sys::Win32::Foundation::HANDLE) -> Option<[u8; 32]> 
 
 /// Keep the executable and its local parent chain pinned while enabling login.
 pub fn signed_desktop(certificate: [u8; 32]) -> Result<Vec<File>> {
+    login_image(Some(certificate))
+}
+pub fn login_image(certificate: Option<[u8; 32]>) -> Result<Vec<File>> {
     let path = std::env::current_exe()?;
     let mut pins = crate::scan::local_directory(path.parent().ok_or("missing directory")?)?;
     let file = open(&path, false)?;
-    if links(&file)? != 1 || certificate == [0; 32] {
+    if links(&file)? != 1 || certificate == Some([0; 32]) {
         return Err("unsupported desktop".into());
     }
-    verify_signature(&path, &file, Some(certificate))?;
+    if let Some(cert) = certificate {
+        verify_signature(&path, &file, Some(cert))?;
+    }
     pins.push(file);
     Ok(pins)
 }

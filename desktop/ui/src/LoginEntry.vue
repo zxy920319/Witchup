@@ -4,12 +4,15 @@ import { invoke } from "@tauri-apps/api/core";
 const status = ref<boolean>(),
   busy = ref(false),
   error = ref("");
-async function check(enable: boolean | null) {
+async function check(enable: boolean | null, repair = false) {
   if (busy.value) return;
   busy.value = true;
   error.value = "";
   try {
-    status.value = await invoke<boolean>("login_entry", { enable });
+    status.value = await invoke<boolean>(
+      "login_entry",
+      repair ? { enable, repair: true } : { enable },
+    );
   } catch (e) {
     status.value = undefined;
     error.value = String(e);
@@ -44,6 +47,14 @@ async function uri(register = false) {
       {{ status === undefined ? "尚未检查" : status ? "已登记" : "未登记" }}
     </p>
     <button data-login :disabled="busy" @click="check(null)">检查登录项</button>
+    <button
+      v-if="error.includes('属于其他安装')"
+      data-repair
+      :disabled="busy"
+      @click="check(true, true)"
+    >
+      核对并修复登录路径…
+    </button>
     <button
       v-if="status !== undefined"
       :disabled="busy"
