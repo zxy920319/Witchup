@@ -158,19 +158,73 @@ mod tests {
     #[test]
     #[ignore = "child only"]
     fn background_fixture() {
+        if let Ok(expected) = std::env::var("WITCHUP_FIXTURE_REOPEN") {
+            let dir = std::env::current_dir().unwrap();
+            assert!(
+                dir.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("witchup-process-test-")
+            );
+            let report = snapshot(&dir, || true).unwrap();
+            let host = report
+                .rows
+                .iter()
+                .find(|r| r.pid == std::process::id())
+                .unwrap();
+            assert_eq!(host.reason, Some("host"));
+            assert_eq!(host.known, expected == "yes");
+            return;
+        }
+        if std::env::var_os("WITCHUP_FIXTURE_PARENT").is_some() {
+            // The test host owns the stdin writer. Its EOF releases the descendant
+            // even if an assertion fails after the middle process has exited.
+            let status = Command::new(std::env::current_exe().unwrap())
+                .env_remove("WITCHUP_FIXTURE_PARENT")
+                .creation_flags(0x08000000)
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "processes::action::tests::background_fixture",
+                ])
+                .stdin(Stdio::inherit())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
         let mut s = String::new();
         std::io::stdin().read_line(&mut s).unwrap();
     }
     #[test]
     #[ignore = "explicit local process snapshot and disposable child"]
     fn selected_child_only() -> Result<()> {
-        let d = tempfile::tempdir()?;
+        let d = tempfile::Builder::new()
+            .prefix("witchup-process-test-")
+            .tempdir()?;
+        let reopen = |expected: &str| -> Result<()> {
+            let status = Command::new(std::env::current_exe()?)
+                .current_dir(d.path())
+                .env_clear()
+                .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+                .env("WITCHUP_FIXTURE_REOPEN", expected)
+                .creation_flags(0x08000000)
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "processes::action::tests::background_fixture",
+                ])
+                .status()?;
+            assert!(status.success());
+            Ok(())
+        };
         let path = d.path().join("Local Fixture.exe");
         std::fs::copy(std::env::current_exe()?, &path)?;
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
-        let mut child = Command::new(path)
+        let mut child = Command::new(&path)
             .env_clear()
+            .env("WITCHUP_FIXTURE_PARENT", "1")
             .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
             .args([
                 "--ignored",
@@ -183,7 +237,23 @@ mod tests {
             .spawn()?;
         let pid = child.id();
         let dir = d.path();
-        let mut snap = snapshot(dir, || true)?;
+        let deadline = Instant::now() + std::time::Duration::from_secs(8);
+        let (mut snap, descendant) = loop {
+            let view = snapshot(dir, || true)?;
+            if let Some(row) = view
+                .rows
+                .iter()
+                .find(|r| r.parent == Some(pid) && r.name == "Local Fixture.exe")
+            {
+                let key = Selection {
+                    pid: row.pid,
+                    birth: row.birth.clone(),
+                };
+                break (view, key);
+            }
+            assert!(Instant::now() < deadline, "test descendant did not start");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
         let me = snap
             .rows
             .iter()
@@ -195,6 +265,22 @@ mod tests {
             pid: me.pid,
             birth: me.birth.clone(),
         };
+        assert!(snap.known(dir, &denied, true, |_| true)?);
+        reopen("yes")?;
+        let fresh = snapshot(dir, || true)?;
+        assert!(fresh.find(&denied)?.known);
+        assert!(
+            fresh
+                .stop(
+                    dir,
+                    std::slice::from_ref(&denied),
+                    || true,
+                    |_| panic!("marked host")
+                )
+                .is_err()
+        );
+        assert!(fresh.known(dir, &denied, false, |_| true)?);
+        reopen("no")?;
         assert!(
             snap.stop(dir, &[denied], || true, |_| panic!("host"))
                 .is_err()
@@ -244,7 +330,15 @@ mod tests {
         let result = marked.stop(dir, one, || true, |text| text.contains("Local Fixture.exe"))?;
         assert_eq!(result[0].status, "exited");
         assert!(child.try_wait()?.is_some());
-        assert!(snapshot(dir, || true)?.find(&key).is_err());
+        let after = snapshot(dir, || true)?;
+        assert!(after.find(&key).is_err());
+        assert!(after.find(&descendant).is_ok());
+        drop(child.stdin.take());
+        let deadline = Instant::now() + std::time::Duration::from_secs(8);
+        while snapshot(dir, || true)?.find(&descendant).is_ok() {
+            assert!(Instant::now() < deadline, "stdin EOF did not release child");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         assert_eq!(
             db(dir)?.query_row(
                 "SELECT count(*) FROM stop_log WHERE status='exited'",

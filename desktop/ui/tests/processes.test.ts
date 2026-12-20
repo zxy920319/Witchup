@@ -42,10 +42,14 @@ it("limits selections, invalidates recycled PIDs and clears on page change", asy
   expect(boxes[0].element.hasAttribute("disabled")).toBe(true);
   for (const box of boxes.slice(1, 11)) await box.setValue(true);
   expect(boxes[11].element.hasAttribute("disabled")).toBe(true);
-  await read(v, view("2"));
+  const refreshed = view("2");
+  refreshed.report.rows.splice(1, 11);
+  await read(v, refreshed);
+  expect(v.text()).not.toContain("3030");
   const disabled = () =>
     v.get("[data-stop-selected]").element.hasAttribute("disabled");
   expect(disabled()).toBe(true);
+  await read(v, view("3"));
   await v.findAll("input[type=checkbox]")[1].setValue(true);
   await v.findAll("footer button")[1].trigger("click");
   expect(disabled()).toBe(true);
