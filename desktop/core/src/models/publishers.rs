@@ -103,6 +103,7 @@ fn load_or_update(
     use rusqlite::{OptionalExtension, params};
     let mut db = crate::store::control(dir)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS public_model_lists(publisher TEXT PRIMARY KEY,stamp INTEGER NOT NULL,items BLOB NOT NULL)")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS public_model_failures(publisher TEXT PRIMARY KEY,stamp INTEGER NOT NULL)")?;
     let mut cache = Cache::default();
     let mut stamps = BTreeMap::new();
     for org in PUBLISHERS {
@@ -130,12 +131,22 @@ fn load_or_update(
     let mut result = Vec::new();
     for org in PUBLISHERS {
         let entries = cache.entries.remove(org).unwrap_or_default();
-        let unavailable = errors.contains(&org);
-        if attempted && !unavailable {
+        if errors.contains(&org) {
+            tx.execute("INSERT INTO public_model_failures VALUES(?,?) ON CONFLICT(publisher) DO UPDATE SET stamp=excluded.stamp WHERE excluded.stamp>=stamp", params![org,now])?;
+        } else if attempted {
+            tx.execute(
+                "DELETE FROM public_model_failures WHERE publisher=? AND stamp<=?",
+                params![org, now],
+            )?;
             let bytes = serde_json::to_vec(&entries)?;
             tx.execute("INSERT INTO public_model_lists VALUES(?,?,?) ON CONFLICT(publisher) DO UPDATE SET stamp=excluded.stamp,items=excluded.items WHERE excluded.stamp>stamp",params![org,now,bytes])?;
             stamps.insert(org, now);
         }
+        let unavailable = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM public_model_failures WHERE publisher=? AND stamp>=?)",
+            params![org, stamps.get(org).copied().unwrap_or_default()],
+            |r| r.get(0),
+        )?;
         result.push(Source {
             publisher: org,
             at: stamps.get(org).copied(),
@@ -193,6 +204,12 @@ fn persisted_public_sources() -> crate::Result<()> {
     assert_eq!(first.iter().filter(|s| s.unavailable).count(), 1);
     assert_eq!(first.iter().map(|s| s.entries.len()).sum::<usize>(), 4);
     let cached = load_or_update(dir, 86499, true, |_| panic!(), &|| true)?;
+    assert_eq!(cached.iter().filter(|s| s.unavailable).count(), 1);
+    assert!(
+        cached
+            .iter()
+            .any(|s| s.publisher == "Qwen" && s.unavailable)
+    );
     assert_eq!(cached[0].entries[0].created_at, "2026-01-02");
     let offline = load_or_update(dir, 86500, true, |_| None, &|| true)?;
     assert!(offline.iter().all(|s| s.unavailable));
@@ -203,6 +220,11 @@ fn persisted_public_sources() -> crate::Result<()> {
         load_or_update(dir, 86502, false, |_| panic!(), &|| true)?[0].at,
         Some(100)
     );
+    let reopened = load_or_update(dir, 86503, false, |_| panic!(), &|| true)?;
+    assert!(reopened.iter().all(|s| s.unavailable));
+    let recovered = load_or_update(dir, 86504, true, online, &|| true)?;
+    assert_eq!(recovered.iter().filter(|s| s.unavailable).count(), 1);
+    assert_eq!(recovered[0].at, Some(86504));
     Ok(())
 }
 #[cfg(test)]

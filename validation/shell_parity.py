@@ -85,3 +85,32 @@ poll()
 assert not panel["history"] and panel["output"].get_nowait.call_count == 5
 panel["close_session"].assert_called_once()
 print("legacy analysis panel retained three pairs, reset and ignored late reply")
+
+# Replay the real deferred table fill, keeping the callback pending across a filter edit.
+table = next(x for x in ast.walk(app) if isinstance(x, ast.FunctionDef) and x.name == "table")
+parts = [x for x in table.body if isinstance(x, ast.FunctionDef)
+         and x.name in ("append_rows", "cancel_batch", "fill")]
+assert len(parts) == 3
+wrapper = ast.parse("def setup():\n    batch_job = None\n    return fill")
+wrapper.body[0].body[1:1] = parts
+tree = Mock()
+tree.after.return_value = "batch-2"
+q = Mock()
+q.get.side_effect = ["", "new"]
+rows = [([f"old-{i}.txt"], "", "", None, {}) for i in range(2000)]
+rows.append((["new.txt"], "", "", None, {}))
+fixture = dict(tree=tree, q=q, rows=rows, self=SimpleNamespace(page="文件"),
+               count=Mock(), blank=Mock(), state=[None, False], select=Mock())
+tree.get_children.return_value = []
+exec(compile(wrapper, "old table", "exec"), fixture)
+fill = fixture["setup"]()
+fill()
+assert tree.insert.call_count == 400
+tree.insert.reset_mock()
+tree.get_children.return_value = [str(i) for i in range(400)]
+fill()
+tree.after_cancel.assert_called_once_with("batch-2")
+tree.delete.assert_called_with(*tree.get_children.return_value)
+tree.insert.assert_called_once_with("", "end", iid="2000", values=["new.txt"], tags=())
+tree.selection_set.assert_called_with("2000")
+print("legacy delayed batch cancelled, 1/2001 selected by original index")

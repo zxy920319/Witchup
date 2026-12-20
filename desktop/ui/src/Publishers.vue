@@ -64,7 +64,7 @@ onBeforeUnmount(() => ++turn);
   <p v-for="feed in feeds" :key="feed.publisher">
     {{ feed.publisher }} · {{ feed.entries.length }} 条 ·
     {{ feed.at ? new Date(feed.at * 1000).toLocaleString() : "无缓存" }}
-    {{ feed.unavailable ? "本次不可用" : "" }}
+    {{ feed.unavailable ? "上次更新未成功" : "" }}
   </p>
   <template v-if="feeds.length">
     <input

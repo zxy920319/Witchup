@@ -29,4 +29,11 @@ it("does not fetch on entry or forward local queries", async () => {
   expect(v.text()).toContain("保留上次");
   expect(v.text()).toContain("Qwen/demo");
   v.unmount();
+  const reopened = mount(Publishers);
+  call.mockResolvedValueOnce([{ ...feed, unavailable: true }]);
+  await reopened.get("[data-cache]").trigger("click");
+  await flushPromises();
+  expect(reopened.text()).toContain("上次更新未成功");
+  expect(reopened.text()).toContain("Qwen/demo");
+  reopened.unmount();
 });

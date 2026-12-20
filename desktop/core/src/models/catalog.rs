@@ -153,6 +153,11 @@ mod tests {
         view.replace(good.as_bytes())?;
         for bad in [
             "{}".into(),
+            format!(
+                r#"{{"{name}":{row},"demo-v1.2-fp8.safetensors":{}}}"#,
+                row.replace("candidate", "")
+            ),
+            good.replace("https://huggingface.co/example/demo", "http://example.org"),
             good.replace("candidate", ""),
             good.replace("https:", "http:"),
             good.replace("example/demo", "../demo"),

@@ -44,9 +44,12 @@ with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as tm
     path.unlink()
     assert Review.toggle(describe(paused, True)) == path
     registration = {"url": source, "sha": hashlib.sha256(payload).hexdigest()}
+    before = path.stat()
+    assert before.st_ino
     uid = ops.hold(ops.ticket(path, "模型", registration))
     assert not path.exists()
     ops.release(uid)
+    assert before.st_dev == path.stat().st_dev and before.st_ino == path.stat().st_ino
     assert path.read_bytes() == payload
     print("legacy source guard, conflict, toggle, hold and byte-exact restore passed")
     with patch.object(services.o, "sql", wraps=ops.sql) as write, patch.object(services.o, "audit"):

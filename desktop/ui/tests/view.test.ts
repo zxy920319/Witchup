@@ -73,14 +73,25 @@ it("keeps same-size changes separate from unknown content", async () => {
 it("keeps stale pages out when a filter changes", async () => {
   const store = useInventory();
   store.history = [summary];
+  const rows = Array.from({ length: 2001 }, (_, entry) => ({
+    ...row,
+    entry,
+    path: entry === 2000 ? "new.txt" : `old-${entry}.txt`,
+  }));
+  mock.mockResolvedValueOnce(rows.slice(0, 51));
+  await store.load();
+  expect(store.more).toBe(true);
   let resolve: (rows: unknown[]) => void;
   mock.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
-  const earlier = store.load();
+  const earlier = store.load(50);
   store.filter = "new";
-  mock.mockResolvedValueOnce([{ ...row, path: "new.txt" }]);
+  mock.mockResolvedValueOnce([rows[2000]]);
   await store.load();
-  resolve!([row]);
+  resolve!(rows.slice(50, 101));
   await earlier;
+  expect(store.files).toEqual([rows[2000]]);
+  expect(store.offset).toBe(0);
+  expect(store.more).toBe(false);
   expect(store.files[0].path).toBe("new.txt");
 });
 it("uses a sentinel row and never requests an empty next page", async () => {

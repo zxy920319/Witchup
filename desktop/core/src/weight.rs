@@ -377,11 +377,14 @@ fn weight_round_trip() -> Result<()> {
     assert!(paused.apply(Action::Enable, |_| true, || true)?);
     let active = current()?;
     assert!(active.apply(register(), |_| true, || true)?);
+    let file_id = || crate::review::checkout_identity(&fs::File::open(&original)?);
+    let registered_id = file_id()?;
     assert!(active.apply(hold(), |_| true, || true)?);
     assert!(!original.exists());
     let id = records(dir)?.holds[0].id;
     assert!(present(dir, root, id)?);
     restore(dir, root, id, image)?;
+    assert_eq!(file_id()?, registered_id);
     assert_eq!(fs::read(&original)?, b"fixture-weight");
     fs::remove_dir(root.join(".witchup-vault-hold"))?;
     let again = current()?;
