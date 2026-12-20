@@ -13,6 +13,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$PackageSha256,
     [Parameter(Mandatory,ParameterSetName='Switch')][string]$Package,
     [Parameter(Mandatory,ParameterSetName='Recover')][switch]$Recover,
+    [Parameter(ParameterSetName='Recover')][string]$RepairPackage,
     [switch]$InternalSigned
 )
 $ErrorActionPreference='Stop'
@@ -155,9 +156,61 @@ try {
         throw 'Restart required. Keep the pending record for post-restart recovery.'
     }
     if ($code -in 0,3010,1641 -or ($null -eq $code -and $observed -eq $ToManifest)) {
-        Assert-Health $To $ToManifest
+        $repair=Join-Path $data "update-$($record.id).repair"
+        $repaired=Test-Path -LiteralPath $repair
+        if ($repaired) {
+            $boot=(Get-Content -LiteralPath $repair -Raw | ConvertFrom-Json).boot
+            if (!$boot) { throw 'Invalid repair intent' }
+            if (Test-Path -LiteralPath "$repair.exit") {
+                $rc=(Get-Content -LiteralPath "$repair.exit" -Raw | ConvertFrom-Json).exit
+                if (($rc -isnot [int] -and $rc -isnot [long]) -or $rc -notin 0,3010,1641) {
+                    throw 'Repair failed. Preserve pending data for manual recovery.'
+                }
+            } else { $rc=$null }
+            if ($rc -ne 0 -and (Get-BootStamp) -eq $boot) { throw 'Restart before inspecting repair outcome' }
+        }
+        try { Assert-Health $To $ToManifest } catch {
+            if (!$Recover -or !$RepairPackage -or $code -ne 0 -or $repaired) { throw }
+            $path=(Resolve-Path -LiteralPath $RepairPackage).Path
+            Assert-LocalFolder (Split-Path $path)
+            if ($path -notmatch '^[A-Za-z]:\\[^":]+\.msi$' -or
+                ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Expected original local MSI'
+            }
+            $lock=[IO.File]::Open($path,'Open','Read','Read')
+            try {
+                $sig=Get-AuthenticodeSignature -LiteralPath $path
+                if ((Get-FileHash -InputStream $lock).Hash -ne $PackageSha256 -or
+                    $sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
+                    $sig.SignerCertificate.Thumbprint -ne $SignerThumbprint -or
+                    (!$InternalSigned -and $sig.SignerCertificate.Subject -eq $sig.SignerCertificate.Issuer)) {
+                    throw 'Repair source mismatch'
+                }
+                & "$PSScriptRoot/check-layout.ps1" $path $To.ToString()
+                $engine=New-Object -ComObject WindowsInstaller.Installer
+                $products=@($engine.RelatedProducts('{ECA12882-FCC1-4D25-BA99-425069625DCC}') | ForEach-Object { $_ })
+                $db=$engine.OpenDatabase($path,0)
+                $view=$db.OpenView('SELECT `Value` FROM `Property` WHERE `Property` = ''ProductCode''')
+                try { [void]$view.Execute(); $product=$view.Fetch().StringData(1) }
+                finally { [void]$view.Close() }
+                $location=Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Witchup\DesktopPreview' -Name InstallLocation
+                if ($products.Count -ne 1 -or $products[0] -ne $product -or
+                    $engine.ProductState($product) -ne 5 -or $engine.ProductInfo($product,'VersionString') -ne $To.ToString() -or
+                    $location.TrimEnd('\') -ne $root.TrimEnd('\')) { throw 'Repair requires the registered target' }
+                Save-Record $repair @{boot=Get-BootStamp;product=$product}
+                $argsList='/fa "'+$path+'" /qn /norestart REBOOT=ReallySuppress /Lwe "'+$repair+'.log"'
+                $proc=Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'msiexec.exe') -ArgumentList $argsList -WindowStyle Hidden -Wait -PassThru
+                try { $rc=$proc.ExitCode; Save-Record "$repair.exit" @{exit=$rc} }
+                finally { $proc.Dispose() }
+                if ($rc -in 3010,1641) { throw 'Restart then run -Recover without repair' }
+                if ($rc -ne 0) { throw 'Repair failed. Do not retry.' }
+            } finally { $lock.Dispose() }
+            Assert-Health $To $ToManifest
+            $repaired=$true
+        }
         $after=Get-ColdCheckpoint $ToManifest
         $decision=if ($null -eq $code) { 'target_verified_after_restart' } else { 'updated' }
+        if ($repaired) { $decision='target_verified_after_repair_attempt' }
     } else {
         # A failed MSI may have rolled itself back. Never assume that it did.
         Assert-Health $From $FromManifest

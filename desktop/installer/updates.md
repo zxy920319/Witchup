@@ -1,5 +1,13 @@
 # Local component comparison
 
+For an update with exit 0 and failed target health, run switch-update.ps1
+with the original pins and baseline, replacing -Package with -Recover
+-RepairPackage <original MSI>. This permits one forced file repair of the
+registered target only. Plain -Recover never initiates repair. Keep the
+pending marker and repair receipts. After restart use plain -Recover.
+Missing receipts require a new boot. A failed repair requires manual review.
+Neither path restores history or authorizations.
+
 The **组件版本** section of **设备与权限** opens a native folder picker on a verified installation. Select a local directory containing the extracted host, Worker and components.json. Desktop compares it to its own directory, checks its own running version and embedded Worker pin, and reports changed components. The directory selection does not establish a release source. The UI leaves new versions deferred while release evidence and task state remain unknown.
 
 The UI samples live scan, copy, cleanup and delegated work plus a read-only transaction on the local coordination database. It displays categories only. A missing or unreadable database, incomplete ledger or unresolved outcome is marked unknown. This snapshot cannot authorize a switch or stop a writer.
