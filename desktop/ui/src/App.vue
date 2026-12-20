@@ -718,6 +718,9 @@ onUnmounted(() => {
         :started="store.last.started"
         :status="store.last.status"
       />
+      <p class="meta" v-if="store.last.mft_directories != null">
+        {{ store.last.mft_directories ? 'MFT 索引覆盖 ' + store.last.mft_directories + ' 个目录' : '未使用 MFT，已按普通权限盘点' }}
+      </p>
       <p class="meta" v-if="store.last.journal_directories != null">
         NTFS 变更日志 · 本次枚举 {{ store.last.journal_directories }} 个目录
       </p>

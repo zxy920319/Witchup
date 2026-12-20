@@ -16,7 +16,7 @@ impl Cursor {
             && self.next <= j.NextUsn
     }
 }
-fn query(root: &File) -> Result<USN_JOURNAL_DATA_V0> {
+pub(super) fn query(root: &File) -> Result<USN_JOURNAL_DATA_V0> {
     let mut j = USN_JOURNAL_DATA_V0::default();
     let mut got = 0;
     let size = size_of_val(&j) as u32;
@@ -98,59 +98,87 @@ impl Snapshot {
             }
         }
         let mut dirty = HashSet::new();
-        let mut req = READ_USN_JOURNAL_DATA_V1 {
-            StartUsn: self.cursor.next,
-            ReasonMask: u32::MAX,
-            UsnJournalID: self.cursor.id,
-            MinMajorVersion: 2,
-            MaxMajorVersion: 2,
-            ..Default::default()
-        };
-        let mut buf = vec![0u8; 65536];
-        for _ in 0..256 {
-            if req.StartUsn == j.NextUsn {
-                return Ok(dirty);
+        replay(g, root, &self.cursor, j, |file, parent| {
+            if owners.get(&parent) == Some(&parent) {
+                dirty.insert(parent);
             }
-            g.check()?;
-            let mut got = 0;
-            if unsafe {
-                DeviceIoControl(
-                    root.as_raw_handle(),
-                    FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
-                    std::ptr::from_ref(&req).cast(),
-                    size_of_val(&req) as u32,
-                    buf.as_mut_ptr().cast(),
-                    buf.len() as u32,
-                    &mut got,
-                    std::ptr::null_mut(),
-                )
-            } == 0
-                || got < 8
-            {
-                return Err("journal unavailable".into());
-            }
-            let next = i64::from_le_bytes(field(&buf, 0)?);
-            if next <= req.StartUsn {
-                return Err("journal stalled".into());
-            }
-            records(&buf[8..got as usize], |file, parent| {
-                if owners.get(&parent) == Some(&parent) {
-                    dirty.insert(parent);
+            if let Some(&owner) = owners.get(&file) {
+                dirty.insert(owner);
+                if let Some(extra) = aliases.remove(&file) {
+                    dirty.extend(extra);
                 }
-                if let Some(&owner) = owners.get(&file) {
-                    dirty.insert(owner);
-                    if let Some(extra) = aliases.remove(&file) {
-                        dirty.extend(extra);
-                    }
-                }
-            })?;
-            req.StartUsn = next.min(j.NextUsn);
-        }
-        Err("journal replay budget exceeded".into())
+            }
+        })?;
+        Ok(dirty)
     }
 }
 
-fn identity(handle: &File) -> Result<u64> {
+pub(super) fn changes(
+    g: &Grant,
+    from: &USN_JOURNAL_DATA_V0,
+    visit: impl FnMut(u64, u64),
+) -> Result<USN_JOURNAL_DATA_V0> {
+    let root = g.pins.last().ok_or("missing pin")?;
+    let end = query(root)?;
+    let cursor = Cursor {
+        id: from.UsnJournalID,
+        next: from.NextUsn,
+    };
+    if !cursor.valid(&end) {
+        return Err("journal gap".into());
+    }
+    replay(g, root, &cursor, &end, visit)?;
+    Ok(end)
+}
+fn replay(
+    g: &Grant,
+    root: &File,
+    cursor: &Cursor,
+    j: &USN_JOURNAL_DATA_V0,
+    mut visit: impl FnMut(u64, u64),
+) -> Result<()> {
+    let mut req = READ_USN_JOURNAL_DATA_V1 {
+        StartUsn: cursor.next,
+        ReasonMask: u32::MAX,
+        UsnJournalID: cursor.id,
+        MinMajorVersion: 2,
+        MaxMajorVersion: 2,
+        ..Default::default()
+    };
+    let mut buf = vec![0u8; 65536];
+    for _ in 0..256 {
+        if req.StartUsn == j.NextUsn {
+            return Ok(());
+        }
+        g.check()?;
+        let mut got = 0;
+        if unsafe {
+            DeviceIoControl(
+                root.as_raw_handle(),
+                FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
+                std::ptr::from_ref(&req).cast(),
+                size_of_val(&req) as u32,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        } == 0
+            || got < 8
+        {
+            return Err("journal unavailable".into());
+        }
+        let next = i64::from_le_bytes(field(&buf, 0)?);
+        if next <= req.StartUsn {
+            return Err("journal stalled".into());
+        }
+        records(&buf[8..got as usize], &mut visit)?;
+        req.StartUsn = next.min(j.NextUsn);
+    }
+    Err("journal replay budget exceeded".into())
+}
+
+pub(super) fn identity(handle: &File) -> Result<u64> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error().into());
@@ -300,6 +328,11 @@ impl Walk<'_> {
                 } else {
                     let label = format!("{prefix}{name}");
                     let path = Path::new(&label);
+                    let bytes = if bytes == 0 {
+                        quick::check_empty(&self.g.root.join(path))
+                    } else {
+                        bytes
+                    };
                     let kind = crate::models::category(path, bytes, category(path));
                     if self.previous != 0
                         && let Some(old) = lookup
@@ -358,7 +391,7 @@ impl Walk<'_> {
 // is never an authority for a new grant or a path outside the pinned tree.
 fn seal_key(g: &Grant, run: i64) -> Result<[u8; 32]> {
     let mut hash = Sha256::new();
-    hash.update(b"quick-journal-v1");
+    hash.update(b"quick-journal-v2");
     hash.update(g.scope()?);
     hash.update(g.root.to_str().ok_or("invalid root")?);
     hash.update(run.to_le_bytes());
@@ -486,6 +519,9 @@ pub(super) fn index(
     previous: Option<(i64, u64, u64)>,
     mut progress: impl FnMut(&Summary),
 ) -> Result<()> {
+    if g.mft.is_some() {
+        return mft::index(g, tx, s, progress);
+    }
     if g.journal && g.extra.is_empty() {
         tx.execute_batch("SAVEPOINT journal_walk")?;
         let mut candidate = s.clone();

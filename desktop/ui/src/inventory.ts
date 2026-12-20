@@ -23,6 +23,7 @@ export interface Scan {
   links: number;
   offline: number;
   journal_directories?: number;
+  mft_directories?: number;
   usn_checked?: number;
   reused?: number;
   errors: number;

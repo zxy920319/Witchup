@@ -37,6 +37,8 @@ fn main() {
         );
         assert!(pin("WITCHUP_CLIENT_SHA256").is_some(), "missing Client pin");
     }
+    let mft = pin("WITCHUP_MFT_IMAGE_SHA256");
+    assert!(mft.is_none() || cert.is_some(),"MFT requires signed worker policy");
     let hash = build.or_else(|| {
         fs::read(&path)
             .ok()
@@ -45,7 +47,7 @@ fn main() {
     fs::write(
         out.join("worker.rs"),
         format!(
-            "const PIN: Option<[u8;32]> = {hash:?};\nconst WORKER_CERT: Option<[u8;32]> = {cert:?};"
+            "const PIN: Option<[u8;32]> = {hash:?};\nconst WORKER_CERT: Option<[u8;32]> = {cert:?};\nconst MFT_PIN: Option<[u8;32]> = {mft:?};"
         ),
     )
     .unwrap();

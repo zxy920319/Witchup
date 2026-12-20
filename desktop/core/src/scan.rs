@@ -182,6 +182,7 @@ pub mod cache;
 pub mod cleanup;
 pub mod edits;
 mod journal;
+pub mod mft;
 pub mod observer;
 pub mod projects;
 mod quick;
@@ -196,6 +197,8 @@ pub struct Grant {
     prefix: String,
     quick: bool,
     journal: bool,
+    mft: Option<mft::Request>,
+    layout: Option<Arc<mft::Table>>,
     minimum: u64,
     collection: Option<bool>,
     pins: Arc<Vec<File>>,
@@ -510,6 +513,8 @@ impl Grant {
             minimum: 0,
             quick: false,
             journal: false,
+            mft: None,
+            layout: None,
             collection: None,
             pins,
             _exclusion_pins: Arc::new(exclusion_pins),
@@ -972,6 +977,9 @@ fn run_scan(
             "INSERT INTO checkpoint VALUES(?,?,?)",
             params![id, summary.files, summary.bytes],
         )?;
+        if let Some(used) = summary.mft_directories {
+            tx.execute("INSERT INTO mft_usage VALUES(?,?)", params![id, used])?;
+        }
         if let Some(previous) = previous
             && summary.errors == 0
             && summary.offline == 0

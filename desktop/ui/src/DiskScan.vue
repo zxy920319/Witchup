@@ -9,7 +9,13 @@ const props = defineProps<{
   reconcile: boolean;
   size: (n: number | null) => string;
 }>();
-type Disk = { letter: string; token: string; total: number; free: number };
+type Disk = {
+  mft?: boolean;
+  letter: string;
+  token: string;
+  total: number;
+  free: number;
+};
 const store = useInventory(),
   disks = ref<Disk[]>([]),
   chosen = ref<string[]>([]),
@@ -17,6 +23,7 @@ const store = useInventory(),
   starting = ref(false),
   error = ref("");
 const quick = ref(true);
+const mft = ref(false);
 const key = "inventory.drives.v1";
 const locked = computed(() => store.busy || store.state.busy || starting.value);
 const selected = computed(() =>
@@ -130,6 +137,18 @@ async function directories(kind: "add" | "list") {
   }
 }
 const extra = computed(() => folders.value[mode.value]);
+watch(
+  () => [
+    mode.value,
+    props.hash,
+    quick.value,
+    chosen.value.join(","),
+    extra.value.length,
+  ],
+  () => {
+    mft.value = false;
+  },
+);
 const hasScope = computed(
   () =>
     extra.value.length > 0 ||
@@ -149,7 +168,15 @@ async function start() {
     if (
       await invoke<boolean>("scan_disks", {
         ...(mode.value === "files" && !hash && quick.value
-          ? { quick: true }
+          ? {
+              quick: true,
+              ...(mft.value &&
+              selected.value[0]?.mft &&
+              selection.length === 1 &&
+              !ids.length
+                ? { mft: true }
+                : {}),
+            }
           : {}),
         selection: mode.value === "files" ? selection : [],
         hash,
@@ -174,6 +201,7 @@ async function start() {
   } catch (e) {
     error.value = typeof e === "string" ? e : "磁盘扫描未能启动，请刷新重试。";
   } finally {
+    mft.value = false;
     starting.value = false;
   }
 }
@@ -308,6 +336,22 @@ onBeforeUnmount(() => {
         >读取目录列表和逻辑大小。需要分配空间与文件操作时，请取消勾选。</span
       ></label
     >
+    <label
+      v-if="
+        mode === 'files' &&
+        !hash &&
+        quick &&
+        selected.length === 1 &&
+        !extra.length &&
+        selected[0]?.mft
+      "
+    >
+      <input type="checkbox" data-mft v-model="mft" :disabled="locked" />MFT
+      盘点（需管理员确认）
+      <span
+        >仅用于本次整盘扫描。会在内存处理整卷文件名和大小，包含私密目录。不可用时自动回退。</span
+      >
+    </label>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="mode !== 'files'">
       请设置本预设的目录，独立扫描，不含上方磁盘。已选

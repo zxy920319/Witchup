@@ -11,9 +11,29 @@ struct Batch {
     links: u64,
     errors: u64,
 }
+// NTFS directory entries can retain a zero size while the file is open.
+// Ask only for attributes, after scope checks and while the parent is pinned.
+// Never follow a substituted reparse point or request file data.
+pub(super) fn check_empty(path: &Path) -> u64 {
+    let metadata = File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
+        .open(path)
+        .and_then(|f| f.metadata());
+    match metadata {
+        Ok(m)
+            if m.is_file() && m.file_attributes() & (BLOCK | FILE_ATTRIBUTE_REPARSE_POINT) == 0 =>
+        {
+            m.len()
+        }
+        _ => 0,
+    }
+}
 fn walk(
     g: &Grant,
     dir: &Path,
+    pin: &File,
     depth: u16,
     out: &SyncSender<Batch>,
     batch: &mut Batch,
@@ -23,12 +43,23 @@ fn walk(
         batch.errors += 1;
         return Ok(());
     }
-    let mut listing = match Entries::open(dir) {
-        Ok(l) => l,
-        Err(e) if depth == 0 => return Err(e.into()),
-        Err(_) => {
-            batch.errors += 1;
-            return Ok(());
+    // NTFS has internal entries at the volume root which the Win32
+    // namespace hides. Always obtain that first listing through Win32.
+    let cached = g
+        .layout
+        .as_ref()
+        .filter(|_| depth != 0)
+        .and_then(|table| table.children(pin));
+    let mut listing = if cached.is_some() {
+        None
+    } else {
+        match Entries::open(dir) {
+            Ok(l) => Some(l),
+            Err(e) if depth == 0 => return Err(e.into()),
+            Err(_) => {
+                batch.errors += 1;
+                return Ok(());
+            }
         }
     };
     let rel = dir.strip_prefix(&g.root)?.to_str().ok_or("invalid path")?;
@@ -37,9 +68,17 @@ fn walk(
         prefix.push_str(rel);
         prefix.push('\\');
     }
-    while let Some(entry) = listing.next() {
+    let mut cached = cached.unwrap_or_default().iter();
+    loop {
+        let entry = if let Some(l) = &mut listing {
+            let Some(entry) = l.next() else { break };
+            entry.map(|(name, attr)| (name, attr, l.logical_size()))
+        } else {
+            let Some(item) = cached.next() else { break };
+            Ok((std::ffi::OsString::from(&item.name), item.attr, item.bytes))
+        };
         g.check()?;
-        let Ok((name, attr)) = entry else {
+        let Ok((name, attr, bytes)) = entry else {
             batch.errors += 1;
             continue;
         };
@@ -74,10 +113,14 @@ fn walk(
                 batch.errors += 1;
                 continue;
             };
-            walk(g, &path, depth + 1, out, batch)?;
+            walk(g, &path, &_pin, depth + 1, out, batch)?;
             continue;
         }
-        let bytes = listing.logical_size();
+        let bytes = if bytes == 0 {
+            check_empty(&dir.join(name))
+        } else {
+            bytes
+        };
         let label = format!("{prefix}{name}");
         let relative = Path::new(&label[g.prefix.len()..]);
         let kind = crate::models::category(relative, bytes, category(relative));
@@ -134,7 +177,14 @@ pub(super) fn index(
                 let out = send.clone();
                 tasks.push(scope.spawn(move || -> Result<()> {
                     let mut batch = Batch::default();
-                    walk(root, &root.root, 0, &out, &mut batch)?;
+                    walk(
+                        root,
+                        &root.root,
+                        root.pins.last().ok_or("missing pin")?,
+                        0,
+                        &out,
+                        &mut batch,
+                    )?;
                     out.send(batch).map_err(|_| "index stopped")?;
                     Ok(())
                 }));
@@ -234,7 +284,14 @@ print(round(listing*1000,2),"old_report_ms",round(elapsed*1000,2))
             if mode == "list" {
                 let (send, recv) = sync_channel(128);
                 let mut tail = Batch::default();
-                walk(&grant, &grant.root, 0, &send, &mut tail)?;
+                walk(
+                    &grant,
+                    &grant.root,
+                    grant.pins.last().unwrap(),
+                    0,
+                    &send,
+                    &mut tail,
+                )?;
                 send.send(tail).unwrap();
                 drop(send);
 
@@ -418,4 +475,38 @@ fn restart_speed() -> Result<()> {
         }
     }
     Ok(())
+}
+
+// The standalone comparison never opens a database or stores file names.
+type Measurement = (Vec<([u8; 32], u64)>, u64, u64, u64);
+pub(super) fn measure(g: &Grant) -> Result<Measurement> {
+    std::thread::scope(|scope| {
+        let (send, recv) = sync_channel(4);
+        let work = scope.spawn(move || -> Result<()> {
+            let mut batch = Batch::default();
+            walk(
+                g,
+                &g.root,
+                g.pins.last().ok_or("missing root")?,
+                0,
+                &send,
+                &mut batch,
+            )?;
+            send.send(batch).map_err(|_| "stopped")?;
+            Ok(())
+        });
+        let mut result = Measurement::default();
+        for batch in recv {
+            result.1 += batch.errors;
+            result.2 += batch.links;
+            result.3 += batch.offline;
+            for (name, size, _) in batch.rows {
+                result.0.push((Sha256::digest(name).into(), size));
+            }
+        }
+        work.join().map_err(|_| "walk failed")??;
+        result.0.sort_unstable();
+        g.check_root()?;
+        Ok(result)
+    })
 }
