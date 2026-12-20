@@ -76,6 +76,12 @@ function Read-Plan {
 $pin=[IO.File]::Open($exe,'Open','Read','Read')
 try {
     if ((Get-FileHash -InputStream $pin).Hash -ne $DesktopSha256) { throw 'Desktop binary changed' }
+    if ($Action -eq 'recover' -or ($Action -eq 'submit' -and !(Test-Path -LiteralPath $receipt))) {
+        $info=Start-Endpoint @('--local-client-info') ([byte[]]::new(0)) | ConvertFrom-Json
+        if ($info.protocol -ne 1 -or $info.actions -notcontains $Action -or $info.ready -isnot [bool] -or !$info.ready) {
+            throw "Desktop task protocol unavailable ($($info.reason)). No plan sent."
+        }
+    }
     if ($Action -eq 'recover') {
         $plan=Read-Plan
         $answer=Start-Endpoint @('--recover-task') $plan | ConvertFrom-Json

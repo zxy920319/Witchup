@@ -316,17 +316,33 @@ struct Client {
     cwd: tempfile::TempDir,
     image: std::path::PathBuf,
 }
+fn pinned_client(pins: &mut Pins) -> Result<std::path::PathBuf> {
+    let (image, digest) = if cfg!(debug_assertions) {
+        (
+            std::env::current_exe()?.with_file_name("witchup-client.exe"),
+            option_env!("WITCHUP_CLIENT_SHA256"),
+        )
+    } else {
+        (
+            profile()?.join(r".local\bin\witchup.exe"),
+            option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256"),
+        )
+    };
+    let file = pins.file(&image, digest.ok_or("missing client protocol pin")?)?;
+    if !cfg!(debug_assertions) {
+        super::package::signed(&image, &file)?;
+    }
+    Ok(image)
+}
+
+pub fn task_client_ready() -> bool {
+    pinned_client(&mut Pins::default()).is_ok()
+}
+
 impl Client {
     fn open(target: Target) -> Result<Self> {
-        if !cfg!(debug_assertions) {
-            return Err("release signature pending".into());
-        }
-        let image = std::env::current_exe()?.with_file_name("witchup-client.exe");
         let mut pins = Pins::default();
-        pins.file(
-            &image,
-            option_env!("WITCHUP_CLIENT_SHA256").ok_or("missing client pin")?,
-        )?;
+        let image = pinned_client(&mut pins)?;
         let cwd = tempfile::tempdir()?;
         pins.dir(cwd.path())?;
         Ok(Self {

@@ -1043,10 +1043,37 @@ fn main() {
         std::process::exit(witchup_core::migration::preflight::run());
     }
     let check = std::env::args_os().skip(1).eq(["--self-check"]);
-    if check || !cfg!(debug_assertions) {
+    let info = std::env::args_os().skip(1).eq(["--local-client-info"]);
+    let task_host = std::env::args_os().skip(1).eq(["--desktop-schedule-client"])
+        || std::env::args_os().skip(1).eq(["--recover-task"]);
+    if check || info || task_host || !cfg!(debug_assertions) {
         use witchup_core::distribution;
         let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
         let status = distribution::inspect(PIN);
+        if info || task_host {
+            let trusted = cfg!(debug_assertions) || status == distribution::Status::Verified;
+            let ready = trusted && runtime.is_some()
+                && witchup_core::tools::proposal::task_client_ready();
+            if info {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                let reason = if !trusted {
+                    "distribution"
+                } else if runtime.is_none() {
+                    "webview"
+                } else if !ready {
+                    "client"
+                } else {
+                    "ready"
+                };
+                let _ = writeln!(out, r#"{{"protocol":1,"ready":{ready},"reason":"{reason}","actions":["submit","status","cancel","recover"]}}"#);
+                let _ = out.flush();
+                std::process::exit(if ready { 0 } else { 45 });
+            }
+            if !ready {
+                std::process::exit(45);
+            }
+        }
         if check {
             let code =
                 distribution::diagnose(status, runtime.as_deref(), env!("CARGO_PKG_VERSION"));
@@ -1116,7 +1143,7 @@ fn main() {
                 app.manage(gate?);
             }
             recover(&dir).map_err(std::io::Error::other)?;
-            if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--recover-task"]) {
+            if task_host && std::env::args_os().skip(1).eq(["--recover-task"]) {
                 std::process::exit(witchup_core::client::task::recover(&dir));
             }
             app.manage(Arc::new(Desktop {
@@ -1147,7 +1174,7 @@ fn main() {
                 && std::env::args_os().skip(1).eq(["--desktop-schedule"])
             {
                 proposal::load_schedule(app.state::<Arc<Desktop>>().inner().clone());
-            } else if cfg!(debug_assertions)
+            } else if task_host
                 && std::env::args_os()
                     .skip(1)
                     .eq(["--desktop-schedule-client"])
