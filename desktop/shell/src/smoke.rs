@@ -442,6 +442,28 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(110);
     }
+    let trial = witchup_core::saved::remember(&state.dir, &root)?;
+    let count = history(&state.dir)?.len();
+    state.job.lock().unwrap().patrol.root = Some(trial);
+    reports::tick(state.inner());
+    if !until(|| state.job.lock().unwrap().grant.is_none())
+        || history(&state.dir)?.len() != count + 1
+    {
+        return Ok(115);
+    }
+    reports::tick(state.inner());
+    if state.job.lock().unwrap().grant.is_some() || history(&state.dir)?.len() != count + 1 {
+        return Ok(116);
+    }
+    state.job.lock().unwrap().patrol = Default::default();
+    witchup_core::saved::forget(&state.dir, trial)?;
+    w.eval("document.querySelector('[data-report]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('[data-arm]')?.disabled&&document.querySelector('main meter'))location.hash='patrol-ready'");
+        w.url().is_ok_and(|s| s.fragment() == Some("patrol-ready"))
+    }) {
+        return Ok(117);
+    }
     Ok(0)
 }
 

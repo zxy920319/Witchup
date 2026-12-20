@@ -49,7 +49,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
             if cleanup::confirm_action(
                 w,
                 &format!(
-                    "为当前 Windows 用户保存以下目录？仅保存选择，不自动扫描。每次扫描需重新确认。\n{name}"
+                    "为当前 Windows 用户保存以下目录？仅保存选择，不自动扫描。手动扫描需逐次确认，定时扫描须另行授权。\n{name}"
                 ),
                 windows_sys::w!("保存扫描目录"),
             ) && visible(w)
@@ -74,6 +74,9 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
             {
                 {
                     let mut j = d.job.lock().unwrap();
+                    if j.patrol.root == Some(id) {
+                        j.patrol = Default::default();
+                    }
                     if j.saved_root == Some(id)
                         && let Some(grant) = &j.grant
                     {

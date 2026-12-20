@@ -33,6 +33,7 @@ mod explain;
 mod model_review;
 mod processes;
 mod proposal;
+mod reports;
 mod resident;
 #[cfg(feature = "smoke")]
 mod smoke;
@@ -40,6 +41,7 @@ mod vault;
 
 #[derive(Default)]
 struct Job {
+    patrol: reports::Plan,
     batch: Vec<proposal::batch::Slot>,
     handoff_check: Option<Observation>,
     schedule: Option<witchup_core::tools::proposal::Schedule>,
@@ -96,6 +98,7 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) {
 }
 #[derive(Serialize)]
 struct View {
+    capacity_notice: Option<String>,
     batch: Vec<proposal::batch::Row>,
     handoff_check: Option<Observation>,
     schedule: Option<witchup_core::tools::proposal::Schedule>,
@@ -121,6 +124,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
     }
     let (batch, sequence) = proposal::batch::snapshot(&job);
     View {
+        capacity_notice: job.patrol.notice.clone(),
         batch,
         proposal: job.card.clone(),
         handoff_check: job.handoff_check,
@@ -235,6 +239,7 @@ fn begin_scan(
         j.failure = res.is_err() && grant.active();
         j.grant = None;
         j.saved_root = None;
+        j.patrol.running = false;
         j.last = None;
         j.sequence += 1;
     });
@@ -315,6 +320,9 @@ fn main() {
                 dir,
                 job: Mutex::default(),
             }));
+            if cfg!(debug_assertions) && std::env::args_os().len() == 1 {
+                reports::timer(app.state::<Arc<Desktop>>().inner().clone());
+            }
             // Only a native launcher may select a scoped plan, never the WebView.
             if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
                 proposal::batch::load(app.state::<Arc<Desktop>>().inner().clone())
@@ -509,6 +517,7 @@ fn main() {
             proposal::recent_tasks,
             proposal::selected_answer,
             pick_scan,
+            reports::patrol,
             choices::scan_choices,
             choices::scan_choice,
             cancel,

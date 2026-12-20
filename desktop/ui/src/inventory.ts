@@ -65,6 +65,7 @@ interface Snapshot {
   schedule_error?: boolean;
   proposal?: import("./Proposal.vue").Proposal | null;
   startup_check?: "checking" | "matched" | "mismatch" | "unavailable" | null;
+  capacity_notice?: string | null;
   sequence: number;
   paused: boolean;
   busy: boolean;

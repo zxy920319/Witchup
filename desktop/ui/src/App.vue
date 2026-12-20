@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Report from "./Report.vue";
 import Environment from "./Environment.vue";
 import ExplainScan from "./ExplainScan.vue";
 import ModelReview from "./ModelReview.vue";
@@ -47,6 +48,7 @@ type Section =
   | "cleanup"
   | "apps"
   | "tasks"
+  | "report"
   | "environment"
   | "processes";
 const section = ref<Section>("files");
@@ -288,6 +290,15 @@ onUnmounted(() => {
     >
       <Boxes />工具环境
     </button>
+    <button
+      data-report
+      :class="{ selected: section === 'report' }"
+      @click="section = 'report'"
+    >
+      <Clock3 />巡检与报告<span v-if="store.state.capacity_notice" role="alert">
+        · 容量提醒</span
+      >
+    </button>
     <p>Assistant</p>
     <button
       data-tasks
@@ -309,8 +320,13 @@ onUnmounted(() => {
     :paused="store.state.paused"
     @refresh="store.refresh"
   />
+  <Report
+    v-if="section === 'report'"
+    :size="size"
+    :notice="store.state.capacity_notice"
+  />
   <Environment
-    v-if="section === 'environment'"
+    v-else-if="section === 'environment'"
     :id="store.last?.id ?? null"
     :key="store.last?.id"
   />

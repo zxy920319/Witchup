@@ -6,7 +6,7 @@ fn visible(window: &tauri::WebviewWindow) -> bool {
     cfg!(debug_assertions) && window.label() == "main" && window.is_visible().unwrap_or(false)
 }
 
-fn reveal(path: &std::path::Path) -> witchup_core::Result<()> {
+pub(super) fn reveal(path: &std::path::Path) -> witchup_core::Result<()> {
     use std::{ffi::c_void, os::windows::ffi::OsStrExt};
     #[link(name = "shell32")]
     unsafe extern "system" {
