@@ -456,6 +456,7 @@ fn main() {
             resident::read_models,
             resident::close_models,
             model_review::model_review,
+            model_review::model_publishers,
             docker::read_docker,
             docker::close_docker,
             docker::docker_action,

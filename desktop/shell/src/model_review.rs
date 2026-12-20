@@ -67,3 +67,18 @@ pub async fn model_review(
     .await
     .map_err(|_| ())?
 }
+#[tauri::command]
+pub async fn model_publishers(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    online: bool,
+) -> Result<Option<Vec<witchup_core::models::publishers::Source>>, ()> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||{
+ let active=||window.label()=="main"&&window.is_visible().unwrap_or(false)&&d.job.lock().is_ok_and(|j|!j.paused&&!j.quitting);
+ if !active(){return Err(())}
+ if online&&!cleanup::confirm_action(&window,"仅本次向 Hugging Face 请求五家固定发布者的公开目录？每家最多 80 条，24 小时内复用缓存。不会上传本机文件、模型名称或登录信息。",windows_sys::w!("确认更新公开目录")){return Ok(None)}
+ if !active(){return Err(())}
+ witchup_core::models::publishers::publishers(&d.dir,online,&active).map(Some).map_err(|_|())
+ }).await.map_err(|_|())?
+}
