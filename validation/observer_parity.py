@@ -41,6 +41,38 @@ with tempfile.TemporaryDirectory() as work:
             else:
                 raise AssertionError("unknown token")
 print("same name: distinct stable choices, unknown denied")
+from observer_guard import Grant, Observer, Subscription
+from unittest.mock import Mock
+grant = Grant("vault.summary", "device", "alpha", "local", float("inf"))
+reading = dict(source="Vault", project="alpha", repository="org/repo", files=12, bytes=120,
+               worktrees=1, partial=False, captured=100, tools=dict(git="available",python="unknown",node="missing"))
+collect = Mock(return_value=reading)
+guard = Observer(grant, lambda _: True, collect)
+sub = Subscription(guard)
+assert sub.poll() == reading and sub.poll() is None
+sub.cancel()
+def reject(callback):
+    try:
+        callback()
+    except PermissionError:
+        return
+    raise AssertionError("late observation")
+reject(sub.poll)
+assert collect.call_count == 2
+def interrupted(*args):
+    pending.cancel()
+    return reading
+late = Mock(side_effect=interrupted)
+pending = Subscription(Observer(grant, lambda _: True, late))
+reject(pending.poll)
+reject(pending.poll)
+assert pending.last is None and late.call_count == 1
+never = Mock(side_effect=AssertionError("collector must not run"))
+reject(lambda: Observer(grant, lambda _:True, never).read("vault.summary","device","other","local"))
+expired = Grant("vault.summary", "device", "alpha", "local", 0)
+reject(Subscription(Observer(expired, lambda _:True, never)).poll)
+assert not never.called
+print("summary 12/120, duplicate suppressed, revoked during poll, late reply dropped, no restart")
 old.time.time = lambda: 100000
 cases, desktop = json.load(sys.stdin)
 for rows, new in zip(cases, desktop):

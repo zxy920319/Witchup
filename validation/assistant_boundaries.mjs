@@ -81,3 +81,14 @@ for(const key of Object.keys(valid)){
 assert.equal(validReport({...valid,evidence:[]}),false)
 assert.equal(validReport({...valid,extra:[]}),false)
 console.log("review scope 24000/24001 and five-field validation passed")
+
+import {requestFor} from './observe.ts'
+const configured = {observerDevice:id}
+for (const action of ["vault.project","home.sensor","home.device"]) {
+  const valid = "a".repeat(64)
+  assert.deepEqual(requestFor(action, configured, valid), {action, device:id, target:valid})
+  for (const bad of ["","a".repeat(63),"a".repeat(65),"G".repeat(64),123,false,{path:"x"}])
+    assert.throws(()=>requestFor(action, configured, bad))
+}
+assert.throws(()=>requestFor("shell", configured, "a".repeat(64)))
+console.log(process.env.FIXTURE_VARIANT, "3 valid targets, 21 invalid targets, 1 unknown action")

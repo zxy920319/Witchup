@@ -113,8 +113,25 @@ impl Watch {
         token: &str,
         live: impl Fn() -> bool,
     ) -> Result<Option<Reading>> {
+        let result = self.read(dir, token, live);
+        if result.is_err() {
+            self.grant.revoke();
+            self.expires = Instant::now();
+        }
+        result
+    }
+    fn read(
+        &mut self,
+        dir: &Path,
+        token: &str,
+        live: impl Fn() -> bool,
+    ) -> Result<Option<Reading>> {
         let valid = || -> Result<()> {
-            if !live() || self.target.choice.token != token || Instant::now() >= self.expires {
+            if !self.grant.active()
+                || !live()
+                || self.target.choice.token != token
+                || Instant::now() >= self.expires
+            {
                 return Err("expired".into());
             }
             check(dir, &self.target)?;
@@ -227,6 +244,9 @@ mod tests {
             })
             .is_err()
         );
+        assert!(w.poll(dir, &token, || true).is_err());
+        assert!(!w.grant.active());
+        let (mut w, token) = start()?;
         let row = w.poll(dir, &token, || true)?.unwrap();
         assert_eq!((row.scan, row.files, row.bytes), (1, 12, 120));
         assert!(!serde_json::to_string(&row)?.contains(root.path().to_str().unwrap()));
@@ -235,6 +255,8 @@ mod tests {
         assert!(w.poll(dir, &token, || true).is_err());
         let (mut w, old) = start()?;
         assert!(w.poll(dir, &token, || true).is_err());
+        assert!(w.poll(dir, &old, || true).is_err());
+        let (mut w, old) = start()?;
         projects::update(
             dir,
             Some(projects::Revision {

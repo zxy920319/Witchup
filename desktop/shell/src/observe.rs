@@ -20,6 +20,17 @@ impl Panel {
         }
     }
 }
+fn token<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let value = <String as serde::Deserialize>::deserialize(input)?;
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(serde::de::Error::custom("invalid observation target"));
+    }
+    Ok(value)
+}
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, tag = "action")]
 pub enum Action {
@@ -28,11 +39,20 @@ pub enum Action {
     #[serde(rename = "home.open")]
     Home { input: String, cpu: bool },
     #[serde(rename = "home.summary")]
-    Read { token: String },
+    Read {
+        #[serde(deserialize_with = "token")]
+        token: String,
+    },
     #[serde(rename = "vault.project")]
-    Select { token: String },
+    Select {
+        #[serde(deserialize_with = "token")]
+        token: String,
+    },
     #[serde(rename = "vault.summary")]
-    Poll { token: String },
+    Poll {
+        #[serde(deserialize_with = "token")]
+        token: String,
+    },
 }
 #[derive(Serialize)]
 pub struct View {
@@ -125,4 +145,34 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
     }
     *slot = Some((g, next));
     Ok(view)
+}
+
+#[cfg(test)]
+#[test]
+fn rejects_invalid_observation_before_collection() {
+    use serde_json::json;
+    let valid = "a".repeat(64);
+    for action in ["vault.project", "vault.summary", "home.summary"] {
+        assert!(serde_json::from_value::<Action>(json!({"action":action,"token":valid})).is_ok());
+        for bad in [
+            json!(""),
+            json!("a".repeat(63)),
+            json!("a".repeat(65)),
+            json!("G".repeat(64)),
+            json!(123),
+            json!(false),
+            json!({"path":"x"}),
+        ] {
+            assert!(
+                serde_json::from_value::<Action>(json!({"action":action,"token":bad})).is_err()
+            );
+        }
+    }
+    for bad in [
+        json!({"action":"vault.list","device":"other"}),
+        json!({"action":"shell","token":valid}),
+        json!({"action":"vault.project","token":valid,"path":"x"}),
+    ] {
+        assert!(serde_json::from_value::<Action>(bad).is_err());
+    }
 }
