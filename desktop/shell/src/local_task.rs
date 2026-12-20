@@ -27,6 +27,7 @@ pub enum Request {
         name: String,
         action: String,
         text: String,
+        source: Option<[u8; 16]>,
     },
 }
 #[derive(Serialize)]
@@ -149,6 +150,7 @@ fn evaluate(
             name,
             action,
             text,
+            source,
         } => {
             if id != epoch {
                 return Err("旧任务已失效".into());
@@ -157,7 +159,28 @@ fn evaluate(
             if key != id {
                 return Err("任务已变化".into());
             }
-            let result = tree.edit(&d.dir, &name, &action, &text, confirm, live);
+            let origin = || -> Result<String, String> {
+                let Some(cursor) = source else {
+                    return Ok(String::new());
+                };
+                if action == "remove" || text.is_empty() || text.len() > 65536 {
+                    return Err("不能引用此结果".into());
+                }
+                let saved = witchup_core::tools::proposal::selected(&d.dir, cursor)
+                    .map_err(|_| "结果不可用")?;
+                if saved.pending || saved.answer != text || saved.cursor != cursor {
+                    return Err("结果已变化或回执尚未送达".into());
+                }
+                Ok(format!(
+                    "仅将 {} 已完成的回答作为文本，不继承原任务权限。\n项目 {}\n工单 {}\n请求 {}\n",
+                    saved.tool, saved.project, saved.ticket, saved.request
+                ))
+            };
+            let label = origin()?;
+            let approve = |msg: &str| {
+                confirm(&format!("{label}{msg}")) && origin().is_ok_and(|new| new == label)
+            };
+            let result = tree.edit(&d.dir, &name, &action, &text, approve, live);
             if task && live() {
                 *slot = Some((key, task, tree))
             }

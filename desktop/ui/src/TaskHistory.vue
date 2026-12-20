@@ -141,7 +141,7 @@ onMounted(refresh);
       </button>
     </header>
     <InstallCheck />
-    <LocalTask />
+    <LocalTask :answers="tasks.filter((t) => t.text && !t.pending)" />
     <Batch v-if="inventory.state.batch?.length" /><Schedule v-else />
     <ExplainScan review />
     <TicketReview />

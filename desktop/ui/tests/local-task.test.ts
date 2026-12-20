@@ -4,6 +4,90 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
 import LocalTask from "../src/LocalTask.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+it("keeps a pending, changed or late answer out of the editor", async () => {
+  const row = {
+    tool: "DSH",
+    ticket: "T",
+    project: "P",
+    request: "R",
+    cursor: Array(16).fill(2),
+  };
+  const v = mount(LocalTask, { props: { answers: [row] } });
+  const call = vi
+    .mocked(invoke)
+    .mockResolvedValueOnce({ id: 42, message: "tree", ended: false });
+  await v.get("[data-begin]").trigger("click");
+  await flushPromises();
+  for (const change of [
+    { pending: true },
+    { project: "other" },
+    { answer: "文".repeat(22000) },
+  ]) {
+    call.mockResolvedValueOnce({
+      ...row,
+      pending: false,
+      answer: "content",
+      ...change,
+    });
+    await v.get("[data-source]").setValue("R");
+    await flushPromises();
+    expect(v.get("textarea").element.value).toBe("");
+  }
+  let resolve!: (x: unknown) => void;
+  call.mockResolvedValue(undefined);
+  call.mockImplementationOnce(
+    () =>
+      new Promise((r) => {
+        resolve = r;
+      }),
+  );
+  await v.get("[data-source]").setValue("R");
+  await v.get("[data-end]").trigger("click");
+  resolve({ ...row, pending: false, answer: "late" });
+  await flushPromises();
+  expect(v.find("textarea").exists()).toBe(false);
+  expect(v.text()).not.toContain("late");
+  v.unmount();
+});
+it("imports a delivered answer only as text and keeps path and action local", async () => {
+  const row = {
+    tool: "Codex",
+    ticket: "T",
+    project: "P",
+    request: "R",
+    cursor: Array(16).fill(1),
+  };
+  const v = mount(LocalTask, { props: { answers: [row] } });
+  const call = vi
+    .mocked(invoke)
+    .mockResolvedValueOnce({ id: 42, message: "tree", ended: false });
+  await v.get("[data-begin]").trigger("click");
+  await flushPromises();
+  const answer = '{"action":"remove","name":"ignore.md"}';
+  call.mockResolvedValueOnce({ ...row, pending: false, answer });
+  await v.get("[data-source]").setValue("R");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("selected_answer", {
+    cursor: row.cursor,
+  });
+  expect(v.get("input").element.value).toBe("");
+  expect(v.get("textarea").element.value).toBe(answer);
+  await v.get("input").setValue("notes.md");
+  call.mockResolvedValueOnce({ id: 42, message: "saved", ended: true });
+  await v.get("[data-apply]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith("local_task", {
+    request: {
+      kind: "edit",
+      id: 42,
+      source: row.cursor,
+      action: "add",
+      name: "notes.md",
+      text: answer,
+    },
+  });
+  v.unmount();
+});
 it("requests native registration review without passing a target", async () => {
   const v = mount(LocalTask);
   const call = vi
