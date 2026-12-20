@@ -191,6 +191,10 @@ pub struct Grant {
     excludes: Vec<String>,
     live: Arc<AtomicBool>,
     hash: bool,
+    extra: Vec<Grant>,
+    prefix: String,
+    minimum: u64,
+    collection: Option<bool>,
     pins: Arc<Vec<File>>,
     _exclusion_pins: Arc<Vec<File>>,
 }
@@ -289,6 +293,57 @@ fn location_stamp(file: &File, relative: &str) -> Result<[u8; 32]> {
     Ok(h.finalize().into())
 }
 impl Grant {
+    pub fn collection(mut self, models: bool) -> Self {
+        self.collection = Some(models);
+        self
+    }
+    pub fn combine(mut roots: Vec<Self>, minimum: u64) -> Result<Self> {
+        if roots.is_empty() || ![0, 1, 4, 16, 64, 100, 512].contains(&minimum) {
+            return Err("invalid plan".into());
+        }
+        roots.sort_by_key(|g| g.root.to_string_lossy().to_lowercase());
+        let live = roots[0].live.clone();
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let multi = roots.len() > 1;
+        let hash = roots[0].hash;
+        for (i, g) in roots.iter_mut().enumerate() {
+            g.check()?;
+            let path = PathBuf::from(g.root.to_string_lossy().to_lowercase());
+            if g.hash != hash
+                || !g.prefix.is_empty()
+                || paths
+                    .iter()
+                    .any(|a| path.starts_with(a) || a.starts_with(&path))
+            {
+                return Err("overlapping or incompatible roots".into());
+            }
+            paths.push(path);
+            g.live = live.clone();
+            g.minimum = minimum * 1048576;
+            if multi {
+                g.prefix = format!("{}盘-{}\\", g.capacity()?.0, i + 1)
+            }
+        }
+        let mut first = roots.remove(0);
+        first.extra = roots;
+        Ok(first)
+    }
+    fn roots(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(&self.extra)
+    }
+    pub fn ranges(&self) -> Vec<String> {
+        self.roots()
+            .map(|g| {
+                let name = g.root.to_string_lossy();
+                let label = name.strip_prefix(r"\\?\").unwrap_or(&name);
+                if g.prefix.is_empty() {
+                    label.to_owned()
+                } else {
+                    format!("{} · {label}", g.prefix.trim_end_matches('\\'))
+                }
+            })
+            .collect()
+    }
     /// Resolve an integer from the published inventory under a new native grant.
     /// Keep every ancestor and the leaf pinned until Shell has consumed the ID.
     pub fn locate(
@@ -408,6 +463,10 @@ impl Grant {
             excludes,
             live: Arc::new(AtomicBool::new(true)),
             hash,
+            extra: vec![],
+            prefix: String::new(),
+            minimum: 0,
+            collection: None,
             pins,
             _exclusion_pins: Arc::new(exclusion_pins),
         })
@@ -550,7 +609,23 @@ impl Walker<'_> {
                 continue;
             };
             let category = category(&p);
-            let hash = self.grant.hash && nlinks == 1 && category != "protected";
+            if let Some(models) = self.grant.collection {
+                let allowed = if models {
+                    crate::models::category(&p, file.metadata()?.len(), category)
+                        .starts_with("model")
+                } else {
+                    p.extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+                };
+                if !allowed {
+                    continue;
+                }
+            }
+            let hash = self.grant.hash
+                && self.grant.collection != Some(false)
+                && nlinks == 1
+                && category != "protected"
+                && file.metadata()?.len() >= self.grant.minimum.max(1);
             let (key, cached) = match &mut self.refresh {
                 Some(r) if hash => r.observe(&p, &file),
                 _ => (None, None),
@@ -659,7 +734,7 @@ impl Walker<'_> {
             }
             insert.execute(params![
                 self.summary.id,
-                relative,
+                format!("{}{relative}", self.grant.prefix),
                 result.logical,
                 result.allocated,
                 crate::models::category(Path::new(relative), result.logical, item.category),
@@ -738,17 +813,19 @@ fn run_scan(
     dir: &Path,
     image: &Image,
     grant: &Grant,
-    refresh: Option<&mut Refresh>,
+    mut refresh: Option<&mut Refresh>,
     mut progress: impl FnMut(&Summary, Option<&Worker>),
 ) -> Result<Summary> {
     grant.check()?;
     let storage = fs::canonicalize(dir)?;
-    if storage.starts_with(&grant.root)
-        && !grant
-            .excludes
-            .contains(&storage.to_string_lossy().to_lowercase())
-    {
-        return Err("database within scope".into());
+    for grant in grant.roots() {
+        if storage.starts_with(&grant.root)
+            && !grant
+                .excludes
+                .contains(&storage.to_string_lossy().to_lowercase())
+        {
+            return Err("database within scope".into());
+        }
     }
 
     let c = control(dir)?;
@@ -756,7 +833,27 @@ fn run_scan(
     let id = c.last_insert_rowid();
     let result = (|| -> Result<Summary> {
         grant.check_root()?;
-        let scope = grant.scope()?;
+        let mut scope = grant.scope()?;
+        if !grant.extra.is_empty() || grant.collection.is_some() {
+            let mut h = Sha256::new();
+            h.update(b"multi-root-v1");
+            for g in grant.roots() {
+                g.check_root()?;
+                h.update(g.scope()?);
+                h.update([match g.collection {
+                    None => 0,
+                    Some(true) => 1,
+                    Some(false) => 2,
+                }]);
+            }
+            scope = h.finalize().to_vec();
+        }
+        let sealed = crate::coordinator::local_data(
+            crate::store::range_key(id),
+            &serde_json::to_vec(&grant.ranges())?,
+            true,
+        )?;
+        c.execute("INSERT INTO scan_ranges VALUES(?,?)", params![id, sealed])?;
         let previous = c
             .query_row(
                 "SELECT id,files,bytes FROM scans JOIN baselines USING(id) JOIN scan_policy USING(id)
@@ -791,22 +888,26 @@ fn run_scan(
             ..Default::default()
         };
         progress(&summary, worker.as_ref());
-        Walker {
-            refresh,
-            pending: Vec::with_capacity(32),
-            grant,
-            worker: &mut worker,
-            launch: &launch,
-            db: &tx,
-            summary: &mut summary,
-            progress: &mut progress,
+        for grant in grant.roots() {
+            Walker {
+                refresh: refresh.as_deref_mut(),
+                pending: Vec::with_capacity(32),
+                grant,
+                worker: &mut worker,
+                launch: &launch,
+                db: &tx,
+                summary: &mut summary,
+                progress: &mut progress,
+            }
+            .walk(&grant.root, 0)?;
         }
-        .walk(&grant.root, 0)?;
         grant.check()?;
         if let Some(worker) = worker {
             worker.finish()?;
         }
-        grant.check_root()?;
+        for g in grant.roots() {
+            g.check_root()?;
+        }
         // An online root with unavailable entries still has a useful
         // partial listing. It cannot supersede a complete comparison base.
         summary.status = if summary.offline > 0 || summary.errors > 0 {
@@ -905,5 +1006,67 @@ fn switched_volume_root_fails_before_worker_start() -> Result<()> {
     let h = crate::history(state.path())?;
     assert_eq!(h[0].status, "offline");
     assert!(h[0].change.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses two physical drive letters and real isolated Worker"]
+fn vault_cross_drive_reopen() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let a = tempfile::tempdir()?;
+    let b = tempfile::tempdir_in(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .canonicalize()?,
+    )?;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/witchup-file-worker.exe")
+        .canonicalize()?;
+    let image = Image {
+        digest: Sha256::digest(fs::read(&path)?).into(),
+        path,
+    };
+    for root in [a.path(), b.path()] {
+        fs::write(root.join("empty"), b"")?;
+        fs::write(root.join("copy.txt"), b"same")?;
+        fs::write(root.join("sample.gguf"), vec![5; 1048576])?;
+        fs::write(root.join("flow.json"), b"{}")?;
+    }
+    let roots = || -> Result<Vec<Grant>> {
+        Ok(vec![
+            Grant::local(a.path(), &[], true)?,
+            Grant::local(b.path(), &[], true)?,
+        ])
+    };
+    let plan = Grant::combine(roots()?, 1)?;
+    assert_ne!(plan.capacity()?.0, plan.extra[0].capacity()?.0);
+    let first = scan(dir, &image, &plan, |_| {})?;
+    assert_eq!((first.files, first.errors), (8, 0));
+    let dup = |id| crate::history_page(dir, id, "", 0, false, Some(0));
+    let rows = dup(first.id)?;
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0].path, rows[1].path);
+    assert_eq!(rows[0].group_id, rows[1].group_id);
+    assert!(rows[0].group_id.is_some());
+    let second = scan(dir, &image, &Grant::combine(roots()?, 0)?, |_| {})?;
+    assert_eq!(dup(second.id)?.len(), 6);
+    crate::recover(dir)?;
+    let history = crate::history(dir)?;
+    assert_eq!(history.len(), 2);
+    assert!(history[1].available);
+    assert_eq!(history[1].ranges.len(), 2);
+    assert_eq!(dup(first.id)?.len(), 2);
+    assert!(crate::store::published(dir, first.id, |_| Ok(())).is_err());
+    for minimum in [4, 16, 64, 100, 512] {
+        let next = scan(dir, &image, &Grant::combine(roots()?, minimum)?, |_| {})?;
+        assert!(dup(next.id)?.is_empty());
+    }
+    for models in [true, false] {
+        let mut grants = roots()?;
+        let single = grants.remove(0).collection(models);
+        let scan = scan(dir, &image, &single, |_| {})?;
+        assert_eq!(scan.files, 1);
+    }
     Ok(())
 }

@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount } from "vue";
+import Publishers from "./Publishers.vue";
+import ExternalIndex from "./ExternalIndex.vue";
+import { watch, computed, ref, onMounted, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useInventory } from "./inventory";
 const props = defineProps<{
@@ -57,25 +59,107 @@ function toggle() {
       ? []
       : disks.value.map((d) => d.letter + d.token);
 }
+type Mode = "files" | "models" | "flows";
+type Choice = { label: string | null; id: number[] };
+const mode = ref<Mode>("files"),
+  choices = ref<Choice[]>([]),
+  editing = ref(false),
+  modelHash = ref(false),
+  minimum = ref(0),
+  catalog = ref(false),
+  sessions = ref(false);
+const folders = ref<Record<Mode, string[]>>({
+  files: [],
+  models: [],
+  flows: [],
+});
+const presetKey = "inventory.plan.v1";
+try {
+  const config = JSON.parse(localStorage.getItem(presetKey) ?? "null");
+  if (
+    config &&
+    ["files", "models", "flows"].every(
+      (k) =>
+        Array.isArray(config.folders?.[k]) &&
+        config.folders[k].every((v: unknown) => typeof v === "string"),
+    )
+  ) {
+    folders.value = config.folders;
+    modelHash.value = config.modelHash === true;
+    catalog.value = config.catalog === true;
+    sessions.value = config.sessions === true;
+    if ([0, 1, 4, 16, 64, 100, 512].includes(config.minimum))
+      minimum.value = config.minimum;
+  }
+} catch {}
+watch(
+  [folders, minimum, modelHash, sessions, catalog],
+  () => {
+    try {
+      localStorage.setItem(
+        presetKey,
+        JSON.stringify({
+          folders: folders.value,
+          minimum: minimum.value,
+          modelHash: modelHash.value,
+          sessions: sessions.value,
+          catalog: catalog.value,
+        }),
+      );
+    } catch {
+      error.value = "未能保存扫描设置";
+    }
+  },
+  { deep: true },
+);
+async function directories(kind: "add" | "list") {
+  try {
+    choices.value = await invoke<Choice[]>("scan_choices", {
+      action: { kind },
+    });
+    editing.value = true;
+    error.value = "";
+  } catch {
+    error.value = "目录不可用，请重试";
+  }
+}
+const extra = computed(() => folders.value[mode.value]);
+const hasScope = computed(
+  () =>
+    extra.value.length > 0 ||
+    (mode.value === "files" && selected.value.length > 0),
+);
 async function start() {
-  if (locked.value || !selected.value.length) return;
+  if (locked.value || !hasScope.value) return;
+  const hash =
+    mode.value === "models"
+      ? modelHash.value
+      : mode.value === "files" && props.hash;
+  const ids = extra.value.map((x) => x.split(",").map(Number));
   const selection = selected.value.map((d) => [d.letter, d.token]);
   starting.value = true;
   error.value = "";
   try {
     if (
       await invoke<boolean>("scan_disks", {
-        selection,
-        hash: props.hash,
-        reconcile: props.hash && props.reconcile,
+        selection: mode.value === "files" ? selection : [],
+        hash,
+        reconcile: hash && props.reconcile,
+        ...(ids.length ? { extra: ids } : {}),
+        ...(mode.value !== "files" ? { collection: mode.value } : {}),
+        ...(hash && mode.value === "files" && minimum.value
+          ? { minimum: minimum.value }
+          : {}),
       })
     ) {
       try {
-        localStorage.setItem(
-          key,
-          JSON.stringify(selection.map(([letter, token]) => letter + token)),
-        );
+        if (mode.value === "files")
+          localStorage.setItem(
+            key,
+            JSON.stringify(selection.map(([letter, token]) => letter + token)),
+          );
       } catch {}
+      if (store.archived) await store.reopen(null);
       await store.refresh();
     }
   } catch (e) {
@@ -99,7 +183,12 @@ onBeforeUnmount(() => {
   <section class="disk-scan" aria-label="按磁盘扫描">
     <div class="disk-actions">
       <strong>扫描范围</strong>
-      <button data-all :disabled="locked || !disks.length" @click="toggle">
+      <button
+        v-if="mode === 'files'"
+        data-all
+        :disabled="locked || !disks.length"
+        @click="toggle"
+      >
         {{
           selected.length === disks.length && disks.length
             ? "取消全选"
@@ -111,15 +200,74 @@ onBeforeUnmount(() => {
         data-start-disks
         class="primary"
         :disabled="
-          locked || !selected.length || store.state.paused || !store.state.ready
+          locked || !hasScope || store.state.paused || !store.state.ready
         "
         @click="start"
       >
         {{ starting ? "等待确认…" : store.state.busy ? "扫描中…" : "开始扫描"
-        }}{{ selected.length ? "（" + selected.length + " 个盘）" : "" }}
+        }}{{
+          mode === "files" && selected.length
+            ? "（" + selected.length + " 个盘）"
+            : ""
+        }}
       </button>
     </div>
-    <div class="disk-grid">
+    <div class="disk-actions">
+      <label
+        >扫描预设
+        <select v-model="mode" :disabled="locked">
+          <option value="files">磁盘与额外目录</option>
+          <option value="models">跨盘模型库</option>
+          <option value="flows">工作流 JSON 清单</option>
+        </select></label
+      >
+      <label v-if="mode === 'files' && hash"
+        >查重下限
+        <select v-model.number="minimum" :disabled="locked">
+          <option v-for="n in [0, 1, 4, 16, 64, 100, 512]" :value="n" :key="n">
+            {{ n }} MiB
+          </option>
+        </select></label
+      >
+      <label v-if="mode === 'models'"
+        ><input
+          v-model="modelHash"
+          type="checkbox"
+          :disabled="locked"
+        />模型查重</label
+      >
+      <button :disabled="locked" data-settings @click="directories('list')">
+        设置目录（{{ extra.length }}）
+      </button>
+      <button :disabled="locked" @click="directories('add')">添加目录</button>
+    </div>
+    <div v-if="editing">
+      <p>勾选后自动记住本预设的目录。整盘已包含的目录无需重复勾选。</p>
+      <label v-for="c in choices" :key="c.id.join()"
+        ><input
+          type="checkbox"
+          :disabled="locked || !c.label"
+          v-model="folders[mode]"
+          :value="c.id.join()"
+        />{{ c.label || "不可用" }}</label
+      >
+      <button :disabled="locked" @click="folders[mode] = []">
+        清空本预设目录
+      </button>
+      <button @click="editing = false">收起</button>
+      <label
+        ><input type="checkbox" v-model="sessions" />核对 Codex
+        会话索引（手动提供）</label
+      >
+      <ExternalIndex v-if="sessions" /><label
+        ><input
+          type="checkbox"
+          v-model="catalog"
+        />公开模型目录（更新前另行确认）</label
+      ><Publishers v-if="catalog" />
+      <p>工作流仅列出 JSON 文件。依赖核对需在模型明细中单独发起。</p>
+    </div>
+    <div v-if="mode === 'files'" class="disk-grid">
       <label
         v-for="disk in disks"
         :key="disk.token + disk.letter"
@@ -143,6 +291,10 @@ onBeforeUnmount(() => {
       </label>
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
+    <p v-else-if="mode !== 'files'">
+      请设置本预设的目录，独立扫描，不含上方磁盘。已选
+      {{ extra.length }} 个目录。
+    </p>
     <p v-else-if="!disks.length">
       {{
         loading ? "正在读取磁盘…" : "未找到可用的本地固定盘，可选择文件夹扫描。"
@@ -151,12 +303,9 @@ onBeforeUnmount(() => {
     <p v-else-if="chosen.length > selected.length">
       上次选择的部分磁盘不在线或已更换，请核对后重选。
     </p>
-    <p v-else-if="store.state.busy">
-      扫描中，后续还有
-      {{ store.state.remaining_roots || 0 }} 个位置。可随时取消。
-    </p>
+    <p v-else-if="store.state.busy">扫描中，可随时取消。</p>
     <p v-else>
-      勾选磁盘后点击开始扫描。自动记住上次范围，各盘结果分别保存在扫描历史中。
+      勾选磁盘后点击开始扫描。自动记住上次范围，所选盘和额外目录合并为一次盘点。
     </p>
   </section>
 </template>

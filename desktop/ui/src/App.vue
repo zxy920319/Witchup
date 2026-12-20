@@ -68,8 +68,12 @@ const startupChecks = {
 };
 const store = useInventory();
 const historyView = computed(() => section.value === "history");
-const hash = ref(false);
-const reconcile = ref(false);
+const hash = ref(localStorage.getItem("inventory.hash") === "true");
+const reconcile = ref(localStorage.getItem("inventory.reconcile") === "true");
+watch([hash, reconcile], () => {
+  localStorage.setItem("inventory.hash", String(hash.value));
+  localStorage.setItem("inventory.reconcile", String(reconcile.value));
+});
 const panel = ref<InstanceType<typeof DeskPanel>>();
 const size = (n: number | null) => {
   if (n === null) return "未知";
@@ -430,7 +434,12 @@ onUnmounted(() => {
       <progress />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
       {{ size(store.state.progress?.bytes || 0) }}
     </div>
-    <DiskScan v-if="!historyView" :hash="hash" :reconcile="reconcile" :size="size" />
+    <DiskScan
+      v-if="!historyView"
+      :hash="hash"
+      :reconcile="reconcile"
+      :size="size"
+    />
     <label v-if="!historyView"
       ><input
         type="checkbox"
@@ -447,7 +456,7 @@ onUnmounted(() => {
       >
     </label>
     <Projects
-      v-if="!historyView"
+      v-if="!historyView && !store.archived"
       :key="store.last?.id"
       :scan="store.last?.id ?? null"
     />
@@ -464,6 +473,7 @@ onUnmounted(() => {
           <thead>
             <tr>
               <th>开始时间</th>
+              <th>扫描范围 · 最近 10 次保留明细</th>
               <th>状态</th>
               <th>文件数</th>
               <th>逻辑大小</th>
@@ -473,6 +483,19 @@ onUnmounted(() => {
           <tbody>
             <tr v-for="row in store.history" :key="row.id">
               <td>{{ date(row.started) }}</td>
+              <td style="white-space: normal; overflow-wrap: anywhere">
+                {{ row.ranges?.join("、") || "未记录范围" }}
+                <button
+                  v-if="row.available"
+                  @click="
+                    folders = false;
+                    section = 'files';
+                    store.reopen(row.id);
+                  "
+                >
+                  查看明细</button
+                ><small v-else>仅摘要</small>
+              </td>
               <td>{{ labels[row.status] }}</td>
               <template
                 v-if="row.status === 'complete' || row.status === 'partial'"
@@ -495,6 +518,14 @@ onUnmounted(() => {
       </section>
     </template>
     <template v-else-if="store.last">
+      <p class="notice" v-if="store.archived">
+        历史快照 · 只读
+        <button @click="store.reopen(null)">返回最新结果</button>
+      </p>
+      <p style="overflow-wrap: anywhere">
+        {{ date(store.last.started) }} ·
+        {{ store.last.ranges?.join("、") || "未记录范围" }}
+      </p>
       <div class="stats">
         <div>
           <span>文件数</span
@@ -508,6 +539,7 @@ onUnmounted(() => {
         </div>
       </div>
       <ExplainScan
+        v-if="!store.archived"
         :key="store.last.id"
         :id="store.last.id"
         :started="store.last.started"
@@ -581,7 +613,7 @@ onUnmounted(() => {
           按本次扫描中已核对的相同内容筛选。未启用内容检测时没有匹配项。
         </p>
         <ModelReview
-          v-if="store.models"
+          v-if="store.models && !store.archived"
           :key="
             [store.last.id, store.files.map((f) => f.entry).join(',')].join(':')
           "
@@ -612,7 +644,9 @@ onUnmounted(() => {
               <td>
                 {{
                   file.duplicate && !store.models
-                    ? "内容重复"
+                    ? file.group_id
+                      ? "重复组 " + file.group_id
+                      : "内容重复"
                     : labels[file.category]
                 }}
               </td>
@@ -620,7 +654,11 @@ onUnmounted(() => {
               <td>{{ size(file.bytes) }}</td>
               <td>{{ size(file.allocated) }}</td>
               <td>
-                <FileReview
+                <span
+                  v-if="store.archived || (store.last.ranges?.length ?? 0) > 1"
+                  >只读</span
+                ><FileReview
+                  v-else
                   :key="store.last.id + '-' + file.entry"
                   :file="file"
                   :id="store.last.id"

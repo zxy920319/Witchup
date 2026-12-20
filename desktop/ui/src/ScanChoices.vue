@@ -126,11 +126,11 @@ onBeforeUnmount(() => {
         "
         @click="run('start', selected[0], selected.slice(1))"
       >
-        依次扫描选中目录（{{ selected.length }}）
+        合并扫描选中目录（{{ selected.length }}）
       </button>
     </div>
     <p v-if="rows.length > 1">
-      请勾选互不包含的目录。逐项确认后按勾选顺序扫描，结果分别记入历史。取消将停止剩余扫描。
+      请勾选互不包含的目录。逐项确认后生成一份快照。取消将停止整个扫描。
     </p>
     <p v-if="inventory.state.remaining_roots" role="status">
       当前目录之后还有 {{ inventory.state.remaining_roots }} 个目录待扫描

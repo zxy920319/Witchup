@@ -182,7 +182,7 @@ async fn results(
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::selected_page(&dir, id, &filter, offset, models, duplicate_min)
+        witchup_core::history_page(&dir, id, &filter, offset, models, duplicate_min)
             .map_err(|_| "索引不可用，请重新扫描".into())
     })
     .await
@@ -315,6 +315,7 @@ fn begin_selected(
             }
             j.failure = res.is_err() && grant.active();
             j.grant = None;
+            j.pending_roots.clear();
             j.saved_root = None;
             j.patrol.running = false;
             break;

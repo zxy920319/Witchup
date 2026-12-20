@@ -16,10 +16,14 @@ pub async fn list_disks(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Flat Tauri arguments preserve the disk-only command.
 pub async fn scan_disks(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     selection: Vec<(char, String)>,
+    extra: Option<Vec<[u8; 16]>>,
+    minimum: Option<u64>,
+    collection: Option<String>,
     hash: bool,
     reconcile: bool,
 ) -> Result<bool, String> {
@@ -28,13 +32,26 @@ pub async fn scan_disks(
         let _guard=d.candidates.try_lock().map_err(|_|"请先完成当前本机确认")?;
         if !visible(&window)||reconcile&&!hash{return Err("扫描设置不可用".into())}
         let image=worker_image().map_err(|_|"文件组件未验证")?;
-        let grants=saved::disks::selected(&d.dir,&selection,hash).map_err(|_|"磁盘已断开或发生变化，请刷新后重选")?;
-        let names=selection.iter().map(|(letter,_)|format!("{letter} 盘")).collect::<Vec<_>>().join("、");
+        let mut roots=vec![];
+        if !selection.is_empty(){roots.extend(saved::disks::selected(&d.dir,&selection,hash).map_err(|_|"磁盘已断开或发生变化，请刷新后重选")?.into_iter().map(|(_,g)|g));}
+        let minimum=minimum.unwrap_or(0);
         let mode=if reconcile{"读取文件内容查重并增量复核一次"}else if hash{"读取文件内容查重"}else{"仅统计文件信息，不读取文件内容"};
-        if !cleanup::confirm_action(&window,&format!("本次依次扫描 {names}？\n{mode}。跳过受保护位置和链接，各盘分别保存结果。不会修改文件。"),windows_sys::w!("确认磁盘扫描"))||!visible(&window){return Ok(false)}
-        let mut batch=grants.into_iter();
-        let (id,first)=batch.next().ok_or("请先选择磁盘")?;
-        begin_selected(d.clone(),image,first,reconcile,Some(id),batch.collect())
+        let tracked=extra.clone().unwrap_or_default();if let Some(ids)=extra.filter(|x|!x.is_empty()){
+          let mut declined=false;
+          let batch=saved::batch(&d.dir,&ids,hash,|name|{
+            declined=!visible(&window)||!cleanup::confirm_action(&window,&format!("本次允许扫描 {name}？\n{mode}"),windows_sys::w!("确认额外目录"));!declined
+          });
+          if declined{return Ok(false)}
+          roots.extend(batch.map_err(|_|"额外目录重叠或已失效，请重新选择")?);
+        }
+        if let Some(kind)=collection{
+          if !selection.is_empty() || !matches!(kind.as_str(),"models"|"flows") || (kind=="flows" && hash){return Err("目录类型无效".into())}
+          roots=roots.into_iter().map(|g|g.collection(kind=="models")).collect();
+        }
+        let grant=Grant::combine(roots,minimum).map_err(|_|"请核对扫描范围，已选整盘时无需重复选择盘内目录")?;
+        let names=grant.ranges().join("\n");
+        if !visible(&window)||!cleanup::confirm_action(&window,&format!("合并扫描以下位置？\n{names}\n{mode}。查重下限 {minimum} MiB。跳过受保护位置和链接，不会修改文件。"),windows_sys::w!("确认磁盘扫描"))||!visible(&window){return Ok(false)}
+        begin_combined(&d,image,grant,reconcile,tracked)
     }).await.map_err(|_|"扫描准备中断")?
 }
 
@@ -184,7 +201,7 @@ fn start(
             || !cleanup::confirm_action(
                 w,
                 &format!(
-                    "仅本次允许扫描以下目录？（{index}/{}）\n{name}\n{detail}\n全部确认后依次扫描，分别保存结果。",
+                    "仅本次允许扫描以下目录？（{index}/{}）\n{name}\n{detail}\n全部确认后合并为一次盘点。",
                     ids.len()
                 ),
                 windows_sys::w!("确认扫描范围"),
@@ -199,16 +216,30 @@ fn start(
     if !visible(w) {
         return Ok(false);
     }
-    let mut selected = ids.iter().copied().zip(grant);
-    let (id, first) = selected.next().ok_or("未选择目录")?;
-    begin_selected(
+    let combined = Grant::combine(grant, 0).map_err(|_| "目录不可合并")?;
+    begin_combined(&d, image, combined, reconcile, ids.to_vec())
+}
+// The candidates mutex excludes removal until every saved root is tracked.
+fn begin_combined(
+    d: &Arc<Desktop>,
+    image: Image,
+    grant: Grant,
+    reconcile: bool,
+    ids: Vec<[u8; 16]>,
+) -> Result<bool, String> {
+    let started = begin_selected(
         d.clone(),
         image,
-        first,
+        grant,
         reconcile,
-        Some(id),
-        selected.collect(),
-    )
+        ids.first().copied(),
+        vec![],
+    )?;
+    let mut j = d.job.lock().unwrap();
+    if started && j.grant.is_some() {
+        j.pending_roots = ids.into_iter().skip(1).collect();
+    }
+    Ok(started)
 }
 #[tauri::command]
 pub async fn batch_models(

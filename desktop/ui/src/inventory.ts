@@ -3,6 +3,8 @@ import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface Scan {
+  ranges?: string[];
+  available?: boolean;
   id: number;
   started: number;
   change?: {
@@ -32,6 +34,7 @@ interface FileItem {
   category: string;
   precision?: string | null;
   duplicate: boolean;
+  group_id?: number | null;
 }
 interface Snapshot {
   remaining_roots?: number;
@@ -90,11 +93,24 @@ export const useInventory = defineStore("inventory", () => {
     failure: false,
   });
   const history = ref<Scan[]>([]);
-  const last = computed(() =>
+  const latest = computed(() =>
     history.value.find(
       (s) => s.status === "complete" || s.status === "partial",
     ),
   );
+  const selected = ref<number | null>(null);
+  const last = computed(
+    () => history.value.find((s) => s.id === selected.value) ?? latest.value,
+  );
+  const archived = computed(() => last.value?.id !== latest.value?.id);
+  async function reopen(id: number | null) {
+    selected.value = id;
+    filter.value = "";
+    duplicates.value = false;
+    models.value = false;
+    large.value = false;
+    await load();
+  }
   const files = ref<FileItem[]>([]);
   const more = ref(false);
   const error = ref("");
@@ -162,6 +178,7 @@ export const useInventory = defineStore("inventory", () => {
         const id = last.value?.id;
         const rows = await invoke<Scan[]>("scans");
         if (state.value.sequence !== next.sequence) return;
+        if (previous.busy && !next.busy) selected.value = null;
         history.value = rows;
         if (id !== last.value?.id) await load();
       }
@@ -194,6 +211,8 @@ export const useInventory = defineStore("inventory", () => {
     lastSnapshotAt,
     state,
     history,
+    archived,
+    reopen,
     last,
     files,
     more,

@@ -55,3 +55,42 @@ it("rejects stale disks and never starts if none selected", async () => {
   expect(v.get("[data-start-disks]").attributes("disabled")).toBeDefined();
   v.unmount();
 });
+
+it("combines disks and saved folders and remembers independent model choices", async () => {
+  const v = await open();
+  await v.setProps({ hash: true });
+  await v.findAll("select")[1].setValue("16");
+  const id = Array(16).fill(3);
+  call.mockResolvedValueOnce([{ id, label: "extra" }]);
+  await v.get("[data-settings]").trigger("click");
+  await flushPromises();
+  await v.findAll("input")[0].setValue(true);
+  call.mockResolvedValueOnce(false);
+  await v.get("[data-start-disks]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith("scan_disks", {
+    selection: [["C", "C1"]],
+    hash: true,
+    reconcile: true,
+    minimum: 16,
+    extra: [id],
+  });
+  await v.get("select").setValue("models");
+  expect(v.get("[data-start-disks]").attributes("disabled")).toBeDefined();
+  await v.findAll("input")[0].setValue(true);
+  await v.findAll("input")[1].setValue(true);
+  v.unmount();
+  const again = await open();
+  await again.get("select").setValue("models");
+  call.mockResolvedValueOnce(false);
+  await again.get("[data-start-disks]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("scan_disks", {
+    selection: [],
+    hash: true,
+    reconcile: true,
+    collection: "models",
+    extra: [id],
+  });
+  again.unmount();
+});

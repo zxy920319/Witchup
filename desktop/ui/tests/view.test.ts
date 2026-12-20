@@ -1417,3 +1417,34 @@ it("keeps the dependency plan read-only and separates unknown from included", as
   expect(v.text()).not.toContain("本次未移动文件");
   v.unmount();
 });
+
+it("reopens a historical range read-only and returns to current files", async () => {
+  mock
+    .mockResolvedValueOnce(init)
+    .mockResolvedValueOnce([
+      { ...summary, id: 2, available: true },
+      { ...summary, ranges: ["C盘", "D盘"], available: true },
+    ])
+    .mockResolvedValueOnce([row]);
+  const view = mount(App);
+  await flushPromises();
+  await view.findAll("aside button")[1].trigger("click");
+  expect(view.text()).toContain("C盘、D盘");
+  mock.mockResolvedValueOnce([{ ...row, path: "previous.txt" }]);
+  await view
+    .findAll("button")
+    .filter((b) => b.text() === "查看明细")[1]
+    .trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("previous.txt");
+  expect(view.text()).toContain("历史快照");
+  mock.mockResolvedValueOnce([row]);
+  await view
+    .findAll("button")
+    .find((b) => b.text() === "返回最新结果")!
+    .trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("demo.txt");
+  expect(view.text()).not.toContain("previous.txt");
+  view.unmount();
+});
