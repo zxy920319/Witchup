@@ -183,3 +183,49 @@ fn pending_close_timeout_and_bad_response() -> Result<()> {
     );
     Ok(())
 }
+#[test]
+fn question_and_each_field_at_limits() -> Result<()> {
+    let session = select()?;
+    let text = "测".repeat(500);
+    session.ask(
+        &"问".repeat(600),
+        || Some(home()),
+        |_| {
+            Ok(Assessment {
+                decision: text.clone(),
+                evidence: text.clone(),
+                limits: text.clone(),
+                next: text.clone(),
+            })
+        },
+    )?;
+    for slot in 0..4 {
+        assert!(
+            session
+                .ask(
+                    "bad",
+                    || Some(home()),
+                    |_| {
+                        let mut value = answer()?;
+                        *[
+                            &mut value.decision,
+                            &mut value.evidence,
+                            &mut value.limits,
+                            &mut value.next,
+                        ][slot] = "测".repeat(501);
+                        Ok(value)
+                    }
+                )
+                .is_err()
+        );
+    }
+    session.ask(
+        "check",
+        || Some(home()),
+        |input| {
+            assert_eq!(input.history.len(), 1);
+            answer()
+        },
+    )?;
+    Ok(())
+}

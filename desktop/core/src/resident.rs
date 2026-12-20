@@ -31,9 +31,6 @@ const LIMIT: usize = 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(3);
 
 fn exchange(addr: SocketAddr, model: Option<&str>) -> Result<Vec<u8>> {
-    let start = Instant::now();
-    let mut sock = TcpStream::connect_timeout(&addr, WAIT)?;
-    sock.set_write_timeout(Some(WAIT))?;
     let (route, body) = match model {
         None => ("GET /api/ps", String::new()),
         Some(name) => (
@@ -41,6 +38,20 @@ fn exchange(addr: SocketAddr, model: Option<&str>) -> Result<Vec<u8>> {
             serde_json::json!({"model":name,"keep_alive":0,"stream":false}).to_string(),
         ),
     };
+    request(addr, route, &body, WAIT)
+}
+pub(crate) fn request(
+    addr: SocketAddr,
+    route: &'static str,
+    body: &str,
+    wait: Duration,
+) -> Result<Vec<u8>> {
+    if !addr.ip().is_loopback() || body.len() > 65536 {
+        return Err("invalid scope".into());
+    }
+    let start = Instant::now();
+    let mut sock = TcpStream::connect_timeout(&addr, WAIT)?;
+    sock.set_write_timeout(Some(WAIT))?;
     write!(
         sock,
         "{route} HTTP/1.0\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -49,7 +60,7 @@ fn exchange(addr: SocketAddr, model: Option<&str>) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     let mut buf = [0; 8192];
     loop {
-        sock.set_read_timeout(Some(WAIT.checked_sub(start.elapsed()).ok_or("timeout")?))?;
+        sock.set_read_timeout(Some(wait.checked_sub(start.elapsed()).ok_or("timeout")?))?;
         let n = sock.read(&mut buf)?;
         if n == 0 {
             break;

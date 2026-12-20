@@ -397,7 +397,14 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if witchup_core::saved::authorize(&state.dir, saved, false, |_| true).is_ok() {
         return Ok(109);
     }
-    w.eval("document.querySelector('[data-model-filter]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("var explain=document.querySelector('[data-explain]');if(explain){explain.open=true;if(explain.querySelector('[data-models]')&&!explain.querySelector('[data-ask]')&&!explain.querySelector('[data-select-facts]'))location.hash='empty-provider'}");
+        w.url()
+            .is_ok_and(|s| s.fragment() == Some("empty-provider"))
+    }) {
+        return Ok(113);
+    }
+    w.eval("document.querySelector('[data-explain]').open=false;document.querySelector('[data-model-filter]')?.click()")?;
     if !until(|| {
         let _=w.eval(r#"(() => {
             const field=document.querySelector('textarea[aria-label="粘贴 JSON"]');

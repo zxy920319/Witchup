@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ExplainScan from "./ExplainScan.vue";
 import ModelReview from "./ModelReview.vue";
 import Processes from "./Processes.vue";
 import Applications from "./Applications.vue";
@@ -435,6 +436,12 @@ onUnmounted(() => {
           <span>分配空间</span><strong>{{ size(store.last.allocated) }}</strong>
         </div>
       </div>
+      <ExplainScan
+        :key="store.last.id"
+        :id="store.last.id"
+        :started="store.last.started"
+        :status="store.last.status"
+      />
       <p class="meta" v-if="store.last.usn_checked">
         已核对 {{ store.last.usn_checked }} 个文件的 USN，复用
         {{ store.last.reused }} 个哈希

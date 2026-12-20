@@ -28,6 +28,7 @@ mod choices;
 mod cleanup;
 mod diagnostics;
 mod docker;
+mod explain;
 mod model_review;
 mod processes;
 mod proposal;
@@ -62,6 +63,7 @@ struct Desktop {
     resident: resident::Session,
     docker: docker::Session,
     activity: activity::Tracker,
+    explain: explain::Panel,
     app_generation: std::sync::atomic::AtomicU64,
     candidates: Mutex<witchup_core::tools::Registry>,
     dir: PathBuf,
@@ -305,6 +307,7 @@ fn main() {
                 resident: Default::default(),
                 docker: Default::default(),
                 activity: Default::default(),
+                explain: Default::default(),
                 candidates: Mutex::default(),
                 app_generation: Default::default(),
                 cleanup: Mutex::default(),
@@ -449,6 +452,7 @@ fn main() {
                     state.resident.clear();
                     state.docker.clear();
                     state.activity.stop();
+                    state.explain.clear();
                 }
                 let _ = w.hide();
             }
@@ -461,6 +465,8 @@ fn main() {
             resident::close_models,
             model_review::model_review,
             model_review::model_publishers,
+            explain::explain_local,
+            explain::close_explanation,
             activity::start_activity,
             activity::stop_activity,
             activity::sample_activity,

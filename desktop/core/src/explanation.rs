@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod local;
 type Id = [u8; 16];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -25,8 +26,17 @@ pub struct Selection {
     pub provider: Id,
     pub grant: Id,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, PartialEq)]
 pub enum Facts {
+    Inventory {
+        files: u64,
+        bytes: u64,
+        allocated: Option<u64>,
+        excluded: u64,
+        links: u64,
+        offline: u64,
+        errors: u64,
+    },
     Cpu {
         samples: u32,
         latest: f64,
@@ -61,11 +71,14 @@ impl Facts {
                         .into_iter()
                         .all(|v| (0.0..=100.0).contains(&v) && v <= peak)
             }
+            Self::Inventory { files, .. } => {
+                key.source == Source::Vault && key.repository.is_none() && files > 0
+            }
             Self::Repository { .. } => key.source == Source::Vault && key.repository.is_some(),
         }
     }
 }
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assessment {
     pub decision: String,

@@ -77,6 +77,7 @@ pub fn load(d: Arc<Desktop>) {
                 resident: Default::default(),
                 docker: Default::default(),
                 activity: Default::default(),
+                explain: Default::default(),
                 candidates: Mutex::default(),
                 app_generation: Default::default(),
                 cleanup: Mutex::default(),

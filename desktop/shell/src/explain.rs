@@ -1,0 +1,212 @@
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use witchup_core::explanation::{
+    Assessment, Facts,
+    local::{Conversation, Endpoint, Model, Settings, settings},
+};
+#[derive(Default)]
+pub(super) struct Panel {
+    generation: AtomicU64,
+    context: Mutex<Option<Arc<Conversation>>>,
+    menu: Mutex<Option<(Endpoint, Vec<Model>)>>,
+}
+impl Panel {
+    pub(super) fn clear(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut slot) = self.context.lock()
+            && let Some(conversation) = slot.take()
+        {
+            conversation.clear()
+        }
+        if let Ok(mut menu) = self.menu.lock() {
+            *menu = None
+        }
+    }
+    fn valid(&self, d: &Desktop, w: &tauri::WebviewWindow, generation: u64) -> bool {
+        self.generation.load(Ordering::Acquire) == generation
+            && w.label() == "main"
+            && w.is_visible().unwrap_or(false)
+            && d.job.lock().is_ok_and(|j| !j.paused && !j.quitting)
+    }
+}
+#[derive(Serialize)]
+pub struct Choice {
+    endpoint: Endpoint,
+    name: String,
+    timeout: u64,
+}
+impl From<Settings> for Choice {
+    fn from(s: Settings) -> Self {
+        Self {
+            endpoint: s.endpoint,
+            name: s.model.name,
+            timeout: s.timeout,
+        }
+    }
+}
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    Config,
+    Models {
+        endpoint: Endpoint,
+    },
+    Save {
+        generation: u64,
+        index: usize,
+        timeout: u64,
+    },
+    Select {
+        id: i64,
+    },
+    Ask {
+        generation: u64,
+        question: String,
+    },
+}
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Response {
+    Config(Option<Choice>),
+    Models { generation: u64, names: Vec<String> },
+    Selected { generation: u64, facts: Facts },
+    Answer(Assessment),
+    Cancelled,
+}
+#[tauri::command]
+pub fn close_explanation(state: State<'_, Arc<Desktop>>, window: tauri::WebviewWindow) {
+    if window.label() == "main" {
+        state.explain.clear()
+    }
+}
+#[tauri::command]
+pub async fn explain_local(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    request: Request,
+) -> Result<Response, ()> {
+    if window.label() != "main" {
+        return Err(());
+    }
+    let d = state.inner().clone();
+    let p = &d.explain;
+    let generation = match &request {
+        Request::Save { generation, .. } | Request::Ask { generation, .. } => *generation,
+        _ => {
+            p.clear();
+            p.generation.load(Ordering::Acquire)
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || handle(d, window, generation, request))
+        .await
+        .map_err(|_| ())?
+}
+fn handle(
+    d: Arc<Desktop>,
+    window: tauri::WebviewWindow,
+    generation: u64,
+    request: Request,
+) -> Result<Response, ()> {
+    let p = &d.explain;
+    let valid = || p.valid(&d, &window, generation);
+    let confirm = |msg: &str| {
+        valid() && cleanup::confirm_action(&window, msg, windows_sys::w!("本机盘点解释")) && valid()
+    };
+    if !valid() {
+        return Err(());
+    }
+    match request {
+        Request::Config => Ok(Response::Config(
+            settings(&d.dir).map_err(|_| ())?.map(Choice::from),
+        )),
+        Request::Models { endpoint } => {
+            if !confirm(&format!(
+                "仅查询 127.0.0.1 端口 {} 的可用模型？不发送统计或问题，不使用登录凭据。",
+                endpoint.port
+            )) {
+                return Ok(Response::Cancelled);
+            }
+            let list = endpoint.models().map_err(|_| ())?;
+            let names = list.iter().map(|m| m.name.clone()).collect();
+            let mut slot = p.menu.lock().map_err(|_| ())?;
+            if !valid() {
+                return Err(());
+            }
+            *slot = Some((endpoint, list));
+            Ok(Response::Models { generation, names })
+        }
+        Request::Save { index, timeout, .. } => {
+            let (endpoint, model) = {
+                let slot = p.menu.lock().map_err(|_| ())?;
+                let (menu, models) = slot.as_ref().ok_or(())?;
+                (*menu, models.get(index).ok_or(())?.clone())
+            };
+            if !confirm(&format!(
+                "将 {}（本机端口 {}，超时 {} 秒）仅用于盘点解释？不更改任务执行模型。",
+                model.name, endpoint.port, timeout
+            )) {
+                return Ok(Response::Cancelled);
+            }
+            if !endpoint.models().map_err(|_| ())?.contains(&model) || !valid() {
+                return Err(());
+            }
+            let config = Settings {
+                endpoint,
+                model,
+                timeout,
+            };
+            config.save(&d.dir).map_err(|_| ())?;
+            p.clear();
+            Ok(Response::Config(Some(config.into())))
+        }
+        Request::Select { id } => {
+            let conversation = Conversation::start(&d.dir, id).map_err(|_| ())?;
+            let facts = conversation.facts;
+            let mut slot = p.context.lock().map_err(|_| ())?;
+            if !valid() {
+                return Err(());
+            }
+            *slot = Some(Arc::new(conversation));
+            Ok(Response::Selected { generation, facts })
+        }
+        Request::Ask { question, .. } => {
+            if question.trim().is_empty()
+                || question.encode_utf16().count() > 600
+                || question
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            {
+                return Err(());
+            }
+            let ctx = p.context.lock().map_err(|_| ())?.clone().ok_or(())?;
+            let config = settings(&d.dir).map_err(|_| ())?.ok_or(())?;
+            let Facts::Inventory {
+                files,
+                bytes,
+                allocated,
+                excluded,
+                links,
+                offline,
+                errors,
+            } = ctx.facts
+            else {
+                return Err(());
+            };
+            let summary = format!(
+                "文件 {files}，逻辑字节 {bytes}，分配字节 {}，排除 {excluded}，链接 {links}，离线 {offline}，错误 {errors}",
+                allocated.map_or_else(|| "未知".into(), |n| n.to_string())
+            );
+            if !confirm(&format!(
+                "发送给本机 {}（端口 {}）？仅含以下统计、当前问题和本次最多三轮追问。请确认该服务不会转发到外部。\n{}\n{}",
+                config.model.name, config.endpoint.port, summary, question
+            )) {
+                return Ok(Response::Cancelled);
+            }
+            let result = ctx.ask(&d.dir, &question, valid).map_err(|_| ())?;
+            if !valid() {
+                return Err(());
+            }
+            Ok(Response::Answer(result))
+        }
+    }
+}
