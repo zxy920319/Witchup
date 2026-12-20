@@ -1,5 +1,6 @@
 //! Window-independent inventory, policy and persistence.
 #![cfg(windows)]
+pub mod client;
 pub mod coordinator;
 pub mod delegation;
 pub mod distribution;

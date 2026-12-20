@@ -349,6 +349,138 @@ fn can_schedule(job: &Job, request: &str) -> bool {
         && job.copy_stop.is_none()
         && job.schedule.as_ref().is_some_and(|s| s.request == request)
 }
+/// Only the launcher supplies a plan. The short-lived peer can select an
+/// action but cannot replace the plan, pair a device or approve a tool.
+pub fn listen_schedule(d: Arc<Desktop>, app: AppHandle) {
+    std::thread::spawn(move || {
+        let _ = witchup_core::client::task::listen(
+            &d.dir,
+            |plan, reply| {
+                show(&app);
+                serve_schedule(d.clone(), Some((plan, reply)));
+            },
+            |recover| {
+                d.job.lock().is_ok_and(|j| {
+                    !j.quitting
+                        && !j.client_revoked
+                        && !j.draining()
+                        && (!recover || !j.delegated())
+                })
+            },
+        );
+    });
+}
+
+pub fn serve_schedule(
+    d: Arc<Desktop>,
+    attached: Option<(
+        witchup_core::tools::proposal::Schedule,
+        witchup_core::client::task::LaunchReply,
+    )>,
+) {
+    use witchup_core::{
+        client::task::{self, Action},
+        tools::proposal::Schedule,
+    };
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let (schedule, reply) = if let Some((plan, reply)) = attached {
+            (Some(plan), Some(reply))
+        } else {
+            (
+                std::io::stdin()
+                    .take(6402)
+                    .read_to_end(&mut bytes)
+                    .ok()
+                    .and_then(|_| Schedule::parse(&bytes).ok())
+                    .filter(|s| s.origin.is_none()),
+                None,
+            )
+        };
+        let Some(plan) = schedule else {
+            let mut j = d.job.lock().unwrap();
+            j.schedule_error = true;
+            j.sequence += 1;
+            return;
+        };
+        let mut pending = Some(plan.clone());
+        let served = task::serve(&plan, reply, |action| {
+            let mut j = d.job.lock().map_err(|_| "unknown")?;
+            if j.quitting || j.client_revoked {
+                return Err("denied");
+            }
+            if let Some(card) = j
+                .card
+                .as_mut()
+                .filter(|card| card.execution == plan.execution)
+            {
+                if pending.is_some() || card.request != plan.request || card.project != plan.project
+                {
+                    return Err("denied");
+                }
+                let changed = matches!(action, Action::Cancel) && card.stop();
+                let progress = task::Progress {
+                    phase: card.phase,
+                    answer_available: card.phase == Phase::Proposed
+                        && card.for_view().answer.is_some(),
+                    events: card
+                        .activity
+                        .iter()
+                        .map(|a| (a.number, a.at_ms, a.phase))
+                        .collect(),
+                };
+                if changed {
+                    j.sequence += 1
+                }
+                return Ok(progress);
+            }
+            if pending.is_none() {
+                return Err("expired");
+            }
+            match action {
+                Action::Status => return Ok(Phase::Waiting.into()),
+                Action::Cancel => {
+                    pending = None;
+                    return Ok(Phase::Stopped.into());
+                }
+                Action::Submit => {}
+            }
+            if j.paused
+                || j.draining()
+                || j.card.as_ref().is_some_and(|card| {
+                    matches!(
+                        card.phase,
+                        Phase::StoppedPending | Phase::Unknown | Phase::Proposed
+                    )
+                })
+                || j.pairing_busy
+                || j.copy_stop.is_some()
+                || j.grant.is_some()
+                || j.delegated()
+                || j.schedule.is_some()
+            {
+                return Err("busy");
+            }
+            let selected = pending.take().ok_or("unknown")?;
+            let bytes = selected.into_plan().map_err(|_| "denied")?;
+            let mut card = Card::new();
+            card.project = plan.project.clone();
+            card.ticket = plan.ticket.clone();
+            card.request = plan.request.clone();
+            card.execution = plan.execution.clone();
+            j.card = Some(card);
+            j.sequence += 1;
+            drop(j);
+            launch_plan(d.clone(), bytes);
+            Ok(Phase::Checking.into())
+        });
+        if served.is_err() {
+            let mut j = d.job.lock().unwrap();
+            j.schedule_error = true;
+            j.sequence += 1;
+        }
+    });
+}
 #[derive(Clone, Copy, Serialize)]
 pub(super) struct BindingEvent {
     state: &'static str,
@@ -571,6 +703,10 @@ pub fn dispatch(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, reques
         job.sequence += 1;
         plan
     };
+    launch_plan(d, plan);
+    true
+}
+fn launch_plan(d: Arc<Desktop>, plan: Arc<[u8]>) {
     std::thread::spawn(move || {
         let phase =
             witchup_core::tools::proposal::run(&d.dir, &plan, &*d, None).unwrap_or(Phase::Unknown);
@@ -581,7 +717,6 @@ pub fn dispatch(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, reques
         }
         d.display(phase);
     });
-    true
 }
 pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::LocalInput>) {
     d.job.lock().unwrap().card = Some(Card::new());

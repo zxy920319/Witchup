@@ -394,25 +394,39 @@ struct Client {
     cwd: tempfile::TempDir,
     image: std::path::PathBuf,
 }
-/// Same checks as delegated execution. No spawn, profile or endpoint lookup.
-pub fn check_client() -> Result<()> {
-    pinned_client().map(|_| ())
-}
-fn pinned_client() -> Result<(Pins, std::path::PathBuf)> {
-    if !cfg!(any(debug_assertions, feature = "local-rc")) {
-        return Err("release signature pending".into());
+fn pinned_client(pins: &mut Pins) -> Result<std::path::PathBuf> {
+    let (image, digest) = if cfg!(debug_assertions)
+        || (cfg!(feature = "local-rc") && option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256").is_none())
+    {
+        (
+            std::env::current_exe()?.with_file_name("witchup-client.exe"),
+            option_env!("WITCHUP_CLIENT_SHA256"),
+        )
+    } else {
+        (
+            profile()?.join(r".local\bin\witchup.exe"),
+            option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256"),
+        )
+    };
+    let file = pins.file(&image, digest.ok_or("missing client protocol pin")?)?;
+    if !cfg!(debug_assertions) && option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256").is_some() {
+        super::package::signed(&image, &file)?;
     }
-    let image = std::env::current_exe()?.with_file_name("witchup-client.exe");
-    let mut pins = Pins::default();
-    pins.file(
-        &image,
-        option_env!("WITCHUP_CLIENT_SHA256").ok_or("missing client pin")?,
-    )?;
-    Ok((pins, image))
+    Ok(image)
 }
+
+pub fn check_client() -> Result<()> {
+    pinned_client(&mut Pins::default()).map(|_| ())
+}
+pub fn task_client_ready() -> bool {
+    (cfg!(debug_assertions) || option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256").is_some())
+        && check_client().is_ok()
+}
+
 impl Client {
     fn open(target: Target) -> Result<Self> {
-        let (mut pins, image) = pinned_client()?;
+        let mut pins = Pins::default();
+        let image = pinned_client(&mut pins)?;
         let cwd = tempfile::tempdir()?;
         pins.dir(cwd.path())?;
         Ok(Self {
@@ -677,6 +691,20 @@ fn reconcile(client: &Client, desk: &mut Desktop, ledger: &Ledger, r: &Request) 
     }
     ledger.outcome(r)
 }
+/// Recover a known operation only. No fallback to run_checked, package
+/// selection, model reservation, approval or process launch is permitted.
+pub fn recover_operation(dir: &Path, original: &[u8]) -> Result<Phase> {
+    let plan = Plan::parse(original)?;
+    let mut desktop = Desktop::open(dir, plan.target)?;
+    let ledger = Ledger::open(dir)?;
+    let request = desktop.recovery_request(&ledger)?;
+    if request != plan.request(request.grant) || request.grant.offer.capability != plan.capability {
+        return Err("unconfirmed recovery".into());
+    }
+    let client = Client::open(plan.target)?;
+    reconcile(&client, &mut desktop, &ledger, &request)
+}
+
 /// Explicit stop reconciliation cannot admit a request, even if the ledger
 /// disappeared or the user supplied a different plan after restart.
 pub fn sync_stop(dir: &Path, bytes: &[u8]) -> Result<Phase> {

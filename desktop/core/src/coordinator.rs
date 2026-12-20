@@ -2,6 +2,8 @@
 //! No command strings, raw model output, external session IDs or prompts.
 mod answers;
 #[cfg(test)]
+mod competing;
+#[cfg(test)]
 mod withdrawal;
 pub(crate) use answers::local_data;
 mod checkout;
@@ -226,9 +228,38 @@ impl Ledger {
         let mut stmt = self.0.prepare(
             "SELECT kind,at,ack FROM turn_events WHERE execution=? ORDER BY seq LIMIT 32",
         )?;
-        Ok(stmt
+        let events: Vec<(String, i64, bool)> = stmt
             .query_map([execution], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?)
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if events.is_empty()
+            || events.len() == 32
+            || events.iter().any(|e| {
+                !matches!(
+                    e.0.as_str(),
+                    "intent"
+                        | "approved"
+                        | "launch"
+                        | "result"
+                        | "exit_ok"
+                        | "apply_intent"
+                        | "verified_change"
+                        | "diff"
+                        | "build"
+                        | "unit"
+                        | "integration"
+                        | "acceptance"
+                        | "commit"
+                        | "pr"
+                        | "merged"
+                        | "hub_confirmed"
+                        | "stopped"
+                        | "uncertain"
+                )
+            })
+        {
+            return Err("unrecognized receipts".into());
+        }
+        Ok(events)
     }
     pub(crate) fn recent_desktop(&self) -> Result<Vec<([u8; 16], i64)>> {
         let mut stmt=self.0.prepare("SELECT execution,at FROM turn_events JOIN desktop_requests USING(execution) WHERE kind='intent' ORDER BY seq DESC LIMIT 100")?;

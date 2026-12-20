@@ -50,6 +50,7 @@ mod vault;
 
 #[derive(Default)]
 struct Job {
+    client_revoked: bool,
     binding_epoch: u64,
     inspecting: bool,
     binding: Option<witchup_core::tools::bridge::Binding>,
@@ -113,6 +114,7 @@ impl Job {
         }
     }
     fn invalidate_binding(&mut self) -> u64 {
+        self.client_revoked = true;
         // A task-only launch has no startup check, but its old approval
         // must still fail and both polling streams need a new sequence.
         if let Some(card) = self.card.as_mut() {
@@ -1195,6 +1197,38 @@ fn main() {
     let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
         std::process::exit(2)
     };
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--local-task")
+    {
+        use witchup_core::client::task::{self, Action};
+        if std::env::args_os().len() != 3 {
+            std::process::exit(2)
+        }
+        let action = match std::env::args_os()
+            .nth(2)
+            .and_then(|s| s.into_string().ok())
+            .as_deref()
+        {
+            Some("submit") => Action::Submit,
+            Some("status") => Action::Status,
+            Some("cancel") => Action::Cancel,
+            _ => std::process::exit(2),
+        };
+        std::process::exit(task::run(action));
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--local-summary")
+    {
+        let pid = std::env::args_os()
+            .nth(2)
+            .and_then(|v| v.to_str()?.parse::<u32>().ok());
+        let Some(pid) = pid.filter(|p| *p > 0 && std::env::args_os().len() == 3) else {
+            std::process::exit(2)
+        };
+        std::process::exit(witchup_core::client::summary::run(pid));
+    }
     if std::env::args_os().skip(1).eq(["--client-check"]) {
         std::process::exit(witchup_core::tools::bridge::installation::run());
     }
@@ -1204,10 +1238,61 @@ fn main() {
     if std::env::args_os().skip(1).eq(["--migration-preflight"]) {
         std::process::exit(witchup_core::migration::preflight::run());
     }
-    if !cfg!(debug_assertions) {
+    let info = std::env::args_os().skip(1).eq(["--local-client-info"]);
+    let attach = match std::env::args_os()
+        .nth(1)
+        .and_then(|arg| arg.into_string().ok())
+        .as_deref()
+    {
+        Some("--attach-task") => Some(false),
+        Some("--attach-recovery") => Some(true),
+        _ => None,
+    };
+    let task_host = std::env::args_os()
+        .skip(1)
+        .eq(["--desktop-schedule-client"])
+        || std::env::args_os().skip(1).eq(["--recover-task"]);
+    if info || task_host || attach.is_some() || !cfg!(debug_assertions) {
         use witchup_core::distribution;
         let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
         let status = distribution::inspect(PIN);
+        if info || task_host || attach.is_some() {
+            let trusted = cfg!(debug_assertions)
+                || (crate::product_enabled() && status == distribution::Status::Verified);
+            let ready =
+                trusted && runtime.is_some() && witchup_core::tools::proposal::task_client_ready();
+            if info {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                let reason = if !trusted {
+                    "distribution"
+                } else if runtime.is_none() {
+                    "webview"
+                } else if !ready {
+                    "client"
+                } else {
+                    "ready"
+                };
+                let _ = writeln!(
+                    out,
+                    r#"{{"protocol":1,"ready":{ready},"reason":"{reason}","actions":["submit","status","cancel","recover"]}}"#
+                );
+                let _ = out.flush();
+                std::process::exit(if ready { 0 } else { 45 });
+            }
+            if !ready {
+                std::process::exit(45);
+            }
+            if let Some(recover) = attach {
+                let pid = std::env::args_os()
+                    .nth(2)
+                    .and_then(|arg| arg.to_str()?.parse::<u32>().ok());
+                let Some(pid) = pid.filter(|p| *p > 0 && std::env::args_os().len() == 3) else {
+                    std::process::exit(2)
+                };
+                std::process::exit(witchup_core::client::task::attach(pid, recover));
+            }
+        }
         if runtime.is_none() {
             rfd::MessageDialog::new().set_title("Witchup · 缺少 WebView2")
               .set_description("请安装或修复 Microsoft Edge WebView2 Runtime (x64) 后重新打开。离线时请在其他设备下载 Evergreen Standalone Installer。\nhttps://developer.microsoft.com/microsoft-edge/webview2/")
@@ -1275,6 +1360,9 @@ fn main() {
                 app.manage(gate?);
             }
             recover(&dir).map_err(std::io::Error::other)?;
+            if task_host && std::env::args_os().skip(1).eq(["--recover-task"]) {
+                std::process::exit(witchup_core::client::task::recover(&dir));
+            }
             app.manage(Arc::new(Desktop {
                 tree_query: Mutex::default(),
                 model_query: Mutex::default(),
@@ -1303,7 +1391,17 @@ fn main() {
             if crate::product_enabled() && std::env::args_os().skip(1).eq(["--local-service"]) {
                 service::listen(app.state::<Arc<Desktop>>().inner().clone());
             }
+            let local = Arc::downgrade(app.state::<Arc<Desktop>>().inner());
+            std::thread::spawn(move || {
+                use witchup_core::client::summary;
+                summary::serve(|| Some(summary::reading(&local.upgrade()?.monitor)));
+            });
             // Only a native launcher may select a scoped plan, never the WebView.
+            if crate::product_enabled() && distribution_ready()
+                && witchup_core::tools::proposal::task_client_ready()
+            {
+                proposal::listen_schedule(app.state::<Arc<Desktop>>().inner().clone(), app.handle().clone());
+            }
             if crate::product_enabled() && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
                 proposal::batch::load(app.state::<Arc<Desktop>>().inner().clone())
             } else if crate::product_enabled()
@@ -1314,6 +1412,12 @@ fn main() {
                 && std::env::args_os().skip(1).eq(["--desktop-schedule"])
             {
                 proposal::load_schedule(app.state::<Arc<Desktop>>().inner().clone());
+            } else if task_host
+                && std::env::args_os()
+                    .skip(1)
+                    .eq(["--desktop-schedule-client"])
+            {
+                proposal::serve_schedule(app.state::<Arc<Desktop>>().inner().clone(), None);
             } else if cfg!(debug_assertions) && std::env::args_os().skip(1).eq(["--check-handoff"])
             {
                 let d = app.state::<Arc<Desktop>>().inner().clone();
