@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod install;
 use serde::Serialize;
 use std::{
     path::PathBuf,
@@ -74,6 +75,7 @@ struct Job {
     last: Option<Summary>,
     sequence: u64,
     paused: bool,
+    update_until: Option<std::time::Instant>,
     quitting: bool,
     failure: bool,
 }
@@ -100,6 +102,10 @@ struct Desktop {
     job: Mutex<Job>,
 }
 impl Job {
+    fn draining(&self) -> bool {
+        self.update_until
+            .is_some_and(|until| std::time::Instant::now() < until)
+    }
     fn expire_pairing(&mut self) {
         if self.pairing.as_ref().is_some_and(|p| p.expired()) {
             self.invalidate_binding();
@@ -139,7 +145,12 @@ impl Job {
     }
 
     fn admit_scan(&mut self, grant: Grant) -> Result<(), String> {
-        if self.quitting || self.paused || self.grant.is_some() || self.copy_stop.is_some() {
+        if self.quitting
+            || self.paused
+            || self.draining()
+            || self.grant.is_some()
+            || self.copy_stop.is_some()
+        {
             return Err("当前无法开始新扫描".into());
         }
         self.sequence += 1;
@@ -399,6 +410,107 @@ struct AccessStatus {
     monitor: Option<(u64, witchup_core::monitor::Scope)>,
 }
 
+#[tauri::command]
+async fn optional_versions(window: tauri::WebviewWindow) -> Result<impl Serialize, ()> {
+    let visible = || window.label() == "main" && window.is_visible().unwrap_or(false);
+    if !visible() {
+        return Err(());
+    }
+    let result = tauri::async_runtime::spawn_blocking(|| {
+        static CHECK: Mutex<()> = Mutex::new(());
+        let _guard = CHECK.try_lock().map_err(|_| ())?;
+        Ok::<_, ()>(witchup_core::tools::bridge::installation::optional_versions())
+    })
+    .await
+    .map_err(|_| ())??;
+    visible().then_some(result).ok_or(())
+}
+#[tauri::command]
+async fn preview_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<Desktop>>,
+) -> Result<Option<witchup_core::update::Preview>, ()> {
+    let visible = || window.label() == "main" && window.is_visible().unwrap_or(false);
+    if !visible() || VERIFIED.get() != Some(&true) {
+        return Err(());
+    }
+    let pin = PIN.ok_or(())?;
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("选择包含 components.json 的本地版本目录")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    if !visible() {
+        return Err(());
+    }
+    let dir = folder.path().to_owned();
+    let data = state.dir.clone();
+    let mut report = tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::update::preview(dir, env!("CARGO_PKG_VERSION"), pin, &data).map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())??;
+    augment_activity(&state, &mut report.activity);
+    visible().then_some(Some(report)).ok_or(())
+}
+fn augment_activity(state: &Desktop, activity: &mut witchup_core::update::Activity) {
+    activity.holds |= state.cleanup.try_lock().is_err();
+    if let Ok(job) = state.job.try_lock() {
+        use witchup_core::tools::proposal::Phase;
+        activity.scans |= job.grant.is_some();
+        activity.transfers |= job.copy_stop.is_some();
+        activity.delegations |= job.batch.iter().any(|slot| slot.busy());
+        activity.unknown |= job.quitting || job.inspecting || job.pairing_busy;
+        if let Some(card) = &job.card {
+            match card.phase {
+                Phase::Unknown => activity.unknown = true,
+                Phase::StoppedPending => activity.receipts = true,
+                Phase::Review | Phase::ChangeReview | Phase::Waiting => activity.approvals = true,
+                phase if !phase.finished() => activity.delegations = true,
+                _ => {}
+            }
+        }
+    } else {
+        activity.unknown = true
+    }
+}
+#[derive(Serialize)]
+struct DrainStatus {
+    draining: bool,
+    activity: witchup_core::update::Activity,
+}
+#[tauri::command]
+async fn update_drain(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<Desktop>>,
+    enable: Option<bool>,
+) -> Result<DrainStatus, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    {
+        let mut job = state.job.try_lock().map_err(|_| ())?;
+        if job.quitting {
+            return Err(());
+        }
+        if let Some(on) = enable {
+            // Separate from tray pause. Already-running copies must be allowed to finish.
+            job.update_until =
+                on.then(|| std::time::Instant::now() + std::time::Duration::from_secs(600));
+            job.sequence += 1;
+        }
+    }
+    let dir = state.dir.clone();
+    let mut activity =
+        tauri::async_runtime::spawn_blocking(move || witchup_core::update::activity(&dir))
+            .await
+            .map_err(|_| ())?;
+    augment_activity(&state, &mut activity);
+    let draining = state.job.try_lock().map_err(|_| ())?.draining();
+    Ok(DrainStatus { draining, activity })
+}
 #[tauri::command]
 async fn model_settings_read(
     state: State<'_, Arc<Desktop>>,
@@ -846,6 +958,26 @@ fn offline_invalidates_inflight_checks_without_stopping_local_work() {
 
 #[cfg(all(test, feature = "smoke"))]
 #[test]
+fn update_pause_blocks_only_new_scans_and_preserves_tray_pause() {
+    let root = tempfile::tempdir().unwrap();
+    let grant = || Grant::local(root.path(), &[], false).unwrap();
+    let mut job = Job::default();
+    job.admit_scan(grant()).unwrap();
+    let generation = job.active_scan().unwrap();
+    job.update_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+    assert_eq!(job.active_scan(), Some(generation));
+    assert!(job.cancel_scan(generation));
+    job.grant = None;
+    assert!(job.admit_scan(grant()).is_err());
+    job.paused = true;
+    job.update_until = Some(std::time::Instant::now());
+    assert!(!job.draining());
+    assert!(job.admit_scan(grant()).is_err());
+    job.paused = false;
+    job.admit_scan(grant()).unwrap();
+}
+#[cfg(all(test, feature = "smoke"))]
+#[test]
 fn delayed_cancel_cannot_revoke_the_next_scan() {
     let root = tempfile::tempdir().unwrap();
     let grant = || Grant::local(root.path(), &[], false).unwrap();
@@ -1066,6 +1198,9 @@ fn main() {
     if std::env::args_os().skip(1).eq(["--client-check"]) {
         std::process::exit(witchup_core::tools::bridge::installation::run());
     }
+    if std::env::args_os().skip(1).eq(["--update-check"]) {
+        std::process::exit(witchup_core::update::run());
+    }
     if std::env::args_os().skip(1).eq(["--migration-preflight"]) {
         std::process::exit(witchup_core::migration::preflight::run());
     }
@@ -1122,6 +1257,23 @@ fn main() {
             #[cfg(not(feature = "smoke"))]
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            // Hold a shared startup gate until the app exits. The MSI coordinator
+            // takes exclusive ownership before inspecting pending work. A lost
+            // installer reply leaves a durable marker for explicit reconciliation.
+            #[cfg(not(feature="smoke"))]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                let gate=std::fs::File::options().read(true).write(true).create(true)
+                    .truncate(false).share_mode(3).open(dir.join("update.lock"));
+                if gate.is_err() || dir.join("update.pending").try_exists().unwrap_or(true) {
+                    rfd::MessageDialog::new()
+                        .set_title("Witchup · 更新尚未结束")
+                        .set_description("请等待安装结束。若更新曾中断，请先使用原更新记录核对安装状态和待处理工作。")
+                        .show();
+                    return Err(std::io::Error::other("update pending").into());
+                }
+                app.manage(gate?);
+            }
             recover(&dir).map_err(std::io::Error::other)?;
             app.manage(Arc::new(Desktop {
                 tree_query: Mutex::default(),
@@ -1286,6 +1438,10 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            preview_update,
+            install::install_update,
+            update_drain,
+            optional_versions,
             access_status,
             model_settings_read,
             model_settings_update,

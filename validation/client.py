@@ -39,6 +39,9 @@ def main():
         run("skill", "sync", success=True)
         original = skill.read_bytes()
         assert original and b"witchup" in original
+        installation = (repo / "desktop/core/src/tools/bridge/installation.rs").read_text(encoding="utf-8")
+        expected, = re.findall(r'const EMBEDDED_SKILL: &str =\s*"([a-f0-9]{64})";', installation)
+        assert hashlib.sha256(original).hexdigest() == expected
         run("skill", "sync", success=True)
         assert skill.read_bytes() == original
         edited = original + b"\nlocal user notes\n"

@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 const props = defineProps<{ offline?: boolean; bindingFloor?: number }>();
 import { X } from "@lucide/vue";
 import ModelSettings from "./ModelSettings.vue";
+import UpdateCheck from "./UpdateCheck.vue";
 type Status = {
   sequence: number;
   check: "checking" | "matched" | "expired" | "mismatch" | "unavailable" | null;
@@ -281,6 +282,7 @@ onUnmounted(() => {
       </article>
     </template>
     <ModelSettings />
+    <UpdateCheck />
     <h2>其他权限边界</h2>
     <article v-for="[title, note] of scopes" :key="title">
       <div>

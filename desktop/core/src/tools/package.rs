@@ -135,6 +135,52 @@ pub(crate) fn signed(path: &Path, file: &File) -> Result<()> {
     verify_signature(path, file, None)
 }
 
+// Inspect the primary publisher while the verified WinTrust state is live.
+// The SHA-1 thumbprint is the certificate identifier in the MSI inventory.
+// File integrity is checked independently with SHA-256.
+fn publisher_matches(data: &WINTRUST_DATA, expected: &str) -> bool {
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_SHA1_HASH_PROP_ID, CertGetCertificateContextProperty,
+    };
+    if data.hWVTStateData.is_null() || expected.len() != 40 {
+        return false;
+    }
+    let mut digest = [0u8; 20];
+    let mut size = digest.len() as u32;
+    unsafe {
+        let provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+        if provider.is_null() {
+            return false;
+        }
+        let Some(signer) = WTHelperGetProvSignerFromChain(provider, 0, 0, 0).as_ref() else {
+            return false;
+        };
+        if signer.csCertChain == 0 || signer.pasCertChain.is_null() {
+            return false;
+        }
+        let cert = (*signer.pasCertChain).pCert;
+        if cert.is_null()
+            || CertGetCertificateContextProperty(
+                cert,
+                CERT_SHA1_HASH_PROP_ID,
+                digest.as_mut_ptr().cast(),
+                &mut size,
+            ) == 0
+            || size != 20
+        {
+            return false;
+        }
+    }
+    digest
+        .iter()
+        .zip(expected.as_bytes().as_chunks::<2>().0)
+        .all(|(byte, pair)| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+                == Some(*byte)
+        })
+}
 // Inspect the primary publisher from the same trust-provider state that
 // validated the file. A timestamp countersigner cannot supply this pin.
 fn publisher(state: windows_sys::Win32::Foundation::HANDLE) -> Option<[u8; 32]> {
@@ -175,7 +221,7 @@ pub fn login_image(certificate: Option<[u8; 32]>) -> Result<Vec<File>> {
         return Err("unsupported desktop".into());
     }
     if let Some(cert) = certificate {
-        verify_signature(&path, &file, Some(cert))?;
+        verify_pinned_signature(&path, &file, Some(cert))?;
     }
     pins.push(file);
     Ok(pins)
@@ -193,7 +239,7 @@ pub fn signed_worker(path: &Path, image: [u8; 32], certificate: [u8; 32]) -> Res
         return Err("worker build mismatch".into());
     }
     file.rewind()?;
-    verify_signature(path, &file, Some(certificate))?;
+    verify_pinned_signature(path, &file, Some(certificate))?;
     // The launcher rehashes the final locked copy against the same build pin.
     Ok(crate::Image {
         path: path.to_owned(),
@@ -201,7 +247,21 @@ pub fn signed_worker(path: &Path, image: [u8; 32], certificate: [u8; 32]) -> Res
     })
 }
 
-fn verify_signature(path: &Path, file: &File, expected: Option<[u8; 32]>) -> Result<()> {
+fn verify_pinned_signature(path: &Path, file: &File, expected: Option<[u8; 32]>) -> Result<()> {
+    verify_publisher(path, file, |data| {
+        expected.is_none_or(|pin| publisher(data.hWVTStateData) == Some(pin))
+    })
+}
+pub(crate) fn verify_signature(path: &Path, file: &File, expected: Option<&str>) -> Result<()> {
+    verify_publisher(path, file, |data| {
+        expected.is_none_or(|pin| publisher_matches(data, pin))
+    })
+}
+fn verify_publisher(
+    path: &Path,
+    file: &File,
+    check: impl FnOnce(&WINTRUST_DATA) -> bool,
+) -> Result<()> {
     let name = wide(path);
     let mut item = WINTRUST_FILE_INFO {
         cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -227,7 +287,7 @@ fn verify_signature(path: &Path, file: &File, expected: Option<[u8; 32]>) -> Res
             std::ptr::from_mut(&mut data).cast(),
         )
     };
-    let matched = rc == 0 && expected.is_none_or(|pin| publisher(data.hWVTStateData) == Some(pin));
+    let matched = rc == 0 && check(&data);
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     unsafe {
         WinVerifyTrust(
@@ -240,7 +300,7 @@ fn verify_signature(path: &Path, file: &File, expected: Option<[u8; 32]>) -> Res
         return Err(format!("Authenticode rejected {rc:#x}").into());
     }
     if !matched {
-        return Err("worker publisher mismatch".into());
+        return Err("unexpected publisher".into());
     }
     Ok(())
 }

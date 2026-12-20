@@ -111,7 +111,7 @@ pub fn load(d: Arc<Desktop>) {
 fn perform(d: &Desktop, index: usize) {
     let (host, task) = {
         let mut j = d.job.lock().unwrap();
-        if j.paused || j.quitting || j.batch[index].status != "queued" {
+        if j.paused || j.draining() || j.quitting || j.batch[index].status != "queued" {
             if j.batch[index].status == "queued" {
                 j.batch[index].status = "ready";
                 j.sequence += 1
@@ -162,7 +162,7 @@ pub fn batch_start(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, lim
     }
     let d = state.inner().clone();
     let mut j = d.job.lock().unwrap();
-    if j.paused || j.quitting || j.copy_stop.is_some() || j.delegated() {
+    if j.paused || j.draining() || j.quitting || j.copy_stop.is_some() || j.delegated() {
         return false;
     }
     if j.batch.iter().any(|slot| {
@@ -211,7 +211,10 @@ pub fn batch_action(
     }
     let d = state.inner().clone();
     let mut j = d.job.lock().unwrap();
-    if j.quitting || (j.paused && action != "stop_proposal") {
+    if j.quitting
+        || (j.paused && action != "stop_proposal")
+        || (j.draining() && matches!(action.as_str(), "handoff" | "check"))
+    {
         return false;
     }
     let Some(index) = j
@@ -280,7 +283,7 @@ pub fn batch_action(
                     || !visible(&window)
                     || {
                         let j = d.job.lock().unwrap();
-                        j.paused || j.quitting
+                        j.paused || j.quitting || j.draining()
                     }
                 {
                     "finished"

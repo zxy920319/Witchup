@@ -15,7 +15,12 @@ pub(super) fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
         return false;
     }
     let j = d.job.lock().unwrap();
-    !j.quitting && !j.paused && j.grant.is_none() && j.copy_stop.is_none() && !j.delegated()
+    !j.quitting
+        && !j.paused
+        && !j.draining()
+        && j.grant.is_none()
+        && j.copy_stop.is_none()
+        && !j.delegated()
 }
 fn image() -> Result<Image, String> {
     worker_image().map_err(|_| "unverified worker".to_owned())
