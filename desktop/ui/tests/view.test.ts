@@ -543,6 +543,7 @@ it("keeps expiry manual and only submits explicitly selected low risk rows", asy
   const rows = [
     { entry: 1, kind: "low", relative: "a.tmp", bytes: 3 },
     { entry: 2, kind: "review", relative: "b.log", bytes: 4 },
+    { entry: 3, kind: "low", relative: "c.tmp", bytes: 7 },
   ];
   const holds = [
     { id: 7, relative: "old.tmp", bytes: 1, phase: "held", at: 1 },
@@ -587,12 +588,16 @@ it("keeps expiry manual and only submits explicitly selected low risk rows", asy
   await v.findAll("main section label input")[1].setValue(true);
   expect(v.get("[data-delete-low]").attributes("disabled")).toBeDefined();
   await v.get("[data-all-low]").trigger("click");
+  expect(v.text()).toContain("已选 2 项 · 10 字节");
   expect(v.get("[data-picked]").text()).toContain("磁盘占用 未知");
+  expect(v.get("[data-picked]").text()).not.toContain("b.log");
   await v.get("[data-preview]").trigger("click");
   await flushPromises();
   expect(v.find("[data-picked]").exists()).toBe(false);
   expect(v.get("[data-delete-low]").attributes("disabled")).toBeDefined();
   await v.get("[data-all-low]").trigger("click");
+  await v.findAll("[data-cleanup-entry]")[2].setValue(false);
+  expect(v.get("[data-picked]").text()).not.toContain("c.tmp");
   expect(v.text()).toContain("已选 1 项 · 3 字节");
   await v.get("[data-delete-low]").trigger("click");
   await flushPromises();

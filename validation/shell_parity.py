@@ -142,3 +142,42 @@ fixture["marklow"](ui)
 assert ui.mark == {"one.tmp"}
 ui.show.assert_called_once_with("清理预览")
 print("legacy selected 2 -> 1, allocated 12 -> 4, explicit low selection and preview")
+
+# T-V35 and V36. Only replay legacy confirmation with a stub, never dispatch a delete.
+execute = next(n for n in ast.walk(maintenance) if isinstance(n, ast.FunctionDef)
+               and n.name == "execute")
+fixture["confirm"] = Mock(return_value=False)
+exec(compile(ast.Module([execute], []), "old confirmation", "exec"), fixture)
+ui.todo.append(dict(p="three.tmp", kind="低风险", bytes=7, allocated=4))
+ui.marklow.side_effect = lambda: fixture["marklow"](ui)
+ui.task.reset_mock()
+fixture["execute"](ui, True)
+assert ui.mark == {"one.tmp", "three.tmp"}
+message = fixture["confirm"].call_args.args[1]
+assert "共 2 个" in message and "two.log" not in message
+ui.task.assert_not_called()
+print("legacy permanent action expands to both low rows before confirmation, cancel dispatches nothing")
+
+import os
+import time
+from witchup_vault import ops
+from unittest.mock import patch
+with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as root:
+    with patch.object(ops, "ROOT", Path(state)):
+        path = Path(root) / "test file.tmp"
+        ops.rule(root, "白名单")
+        path.write_bytes(b"fixture")
+        now = time.time()
+        stamp = now - 30 * 86400 - 30
+        os.utime(path, (stamp, stamp))
+        ticket = ops.ticket(path, "低风险")
+        with path.open("rb"), patch.object(time, "time", return_value=now):
+            assert "跳过 1 个" in ops.batch([ticket])
+        with patch.object(time, "time", return_value=now+1):
+            assert "已隔离 1 个" in ops.batch([ticket])
+        rows = ops.sql("select * from log where path=? order by t desc", str(path))
+        assert [x["act"] for x in rows] == ["隔离", "跳过"]
+        assert rows[0]["t"] > rows[1]["t"] and all(r["note"] for r in rows)
+        ops.release(rows[0]["note"])
+        assert path.read_bytes() == b"fixture"
+        print("legacy audited success and busy skip with path, cancellation not audited")

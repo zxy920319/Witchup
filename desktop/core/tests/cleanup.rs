@@ -62,6 +62,18 @@ fn scoped_cleanup_reopens_and_never_replaces() -> Result<()> {
     assert_eq!(history[1]["outcome"], "cancelled");
     let id = preview.apply(dir, &image, row)?;
     assert!(!path.exists());
+    let history = serde_json::to_value(records(dir)?.audit)?;
+    assert!(!history.to_string().contains("test file.tmp"));
+    for (i, outcome) in ["verified", "failed", "cancelled"].iter().enumerate() {
+        assert_eq!(history[i]["outcome"], *outcome);
+        assert_eq!(history[i]["action"], "hold");
+        assert_eq!(history[i]["object"], format!("{}-{}", run.id, row.entry));
+        assert!(history[i]["at"].as_i64().unwrap() > 0);
+        if i > 0 {
+            assert!(history[i - 1]["at"].as_i64() >= history[i]["at"].as_i64());
+            assert!(history[i - 1]["id"].as_i64() > history[i]["id"].as_i64());
+        }
+    }
     drop(preview);
     assert_eq!(records(dir)?.holds[0].phase, "held");
     assert!(present(dir, root, id)?);
