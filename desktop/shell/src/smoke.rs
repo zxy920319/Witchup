@@ -1,0 +1,672 @@
+//! Opt-in desktop smoke binary. Only synthetic directories, with a bounded lifetime.
+use super::*;
+use std::{
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+pub static READY: AtomicBool = AtomicBool::new(false);
+fn until(test: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(12) {
+        if test() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(50))
+    }
+    false
+}
+pub fn directory(tmp: &tempfile::TempDir) -> witchup_core::Result<std::path::PathBuf> {
+    let Ok(id) = std::env::var("WITCHUP_TEST_REOPEN") else {
+        return Ok(tmp.path().join("state"));
+    };
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid smoke scope".into());
+    }
+    let dir = std::env::temp_dir().join(format!("witchup-smoke-{id}"));
+    if std::env::args_os().any(|a| a == "--desktop-proposal") {
+        std::fs::create_dir(&dir)?;
+    } else if !std::env::args_os().any(|a| a == "--restore-test")
+        || !dir.join("witchup.db").is_file()
+    {
+        return Err("missing smoke database".into());
+    }
+    if std::fs::symlink_metadata(&dir)?.file_type().is_symlink() {
+        return Err("redirected smoke root".into());
+    }
+    Ok(dir)
+}
+pub fn start(app: AppHandle, tmp: tempfile::TempDir) {
+    thread::spawn(move || {
+        let code = exercise(&app, &tmp).unwrap_or(79);
+        drop(tmp);
+        if code == 0 && std::env::args_os().len() == 1 {
+            tray_action(&app, "exit");
+        } else {
+            app.exit(code);
+        }
+    });
+}
+fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i32> {
+    if std::env::args().any(|a| a == "--second") {
+        return Ok(71);
+    }
+    if !until(|| READY.load(Ordering::Acquire)) {
+        return Ok(72);
+    }
+    let Some(w) = app.get_webview_window("main") else {
+        return Ok(73);
+    };
+    let state = app.state::<Arc<Desktop>>();
+    if std::env::args_os().skip(1).eq(["--desktop-batch"]) {
+        // Read-only exercise. Never click dispatch, approval or handoff.
+        w.eval("document.querySelector('[data-tasks]')?.click()")?;
+        if !until(|| {
+            let _=w.eval("var checkButton=document.querySelector('.queue article button'); if(checkButton && checkButton.textContent.trim()==='核对依赖'){checkButton.click();location.hash='checking-batch'}");
+            w.url()
+                .is_ok_and(|s| s.fragment() == Some("checking-batch"))
+        }) {
+            return Ok(103);
+        }
+        let script = if std::env::var("WITCHUP_TEST_WINDOW").as_deref() == Ok("stale") {
+            "if(document.querySelector('.queue article')?.textContent.includes('无法确认依赖') && document.querySelector('[data-batch-start]')?.disabled)location.hash='batch-result'"
+        } else {
+            "if(document.querySelector('.queue article')?.textContent.includes('依赖已核对') && document.querySelector('[data-batch-start]')?.disabled===false)location.hash='batch-result'"
+        };
+        return Ok(
+            if until(|| {
+                let _ = w.eval(script);
+                w.url().is_ok_and(|s| s.fragment() == Some("batch-result"))
+            }) {
+                0
+            } else {
+                104
+            },
+        );
+    }
+    if std::env::args_os().any(|a| a == "--restore-test") {
+        let saved =
+            witchup_core::tools::proposal::latest(&state.dir, None)?.ok_or("missing answer")?;
+        if saved.pending
+            || !saved.answer.contains("Orchid")
+            || !saved.answer.contains("Cedar")
+            || !saved.answer.contains('\n')
+        {
+            return Ok(91);
+        }
+        w.eval("document.querySelector('[data-tasks]')?.click()")?;
+        if !until(|| {
+            let _=w.eval("var btn=document.querySelector('[data-open-answer]'); if(btn){btn.click();location.hash='selected-task'}");
+            w.url().is_ok_and(|s| s.fragment() == Some("selected-task"))
+        }) {
+            return Ok(93);
+        }
+        return Ok(
+            if until(|| {
+                let _=w.eval("var elSaved = document.querySelector('[data-restored]'); if(elSaved?.textContent.includes('Orchid') && elSaved.textContent.includes('Cedar')) location.hash='verified-local-answer'");
+                w.url()
+                    .is_ok_and(|s| s.fragment() == Some("verified-local-answer"))
+            }) {
+                0
+            } else {
+                92
+            },
+        );
+    }
+    if std::env::args_os().any(|a| a == "--desktop-schedule") {
+        if std::env::var("WITCHUP_TEST_WINDOW").as_deref() != Ok("decline") {
+            return Ok(96);
+        }
+        w.eval("document.querySelector('[data-tasks]')?.click()")?;
+        if !until(|| {
+            let _ = w.eval("document.querySelector('[data-dispatch]')?.click()");
+            state.job.lock().unwrap().card.is_some()
+        }) {
+            return Ok(97);
+        }
+        return proposal_test(&w, &state);
+    }
+    if std::env::args_os().any(|a| a == "--desktop-proposal") {
+        return proposal_test(&w, &state);
+    }
+    let expected = if std::env::args_os().any(|a| a == "--expect-mismatch") {
+        Some(Observation::Mismatch)
+    } else if std::env::args_os().any(|a| a == "--expect-unavailable") {
+        Some(Observation::Unavailable)
+    } else if std::env::args_os().any(|a| a == "--check-active") {
+        Some(Observation::Matched)
+    } else {
+        None
+    };
+    if state.job.lock().unwrap().startup_check != expected {
+        return Ok(82);
+    }
+    if app.tray_by_id("witchup").is_none() {
+        return Ok(74);
+    }
+    let generation = state.monitor.lock().unwrap().start();
+    if state.monitor.lock().unwrap().read(generation).is_none() {
+        return Ok(80);
+    }
+    w.close()?;
+    if !until(|| matches!(w.is_visible(), Ok(false))) {
+        return Ok(75);
+    }
+    if state.monitor.lock().unwrap().read(generation).is_some() {
+        return Ok(81);
+    }
+    tray_action(app, "open");
+    if !until(|| matches!(w.is_visible(), Ok(true))) {
+        return Ok(126);
+    }
+    w.minimize()?;
+    if !until(|| matches!(w.is_minimized(), Ok(true))) {
+        return Ok(127);
+    }
+    tray_action(app, "open");
+    if !until(|| matches!(w.is_minimized(), Ok(false)) && matches!(w.is_visible(), Ok(true))) {
+        return Ok(128);
+    }
+    let root = tmp.path().join("sample");
+    std::fs::create_dir(&root)?;
+    std::fs::write(root.join("visible"), b"fixture")?;
+    std::fs::create_dir_all(root.join("parent/child"))?;
+    std::fs::write(root.join("parent/child/file with spaces"), b"fixture")?;
+    let image = worker_image()?;
+    for kind in [
+        witchup_core::cache::Kind::Npm,
+        witchup_core::cache::Kind::Pip,
+        witchup_core::cache::Kind::Uv,
+    ] {
+        let dir = tmp.path().join("cache-sample").join(kind.location());
+        std::fs::create_dir_all(dir.join("nested"))?;
+        std::fs::write(dir.join("nested/sample"), b"fixture")?;
+        std::fs::write(dir.join(".env"), b"private")?;
+        std::fs::hard_link(dir.join(".env"), dir.join("alias"))?;
+        let grant = Grant::local(&dir, &[], false)?;
+        let result = witchup_core::cache::measure(&grant, &image, &|| true)?;
+        if result.files != 1
+            || result.bytes != 7
+            || result.skipped != 2
+            || result.truncated
+            || witchup_core::cache::measure(&grant, &image, &|| false).is_ok()
+            || std::fs::read(dir.join("nested/sample"))? != b"fixture"
+        {
+            return Ok(107);
+        }
+    }
+    let saved = witchup_core::saved::remember(&state.dir, &root)?;
+    let g = witchup_core::saved::authorize(&state.dir, saved, true, |_| true)?;
+    let first = scan(&state.dir, &image, &g, |_| {})?;
+    if first.files != 2 || first.bytes != 14 {
+        return Ok(76);
+    }
+    state.job.lock().unwrap().sequence += 1;
+    w.close()?;
+    if !until(|| matches!(w.is_visible(), Ok(false))) {
+        return Ok(129);
+    }
+    let mut second = Command::new(std::env::current_exe()?)
+        .arg("--second")
+        .spawn()?;
+    if !until(|| matches!(w.is_visible(), Ok(true))) || !second.wait()?.success() {
+        return Ok(77);
+    }
+    if app.tray_by_id("witchup").is_none()
+        || witchup_core::page(&state.dir, first.id, "", 0)?.len() != 2
+    {
+        return Ok(78);
+    }
+    if !until(|| {
+        let _=w.eval(r#"if(!location.hash && document.querySelectorAll('tbody tr').length===2){
+        document.querySelector('[data-duplicates]')?.click();location.hash='filter'
+        }else if(location.hash==='#filter'){
+        const groups=Array.from(document.querySelectorAll('tbody tr td:nth-child(2)'),cell=>cell.textContent.trim());
+        if(groups.length===2 && /^重复组 [1-9]\d*$/.test(groups[0]) && groups[0]===groups[1]){
+        document.querySelector('[data-folders]')?.click();location.hash='root'}
+        }else if(location.hash==='#root' && document.querySelector('[data-child]')?.textContent.includes('parent')){
+        document.querySelector('[data-child]').click();location.hash='parent'
+        }else if(location.hash==='#parent' && document.querySelector('[data-child]')?.textContent.includes('child')){
+        document.querySelector('[data-child]').click();location.hash='child'
+        }else if(location.hash==='#child' && !document.querySelector('[data-child]') && document.querySelector('tbody')?.innerText.includes('100.0%')){
+        location.hash='drilled'
+        }"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("drilled"))
+    }) {
+        return Ok(94);
+    }
+    w.eval("document.querySelector('[data-environment]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('[data-env-review]')&&document.querySelector('[data-sync-skill]')&&document.querySelectorAll('main nav button').length===8)location.hash='environment-idle'");
+        w.url()
+            .is_ok_and(|s| s.fragment() == Some("environment-idle"))
+    }) {
+        return Ok(114);
+    }
+    w.eval("document.querySelector('[data-staging]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('main')?.textContent.includes('选择源和目标'))location.hash='staging'");
+        w.url().is_ok_and(|s| s.fragment() == Some("staging"))
+    }) {
+        return Ok(98);
+    }
+    let rows = witchup_core::page(&state.dir, first.id, "file with spaces", 0)?;
+    let entry = rows.first().ok_or("missing fixture")?.entry;
+    let mismatched = Grant::local(&root, &[], false)?;
+    if mismatched
+        .locate(&state.dir, first.id, entry, |_| panic!("scope mismatch"))
+        .is_ok()
+    {
+        return Ok(110);
+    }
+    let renewed = Grant::local(&root, std::slice::from_ref(&state.dir), false)?;
+    let name = root.join("parent/child/file with spaces");
+    let expected = std::fs::canonicalize(&name)?;
+    renewed.locate(&state.dir, first.id, entry, |path| {
+        assert_eq!(path, expected);
+        Ok(())
+    })?;
+    std::fs::rename(&name, name.with_extension("old"))?;
+    if renewed
+        .locate(&state.dir, first.id, entry, |_| panic!("missing file"))
+        .is_ok()
+    {
+        return Ok(123);
+    }
+    std::fs::write(&name, b"fixture")?;
+    if renewed
+        .locate(&state.dir, first.id, entry, |_| Ok(()))
+        .is_ok()
+    {
+        return Ok(95);
+    }
+    if std::env::var("WITCHUP_TEST_STAGE").as_deref() == Ok("1") {
+        let source = tmp.path().join("cache");
+        std::fs::create_dir(&source)?;
+        std::fs::write(source.join("test.bin"), b"fixture")?;
+        let target = tempfile::tempdir_in(std::env::current_exe()?.parent().ok_or("exe parent")?)?;
+        if !vault::rehearsal(state.inner().clone(), &source, target.path())
+            || std::fs::read(source.join("test.bin"))? != b"fixture"
+            || std::fs::read(target.path().join("test.bin"))? != b"fixture"
+        {
+            return Ok(99);
+        }
+        if !until(|| {
+            let _=w.eval("if(document.querySelector('main')?.textContent.includes('复核已有 1 个'))location.hash='rechecked'");
+            w.url().is_ok_and(|s| s.fragment() == Some("rechecked"))
+        }) {
+            return Ok(100);
+        }
+    }
+    use witchup_core::cleanup as holds;
+    let folder = tmp.path().join("retention");
+    std::fs::create_dir(&folder)?;
+    let path = folder.join("example.tmp");
+    std::fs::write(&path, b"fixture")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86400))?;
+    holds::add(&state.dir, &folder, "allow")?;
+    let grant = Grant::local(&folder, std::slice::from_ref(&state.dir), true)?;
+    let run = scan(&state.dir, &image, &grant, |_| {})?;
+    state.job.lock().unwrap().sequence += 1;
+    let p = holds::Preview::inspect(&state.dir, &folder, run.id)?;
+    if std::fs::read(&path)? != b"fixture" || !holds::records(&state.dir)?.holds.is_empty() {
+        return Ok(119);
+    }
+    if tauri::async_runtime::block_on(cleanup::cleanup_hold(
+        app.state(),
+        w.clone(),
+        u64::MAX,
+        vec![p.rows[0].entry],
+        Some(true),
+    ))
+    .is_ok()
+    {
+        return Ok(121);
+    }
+    let id = p.apply(&state.dir, &image, p.rows.first().ok_or("missing preview")?)?;
+    w.eval("document.querySelector('[data-cleanup]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('main')?.textContent.includes('example.tmp') && document.querySelector('main').textContent.includes('已核验') && document.querySelector('main').textContent.includes('自动清除已关闭'))location.hash='held'");
+        w.url().is_ok_and(|s| s.fragment() == Some("held"))
+    }) {
+        return Ok(101);
+    }
+    holds::restore(&state.dir, &folder, id, &image)?;
+    w.eval("document.querySelector('[data-refresh-holds]')?.click()")?;
+    if std::fs::read(path)? != b"fixture"
+        || !until(|| {
+            let _=w.eval("if(document.querySelector('main')?.textContent.includes('暂无隔离文件') && document.querySelector('main').textContent.split('已核验').length>=3)location.hash='restored'");
+            w.url().is_ok_and(|s| s.fragment() == Some("restored"))
+        })
+    {
+        return Ok(102);
+    }
+    w.eval("document.querySelectorAll('[data-operation]')[1]?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('[data-operation-result]')?.innerText.includes('已恢复'))location.hash='linked-operation'");
+        w.url()
+            .is_ok_and(|s| s.fragment() == Some("linked-operation"))
+    }) {
+        return Ok(120);
+    }
+    w.eval("document.querySelector('[data-monitor]')?.click()")?;
+    if !until(|| {
+        let _=w.eval(r#"(() => {
+            const get = selector => document.querySelector(selector);
+            const start = get('[data-start-monitor]');
+            const limit = get('[data-sample-limit]');
+            if(location.hash==='#linked-operation' && start){
+                start.click();location.hash='sampling';
+            }else if(location.hash==='#sampling' && limit && document.querySelectorAll('main tbody tr').length>=2){
+                get('[data-metric=memory]').click();
+                limit.value='10';limit.dispatchEvent(new Event('change'));
+                location.hash='memory';
+            }else if(location.hash==='#memory' && get('.trend svg')?.getBoundingClientRect().height>70 && get('.trend svg circle')){
+                get('[data-monitor-vault]').click();location.hash='vault';
+            }else if(location.hash==='#vault' && get('[data-folders]')?.getAttribute('aria-pressed')==='true'){
+                get('[data-folders]').previousElementSibling.click();
+            }else if(location.hash==='#vault' && get('[data-duplicates]')?.checked){
+                get('[data-monitor]').click();location.hash='again';
+            }else if(location.hash==='#again' && start && !limit){
+                start.click();location.hash='opted';
+            }else if(location.hash==='#opted' && limit?.value==='10' && get('[data-metric=memory]')?.getAttribute('aria-pressed')==='true' && !get('[data-active-requests]')?.checked){
+                get('main header button').click();location.hash='stopping';
+            }else if(location.hash==='#stopping' && start && !limit){
+                location.hash='clean-monitor';
+            }
+        })()"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("clean-monitor"))
+    }) {
+        return Ok(103);
+    }
+    w.eval("document.querySelector('[data-tasks]')?.click()")?;
+    if !until(|| {
+        let _ = w.eval(
+            r#"(() => {
+            const panel=document.querySelector('details.install');
+            if(!panel)return;
+            const choice=panel.querySelector('select');
+            const buttons=panel.querySelectorAll('button');
+            if(!panel.open){
+                panel.open=true;
+                choice.value='gemini';
+                choice.dispatchEvent(new Event('change'));
+                buttons[0].click();
+            }else if(panel.innerText.includes('安装状态未知')){
+                buttons[2].click();
+            }else if(panel.innerText.includes('尚未选择候选文件')){
+                location.hash='tool-check';
+            }
+        })()"#,
+        );
+        w.url().is_ok_and(|s| s.fragment() == Some("tool-check"))
+    }) {
+        return Ok(104);
+    }
+    if !until(|| {
+        let _ = w.eval(r#"(() => {
+            const field=document.querySelector('[data-filter]');
+            const dialog=document.querySelector('dialog[aria-labelledby=desk-title]');
+            const key=(key,mods={})=>window.dispatchEvent(new KeyboardEvent('keydown',{key,cancelable:true,...mods}));
+            if(!field||!dialog)return;
+            if(location.hash==='#tool-check'){
+                key('f',{ctrlKey:true});
+                if(document.activeElement!==field)return;
+                field.value='fixture';field.dispatchEvent(new Event('input',{bubbles:true}));
+                key('F1');location.hash='help';
+            }else if(dialog.open){
+                const title=dialog.querySelector('h2').textContent;
+                const expected={'#help':'键盘快捷键','#inbox':'设备收件箱','#permissions':'执行与权限'};
+                if(expected[location.hash]===title&&field.value==='fixture')
+                    dialog.querySelector('button').click();
+            }else if(document.activeElement===field){
+                if(location.hash==='#help'){
+                    key('Home',{altKey:true});location.hash='inbox';
+                }else if(location.hash==='#inbox'){
+                    key('E',{ctrlKey:true,shiftKey:true});location.hash='permissions';
+                }else if(location.hash==='#permissions'){
+                    key('Escape');if(!field.value)location.hash='keys';
+                }
+            }
+        })()"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("keys"))
+    }) {
+        return Ok(105);
+    }
+    w.eval("document.querySelector('[data-apps]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('main h1')?.innerText==='安装清单' && document.querySelector('main')?.innerText.includes('读取清单') && !document.querySelector('main table'))location.hash='apps-idle'");
+        w.url().is_ok_and(|s| s.fragment() == Some("apps-idle"))
+    }) {
+        return Ok(106);
+    }
+    w.eval("document.querySelector('aside button')?.click()")?;
+    if !until(|| {
+        let _=w.eval("var panelChoice=document.querySelector('[data-scan-choices]');if(panelChoice){panelChoice.open=true;if(panelChoice.querySelector('.choice')?.innerText.includes('sample'))location.hash='saved-root'}");
+        w.url().is_ok_and(|s| s.fragment() == Some("saved-root"))
+    }) {
+        return Ok(108);
+    }
+    witchup_core::saved::forget(&state.dir, saved)?;
+    if witchup_core::saved::authorize(&state.dir, saved, false, |_| true).is_ok() {
+        return Ok(109);
+    }
+    if !until(|| {
+        let _=w.eval("var explain=document.querySelector('[data-explain]');if(explain){explain.open=true;if(explain.querySelector('[data-models]')&&!explain.querySelector('[data-ask]')&&!explain.querySelector('[data-select-facts]'))location.hash='empty-provider'}");
+        w.url()
+            .is_ok_and(|s| s.fragment() == Some("empty-provider"))
+    }) {
+        return Ok(113);
+    }
+    w.eval("document.querySelector('[data-explain]').open=false;document.querySelector('[data-model-filter]')?.click()")?;
+    if !until(|| {
+        let _=w.eval(r#"(() => {
+            const field=document.querySelector('textarea[aria-label="粘贴 JSON"]');
+            if(!field)return;
+            const panel=field.closest('details');
+            panel.open=true;
+            if(panel.innerText.includes('缺少模型')){location.hash='missing-model';return}
+            if(panel.querySelector('[role=status]')?.innerText.includes('未能确认'))location.hash='review-rejected';
+            if(panel.dataset.reviewed)return;
+            field.value=JSON.stringify({"1":{class_type:"Loader",inputs:{model:"missing.pt"}}});
+            field.dispatchEvent(new Event('input',{bubbles:true}));
+            queueMicrotask(()=>{panel.dataset.reviewed='yes';panel.querySelector('[data-analyze]').click()});
+        })()"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("missing-model"))
+    }) {
+        if w.url()
+            .is_ok_and(|s| s.fragment() == Some("review-rejected"))
+        {
+            return Ok(112);
+        }
+        return Ok(111);
+    }
+    w.eval("document.querySelector('[data-processes]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('[data-read-processes]') && document.querySelector('[data-resident]') && document.querySelector('[data-docker]') && !document.querySelector('main table'))location.hash='process-idle'");
+        w.url().is_ok_and(|s| s.fragment() == Some("process-idle"))
+    }) {
+        return Ok(110);
+    }
+    let trial = witchup_core::saved::remember(&state.dir, &root)?;
+    let count = history(&state.dir)?.len();
+    state.job.lock().unwrap().patrol.root = Some(trial);
+    reports::tick(state.inner());
+    if !until(|| state.job.lock().unwrap().grant.is_none())
+        || history(&state.dir)?.len() != count + 1
+    {
+        return Ok(115);
+    }
+    reports::tick(state.inner());
+    if state.job.lock().unwrap().grant.is_some() || history(&state.dir)?.len() != count + 1 {
+        return Ok(116);
+    }
+    state.job.lock().unwrap().patrol = Default::default();
+    witchup_core::saved::forget(&state.dir, trial)?;
+    w.eval("document.querySelector('[data-report]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('[data-arm]')?.disabled&&document.querySelector('main meter'))location.hash='patrol-ready'");
+        w.url().is_ok_and(|s| s.fragment() == Some("patrol-ready"))
+    }) {
+        return Ok(117);
+    }
+    w.eval("document.querySelector('[data-observe]')?.click()")?;
+    if !until(|| {
+        let _=w.eval(r#"(() => {
+            const main=document.querySelector('main');
+            if(!main||main.querySelector('article'))return;
+            if(main.querySelector('[data-list]'))main.querySelector('button').click();
+            else if(main.querySelector('[data-open]')?.disabled&&main.querySelector('input')?.checked===false)location.hash='home-disabled';
+        })()"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("home-disabled"))
+    }) {
+        return Ok(125);
+    }
+    w.eval("document.querySelector('[data-editor]')?.click()")?;
+    if !until(|| {
+        let _=w.eval("if(document.querySelector('[data-inspect]')&&document.querySelector('[data-journals]')&&!document.querySelector('[data-apply]')&&!document.querySelector('main textarea'))location.hash='editor-empty'");
+        w.url().is_ok_and(|s| s.fragment() == Some("editor-empty"))
+    }) {
+        return Ok(122);
+    }
+    let long = tmp.path().join("long-job");
+    std::fs::create_dir(&long)?;
+    for i in 0..256 {
+        std::fs::write(long.join(format!("part-{i}.bin")), [1; 4096])?;
+    }
+    if !service::exercise(state.inner(), &long)? {
+        return Ok(118);
+    }
+    let ids = [
+        witchup_core::saved::remember(&state.dir, &root)?,
+        witchup_core::saved::remember(&state.dir, &long)?,
+    ];
+    let mut grants = witchup_core::saved::batch(&state.dir, &ids, false, |_| true)?;
+    let total = history(&state.dir)?.len();
+    begin_selected(
+        state.inner().clone(),
+        worker_image()?,
+        grants.remove(0),
+        false,
+        Some(ids[0]),
+        vec![(ids[1], grants.remove(0))],
+    )?;
+    if !until(|| state.job.lock().unwrap().grant.is_none())
+        || history(&state.dir)?.len() != total + 2
+        || history(&state.dir)?[0].files != 256
+    {
+        return Ok(127);
+    }
+    if state.job.lock().unwrap().model_lists.len() != 2 {
+        return Ok(130);
+    }
+    let mut reversed = witchup_core::saved::batch(&state.dir, &[ids[1], ids[0]], true, |_| true)?;
+    let prior = history(&state.dir)?[0].id;
+    begin_selected(
+        state.inner().clone(),
+        worker_image()?,
+        reversed.remove(0),
+        false,
+        Some(ids[1]),
+        vec![(ids[0], reversed.remove(0))],
+    )?;
+    stop(state.inner());
+    if !until(|| state.job.lock().unwrap().grant.is_none())
+        || !state.job.lock().unwrap().pending_roots.is_empty()
+        || !state.job.lock().unwrap().model_lists.is_empty()
+        || history(&state.dir)?
+            .iter()
+            .any(|row| row.id > prior && (row.status == "complete" || row.status == "partial"))
+    {
+        return Ok(129);
+    }
+    witchup_core::saved::forget(&state.dir, ids[0])?;
+    if witchup_core::saved::batch(&state.dir, &ids, false, |_| true).is_ok() {
+        return Ok(128);
+    }
+    Ok(0)
+}
+
+// Only the explicitly selected disposable smoke build drives the real buttons.
+fn proposal_test(w: &tauri::WebviewWindow, d: &Desktop) -> witchup_core::Result<i32> {
+    use witchup_core::tools::proposal::Phase;
+    let mode = std::env::var("WITCHUP_TEST_WINDOW")?;
+    let expected = match mode.as_str() {
+        "success" if std::env::var_os("WITCHUP_TEST_CODEX_BASELINE").is_some() => Phase::Applied,
+        "unconfirmed" if std::env::var("WITCHUP_TEST_NATIVE_CHECK").as_deref() == Ok("dsh") => {
+            Phase::Unknown
+        }
+        "success" => Phase::Proposed,
+        "decline" => Phase::Declined,
+        "local" | "remote" | "offline" => Phase::Stopped,
+        _ => return Ok(83),
+    };
+    let start = Instant::now();
+    let mut running = false;
+    let mut pending = false;
+    while start.elapsed() < Duration::from_secs(60) {
+        let Some(phase) = d.job.lock().unwrap().card.as_ref().map(|c| c.phase) else {
+            return Ok(84);
+        };
+        let native = d
+            .job
+            .lock()
+            .unwrap()
+            .card
+            .as_ref()
+            .and_then(|c| c.native_fixture());
+        if phase == Phase::Review
+            && native.map(|(t, _)| t) != std::env::var("WITCHUP_TEST_NATIVE_CHECK").ok().as_deref()
+        {
+            return Ok(87);
+        }
+        if phase == Phase::Proposed && native.is_some_and(|(_, verified)| !verified) {
+            return Ok(88);
+        }
+        match phase {
+            Phase::Review if mode == "decline" => {
+                w.eval("document.querySelector('[data-phase=review] [data-stop]')?.click()")?
+            }
+            Phase::Review => {
+                w.eval("document.querySelector('[data-phase=review] [data-approve]')?.click()")?
+            }
+            Phase::ChangeReview if expected == Phase::Applied => {
+                w.eval(
+                    "document.querySelector('[data-phase=change_review] [data-apply]')?.click()",
+                )?;
+            }
+            Phase::Running => {
+                running = true;
+                if mode == "local" {
+                    w.eval("document.querySelector('[data-phase=running] [data-stop]')?.click()")?;
+                }
+            }
+            Phase::StoppedPending if mode == "offline" => {
+                pending = true;
+                w.eval(
+                    "document.querySelector('[data-phase=stopped_pending] [data-sync]')?.click()",
+                )?;
+            }
+            p if p.finished() => {
+                return Ok(
+                    if p == expected
+                        && (mode != "unconfirmed" || (running && native == Some(("dsh", false))))
+                        && (mode != "local" || running)
+                        && (mode != "offline" || pending)
+                    {
+                        0
+                    } else {
+                        85
+                    },
+                );
+            }
+            _ => (),
+        }
+        thread::sleep(Duration::from_millis(45));
+    }
+    Ok(86)
+}

@@ -1,3 +1,8 @@
 [workspace]
-members = ["validation/core"]
+members = ["validation/core", "desktop/file-worker", "desktop/core", "desktop/shell"]
 resolver = "3"
+
+# Keep debug assertions and isolation checks while compiling the SHA-256 hot loop
+# with the same optimizations used for release builds.
+[profile.dev.package."sha2:0.10.9"]
+opt-level = 3

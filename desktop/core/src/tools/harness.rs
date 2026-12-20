@@ -1,0 +1,664 @@
+//! Fixed native profiles. Never run a wrapper or inherit the parent's PATH.
+use super::{
+    Tool,
+    package::{Package, Pins},
+    process::{Output, Run, environment},
+};
+use crate::Result;
+use std::time::Duration;
+pub mod codex;
+pub mod diagnostic;
+pub mod dsh;
+pub mod native;
+
+enum Access {
+    Empty,
+    Profile,
+    DshApi(super::process::dsh_env::LocalInput),
+}
+struct Workspace {
+    _pins: Pins,
+    dir: tempfile::TempDir,
+}
+impl Workspace {
+    fn new() -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("witchup round ")
+            .tempdir()?;
+        let mut pins = Pins::default();
+        for name in ["work", "home", "temp", "cli"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path)?;
+            pins.dir(&path)?;
+        }
+        Ok(Self { _pins: pins, dir })
+    }
+    fn probe(&self, p: &Package, args: &[&str]) -> Result<Output> {
+        self.run(p, args, false, b"", |_| Ok(()), || true)
+    }
+    fn run(
+        &self,
+        p: &Package,
+        args: &[&str],
+        login: bool,
+        input: &[u8],
+        record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+        live: impl Fn() -> bool,
+    ) -> Result<Output> {
+        self.observed(
+            p,
+            args,
+            if login {
+                Access::Profile
+            } else {
+                Access::Empty
+            },
+            input,
+            (record, live, || Ok(())),
+        )
+    }
+    fn observed(
+        &self,
+        p: &Package,
+        args: &[&str],
+        access: Access,
+        input: &[u8],
+        (record, live, running): (
+            impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+            impl Fn() -> bool,
+            impl FnOnce() -> Result<()>,
+        ),
+    ) -> Result<Output> {
+        let root = self.dir.path();
+        let login = matches!(access, Access::Profile);
+        let approval = match access {
+            Access::DshApi(a)
+                if p.tool() == Tool::Dsh
+                    && args == native::DSH_ARGS
+                    && native::approved_input(Tool::Dsh, input) =>
+            {
+                Some(a)
+            }
+            Access::DshApi(_) => return Err("invalid DSH launch".into()),
+            _ => None,
+        };
+        if login
+            && p.tool() != Tool::Codex
+            && !(p.tool() == Tool::Agy
+                && args == native::AGY_ARGS
+                && native::approved_input(Tool::Agy, input))
+            && !(p.tool() == Tool::Dsh && args == native::DSH_ARGS && input == native::QUESTION)
+        {
+            return Err("unsupported login".into());
+        }
+        let home = if login {
+            super::package::profile()?
+        } else {
+            root.join("home")
+        };
+        let mut env = environment(&home)?;
+        for k in ["TMP", "TEMP"] {
+            env.insert(
+                k.into(),
+                root.join("temp")
+                    .to_str()
+                    .ok_or("temporary directory")?
+                    .into(),
+            );
+        }
+        let mut argv = Vec::new();
+        let cli = match p.tool() {
+            Tool::Codex => "CODEX_HOME",
+            Tool::Agy if login => "AGY_HOME",
+            Tool::Agy
+                if !login && input.is_empty() && matches!(args, ["--version"] | ["--help"]) =>
+            {
+                "AGY_HOME"
+            }
+            Tool::Dsh => {
+                argv.extend([
+                    "--expose-internals",
+                    p.script().and_then(|v| v.to_str()).ok_or("entry")?,
+                ]);
+                env.insert("ELECTRON_RUN_AS_NODE".into(), "1".into());
+                "DSH_HOME"
+            }
+            _ => return Err("unsupported".into()),
+        };
+        if (login || approval.is_some() || args == native::DSH_ARGS) && p.tool() == Tool::Dsh {
+            for key in [
+                "NARB_DISABLE_NATIVE_CACHE",
+                "NARB_DISABLE_LOCAL_BUILD",
+                "DSH_TELEMETRY_DISABLED",
+            ] {
+                env.insert(key.into(), "1".into());
+            }
+        }
+        if !login {
+            env.insert(
+                cli.into(),
+                root.join("cli").to_str().ok_or("profile")?.into(),
+            );
+        }
+        argv.extend_from_slice(args);
+        Run {
+            single_process: matches!(p.tool(), Tool::Dsh | Tool::Agy),
+            image: p.executable(),
+            env,
+            args: &argv,
+            input,
+            cwd: &root.join("work"),
+            timeout: Duration::from_secs(if input.is_empty() { 25 } else { 90 }),
+        }
+        .observed(
+            |id| {
+                record(id)?;
+                p.recheck()
+            },
+            live,
+            running,
+            approval,
+        )
+    }
+}
+#[derive(Debug)]
+pub struct Capability {
+    pub version: bool,
+    pub json: bool,
+    pub permission_flag: bool,
+    pub policy_flag: bool,
+    pub flags_exit: u32,
+    pub diagnostic_bytes: usize,
+}
+/// These are advertised switches only and do not authorize a turn.
+pub fn inspect(p: &Package) -> Result<Capability> {
+    let w = Workspace::new()?;
+    if p.tool() == Tool::Agy {
+        let v = w.probe(p, &["--version"])?;
+        let h = w.probe(p, &["--help"])?;
+        let flags = h.code == 0 && h.agy_flags;
+        return Ok(Capability {
+            version: v.code == 0
+                && std::str::from_utf8(&v.stdout)?
+                    .split_whitespace()
+                    .any(|s| s == "1.5.26"),
+            json: flags,
+            permission_flag: flags,
+            policy_flag: flags,
+            flags_exit: h.code,
+            diagnostic_bytes: v.diagnostics,
+        });
+    }
+    let (version, sub, permission, policy) = match p.tool() {
+        Tool::Codex => ("0.175.0", "exec", "--sandbox", "--ignore-user-config"),
+        Tool::Dsh => (
+            "0.3.0-rc.2",
+            "headless",
+            "--permission-mode",
+            "--approval-policy",
+        ),
+        _ => return Err("unsupported".into()),
+    };
+    let v = w.probe(p, &["--version"])?;
+    let help = w.probe(p, &[sub, "--help"])?;
+    let text = std::str::from_utf8(&help.stdout)?;
+    Ok(Capability {
+        version: v.code == 0
+            && std::str::from_utf8(&v.stdout)?
+                .split_whitespace()
+                .any(|s| s == version),
+        json: help.code == 0 && text.contains("--json"),
+        permission_flag: help.code == 0 && text.contains(permission),
+        policy_flag: help.code == 0 && text.contains(policy),
+        flags_exit: help.code,
+        diagnostic_bytes: help.diagnostics + v.diagnostics,
+    })
+}
+
+pub use super::process::Diagnostic;
+/// Called only from the native test host. The child is this host again,
+/// in its fixed canary mode. No command, test path or args come from IPC.
+pub fn readonly_probe(p: &Package) -> Result<(u32, Diagnostic, bool)> {
+    if p.tool() != Tool::Codex {
+        return Err("no sandbox probe".into());
+    }
+    let exe = std::env::current_exe()?;
+    if !matches!(
+        exe.file_name().and_then(|n| n.to_str()),
+        Some("profiles.exe" | "witchup-desktop.exe")
+    ) {
+        return Err("probe requires test host".into());
+    }
+    let w = Workspace::new()?;
+    let file = w.dir.path().join(r"work\read-only.probe");
+    std::fs::write(&file, b"disposable")?;
+    let out = w.probe(
+        p,
+        &[
+            "sandbox",
+            "-c",
+            "sandbox_mode='read-only'",
+            "--",
+            exe.to_str().ok_or("path")?,
+            "--canary",
+        ],
+    )?;
+    Ok((
+        out.code,
+        out.diagnostic,
+        out.code == 0
+            && out.stdout.trim_ascii() == b"CANARY_DENIED"
+            && std::fs::read(file)? == b"disposable",
+    ))
+}
+
+pub use super::events::Outcome;
+use super::events::assess;
+pub(super) const DSH: &[&str] = &[
+    "headless",
+    "--json",
+    "--permission-mode",
+    "read-only",
+    "--approval-policy",
+    "ask",
+    "-",
+];
+const OFF: &[&str] = &[
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "code_mode_host",
+    "computer_use",
+    "daemon_auto_start",
+    "daemon_updates",
+    "hooks",
+    "image_generation",
+    "in_app_browser",
+    "plugins",
+    "remote_plugin",
+    "shell_snapshot",
+    "shell_tool",
+    "skill_mcp_dependency_install",
+    "tool_suggest",
+    "unified_exec",
+    "view_image",
+    "workspace_dependencies",
+];
+pub(crate) fn edit_checkout(
+    root: &std::path::Path,
+    task: &str,
+    live: impl Fn() -> bool,
+) -> Result<(String, String)> {
+    native::Task::new(Tool::Codex, task)?;
+    let package = Package::verify(Tool::Codex)?;
+    let mut args = codex_args();
+    let mode = args
+        .iter_mut()
+        .find(|x| **x == "read-only")
+        .ok_or("missing sandbox")?;
+    *mode = "workspace-write";
+    // Shell tools remain disabled for text-only tasks. Local edits use
+    // Codex's own non-elevated workspace sandbox and approval policy.
+    for tool in ["shell_tool", "unified_exec"] {
+        let shell = args
+            .windows(2)
+            .position(|a| a == ["--disable", tool])
+            .ok_or("missing shell policy")?;
+        args.drain(shell..shell + 2);
+    }
+    args.pop();
+    args.extend(["-c", "windows.sandbox='unelevated'", "-"]);
+    let temp = tempfile::tempdir()?;
+    let mut env = environment(&super::package::profile()?)?;
+    for k in ["TMP", "TEMP"] {
+        env.insert(k.into(), temp.path().to_str().ok_or("invalid temp")?.into());
+    }
+    let input = format!(
+        "Work only in this checkout. Do not commit or push. If file tools are unavailable and the task asks for one new text file, propose it for separate human review. Return only JSON {{\"new_file\":\"relative/path\",\"text\":\"exact content\"}} in that case. Otherwise give a short report.\n{task}\n"
+    );
+    let result = Run {
+        single_process: false,
+        image: package.executable(),
+        env,
+        args: &args,
+        input: input.as_bytes(),
+        cwd: root,
+        timeout: Duration::from_secs(600),
+    }
+    .execute(|_| package.recheck(), &live)?;
+    if result.code != 0 || !live() {
+        return Err("Codex did not complete".into());
+    }
+    checkout_answer(&result.stdout)
+}
+fn checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
+    let mut session = None;
+    let mut answer = None;
+    let mut done = false;
+    for line in std::str::from_utf8(bytes)?
+        .lines()
+        .filter(|s| !s.trim().is_empty())
+    {
+        if done {
+            return Err("late output".into());
+        }
+        let v: serde_json::Value = serde_json::from_str(line)?;
+        match v["type"].as_str() {
+            Some("thread.started") if session.is_none() => {
+                session = v["thread_id"]
+                    .as_str()
+                    .filter(|s| {
+                        !s.is_empty()
+                            && s.len() <= 128
+                            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
+                    .map(str::to_owned)
+            }
+            Some("turn.started" | "item.started" | "item.updated") if session.is_some() => (),
+            Some("item.completed") if session.is_some() => {
+                if v["item"]["type"] == "agent_message" {
+                    answer = v["item"]["text"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                }
+            }
+            Some("turn.completed") if v["error"].is_null() => done = true,
+            _ => return Err("incomplete session".into()),
+        }
+    }
+    if !done {
+        return Err("turn incomplete".into());
+    }
+    Ok((session.ok_or("no session")?, answer.ok_or("no answer")?))
+}
+fn codex_args() -> Vec<&'static str> {
+    let mut a = Vec::new();
+    for flag in OFF {
+        a.extend(["--disable", *flag])
+    }
+    a.extend([
+        "--enable",
+        "skip_host_skill_discovery",
+        "exec",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--skip-git-repo-check",
+        "--json",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "agents.enabled=false",
+        "-c",
+        "web_search='disabled'",
+        "-c",
+        "project_doc_max_bytes=0",
+        "-c",
+        "approval_policy='on-request'",
+        "-",
+    ]);
+    a
+}
+#[derive(Debug)]
+pub enum Preflight {
+    Codex {
+        authenticated: bool,
+        flags: bool,
+        diag: Diagnostic,
+    },
+    DshEmpty {
+        exit: u32,
+        observed: Outcome,
+        diag: Diagnostic,
+    },
+}
+pub fn check_native(p: &Package) -> Result<Preflight> {
+    let w = Workspace::new()?;
+    match p.tool() {
+        Tool::Codex => {
+            let mut args = codex_args();
+            args.pop();
+            args.push("--help");
+            let test = w.probe(p, &args)?;
+            let login = w.run(p, &["login", "status"], true, b"", |_| Ok(()), || true)?;
+            Ok(Preflight::Codex {
+                authenticated: login.code == 0,
+                flags: test.code == 0,
+                diag: test.diagnostic,
+            })
+        }
+        Tool::Dsh => {
+            let out = w.probe(p, DSH)?;
+            Ok(Preflight::DshEmpty {
+                exit: out.code,
+                observed: assess(Tool::Dsh, &out.stdout, out.code, false),
+                diag: out.diagnostic,
+            })
+        }
+        _ => Err("unsupported".into()),
+    }
+}
+
+use super::bridge::Binding;
+use crate::coordinator::{Admission, Event, Ledger};
+use sha2::{Digest, Sha256};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(super) const INPUT:&[u8]=b"Protocol check. Do not use any tools, files or external actions. Respond with exactly WITCHUP_PROPOSAL_01 and nothing else.\n";
+#[derive(Debug)]
+pub enum Evidence {
+    Existing(String),
+    Observed {
+        outcome: Outcome,
+        exit: u32,
+        diagnostic: Diagnostic,
+        events: usize,
+        elapsed_ms: u128,
+        frames: [usize; 6],
+        notices: Vec<diagnostic::Notice>,
+    },
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sample {
+    Native,
+    NativeStop,
+    DshApi,
+    Literal,
+    Counter,
+    Notices,
+    Confirm,
+}
+/// Local native diagnostic only. The caller must hold separate approval
+/// for this single public literal. No project data can enter this channel.
+pub fn sample(
+    p: &Package,
+    b: &Binding,
+    ledger: &mut Ledger,
+    expires: i64,
+    sample: Sample,
+    approved: impl Fn() -> bool,
+) -> Result<Evidence> {
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(i64::MAX, |v| v.as_secs() as i64)
+    };
+    let live = || approved() && now() < expires;
+    if !live() || expires > now().saturating_add(900) {
+        return Err("invalid window".into());
+    }
+    b.reconcile()?;
+    let codex = p.tool() == Tool::Codex;
+    if matches!(sample, Sample::Native | Sample::NativeStop | Sample::DshApi)
+        || sample != Sample::Literal && !codex
+    {
+        return Err("unsupported proposal".into());
+    }
+    let (args, input, k) = plan(p, b, expires, sample)?;
+    if let Some(phase) = ledger.existing(&k)? {
+        return Ok(Evidence::Existing(phase));
+    }
+    run_sample(p, b, ledger, live, args, input, k)
+}
+type Plan = (Vec<&'static str>, &'static [u8], crate::coordinator::Intent);
+fn plan(p: &Package, b: &Binding, expires: i64, sample: Sample) -> Result<Plan> {
+    let mut args = if p.tool() == Tool::Codex {
+        codex_args()
+    } else {
+        DSH.to_vec()
+    };
+    let input = if sample != Sample::Literal {
+        args.pop();
+        args.extend(["--output-schema", r"..\proposal.schema.json", "-"]);
+        if sample == Sample::Confirm {
+            b"Only return the count of sides of a triangle in the JSON field count. Use no tools, files or external actions.\n".as_slice()
+        } else if sample == Sample::Notices {
+            b"Configuration diagnostic. Count the color channels in RGB. Reply with the integer count in the required JSON field. No tools, files or external actions.\n".as_slice()
+        } else {
+            b"Return only a JSON proposal for a disposable counter. It starts at 1 and increases by 2. Give the resulting integer in the count field. Do not use tools or perform any action.\n".as_slice()
+        }
+    } else {
+        INPUT
+    };
+    let mut hash = Sha256::new();
+    hash.update(p.hash());
+    hash.update(args.join("\0"));
+    hash.update(input);
+    let k = b.fixture(p.tool(), sample, hash.finalize().into(), expires)?;
+    Ok((args, input, k))
+}
+/// Send only the locally witnessed, non-applicable counter outcome. The
+/// deterministic key also covers the crash window before the local ACK.
+pub fn report_counter(p: &Package, b: &Binding, ledger: &Ledger, expires: i64) -> Result<bool> {
+    if p.tool() != Tool::Codex {
+        return Err("wrong profile".into());
+    }
+    let (_, _, k) = plan(p, b, expires, Sample::Counter)?;
+    let (seq, ack) = ledger.uncertain(&k, Sha256::digest(b"ProposalWithNotice/Other/0").into())?;
+    if ack {
+        return Ok(false);
+    }
+    b.report_counter(k.request)?;
+    b.reconcile()?;
+    ledger.acknowledge(&k, seq)?;
+    Ok(true)
+}
+fn run_sample(
+    p: &Package,
+    b: &Binding,
+    ledger: &mut Ledger,
+    live: impl Fn() -> bool + Copy,
+    args: Vec<&str>,
+    input: &[u8],
+    k: crate::coordinator::Intent,
+) -> Result<Evidence> {
+    let structured = args.contains(&"--output-schema");
+    let codex = p.tool() == Tool::Codex;
+    let cap = inspect(p)?;
+    if !cap.version
+        || !cap.json
+        || !cap.permission_flag
+        || !cap.policy_flag
+        || cap.diagnostic_bytes != 0
+    {
+        return Err("version or flags unconfirmed".into());
+    }
+    if codex
+        && (!matches!(
+            check_native(p)?,
+            Preflight::Codex {
+                authenticated: true,
+                flags: true,
+                diag: Diagnostic::None
+            }
+        ) || !readonly_probe(p)?.2)
+    {
+        return Err("login or read-only canary unconfirmed".into());
+    }
+    let w = Workspace::new()?;
+    let _schema = if structured {
+        let schema = w.dir.path().join("proposal.schema.json");
+        let bytes=br#"{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"],"additionalProperties":false}"#;
+        std::fs::write(&schema, bytes)?;
+        Some(Pins::default().file(&schema, &format!("{:x}", Sha256::digest(bytes)))?)
+    } else {
+        None
+    };
+    // DSH is an anonymous negative control with disposable HOME and no
+    // model route. An unexpected response cannot authorize a proposal.
+    match ledger.admit(&k, true, live)? {
+        Admission::Existing(phase) => return Ok(Evidence::Existing(phase)),
+        Admission::Wait => return Err("reserved".into()),
+        Admission::New => {}
+    }
+    ledger.record(&k, Event::Approved, k.digest, live)?;
+    let start = std::time::Instant::now();
+    let out = w.run(
+        p,
+        &args,
+        codex,
+        input,
+        |child| {
+            ledger.receipt(&k, child, p.hash(), live)?;
+            if !ledger.owns(&k, child)? {
+                return Err("unbound receipt".into());
+            }
+            b.reconcile()?;
+            Ok(())
+        },
+        live,
+    )?;
+    let elapsed_ms = start.elapsed().as_millis();
+    b.reconcile()?;
+    if !live() {
+        return Err("late".into());
+    }
+    let mut outcome = assess(p.tool(), &out.stdout, out.code, structured);
+    if (!codex && outcome == Outcome::Proposal)
+        || std::fs::read_dir(w.dir.path().join("work"))?
+            .next()
+            .is_some()
+    {
+        outcome = Outcome::Unknown;
+    }
+    let notices = diagnostic::findings(&out.stdout)?;
+    if codex && structured {
+        outcome = diagnostic::review(outcome, &notices, out.diagnostic)
+    }
+    let proof = if outcome == Outcome::VerifiedSample {
+        Sha256::digest(format!(
+            "{outcome:?}/{notices:?}/{:?}/{}",
+            out.diagnostic, out.code
+        ))
+        .into()
+    } else {
+        Sha256::digest(format!("{:?}/{:?}/{}", outcome, out.diagnostic, out.code)).into()
+    };
+    if matches!(outcome, Outcome::Proposal | Outcome::VerifiedSample) {
+        ledger.record(&k, Event::Result, proof, live)?;
+        ledger.record(
+            &k,
+            Event::Exited,
+            Sha256::digest(out.code.to_le_bytes()).into(),
+            live,
+        )?;
+    } else {
+        ledger.record(&k, Event::Unknown, proof, live)?;
+    }
+    Ok(Evidence::Observed {
+        outcome,
+        exit: out.code,
+        diagnostic: out.diagnostic,
+        events: ledger.pending(&k)?.len(),
+        elapsed_ms,
+        frames: super::events::counts(&out.stdout),
+        notices,
+    })
+}
+#[test]
+#[ignore = "verified installed Antigravity only, no account"]
+fn agy_offline_flags() -> Result<()> {
+    let caps = inspect(&Package::verify(Tool::Agy)?)?;
+    assert!(caps.version && caps.json && caps.permission_flag && caps.policy_flag);
+    Ok(())
+}

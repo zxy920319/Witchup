@@ -44,3 +44,23 @@ Adjust the relative Vault path to a trusted Git checkout containing the pinned r
 | AV13, MN01–04 | Inject dependency outages, stale samples, device changes and independent grants. A real loopback listener accepts a connection without providing a healthy response. No remote service is modified. |
 
 Keep machine-specific evidence and actual release decisions in the project tracker. Rerunning each probe builds fresh state. Do not treat these experiments as a production security boundary.
+
+### Model rules and source policy
+
+Run `python -I -B validation/model_catalog.py ../Witchup-Vault` from the repository root before `cargo test --locked -p witchup-core --lib models::`. T-V39 and T-V40 cover synthetic headers, filename-only suggestions and complete-batch validation. T-V41 uses a fake publisher transport and controlled timestamps. These are in-memory checks. No file-picker import, live refresh, persistent cache or model download is enabled by them.
+
+## Desktop debug checks
+
+Run the following from the checkout root after building the UI. The shell embeds the digest of the Worker available at build time. Rebuild the shell after any separate Worker build. A mixed pair should fail the runtime check. The optional Client check uses the same fixed sibling filename and compile-time SHA-256 pin as delegated execution. For Client verification, first stage the reviewed build as `target/debug/witchup-client.exe` and set `WITCHUP_CLIENT_SHA256` to its independently verified digest before building. Do not derive the trusted value from the file being tested.
+
+```powershell
+cargo build --locked -p witchup-file-worker &&
+  cargo build --locked -p witchup-desktop --features smoke &&
+  python -I validation/portable.py &&
+  cargo build --locked -p witchup-desktop &&
+  (target/debug/witchup-desktop.exe doctor | Write-Output)
+```
+
+The relocation probe checks the local runtime with the Client absent and with a deliberately invalid Client. If a pin was supplied, it also checks a matching copy. A damaged Worker must fail with exit code 3. A missing Client leaves local inventory available and disables delegation. The probe never executes a Client.
+
+`validation/session_parity.py` accepts a legacy Vault checkout and creates an isolated two-project index. `validation/retired.py` accepts the public and internal legacy Assistant checkouts in that order. With pywin32 installed, setting `WITCHUP_COUNT_FIXTURE_CHILDREN=1` also checks process counts. Only the temporary peer receives the retired-command tests. A successful response after the last request confirms the peer survived.
