@@ -18,8 +18,9 @@ def check(repo, variant, rev):
                 (root / name).write_bytes(git(repo, "show", rev + ":" + name))
         home = root / "empty"
         home.mkdir()
-        env = {k: os.environ[k] for k in ("SystemRoot", "PATH")}
-        env.update(WITCHUP_ASSISTANT_HOME=str(home), TEMP=work, TMP=work, USERPROFILE=str(home))
+        env = {k: os.environ[k] for k in ("SystemRoot", "PATH", "ComSpec", "PATHEXT", "ProgramFiles")}
+        env.update(WITCHUP_ASSISTANT_HOME=str(home), TEMP=work, TMP=work, USERPROFILE=str(home),
+                   APPDATA=str(home), LOCALAPPDATA=str(home))
         # Leave the legacy runtime absent. This checks only the refusal path.
         subprocess.run(["node", "--input-type=module", "-e", """
             import assert from 'node:assert/strict';
@@ -28,15 +29,18 @@ def check(repo, variant, rev):
         """], cwd=root, env=env, check=True)
         assert not (home / "assistant.dpapi").exists()
         print(variant, rev, "missing runtime refused without binding", flush=True)
-        for suite in ("hub", "dispatch", "schedule", "ledger"):
+        for suite in ("hub", "dispatch", "schedule", "ledger", "development", "recovery",
+                      "delivery", "analysis", "observe", "providers", "local", "worker"):
             result = subprocess.run(["node", "--test", "--test-reporter=tap", suite+".test.ts"],
                                     cwd=root, env=env, capture_output=True, timeout=60)
             lines = result.stdout.decode("utf8", errors="replace").splitlines()
             if result.returncode:
-                raise RuntimeError((variant, suite, [s for s in lines if s.startswith("not ok")]))
+                raise RuntimeError((variant, suite, [s for s in lines if s.strip().startswith(("not ok", "error:", "code:", "Error:"))]))
             counts = {s.split()[1]:int(s.split()[2]) for s in lines
                       if s.startswith(("# pass ", "# fail ", "# skipped "))}
-            assert counts["pass"] and not counts["fail"] and not counts["skipped"]
+            assert counts["pass"] and not counts["fail"]
+            # Never opt into paid or machine-local inference in this fixture.
+            assert counts["skipped"] == int(suite in {"local", "providers"}), (suite, counts)
             print(variant, suite, counts, flush=True)
 
 

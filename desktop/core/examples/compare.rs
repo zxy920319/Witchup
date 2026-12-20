@@ -27,6 +27,21 @@ fn main() -> Result<()> {
         .join("witchup-file-worker.exe");
     let digest = Sha256::digest(fs::read(&path)?).into();
     let image = Image { path, digest };
+    if env::args().nth(1).as_deref() == Some("--trend") {
+        let grant = Grant::local(&root, &[], false)?;
+        for _ in 0..2 {
+            if std::io::stdin().read_line(&mut String::new())? == 0 {
+                return Err("missing fixture".into());
+            }
+            let run = scan(dir.path(), &image, &grant, |_| {})?;
+            assert_eq!(run.status, "complete");
+            let recent = witchup_core::history(dir.path())?;
+            assert_eq!(recent[0].change, run.change);
+            let ranking = witchup_core::folders(dir.path(), run.id, "", 0)?;
+            println!("{}", serde_json::to_string(&(run, ranking))?);
+        }
+        return Ok(());
+    }
     if env::args().nth(1).as_deref() == Some("--cleanup") {
         use witchup_core::cleanup;
         let state = dir.path();
@@ -128,8 +143,23 @@ fn main() -> Result<()> {
             .map(|r| r.path)
             .collect::<Vec<_>>();
             large.sort();
+            for (i, prefix) in ["many\\", ""].iter().enumerate() {
+                let back = witchup_core::folders(dir.path(), summary.id, prefix, 0)?;
+                assert_eq!(
+                    levels[1 - i],
+                    back.into_iter()
+                        .map(|r| (r.name, r.bytes, r.files, r.total))
+                        .collect::<Vec<_>>()
+                );
+            }
             let page2 = page(dir.path(), summary.id, "", 50)?;
             let narrowed = page(dir.path(), summary.id, "one big", 0)?;
+            assert_eq!(narrowed[0].path, "many\\nested\\one big");
+            assert_eq!(
+                narrowed[0].entry,
+                page(dir.path(), summary.id, "", 0)?[0].entry
+            );
+            assert!(page2.iter().all(|row| row.entry != narrowed[0].entry));
             println!(
                 "{}",
                 serde_json::to_string(&(levels, matches, large, page2.len(), narrowed.len()))?

@@ -293,6 +293,48 @@ def finished_estimate():
         print(f"finished total={total} deps={deps} caches={len(legacy['CACHES'])} age=6/7/8 eligible=1 unchanged")
 
 
+def trend():
+    from witchup_vault import CDrive, engine
+    for parent in (None, Path("target").resolve()):
+        with tempfile.TemporaryDirectory(prefix="probe057-", dir=parent) as tmp, \
+                tempfile.TemporaryDirectory() as history:
+            root = Path(tmp)
+            for name in ("tiny", "big", "steady"):
+                (root / name).mkdir()
+            for n in range(64):
+                (root / "tiny" / str(n)).write_bytes(b"x")
+            (root / "big/large").write_bytes(b"x" * 4096)
+            (root / "steady/same").write_bytes(b"fixed")
+            with subprocess.Popen([SCAN.with_name("compare.exe"), "--trend"], cwd=root,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+                for step in (1, 2):
+                    if step == 2:
+                        (root / "big/large").write_bytes(b"x" * 8)
+                        (root / "tiny/0").unlink()
+                        (root / "steady/new").write_bytes(b"x" * 100)
+                    sizes = {}
+                    def collect(path, stat):
+                        sizes[str(path)] = stat.st_size
+                    old = CDrive.collect(tmp, collect)
+                    points, changes = engine.history("same", step, sizes, Path(history))
+                    proc.stdin.write("scan\n")
+                    proc.stdin.flush()
+                    run, ranking = json.loads(proc.stdout.readline())
+                    expected = sorted([(Path(p).name, size, count) for p, size, count, *_ in old["rows"]
+                                       if Path(p).parent == root], key=lambda v: -v[1])
+                    assert [(r["name"].rstrip("\\"), r["bytes"], r["files"]) for r in ranking] == expected
+                    assert len(expected) == 3 and len(points) == step
+                    change = run["change"]
+                    if step == 1:
+                        assert change is None and not changes
+                    else:
+                        assert [i[1] for i in changes] == [-4088, 100, -1]
+                        assert change["delta"] == sum(i[1] for i in changes) == -3989
+                        assert [change[k] for k in ("added", "removed", "resized")] == [1, 1, 1]
+                assert proc.wait(timeout=15) == 0
+            print("trend", root.drive, "three ranks matched twice; no initial baseline; +1 -1 resized=1 delta=-3989")
+
+
 def daily():
     from witchup_vault import CDrive, engine
     with tempfile.TemporaryDirectory(prefix="probe057-") as tmp:
@@ -383,6 +425,7 @@ def main(repo):
             profile()
             return
         if "--daily" in sys.argv:
+            trend()
             daily()
             advice()
             cleanup()
