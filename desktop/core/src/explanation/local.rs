@@ -104,16 +104,41 @@ pub struct Settings {
 }
 fn db(dir: &Path) -> Result<rusqlite::Connection> {
     let c = store::control(dir)?;
-    c.execute_batch("CREATE TABLE IF NOT EXISTS explanation_setting(id INTEGER PRIMARY KEY CHECK(id=1),sealed BLOB NOT NULL)")?;
+    c.execute_batch("CREATE TABLE IF NOT EXISTS explanation_setting(id INTEGER PRIMARY KEY CHECK(id=1),sealed BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS review_setting(id INTEGER PRIMARY KEY CHECK(id=1),sealed BLOB NOT NULL)")?;
     Ok(c)
 }
-fn entropy() -> [u8; 32] {
-    Sha256::digest(b"witchup.explanation.vault.1").into()
+#[derive(Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    #[default]
+    Inventory,
+    Review,
+}
+impl Purpose {
+    fn entropy(self) -> [u8; 32] {
+        match self {
+            Self::Inventory => Sha256::digest(b"witchup.explanation.vault.1").into(),
+            Self::Review => Sha256::digest(b"witchup.explanation.review.1").into(),
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inventory => "盘点解释",
+            Self::Review => "本机工单审核",
+        }
+    }
 }
 pub fn settings(dir: &Path) -> Result<Option<Settings>> {
+    settings_for(dir, Purpose::Inventory)
+}
+pub fn settings_for(dir: &Path, purpose: Purpose) -> Result<Option<Settings>> {
     let Some(raw) = db(dir)?
         .query_row(
-            "SELECT sealed FROM explanation_setting WHERE id=1",
+            match purpose {
+                Purpose::Inventory => "SELECT sealed FROM explanation_setting WHERE id=1",
+                Purpose::Review => "SELECT sealed FROM review_setting WHERE id=1",
+            },
             [],
             |r| r.get::<_, Vec<u8>>(0),
         )
@@ -121,8 +146,11 @@ pub fn settings(dir: &Path) -> Result<Option<Settings>> {
     else {
         return Ok(None);
     };
-    let setting: Settings =
-        serde_json::from_slice(&crate::coordinator::local_data(entropy(), &raw, false)?)?;
+    let setting: Settings = serde_json::from_slice(&crate::coordinator::local_data(
+        purpose.entropy(),
+        &raw,
+        false,
+    )?)?;
     setting.validate()?;
     Ok(Some(setting))
 }
@@ -135,10 +163,17 @@ impl Settings {
         Ok(())
     }
     pub fn save(&self, dir: &Path) -> Result<()> {
+        self.save_for(dir, Purpose::Inventory)
+    }
+    pub fn save_for(&self, dir: &Path, purpose: Purpose) -> Result<()> {
         self.validate()?;
-        let bytes = crate::coordinator::local_data(entropy(), &serde_json::to_vec(self)?, true)?;
+        let bytes =
+            crate::coordinator::local_data(purpose.entropy(), &serde_json::to_vec(self)?, true)?;
         db(dir)?.execute(
-            "INSERT OR REPLACE INTO explanation_setting VALUES(1,?)",
+            match purpose {
+                Purpose::Inventory => "INSERT OR REPLACE INTO explanation_setting VALUES(1,?)",
+                Purpose::Review => "INSERT OR REPLACE INTO review_setting VALUES(1,?)",
+            },
             [bytes],
         )?;
         Ok(())

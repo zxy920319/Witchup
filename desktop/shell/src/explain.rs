@@ -2,14 +2,14 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use witchup_core::explanation::{
     Assessment, Facts,
-    local::{Conversation, Endpoint, Model, Settings, settings},
+    local::{Conversation, Endpoint, Model, Purpose, Settings, settings, settings_for},
 };
 #[derive(Default)]
 pub(super) struct Panel {
     rotation: Mutex<()>,
     generation: AtomicU64,
     context: Mutex<Option<Arc<Conversation>>>,
-    menu: Mutex<Option<(Endpoint, Vec<Model>)>>,
+    menu: Mutex<Option<(Purpose, Endpoint, Vec<Model>)>>,
 }
 impl Panel {
     pub(super) fn clear(&self) {
@@ -55,11 +55,18 @@ impl From<Settings> for Choice {
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Config,
+    Config {
+        #[serde(default)]
+        purpose: Purpose,
+    },
     Models {
+        #[serde(default)]
+        purpose: Purpose,
         endpoint: Endpoint,
     },
     Save {
+        #[serde(default)]
+        purpose: Purpose,
         generation: u64,
         index: usize,
         timeout: u64,
@@ -115,18 +122,21 @@ fn handle(
     let p = &d.explain;
     let valid = || p.valid(&d, &window, generation);
     let confirm = |msg: &str| {
-        valid() && cleanup::confirm_action(&window, msg, windows_sys::w!("本机盘点解释")) && valid()
+        valid() && cleanup::confirm_action(&window, msg, windows_sys::w!("本机模型")) && valid()
     };
     if !valid() {
         return Err(());
     }
     match request {
-        Request::Config => Ok(Response::Config(
-            settings(&d.dir).map_err(|_| ())?.map(Choice::from),
+        Request::Config { purpose } => Ok(Response::Config(
+            settings_for(&d.dir, purpose)
+                .map_err(|_| ())?
+                .map(Choice::from),
         )),
-        Request::Models { endpoint } => {
+        Request::Models { purpose, endpoint } => {
             if !confirm(&format!(
-                "仅查询 127.0.0.1 端口 {} 的可用模型？不发送统计或问题，不使用登录凭据。",
+                "为{}查询 127.0.0.1 端口 {} 的可用模型？不发送统计或问题，不使用登录凭据。",
+                purpose.label(),
                 endpoint.port
             )) {
                 return Ok(Response::Cancelled);
@@ -140,18 +150,29 @@ fn handle(
             if p.generation.load(Ordering::Acquire) != generation {
                 return Err(());
             }
-            *slot = Some((endpoint, list));
+            *slot = Some((purpose, endpoint, list));
             Ok(Response::Models { generation, names })
         }
-        Request::Save { index, timeout, .. } => {
+        Request::Save {
+            purpose,
+            index,
+            timeout,
+            ..
+        } => {
             let (endpoint, model) = {
                 let slot = p.menu.lock().map_err(|_| ())?;
-                let (menu, models) = slot.as_ref().ok_or(())?;
+                let (selected, menu, models) = slot.as_ref().ok_or(())?;
+                if *selected != purpose {
+                    return Err(());
+                }
                 (*menu, models.get(index).ok_or(())?.clone())
             };
             if !confirm(&format!(
-                "将 {}（本机端口 {}，超时 {} 秒）仅用于盘点解释？不更改任务执行模型。",
-                model.name, endpoint.port, timeout
+                "将 {}（本机端口 {}，超时 {} 秒）仅用于{}？不更改其他用途的模型。",
+                model.name,
+                endpoint.port,
+                timeout,
+                purpose.label()
             )) {
                 return Ok(Response::Cancelled);
             }
@@ -169,7 +190,7 @@ fn handle(
             if p.generation.load(Ordering::Acquire) != generation {
                 return Err(());
             }
-            config.save(&d.dir).map_err(|_| ())?;
+            config.save_for(&d.dir, purpose).map_err(|_| ())?;
             p.generation.fetch_add(1, Ordering::AcqRel);
             *p.menu.lock().map_err(|_| ())? = None;
             Ok(Response::Config(Some(config.into())))

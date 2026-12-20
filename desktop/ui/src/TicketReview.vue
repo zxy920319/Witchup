@@ -68,7 +68,7 @@ onBeforeUnmount(() => {
   >
     <summary>本机工单审核</summary>
     <p>
-      从文件盘点页选择可用的本地模型。粘贴含 reviewId、version 和
+      请先在“本机审核模型设置”单独选择模型。粘贴含 reviewId、version 和
       snapshot.Ticket
       的审核任务。仅在你确认后发送允许的工单字段，不认领、不回传。
     </p>
@@ -93,7 +93,7 @@ onBeforeUnmount(() => {
       <h3>{{ r.review }} · {{ r.model }}</h3>
       <p>
         版本 {{ r.version }} · {{ new Date(r.at * 1000).toLocaleString() }} ·
-        仅本机保存
+        仅本机保存 · 未提交 Hub
       </p>
       <template v-for="(label, key) in labels" :key="key"
         ><b>{{ label }}</b>

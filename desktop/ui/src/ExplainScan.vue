@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-defineProps<{ id: number; started: number; status: string }>();
+const props = defineProps<{
+  id?: number;
+  started?: number;
+  status?: string;
+  review?: boolean;
+}>();
 type Endpoint = { protocol: "ollama" | "compatible"; port: number };
 type Config = { name: string; timeout: number; endpoint: Endpoint };
 type Menu = { names: string[]; generation: number };
@@ -103,7 +108,7 @@ async function load(kind: string, id?: number, started?: number) {
                 };
     const result = await invoke<Config | Menu | Stats | Reply | null>(
       "explain_local",
-      { request },
+      { request: props.review ? { ...request, purpose: "review" } : request },
     );
     if (turn !== token) return;
     if (result === null && kind !== "config") {
@@ -172,20 +177,23 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <details data-explain @toggle="toggle">
-    <summary>解释这次盘点</summary>
-    <p>
+    <summary>{{ review ? "本机审核模型设置" : "解释这次盘点" }}</summary>
+    <p v-if="review">
+      单独选择工单审核用的本机模型。查询列表不会发送工单。每次审核前仍需确认，不能沿用盘点解释的授权。
+    </p>
+    <p v-else>
       仅连接本机回环服务，不借用登录凭据。只发送汇总数字、问题和最近三轮问答。不会发送文件名或文件原文。GPU
       状态未知，不据此判断能否推理。
     </p>
     <p v-if="chosen">
-      当前解释模型 · {{ chosen.name }} · 127.0.0.1 端口
-      {{ chosen.endpoint.port }} · {{ chosen.timeout }} 秒
+      当前{{ review ? "审核" : "解释" }}模型 · {{ chosen.name }} · 127.0.0.1
+      端口 {{ chosen.endpoint.port }} · {{ chosen.timeout }} 秒
     </p>
     <template v-if="!sample">
       <div class="fields">
         <select
           v-model="server"
-          aria-label="本机解释服务"
+          :aria-label="review ? '本机审核服务' : '本机解释服务'"
           @change="clear"
           :disabled="busy"
         >
@@ -200,11 +208,15 @@ onBeforeUnmount(() => {
           :disabled="busy"
           @click="load('models')"
         >
-          刷新解释模型
+          刷新{{ review ? "审核" : "解释" }}模型
         </button>
       </div>
       <div class="fields" v-if="menu?.names.length">
-        <select v-model="index" aria-label="解释模型" :disabled="busy">
+        <select
+          v-model="index"
+          :aria-label="review ? '审核模型' : '解释模型'"
+          :disabled="busy"
+        >
           <option :value="-1" disabled>选择本机模型</option>
           <option v-for="(name, i) in menu.names" :key="i" :value="i">
             {{ name }}
@@ -231,7 +243,7 @@ onBeforeUnmount(() => {
           "
           @click="load('save')"
         >
-          保存解释设置
+          保存{{ review ? "审核" : "解释" }}设置
         </button>
         <button
           class="outline"
@@ -246,6 +258,7 @@ onBeforeUnmount(() => {
       </div>
       <button
         v-if="
+          !review &&
           chosen &&
           !menu &&
           chosen.endpoint.port === endpoints[server]?.port &&

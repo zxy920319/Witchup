@@ -143,7 +143,7 @@ pub fn review(
     live: impl Fn() -> bool,
 ) -> Result<Record> {
     let (job, clean) = parse(raw)?;
-    let provider = settings(dir)?.ok_or("configure local model")?;
+    let provider = settings_for(dir, Purpose::Review)?.ok_or("configure local model")?;
     provider.validate()?;
     if !confirm(&format!(
         "仅将标题、说明、范围和验收条件送至本机模型，结果保存在此 Windows 用户下。不会提交 Hub。\n{} · {}\n127.0.0.1:{} · {}\n{} 字节",
@@ -155,7 +155,8 @@ pub fn review(
     )) {
         return Err("declined".into());
     }
-    let valid = || live() && settings(dir).ok().flatten().as_ref() == Some(&provider);
+    let valid =
+        || live() && settings_for(dir, Purpose::Review).ok().flatten().as_ref() == Some(&provider);
     let addr = provider.endpoint.addr()?;
     if !valid() || !provider.endpoint.list(addr)?.contains(&provider.model) {
         return Err("model unavailable".into());
@@ -237,6 +238,7 @@ mod tests {
         boundary["snapshot"]["Ticket"]["Title"] = json!(format!("{title}a"));
         assert!(parse(&boundary.to_string()).is_err());
         validate(&job, &good().to_string())?;
+        assert!(validate(&job,r#"{"issues":[],"evidence":["first"],"impact":[],"suggestions":[],"unverified":[],"evid\u0065nce":["导出应该很快"]}"#).is_err());
         assert!(!body.contains("private") && !body.contains("reviewId"));
         v["snapshot"]["Specs"] = json!([]);
         assert!(parse(&v.to_string()).is_err());

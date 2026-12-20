@@ -222,7 +222,8 @@ impl Plan {
                 _ => return Err("unsupported capability".into()),
             }
         };
-        if p.request == [0; 16]
+        if !p.target.valid()
+            || p.request == [0; 16]
             || p.approval == [0; 16]
             || p.worktree == [0; 32]
             || p.baseline == [0; 32]
@@ -1251,6 +1252,19 @@ mod tests {
         ] {
             assert!(Plan::parse(&serde_json::to_vec(&bad)?).is_err());
         }
+        for capability in [
+            Capability::Snapshot,
+            Capability::Reconcile { original: [1; 32] },
+            Capability::CodexProposal,
+        ] {
+            let bad = Plan { capability, ..p };
+            assert!(
+                matches!(Plan::parse(&serde_json::to_vec(&bad)?),Err(e) if e.to_string()=="unsupported capability")
+            );
+        }
+        let mut changed = p;
+        changed.target.device = [0; 16];
+        assert!(Plan::parse(&serde_json::to_vec(&changed)?).is_err());
         let mut v = serde_json::to_value(p)?;
         v["command"] = true.into();
         assert!(Plan::parse(&serde_json::to_vec(&v)?).is_err());

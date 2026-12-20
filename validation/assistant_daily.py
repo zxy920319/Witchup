@@ -56,7 +56,7 @@ def check(repo, variant, rev):
         pair = pair.replace(doctor, "import {home} from './runtime.ts'\nconst doctor=()=>({available:true})")
         pair = pair.replace(provider, "import {configure} from './providers.ts'\nconst configuredModel=()=>({health:async()=>({ready:false,model:null})})")
         (root / "connect_fixture.ts").write_text(pair, encoding="utf-8")
-        for script in ("connection_parity.mjs", "provider_parity.mjs", "development_parity.mjs", "assistant_boundaries.mjs", "followup.mjs", "delivery_parity.mjs"):
+        for script in ("connection_parity.mjs", "provider_parity.mjs", "review_replay.mjs", "development_parity.mjs", "assistant_boundaries.mjs", "followup.mjs", "delivery_parity.mjs"):
             subprocess.run(["node", "--input-type=module", "-e",
                             Path(__file__).with_name(script).read_text(encoding="utf8")],
                            cwd=root, env={**env, "FIXTURE_VARIANT": variant}, check=True, timeout=30)

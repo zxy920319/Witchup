@@ -142,3 +142,36 @@ it("invalidates old menus on failed refresh and never selects facts for a differ
   expect(v.text()).not.toContain("old");
   v.unmount();
 });
+it("binds the review model menu and save to review only", async () => {
+  call
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ generation: 3, names: ["sample"] })
+    .mockResolvedValueOnce(config);
+  const v = mount(ExplainScan, { props: { review: true } });
+  (v.element as HTMLDetailsElement).open = true;
+  await new Promise((r) => setTimeout(r, 20));
+  await flushPromises();
+  await v.get("[data-models]").trigger("click");
+  await flushPromises();
+  await v.get('[aria-label="审核模型"]').setValue("0");
+  await v.get("[data-save-provider]").trigger("click");
+  await flushPromises();
+  expect(call.mock.calls.map((x) => x[1])).toEqual([
+    { request: { kind: "config", purpose: "review" } },
+    {
+      request: { kind: "models", purpose: "review", endpoint: config.endpoint },
+    },
+    {
+      request: {
+        kind: "save",
+        purpose: "review",
+        index: 0,
+        generation: 3,
+        timeout: 60,
+      },
+    },
+  ]);
+  expect(v.text()).toContain("当前审核模型");
+  expect(v.find("[data-select-facts]").exists()).toBe(false);
+  v.unmount();
+});

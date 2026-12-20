@@ -154,6 +154,18 @@ impl Tree {
             ..self.baseline
         }
     }
+    fn verify_written(&self) -> Result<[u8; 32]> {
+        // The same exclusive handle and pinned parent survive until the ledger
+        // records the verified change. Also recheck the link count on exit.
+        if links(&self.source)? != 1
+            || read(&self.source)? != self.change
+            || hash([self.baseline.workspace, identity(&self.source)?].concat())
+                != self.baseline.file
+        {
+            return Err("write not confirmed".into());
+        }
+        Ok(hash(&self.change))
+    }
     pub fn write(&mut self, live: impl Fn() -> bool) -> Result<[u8; 32]> {
         self.source.rewind()?;
         if !live()
@@ -169,10 +181,7 @@ impl Tree {
         self.source.write_all(&self.change)?;
         self.source.set_len(self.change.len() as u64)?;
         self.source.sync_all()?;
-        if read(&self.source)? != self.change {
-            return Err("write not confirmed".into());
-        }
-        Ok(hash(&self.change))
+        self.verify_written()
     }
 }
 #[cfg(test)]
@@ -225,7 +234,16 @@ mod tests {
         let canonical =
             std::path::PathBuf::from(git(&["rev-parse", "--show-toplevel"])?.replace('/', "\\"));
         let check = || Tree::inspect(&canonical, &base, Some(&digest), true);
-        drop(check()?);
+        let reviewed = check()?.baseline;
+        let parked = repo.join("parked");
+        std::fs::rename(&checkout, &parked)?;
+        std::fs::write(&checkout, OLD)?;
+        let replaced = check()?.baseline;
+        assert_eq!(reviewed.contents, replaced.contents);
+        assert_ne!(reviewed.fingerprint(), replaced.fingerprint());
+        std::fs::remove_file(&checkout)?;
+        std::fs::rename(parked, &checkout)?;
+        assert_eq!(reviewed.fingerprint(), check()?.baseline.fingerprint());
         git(&[
             "remote",
             "set-url",
@@ -253,7 +271,16 @@ mod tests {
             );
             assert_eq!(calls.get(), 2);
             assert_eq!(read(&selected.source)?, OLD.as_bytes());
+            assert!(selected.verify_written().is_err());
             assert_eq!(selected.write(|| true)?, hash(&selected.change));
+            assert!(selected.write(|| true).is_err());
+            selected.source.rewind()?;
+            selected.source.write_all(b"x")?;
+            assert!(selected.verify_written().is_err());
+            selected.source.rewind()?;
+            selected.source.write_all(&selected.change)?;
+            selected.source.sync_all()?;
+            selected.verify_written()?;
         }
         assert_eq!(std::fs::read(checkout)?, replacement(OLD.as_bytes())?);
         assert!(check().is_err());

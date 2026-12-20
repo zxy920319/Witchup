@@ -3,6 +3,7 @@ import { ref, computed, onMounted, watch } from "vue";
 import InstallCheck from "./InstallCheck.vue";
 import Batch from "./Batch.vue";
 import ExternalIndex from "./ExternalIndex.vue";
+import ExplainScan from "./ExplainScan.vue";
 import TicketReview from "./TicketReview.vue";
 import Schedule from "./Schedule.vue";
 import { useInventory } from "./inventory";
@@ -140,6 +141,7 @@ onMounted(refresh);
     </header>
     <InstallCheck />
     <Batch v-if="inventory.state.batch?.length" /><Schedule v-else />
+    <ExplainScan review />
     <TicketReview />
     <ExternalIndex />
     <section>

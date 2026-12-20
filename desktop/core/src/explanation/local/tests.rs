@@ -257,3 +257,43 @@ fn removed_or_replaced_explanation_model_cannot_receive_a_prompt() -> Result<()>
     }
     Ok(())
 }
+#[test]
+fn separate_provider_identity_and_recovery() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let mut profile = Settings {
+        endpoint: Endpoint {
+            protocol: Protocol::Ollama,
+            port: 11434,
+        },
+        model: Model {
+            name: "inventory".into(),
+            identity: "i".into(),
+        },
+        timeout: 10,
+    };
+    profile.save(dir)?;
+    assert!(settings_for(dir, Purpose::Review)?.is_none());
+    profile.endpoint = Endpoint {
+        protocol: Protocol::Compatible,
+        port: 1234,
+    };
+    profile.model.name = "review".into();
+    profile.timeout = 30;
+    profile.save_for(dir, Purpose::Review)?;
+    assert!(settings_for(dir, Purpose::Review)? == Some(profile.clone()));
+    assert_eq!(settings(dir)?.unwrap().model.name, "inventory");
+    profile.endpoint.port = 3210;
+    assert!(profile.save_for(dir, Purpose::Review).is_err());
+    assert_eq!(
+        settings_for(dir, Purpose::Review)?.unwrap().endpoint.port,
+        1234
+    );
+    db(dir)?.execute(
+        "UPDATE review_setting SET sealed=(SELECT sealed FROM explanation_setting WHERE id=1)",
+        [],
+    )?;
+    assert!(settings_for(dir, Purpose::Review).is_err());
+    assert_eq!(settings(dir)?.unwrap().timeout, 10);
+    Ok(())
+}
