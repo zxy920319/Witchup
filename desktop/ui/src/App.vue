@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { Brush, Package, FileText, ScanLine } from "@lucide/vue";
+import "./inventory-view.css";
+
 import { invoke } from "@tauri-apps/api/core";
 import Report from "./Report.vue";
 import Environment from "./Environment.vue";
@@ -215,7 +218,28 @@ const activePane = computed(
   () => pane.value ?? (store.last ? "results" : "disk"),
 );
 const category = ref("map");
+const catalogPanel = ref<InstanceType<typeof ScanCatalog>>();
+async function toolsPage() {
+  if (!store.last) {
+    section.value = "apps";
+    return;
+  }
+  section.value = "files";
+  pane.value = "results";
+  await nextTick();
+  catalogPanel.value?.cachePage();
+}
+const rangeDialog = ref<HTMLDialogElement>();
+const cleanupPanel = ref<InstanceType<typeof Cleanup>>();
+async function protection() {
+  section.value = "cleanup";
+  await nextTick();
+  cleanupPanel.value?.protection();
+}
 const savedPanel = ref<InstanceType<typeof ScanChoices>>();
+watch(savedPanel, (panel) => {
+  if (panel && activePane.value === "scope") panel.show();
+});
 async function scopePanel() {
   pane.value = "scope";
   await nextTick();
@@ -524,6 +548,13 @@ onUnmounted(() => {
     <small v-if="stopStatus && !monitoring" role="alert">{{
       stopStatus
     }}</small>
+    <button
+      data-cleanup
+      :class="{ selected: !settings && section === 'cleanup' }"
+      @click="section = 'cleanup'"
+    >
+      <ShieldCheck />清理与恢复
+    </button>
     <details>
       <summary>更多本机工具</summary>
       <button
@@ -532,13 +563,6 @@ onUnmounted(() => {
         @click="section = 'staging'"
       >
         <FolderSync />跨卷暂存
-      </button>
-      <button
-        data-cleanup
-        :class="{ selected: !settings && section === 'cleanup' }"
-        @click="section = 'cleanup'"
-      >
-        <ShieldCheck />清理与恢复
       </button>
       <button
         data-apps
@@ -606,6 +630,9 @@ onUnmounted(() => {
       @click="settings = true"
     >
       <ShieldCheck />设置
+    </button>
+    <button class="inv-protection" @click="protection">
+      <ShieldCheck />保护清单
     </button>
     <button data-access class="device-foot" @click="settings = true">
       <HardDrive /><span
@@ -685,8 +712,9 @@ onUnmounted(() => {
   <Processes v-else-if="section === 'processes'" :size="size" />
   <Applications v-else-if="section === 'apps'" :size="size" />
   <Cleanup
+    ref="cleanupPanel"
     v-else-if="section === 'cleanup'"
-    @tools="section = 'apps'"
+    @tools="toolsPage"
     @prepare="prepareCleanup"
   />
   <Staging v-else-if="section === 'staging'" />
@@ -696,7 +724,7 @@ onUnmounted(() => {
     v-else-if="section === 'tasks'"
     @open="saved?.select($event)"
   />
-  <main v-else-if="!monitoring">
+  <main v-else-if="!monitoring" class="inventory-view">
     <button v-if="historyPoint" data-back-history @click="backToHistory">
       <ChevronLeft />返回扫描历史
     </button>
@@ -717,8 +745,8 @@ onUnmounted(() => {
           historyView
             ? "最近 50 次扫描记录"
             : store.last
-              ? "盘点开始于 " + date(store.last.started)
-              : "扫描本地磁盘，或单独选择文件夹。"
+              ? "上次扫描 · " + date(store.last.started)
+              : "选择要检查的范围，自动发现以后需要关注的位置。"
         }}</span>
       </div>
       <button
@@ -730,14 +758,23 @@ onUnmounted(() => {
         <Square />{{ store.state.scan_generation ? "取消扫描" : "正在取消" }}
       </button>
       <button
-        v-else
-        :class="historyView ? 'primary' : 'outline'"
+        v-else-if="historyView"
+        class="primary"
         :disabled="
           store.stale || store.busy || store.state.paused || !store.state.ready
         "
         @click="store.start(hash, hash && reconcile, excludePrivate)"
       >
         <FolderOpen />{{ store.pending ? "等待选择…" : "选择文件夹" }}
+      </button>
+      <div v-else-if="store.last" class="inv-buttons">
+        <button class="outline" @click="toolsPage"><Package />工具缓存</button>
+        <button class="primary" @click="section = 'cleanup'">
+          <Brush />快速清理
+        </button>
+      </div>
+      <button v-else class="outline" @click="section = 'history'">
+        <History />扫描历史
       </button>
     </header>
     <div
@@ -779,7 +816,7 @@ onUnmounted(() => {
       <progress />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
       {{ size(store.state.progress?.bytes || 0) }}
     </div>
-    <nav v-if="!historyView" aria-label="文件盘点">
+    <nav class="inv-tabs" v-if="!historyView" aria-label="文件盘点">
       <button
         v-if="store.last"
         :aria-pressed="activePane === 'results'"
@@ -787,22 +824,62 @@ onUnmounted(() => {
       >
         扫描结果
       </button>
-      <button :aria-pressed="activePane === 'scope'" @click="scopePanel">
-        扫描范围
+      <button
+        v-else
+        :aria-pressed="activePane === 'disk'"
+        @click="pane = 'disk'"
+      >
+        选择磁盘
       </button>
-      <button :aria-pressed="activePane === 'disk'" @click="pane = 'disk'">
+      <button :aria-pressed="activePane === 'scope'" @click="scopePanel">
+        {{ store.last ? "扫描范围" : "自定义目录" }}
+      </button>
+      <button
+        v-if="store.last"
+        :aria-pressed="activePane === 'disk'"
+        @click="pane = 'disk'"
+      >
         全盘扫描
       </button>
-      <button @click="section = 'apps'">工具缓存</button>
-      <button class="primary" @click="section = 'cleanup'">快速清理</button>
     </nav>
-    <p class="notice" v-if="!historyView && !store.last && !store.state.busy">
-      首次使用可选择磁盘，扫描后按类别归纳常用目录。已有目录备份或只想扫描指定位置？<button
-        @click="scopePanel"
-      >
-        添加或导入目录
-      </button>
-    </p>
+    <div
+      class="inv-hero"
+      v-if="
+        !historyView &&
+        !store.last &&
+        !store.state.busy &&
+        activePane === 'disk'
+      "
+    >
+      <div>
+        <h2>选择从哪里开始</h2>
+        <p>扫描所选磁盘自动发现常用目录，或直接指定文件夹、导入之前的备份。</p>
+        <div class="inv-buttons">
+          <button
+            class="outline"
+            :disabled="
+              store.busy ||
+              store.stale ||
+              !store.state.ready ||
+              store.state.paused
+            "
+            @click="store.start(hash, hash && reconcile, excludePrivate)"
+          >
+            <FolderOpen />只选文件夹
+          </button>
+          <button
+            class="outline"
+            @click="
+              pane = 'scope';
+              savedPanel?.importFolders();
+            "
+          >
+            <FileText />导入目录
+          </button>
+        </div>
+      </div>
+      <img src="./scan-folder.svg" alt="" />
+    </div>
     <div v-show="activePane !== 'results'">
       <DiskScan
         v-show="activePane === 'disk'"
@@ -812,32 +889,6 @@ onUnmounted(() => {
         :reconcile="reconcile"
         :size="size"
       />
-      <label v-if="!historyView"
-        ><input
-          type="checkbox"
-          v-model="hash"
-          :disabled="store.busy"
-        />读取文件内容以识别重复项<span
-          >仅限本次所选目录，跳过受保护文件和硬链接</span
-        ></label
-      >
-      <label v-if="!historyView" v-show="activePane !== 'scope'">
-        <input
-          type="checkbox"
-          v-model="excludePrivate"
-          :disabled="store.busy"
-          data-exclude-private
-        />
-        单次「选择文件夹」时排除私密子目录<span
-          >自定义会话位置需手动选择。每次扫描重新选择，取消将放弃本次扫描。</span
-        >
-      </label>
-      <label v-if="hash && !historyView">
-        <input type="checkbox" v-model="reconcile" :disabled="store.busy" />
-        扫描后立即增量复核一次<span
-          >生成两次记录，无法确认未变化的文件会重新计算哈希</span
-        >
-      </label>
       <ScanChoices
         v-if="!historyView"
         v-show="activePane === 'scope'"
@@ -846,6 +897,47 @@ onUnmounted(() => {
         :hash="hash"
         :reconcile="reconcile"
       />
+      <details class="inv-options" v-if="!historyView">
+        <summary>更多扫描选项 · 内容查重与排除规则</summary>
+        <label v-if="!historyView"
+          ><input
+            type="checkbox"
+            v-model="hash"
+            :disabled="store.busy"
+          />读取文件内容以识别重复项<span
+            >仅限本次所选目录，跳过受保护文件和硬链接</span
+          ></label
+        >
+        <label v-if="!historyView" v-show="activePane !== 'scope'">
+          <input
+            type="checkbox"
+            v-model="excludePrivate"
+            :disabled="store.busy"
+            data-exclude-private
+          />
+          单次「选择文件夹」时排除私密子目录<span
+            >自定义会话位置需手动选择。每次扫描重新选择，取消将放弃本次扫描。</span
+          >
+        </label>
+        <label v-if="hash && !historyView">
+          <input type="checkbox" v-model="reconcile" :disabled="store.busy" />
+          扫描后立即增量复核一次<span
+            >生成两次记录，无法确认未变化的文件会重新计算哈希</span
+          >
+        </label>
+        <button
+          class="outline"
+          :disabled="
+            store.stale ||
+            store.busy ||
+            store.state.paused ||
+            !store.state.ready
+          "
+          @click="store.start(hash, hash && reconcile, excludePrivate)"
+        >
+          <FolderOpen />选择文件夹
+        </button>
+      </details>
     </div>
     <Projects
       v-show="activePane === 'scope'"
@@ -866,19 +958,6 @@ onUnmounted(() => {
     </p>
     <p role="status" v-if="store.history[0]?.status === 'offline'">
       卷离线，本次未更新盘点。恢复后请重新选择目录。
-    </p>
-    <p
-      role="status"
-      v-if="
-        !historyView &&
-        activePane === 'results' &&
-        store.last?.status === 'partial'
-      "
-    >
-      部分项目离线或读取失败，当前仅显示可读取的项目。本次不更新完整基线，也不统计增减。<span
-        v-if="store.history.some((row) => row.status === 'complete')"
-        >已保留上次完整基线</span
-      >
     </p>
     <template v-if="historyView">
       <section v-if="store.history.length">
@@ -945,28 +1024,71 @@ onUnmounted(() => {
       </section>
     </template>
     <div v-else-if="store.last" v-show="activePane === 'results'">
-      <p class="notice" v-if="scanReason && !store.archived">
-        {{
-          scanReason
-        }}。空间地图和明细仅覆盖已读取的内容。请连接离线磁盘，核对权限，或只选择需要的项目目录。<button
-          style="flex-shrink: 0"
-          @click="regularScan"
-        >
-          切换到常规扫描并核对范围
+      <div class="inv-bar result-head">
+        <div>
+          <b
+            >{{ store.archived ? "历史快照 · 只读" : "最新扫描" }} ·
+            {{ store.last.ranges?.join("、") || "未记录范围" }}</b
+          >
+          <small
+            >盘点开始于 {{ date(store.last.started) }} ·
+            {{ store.last.quick ? "快速盘点" : "常规扫描" }} ·
+            {{ labels[store.last.status] }}</small
+          >
+        </div>
+        <div class="inv-buttons">
+          <button class="inv-link" @click="diskPanel?.showRules()">
+            AI 目录发现范围
+          </button>
+          <button
+            v-if="store.archived"
+            class="outline"
+            @click="store.reopen(null)"
+          >
+            返回最新结果
+          </button>
+          <button v-else class="outline" @click="rangeDialog?.showModal()">
+            本次范围
+          </button>
+        </div>
+      </div>
+      <dialog ref="rangeDialog" class="inv-dialog">
+        <h2>本次扫描范围</h2>
+        <p v-for="r in store.last.ranges" :key="r">{{ r }}</p>
+        <p>
+          排除 {{ store.last.excluded }} · 跳过链接 {{ store.last.links }} ·
+          离线 {{ store.last.offline }} · 无法读取 {{ store.last.errors }}
+        </p>
+        <p v-if="store.last.quick">
+          快速盘点仅供查看。未读取文件内容，未核实分配空间。
+        </p>
+        <button class="primary" @click="rangeDialog?.close()">知道了</button>
+      </dialog>
+      <div
+        v-if="!store.archived && scanReason"
+        class="notice result-help"
+        role="status"
+      >
+        <div>
+          {{ scanReason }}。{{
+            store.last.status === "partial"
+              ? "仅显示可读取的项目，请核对权限和离线盘。"
+              : "核对工具环境需要完整的常规扫描。"
+          }}
+          <small
+            v-if="
+              store.last.status === 'partial' &&
+              store.history.some((row) => row.status === 'complete')
+            "
+            >已保留上次完整基线</small
+          >
+        </div>
+        <button class="inv-link" @click="regularScan">
+          核对范围并常规重扫
         </button>
-      </p>
-      <p class="notice" v-if="store.last.quick && store.archived">
-        快速盘点 · 仅供查看。未读取文件内容，未核实分配空间。
-      </p>
-      <p class="notice" v-if="store.archived">
-        历史快照 · 只读
-        <button @click="store.reopen(null)">返回最新结果</button>
-      </p>
-      <p style="overflow-wrap: anywhere">
-        {{ date(store.last.started) }} ·
-        {{ store.last.ranges?.join("、") || "未记录范围" }}
-      </p>
+      </div>
       <ScanCatalog
+        ref="catalogPanel"
         :key="store.last.id"
         :id="store.last.id"
         :size="size"
@@ -1174,7 +1296,7 @@ onUnmounted(() => {
         </section>
       </div>
     </div>
-    <section class="empty" v-else>
+    <section class="empty" v-else-if="store.state.busy">
       <FolderSearch />
       <h2>{{ store.state.busy ? "等待扫描完成" : "还没有盘点结果" }}</h2>
       <span>文件保留在原位置。关闭窗口后，扫描会在托盘中继续。</span>

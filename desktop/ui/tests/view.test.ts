@@ -9,7 +9,7 @@ const mock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
   invoke: (...args: unknown[]) =>
-    args[0] === "discover" ? Promise.resolve({groups:[],omitted:0}) : args[0] === "assistant_connection" ? Promise.resolve(null) : args[0] === "list_disks" ? Promise.resolve([]) : mock(...args),
+    args[0] === "space_map" ? Promise.resolve([]) : args[0] === "discover" ? Promise.resolve({groups:[],omitted:0}) : args[0] === "assistant_connection" ? Promise.resolve(null) : args[0] === "list_disks" ? Promise.resolve([]) : mock(...args),
 }));
 const init = {
   ready: true,

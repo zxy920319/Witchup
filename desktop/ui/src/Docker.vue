@@ -1,6 +1,14 @@
 <script setup lang="ts">
-import { ref, onBeforeUnmount } from "vue";
+import { onMounted, ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+const props = defineProps<{
+  auto?: boolean;
+  initialDays?: number;
+  focusKind?: string;
+}>();
+onMounted(() => {
+  if (props.auto) void run();
+});
 const kinds = { container: "容器", image: "镜像", volume: "卷" };
 type Row = {
   kind: keyof typeof kinds;
@@ -27,7 +35,7 @@ const view = ref<Report>(),
   busy = ref(false),
   info = ref(""),
   page = ref(0);
-const days = ref(30);
+const days = ref(props.initialDays ?? 30);
 const stale = ref(false);
 let turn = 0,
   timer = 0;
@@ -88,7 +96,15 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section>
-    <h2>本机 Docker</h2>
+    <h2>
+      {{
+        focusKind === "cache"
+          ? "Docker 构建缓存"
+          : focusKind === "images"
+            ? "Docker 镜像与引用"
+            : "本机 Docker"
+      }}
+    </h2>
     <p>
       默认保护所有容器。关联的镜像和卷不能移除。只连接本机管道。移除不会进入隔离区。运行中的容器和被引用的卷不能移除。
     </p>

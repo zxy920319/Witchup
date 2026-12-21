@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { FolderOpen, Search } from "@lucide/vue";
+import {
+  FolderOpen,
+  Search,
+  FileText,
+  Boxes,
+  HardDrive,
+  FolderGit2,
+  Layers,
+} from "@lucide/vue";
+import ScanTreemap from "./ScanTreemap.vue";
+import CacheInventory from "./CacheInventory.vue";
 import Docker from "./Docker.vue";
 import { useInventory } from "./inventory";
 const store = useInventory();
@@ -35,7 +45,14 @@ const labels = {
   folders: "目录与小文件",
   cache: "开发工具缓存",
 };
+const autoDocker = store.dockerPending && !store.archived;
+if (autoDocker) store.dockerPending = false;
 const tab = ref<keyof typeof labels>("map");
+defineExpose({
+  cachePage: () => {
+    tab.value = "cache";
+  },
+});
 const catalog = ref<Catalog>(),
   query = ref(""),
   page = ref(0),
@@ -58,7 +75,25 @@ async function load() {
   loading.value = true;
   try {
     const result = await invoke<Catalog>("discover", { id: props.id });
-    if (n === seq && result?.groups) catalog.value = result;
+    if (n === seq && result?.groups) {
+      catalog.value = result;
+      const names: Record<string, string> = {
+        projects: "Git 仓库",
+        models: "模型与绘画",
+        agents: "AI 工具目录",
+        cache: "开发工具",
+        plugins: "AI 工具目录",
+        skills: "AI 工具目录",
+        mcp: "AI 工具目录",
+        folders: "目录与小文件",
+      };
+      const groups: Record<string, string> = {};
+      for (const r of result.groups)
+        if (r.kind !== "folders" || !groups[r.path.toLowerCase()])
+          groups[r.path.toLowerCase()] =
+            r.marker === "项目标记" ? "开发项目" : names[r.kind];
+      store.knownGroups = groups;
+    }
   } catch (e) {
     if (n === seq)
       msg.value =
@@ -188,11 +223,25 @@ async function use(indices: number[], save: boolean) {
   <p v-if="msg" role="status">
     {{ msg }} <button v-if="!catalog" @click="load">重试</button>
   </p>
-  <Docker v-if="tab === 'docker' && !store.archived" />
+  <Docker
+    v-if="(autoDocker || tab === 'docker') && !store.archived"
+    v-show="tab === 'docker'"
+    :auto="autoDocker"
+  />
+  <template v-if="tab === 'docker' && !store.archived"></template>
   <p v-else-if="tab === 'docker'">
     历史文件快照不包含实时 Docker 状态。请返回最新结果读取。
   </p>
   <template v-else-if="tab !== 'map'">
+    <CacheInventory
+      v-if="tab === 'cache' && !store.archived"
+      :rows="all.filter((r) => r.kind === 'cache')"
+      :size="size"
+      @locate="use([$event], false)"
+    />
+    <h2 v-if="tab === 'cache'" style="margin-top: 24px">
+      扫描发现的缓存和依赖位置
+    </h2>
     <div class="tools">
       <label class="search"
         ><Search /><input
@@ -201,7 +250,7 @@ async function use(indices: number[], save: boolean) {
           placeholder="搜索名称或目录"
       /></label>
       <button v-if="tab === 'cache'" @click="emit('tools')">
-        维护工具缓存
+        查看安装清单
       </button>
       <button
         v-if="['skills', 'plugins', 'agents', 'mcp'].includes(tab)"
@@ -233,8 +282,14 @@ async function use(indices: number[], save: boolean) {
       分类数量超限，部分路径未汇总。请缩小范围后重扫。
     </p>
     <section v-if="catalog" class="summary">
-      <div v-for="(value, key) in metrics" :key="key">
-        <span>{{ key }}</span><strong>{{ value }}</strong>
+      <div v-for="(value, key, index) in metrics" :key="key">
+        <span class="measure"
+          ><Boxes v-if="index === 0" /><Layers
+            v-else-if="index === 1"
+          /><FolderGit2 v-else-if="index === 2" /><HardDrive v-else />{{
+            key
+          }}</span
+        ><strong>{{ value }}</strong>
       </div>
     </section>
     <p v-if="catalog && !shown.length">
@@ -257,9 +312,13 @@ async function use(indices: number[], save: boolean) {
               busy ||
               (picked.length >= 32 && !picked.includes(r.index))
             "
-          /><span
-            >{{ r.path || "扫描根目录"
-            }}<small
+          /><i class="inv-symbol"><FileText /></i
+          ><span
+            ><b>{{
+              r.path.split("\\").filter(Boolean).pop() || "扫描根目录"
+            }}</b>
+            <small>{{ r.path || "扫描根目录" }}</small>
+            <small
               >{{ r.marker }}
               {{
                 r.marker.includes("受保护")
@@ -289,8 +348,9 @@ async function use(indices: number[], save: boolean) {
       </footer>
     </section>
   </template>
+  <ScanTreemap v-else-if="!store.archived" :id="id" :size="size" />
   <p
-    v-else-if="catalog && all.some((r) => r.kind !== 'folders')"
+    v-if="tab === 'map' && catalog && all.some((r) => r.kind !== 'folders')"
     class="notice"
   >
     已归纳
@@ -354,5 +414,47 @@ small,
   .summary {
     grid-template-columns: 1fr 1fr;
   }
+}
+
+.catalog {
+  gap: 1px;
+  margin-top: 12px;
+}
+.catalog button {
+  min-height: 34px;
+  padding: 5px 9px;
+}
+.summary .measure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #625574;
+}
+.measure svg {
+  color: #6941bf;
+  width: 16px;
+  height: 16px;
+}
+.group label {
+  margin: 0;
+  flex-wrap: nowrap;
+}
+.group span b {
+  color: #21182f;
+}
+.group strong {
+  font-size: 14px;
+}
+.group button {
+  color: #6642ba;
+}
+.group small {
+  font-size: 12px;
+}
+.tools {
+  justify-content: flex-start;
+}
+.tools .search {
+  margin-right: auto;
 }
 </style>

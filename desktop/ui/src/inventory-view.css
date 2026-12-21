@@ -1,0 +1,253 @@
+.inventory-view {
+  padding: 40px clamp(28px, 5vw, 74px) 60px;
+  color: #1e1932;
+}
+.inventory-view header {
+  min-height: 70px;
+  margin-bottom: 24px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.inventory-view header h1 {
+  margin-bottom: 5px;
+}
+.inventory-view .outline {
+  background: white;
+  border: 1px solid #dedbea;
+}
+.inventory-view .outline:hover {
+  background: #f5f0ff;
+}
+.inventory-view .primary {
+  background: #6943bb;
+  color: white;
+}
+.inventory-view .primary:disabled {
+  background: #baa8e0;
+  opacity: 1;
+}
+.inventory-view button {
+  font-size: 14px;
+  min-height: 40px;
+  gap: 9px;
+}
+.inventory-view button svg,
+.inv-bar svg {
+  width: 18px;
+  height: 18px;
+}
+.inv-buttons,
+.inv-bar,
+.inv-foot,
+.inv-hero {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.inv-buttons {
+  flex-wrap: wrap;
+}
+.inv-bar,
+.inv-foot,
+.inv-hero {
+  justify-content: space-between;
+}
+.inv-tabs {
+  border-bottom: 2px solid #ebe8f1;
+  gap: 22px;
+  margin-bottom: 23px;
+  flex-wrap: wrap;
+}
+.inv-tabs button {
+  padding: 10px 1px;
+  border-radius: 0;
+  border-bottom: 3px solid transparent;
+}
+.inv-tabs button[aria-pressed="true"] {
+  color: #6840ba;
+  background: transparent;
+  border-color: #7850d1;
+}
+.inv-link {
+  color: #6941bf;
+}
+.inv-hero {
+  background: linear-gradient(112deg, #f1ebff, #e7edff);
+  padding: 24px 30px;
+  border-radius: 16px;
+  margin-bottom: 33px;
+  min-height: 202px;
+}
+.inv-hero h2 {
+  font-size: 24px;
+}
+.inv-hero p {
+  color: #4d4464;
+  max-width: 490px;
+  margin: 9px 0 16px;
+}
+.inv-hero img {
+  width: 34%;
+  max-width: 300px;
+  height: 157px;
+}
+.inv-options {
+  margin: 18px 0;
+  color: #504168;
+  font-size: 14px;
+}
+.inv-options summary {
+  cursor: pointer;
+  padding: 7px 0;
+}
+.inv-options[open] summary {
+  margin-bottom: 12px;
+}
+.inv-foot {
+  position: sticky;
+  bottom: 14px;
+  background: white;
+  padding: 18px 24px;
+  box-shadow: 0 6px 26px #25144012;
+  border: 1px solid #edeaf4;
+  border-radius: 15px;
+  z-index: 2;
+  margin: 20px auto;
+  font-size: 14px;
+}
+.inv-foot > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inv-foot button {
+  flex-shrink: 0;
+}
+.inv-foot small,
+.inventory-view small {
+  font-size: 13px;
+  color: #625b78;
+  margin-top: 3px;
+}
+.inv-symbol {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  color: #6842be;
+  background: #f1ebff;
+}
+.inv-symbol svg {
+  width: 21px;
+  height: 21px;
+}
+.inv-dialog {
+  border: 1px solid #e5e0ed;
+  border-radius: 18px;
+  padding: 26px;
+  max-width: min(550px, 88vw);
+  color: #231c38;
+}
+.inv-dialog::backdrop {
+  background: #1b123555;
+}
+.inventory-view .notice {
+  background: #efebfa;
+}
+.inventory-view .search {
+  background: #fff;
+  border: 1px solid #e2deec;
+  border-radius: 8px;
+  padding: 6px 12px;
+  max-width: 100%;
+}
+.inventory-view .search input {
+  border: 0;
+  max-width: 100%;
+}
+.inventory-view select {
+  border-radius: 8px;
+  padding: 9px 12px;
+  color: inherit;
+  background: white;
+  border: 1px solid #e2deec;
+  font: inherit;
+}
+.inventory-view input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: #6741be;
+}
+@media (max-width: 900px) {
+  .inventory-view {
+    padding: 26px 20px;
+  }
+  .inv-hero {
+    padding: 20px;
+  }
+  .inv-hero img {
+    width: 28%;
+  }
+  .inv-foot {
+    flex-wrap: wrap;
+  }
+  .inv-tabs {
+    gap: 12px;
+  }
+}
+@media (max-width: 650px) {
+  .inv-hero img {
+    display: none;
+  }
+  .inventory-view {
+    padding: 20px 14px;
+  }
+}
+.inventory-view .result-head {
+  flex-wrap: wrap;
+  font-size: 15px;
+  margin-top: 27px;
+}
+.inventory-view .result-head > div:first-child {
+  min-width: 170px;
+  max-width: 65%;
+  overflow-wrap: anywhere;
+}
+.inventory-view .result-help {
+  padding: 9px 16px;
+  justify-content: space-between;
+  margin: 12px 0;
+  font-size: 14px;
+}
+.inventory-view .result-help button {
+  flex-shrink: 0;
+  min-height: 32px;
+}
+.inventory-view .result-help small {
+  display: inline;
+}
+.wu-rail button.inv-protection {
+  margin-top: auto;
+}
+.wu-rail button.inv-protection + .device-foot {
+  margin-top: 5px;
+}
+.inventory-view .inv-hero img {
+  height: 160px;
+  transform: scale(1.16);
+}
+.inventory-view .inv-hero p {
+  max-width: 470px;
+}
+.inventory-view .inv-foot {
+  padding-block: 20px;
+}
+@media (max-width: 850px) {
+  .inventory-view .result-help {
+    flex-wrap: wrap;
+  }
+  .inventory-view .result-head > div:first-child {
+    max-width: 100%;
+  }
+}

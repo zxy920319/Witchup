@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { Search, HardDrive, Box, ScanLine, Plus, Lock } from "@lucide/vue";
+const rules = ref<HTMLDialogElement>();
+
 import Publishers from "./Publishers.vue";
 import ExternalIndex from "./ExternalIndex.vue";
 import { watch, computed, ref, onMounted, onBeforeUnmount } from "vue";
@@ -34,7 +37,11 @@ function reconcileChoices(list: Choice[]) {
   for (const k of ["files", "models", "flows"] as const)
     folders.value[k] = folders.value[k].filter((key) => keys.has(key));
 }
-defineExpose({ regular, reconcileChoices });
+defineExpose({
+  regular,
+  reconcileChoices,
+  showRules: () => rules.value?.showModal(),
+});
 const mft = ref(false);
 const key = "inventory.drives.v1";
 const locked = computed(() => store.busy || store.state.busy || starting.value);
@@ -209,6 +216,7 @@ async function start() {
             JSON.stringify(selection.map(([letter, token]) => letter + token)),
           );
       } catch {}
+      store.dockerPending = mode.value === "files" && store.withDocker;
       if (store.archived) await store.reopen(null);
       await store.refresh();
     }
@@ -235,7 +243,24 @@ onBeforeUnmount(() => {
 <template>
   <section class="disk-scan" aria-label="按磁盘扫描">
     <div class="disk-actions">
-      <strong>扫描范围</strong>
+      <h2 style="margin-right: auto">选择磁盘</h2>
+      <button class="inv-link" @click="rules?.showModal()">
+        <Search />AI 目录发现范围
+      </button>
+      <dialog class="inv-dialog" ref="rules">
+        <h2>AI 目录发现范围</h2>
+        <p>
+          只在本次选择的磁盘和文件夹内识别。发现以下工具目录时，仅记录目录存在，不进入私密目录。
+        </p>
+        <p>
+          Codex、DSH、Claude、Gemini、OpenCode、Antigravity、Hermes、Cursor、Windsurf、Cline、Roo、Aider、Continue、Kiro、Qwen、Trae、Kilo、Copilot、OpenClaw
+        </p>
+        <p>
+          另按可见的名称归纳模型、工作流、Skills、MCP
+          和插件，不读取会话正文与凭据。
+        </p>
+        <button class="primary" @click="rules?.close()">知道了</button>
+      </dialog>
       <button
         v-if="mode === 'files'"
         data-all
@@ -248,51 +273,49 @@ onBeforeUnmount(() => {
             : "全选磁盘"
         }}
       </button>
-      <button :disabled="loading || starting" @click="refresh">刷新</button>
-      <button
-        data-start-disks
-        class="primary"
-        :disabled="
-          locked || !hasScope || store.state.paused || !store.state.ready
-        "
-        @click="start"
-      >
-        {{ starting ? "等待确认…" : store.state.busy ? "扫描中…" : "开始扫描"
-        }}{{
-          mode === "files" && selected.length
-            ? "（" + selected.length + " 个盘）"
-            : ""
-        }}
-      </button>
     </div>
-    <div class="disk-actions">
+    <div v-if="mode === 'files'" class="disk-grid">
       <label
-        >扫描预设
-        <select v-model="mode" :disabled="locked">
-          <option value="files">磁盘与额外目录</option>
-          <option value="models">跨盘模型库</option>
-          <option value="flows">工作流 JSON 清单</option>
-        </select></label
+        v-for="disk in disks"
+        :key="disk.token + disk.letter"
+        :class="{ chosen: selected.includes(disk) }"
       >
-      <label v-if="mode === 'files' && hash"
-        >查重下限
-        <select v-model.number="minimum" :disabled="locked">
-          <option v-for="n in [0, 1, 4, 16, 64, 100, 512]" :value="n" :key="n">
-            {{ n }} MiB
-          </option>
-        </select></label
-      >
-      <label v-if="mode === 'models'"
-        ><input
-          v-model="modelHash"
-          type="checkbox"
-          :disabled="locked"
-        />模型查重</label
-      >
+        <div class="inv-bar">
+          <HardDrive /><input
+            type="checkbox"
+            v-model="chosen"
+            :disabled="locked"
+            :value="disk.letter + disk.token"
+          />
+        </div>
+        <b>{{ disk.letter }} 盘</b>
+        <progress
+          :value="disk.total - disk.free"
+          :max="disk.total"
+          :aria-label="disk.letter + ' 盘已用空间'"
+        />
+        <small>可用 {{ size(disk.free) }} / {{ size(disk.total) }}</small>
+      </label>
+    </div>
+    <label v-if="mode === 'files'" class="inv-docker">
+      <input type="checkbox" v-model="store.withDocker" :disabled="locked" /><i
+        class="inv-symbol"
+        ><Box
+      /></i>
+      <div>
+        <b>同时检查 Docker Desktop</b
+        ><small>通过本机引擎单独读取镜像、容器和缓存清单。</small>
+      </div>
+      <span class="inv-buttons"><Lock />容器默认保护</span></label
+    >
+    <div class="disk-actions">
+      <h2 style="margin-right: auto">额外文件夹</h2>
       <button :disabled="locked" data-settings @click="directories('list')">
         设置目录（{{ extra.length }}）
       </button>
-      <button :disabled="locked" @click="directories('add')">添加目录</button>
+      <button :disabled="locked" @click="directories('add')" class="outline">
+        <Plus />添加文件夹
+      </button>
     </div>
     <div v-if="editing">
       <p>勾选后自动记住本预设的目录。整盘已包含的目录无需重复勾选。</p>
@@ -300,6 +323,7 @@ onBeforeUnmount(() => {
         ><input
           type="checkbox"
           :disabled="locked || !c.label"
+          data-extra-choice
           v-model="folders[mode]"
           :value="c.id.join()"
         />{{ c.label || "不可用" }}</label
@@ -320,72 +344,122 @@ onBeforeUnmount(() => {
       ><Publishers v-if="catalog" />
       <p>工作流仅列出 JSON 文件。依赖核对需在模型明细中单独发起。</p>
     </div>
-    <div v-if="mode === 'files'" class="disk-grid">
-      <label
-        v-for="disk in disks"
-        :key="disk.token + disk.letter"
-        :class="{ chosen: selected.includes(disk) }"
-      >
-        <b
-          ><input
-            type="checkbox"
-            v-model="chosen"
-            :disabled="locked"
-            :value="disk.letter + disk.token"
-          />
-          {{ disk.letter }} 盘</b
+    <details class="inv-options">
+      <summary>
+        扫描方式 ·
+        {{
+          mode !== "files"
+            ? "专项扫描"
+            : quick && !hash
+              ? "快速盘点"
+              : "常规扫描"
+        }}
+        · 预设与高级选项
+      </summary>
+      <div class="disk-actions">
+        <label
+          >扫描预设
+          <select v-model="mode" :disabled="locked">
+            <option value="files">磁盘与额外目录</option>
+            <option value="models">跨盘模型库</option>
+            <option value="flows">工作流 JSON 清单</option>
+          </select></label
         >
-        <progress
-          :value="disk.total - disk.free"
-          :max="disk.total"
-          :aria-label="disk.letter + ' 盘已用空间'"
-        />
-        <small>可用 {{ size(disk.free) }} / {{ size(disk.total) }}</small>
-      </label>
-    </div>
-    <label v-if="mode === 'files' && !hash"
-      ><input type="checkbox" v-model="quick" :disabled="locked" />快速盘点<span
-        >只读目录列表和逻辑大小。取消勾选改为常规扫描，可核实分配空间、核对工具环境。</span
-      ></label
-    >
-    <label
-      v-if="
-        mode === 'files' &&
-        !hash &&
-        quick &&
-        selected.length === 1 &&
-        !extra.length &&
-        selected[0]?.mft
-      "
-    >
-      <input type="checkbox" data-mft v-model="mft" :disabled="locked" />MFT
-      盘点（按需请求管理员权限）
-      <span
-        >优先用 USN
-        变更日志更新本地索引。重建时会在内存处理整卷文件名和大小，包含私密目录。仅保存授权范围内的结果和编号。</span
+        <label v-if="mode === 'files' && hash"
+          >查重下限
+          <select v-model.number="minimum" :disabled="locked">
+            <option
+              v-for="n in [0, 1, 4, 16, 64, 100, 512]"
+              :value="n"
+              :key="n"
+            >
+              {{ n }} MiB
+            </option>
+          </select></label
+        >
+        <label v-if="mode === 'models'"
+          ><input
+            data-model-hash
+            v-model="modelHash"
+            type="checkbox"
+            :disabled="locked"
+          />模型查重</label
+        >
+        <button :disabled="loading || starting" @click="refresh">刷新</button>
+      </div>
+      <label v-if="mode === 'files' && !hash"
+        ><input
+          type="checkbox"
+          v-model="quick"
+          :disabled="locked"
+        />快速盘点<span
+          >只读目录列表和逻辑大小。取消勾选改为常规扫描，可核实分配空间、核对工具环境。</span
+        ></label
       >
-    </label>
-    <p class="notice" v-if="hasScope">
-      本次范围 ·
-      {{
-        mode === "files" ? selected.map((d) => d.letter + " 盘").join("、") : ""
-      }}
-      {{
-        extra
-          .map(
-            (id) =>
-              choices.find((c) => c.id.join() === id)?.label ||
-              "待核对的常用目录",
-          )
-          .join("、")
-      }}
-      ·
-      {{
-        mode === "files" && quick && !hash
-          ? "快速盘点 · 先看空间和文件分布，不能核对工具环境"
-          : "常规扫描 · 完整结束后可核对工具环境"
-      }}
-    </p>
+      <label
+        v-if="
+          mode === 'files' &&
+          !hash &&
+          quick &&
+          selected.length === 1 &&
+          !extra.length &&
+          selected[0]?.mft
+        "
+      >
+        <input type="checkbox" data-mft v-model="mft" :disabled="locked" />MFT
+        盘点（按需请求管理员权限）
+        <span
+          >优先用 USN
+          变更日志更新本地索引。重建时会在内存处理整卷文件名和大小，包含私密目录。仅保存授权范围内的结果和编号。</span
+        >
+      </label>
+    </details>
+    <div class="inv-foot">
+      <div>
+        <b v-if="hasScope">
+          {{
+            mode === "files"
+              ? selected.map((d) => d.letter + " 盘").join("、")
+              : ""
+          }}
+          {{
+            extra
+              .map(
+                (id) =>
+                  choices.find((c) => c.id.join() === id)?.label ||
+                  "待核对的常用目录",
+              )
+              .join("、")
+          }}
+          {{ mode === "files" && store.withDocker ? " + Docker" : "" }}</b
+        ><b v-else>请选择磁盘或文件夹</b
+        ><small>
+          {{
+            mode === "files" && quick && !hash
+              ? "快速盘点 · 先看空间和文件分布，不能核对工具环境"
+              : "常规扫描 · 完整结束后可核对工具环境"
+          }}
+        </small>
+      </div>
+      <button
+        data-start-disks
+        class="primary"
+        :disabled="
+          locked || !hasScope || store.state.paused || !store.state.ready
+        "
+        @click="start"
+      >
+        <ScanLine />{{
+          starting
+            ? "等待确认…"
+            : store.state.busy
+              ? "扫描中…"
+              : mode === "files" && selected.length
+                ? "开始全盘扫描"
+                : "开始扫描"
+        }}
+      </button>
+    </div>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="mode !== 'files'">
       请设置本预设的目录，独立扫描，不含上方磁盘。已选
@@ -400,9 +474,6 @@ onBeforeUnmount(() => {
       上次选择的部分磁盘不在线或已更换，请核对后重选。
     </p>
     <p v-else-if="store.state.busy">扫描中，可随时取消。</p>
-    <p v-else>
-      勾选磁盘后点击开始扫描。自动记住上次范围，所选盘和额外目录合并为一次盘点。
-    </p>
   </section>
 </template>
 <style scoped>
@@ -454,5 +525,59 @@ p {
 }
 p[role="alert"] {
   color: #a12727;
+}
+
+.disk-scan {
+  overflow: visible;
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+}
+.disk-actions {
+  margin-top: 20px;
+}
+.disk-grid label {
+  padding: 16px;
+  gap: 12px;
+}
+.disk-grid .chosen {
+  background: #faf8ff;
+  border-color: #8053ed;
+  box-shadow: 0 0 0 1px #8053ed;
+}
+.disk-grid svg {
+  color: #7552cb;
+}
+.inv-docker {
+  border-radius: 14px;
+  border: 1px solid #e6e2ee;
+  background: white;
+  padding: 18px 22px;
+  margin: 20px 0;
+  gap: 15px;
+}
+.inv-docker span {
+  margin-left: auto;
+  color: #6142b8;
+}
+.inv-docker small {
+  margin-top: 4px;
+}
+.inv-bar {
+  display: flex;
+  justify-content: space-between;
+}
+progress {
+  height: 9px;
+  appearance: none;
+}
+progress::-webkit-progress-bar {
+  background: #eeeaf4;
+  border-radius: 6px;
+  overflow: hidden;
+}
+progress::-webkit-progress-value {
+  background: #7954ce;
 }
 </style>

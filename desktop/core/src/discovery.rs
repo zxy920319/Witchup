@@ -176,6 +176,15 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
                     | ".pytest_cache" | ".ruff_cache" | ".gradle" | "huggingface" => {
                         Some(("cache", &parent[..end], "缓存候选"))
                     }
+                    "store"
+                        if start > 0
+                            && parent[..start - 1]
+                                .rsplit(char::from(92))
+                                .next()
+                                .is_some_and(|p| p.eq_ignore_ascii_case("pnpm")) =>
+                    {
+                        Some(("cache", &parent[..end], "工具缓存"))
+                    }
                     "cache" | "caches"
                         if start > 0
                             && matches!(

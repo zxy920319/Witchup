@@ -123,6 +123,8 @@ export const useInventory = defineStore("inventory", () => {
   const offset = ref(0);
   const duplicates = ref(false),
     large = ref(false);
+  const withDocker=ref(false),dockerPending=ref(false);
+  const knownGroups=ref<Record<string,string>>({});
   const scanMinimum = ref(0);
   const draftChoices=ref<number[][]>([]);
   const minimum = computed(() =>
@@ -287,6 +289,7 @@ export const useInventory = defineStore("inventory", () => {
           return;
         }
         if (rows.find(s => s.status === "complete" || s.status === "partial")?.id !== latest.value?.id) selected.value = null;
+        if (!next.busy && !["complete", "partial"].includes(rows[0]?.status ?? "")) dockerPending.value = false;
         history.value = rows;
         if (id !== last.value?.id) {
           await load();
@@ -361,7 +364,7 @@ export const useInventory = defineStore("inventory", () => {
     large,
     minimum,
     scanMinimum,
-    draftChoices,
+    draftChoices,withDocker,dockerPending,knownGroups,
     busy,
     pending,
     load,

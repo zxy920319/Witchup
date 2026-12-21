@@ -1,4 +1,17 @@
 <script setup lang="ts">
+import {
+  FolderGit2,
+  FolderOpen,
+  Box,
+  FileCode,
+  Boxes,
+  ScanLine,
+  Plus,
+  ChevronRight,
+  HardDrive,
+  Brain,
+  Image as ImageIcon,
+} from "@lucide/vue";
 import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useInventory } from "./inventory";
@@ -88,8 +101,10 @@ async function run(
             : {}),
           reconcile: props.hash && props.reconcile,
         })
-      )
+      ) {
+        inventory.dockerPending = inventory.withDocker;
         await inventory.refresh();
+      }
     } else {
       const result = await invoke<Choice[]>("scan_choices", {
         action: id ? { kind, id } : { kind },
@@ -137,7 +152,52 @@ function show() {
   if (panel.value.open) void run("list");
   else panel.value.open = true;
 }
-defineExpose({ show });
+function importFolders() {
+  if (!panel.value) return;
+  panel.value.open = true;
+  void run("import");
+}
+defineExpose({ show, importFolders });
+const groups = computed(() => {
+  const map = new Map<string, Choice[]>();
+  for (const r of rows.value) {
+    const path = r.label?.toLowerCase() ?? "";
+    const tag =
+      inventory.knownGroups[path] ??
+      (/comfyui|models|stable-diffusion/.test(path)
+        ? "模型与绘画"
+        : /node_modules|pnpm|cache|\.venv/.test(path)
+          ? "开发工具"
+          : /skills|plugins|\.agents/.test(path)
+            ? "AI 工具目录"
+            : "自定义目录");
+    const group = map.get(tag) ?? [];
+    group.push(r);
+    map.set(tag, group);
+  }
+  return [...map.entries()].map(([name, items]) => ({
+    name,
+    items,
+    valid: items.filter((i) => i.label),
+    count: items.filter((i) => selected.value.includes(i.id)).length,
+  }));
+});
+const icons: Record<string, unknown> = {
+  "Git 仓库": FolderGit2,
+  开发工具: Box,
+  模型与绘画: ImageIcon,
+  "AI 工具目录": Brain,
+  目录与小文件: FileCode,
+  数据目录: HardDrive,
+};
+function selectGroup(items: Choice[], checked: boolean) {
+  const ids = items.map((r) => r.id);
+  selected.value = [
+    ...selected.value.filter((key) => !ids.includes(key)),
+    ...(checked ? ids : []),
+  ];
+}
+
 function toggle(e: Event) {
   if ((e.target as HTMLDetailsElement).open) void run("list");
 }
@@ -159,14 +219,160 @@ onBeforeUnmount(() => {
 <template>
   <details ref="panel" data-scan-choices @toggle="toggle">
     <summary>常用扫描目录</summary>
-    <p>仅保存选择。每次扫描前重新确认范围和查重选项，移除选择不会删除文件。</p>
-    <div class="tools">
-      <button class="outline" :disabled="busy" @click="run('add')">
-        添加目录
-      </button>
-      <button :disabled="busy" @click="run('list')">刷新目录</button>
+    <div class="inv-bar">
+      <h2>常用扫描目录</h2>
+      <div class="inv-buttons">
+        <button
+          class="outline"
+          data-import
+          :disabled="busy"
+          @click="run('import')"
+        >
+          导入目录
+        </button>
+        <button
+          class="outline"
+          :disabled="busy || !rows.length"
+          @click="run('export')"
+        >
+          导出目录
+        </button>
+        <button class="primary" :disabled="busy" @click="run('add')">
+          <Plus />添加文件夹
+        </button>
+      </div>
+    </div>
+    <p class="scope-note">
+      已保存
+      {{ rows.length }} 个目录。这里只决定扫描哪些位置，勾选不会授权删除。
+    </p>
+    <p role="status" v-if="message">{{ message }}</p>
+    <p role="alert" v-if="overlap">
+      已选目录相互包含。请保留上层目录或只选择需要的子目录。
+    </p>
+    <p v-if="inventory.state.remaining_roots" role="status">
+      当前目录之后还有 {{ inventory.state.remaining_roots }} 个目录待扫描
+    </p>
+    <p role="status" v-if="busy || error">{{ error || "正在核对本机设置…" }}</p>
+    <p v-else-if="!rows.length">暂无可显示的目录</p>
+    <section class="choice-list">
+      <div class="inv-bar">
+        <b
+          >本次已选 {{ selected.length }} 个目录{{
+            inventory.withDocker ? " + Docker" : ""
+          }}</b
+        >
+        <div class="inv-buttons">
+          <button
+            data-refresh-choices
+            class="inv-link"
+            :disabled="busy"
+            @click="run('list')"
+          >
+            刷新目录
+          </button>
+          <button
+            class="inv-link"
+            :disabled="busy || inventory.busy"
+            @click="
+              selected = selected.length
+                ? []
+                : rows.filter((r) => r.label).map((r) => r.id)
+            "
+          >
+            {{ selected.length ? "取消全选" : "全选常用目录" }}
+          </button>
+        </div>
+      </div>
+      <details
+        v-for="g in groups"
+        :key="g.name"
+        :open="groups.length === 1"
+        class="scope-group"
+      >
+        <summary>
+          <input
+            type="checkbox"
+            :aria-label="'选择' + g.name"
+            :disabled="!g.valid.length || busy || inventory.busy"
+            :checked="!!g.count && g.count === g.valid.length"
+            :indeterminate="!!g.count && g.count < g.valid.length"
+            @change="
+              selectGroup(g.valid, ($event.target as HTMLInputElement).checked)
+            "
+          />
+          <i class="inv-symbol"
+            ><component :is="icons[g.name] ?? FolderOpen"
+          /></i>
+          <b>{{ g.name }}</b><span>{{ g.count }} / {{ g.items.length }}</span
+          ><ChevronRight />
+        </summary>
+        <div v-for="row in g.items" :key="row.id.join('-')" class="choice">
+          <label
+            ><input
+              :checked="selected.includes(row.id)"
+              @change="select(row.id, $event)"
+              type="checkbox"
+              :disabled="busy || !row.label || inventory.busy"
+            />{{ row.label || "当前用户无法解密此记录" }}</label
+          >
+          <button
+            :disabled="
+              busy ||
+              !row.label ||
+              inventory.busy ||
+              inventory.state.paused ||
+              !inventory.state.ready
+            "
+            @click="run('start', row.id)"
+          >
+            扫描此目录
+          </button>
+          <button
+            :disabled="busy || inventory.busy"
+            @click="run('remove', row.id)"
+          >
+            移除
+          </button>
+          <button
+            v-if="inventory.state.model_batch && row.label"
+            :disabled="busy"
+            @click="models(row)"
+          >
+            本批模型
+          </button>
+        </div>
+      </details>
+      <label class="scope-docker"
+        ><input
+          type="checkbox"
+          v-model="inventory.withDocker"
+          :disabled="busy || inventory.busy"
+        /><i class="inv-symbol"><Boxes /></i><b>Docker Desktop</b
+        ><span>单独确认 · 容器默认保护</span></label
+      >
+    </section>
+    <div class="inv-foot">
+      <div>
+        <b
+          >{{ selected.length }} 个目录{{
+            inventory.withDocker ? " + Docker" : ""
+          }}</b
+        >
+        <small>只扫描以上勾选的位置。未勾选的目录保留在清单中。</small>
+        <details v-if="selected.length">
+          <summary>查看本次范围</summary>
+          <p
+            v-for="r in rows.filter((x) => selected.includes(x.id))"
+            :key="r.id.join()"
+          >
+            {{ r.label }}
+          </p>
+        </details>
+      </div>
       <button
-        v-if="rows.length"
+        data-scan-selected
+        class="primary"
         :disabled="
           busy ||
           !selected.length ||
@@ -178,78 +384,10 @@ onBeforeUnmount(() => {
         "
         @click="run('start', selected[0], selected.slice(1))"
       >
-        扫描选中目录（{{ selected.length }}）
-      </button>
-      <button
-        v-if="rows.length > 1"
-        :disabled="busy || inventory.busy"
-        @click="
-          selected = selected.length
-            ? []
-            : rows.filter((r) => r.label).map((r) => r.id)
-        "
-      >
-        {{ selected.length ? "清空勾选" : "全选常用目录" }}
-      </button>
-      <button :disabled="busy" @click="run('import')">导入目录</button>
-      <button :disabled="busy || !rows.length" @click="run('export')">
-        导出目录
+        <ScanLine />扫描选中位置
       </button>
     </div>
-    <p role="status" v-if="message">{{ message }}</p>
-    <p role="alert" v-if="overlap">
-      已选目录相互包含。请保留上层目录或只选择需要的子目录。
-    </p>
-    <p v-if="selected.length && rows.length" class="notice">
-      本次选中 {{ selected.length }} 个目录 ·
-      {{
-        rows
-          .filter((r) => selected.includes(r.id))
-          .map((r) => r.label)
-          .join("、")
-      }}
-    </p>
-    <p v-if="rows.length > 1">
-      请勾选互不包含的目录。逐项确认后生成一份快照。取消将停止整个扫描。
-    </p>
-    <p v-if="inventory.state.remaining_roots" role="status">
-      当前目录之后还有 {{ inventory.state.remaining_roots }} 个目录待扫描
-    </p>
-    <p role="status" v-if="busy || error">{{ error || "正在核对本机设置…" }}</p>
-    <p v-else-if="!rows.length">暂无可显示的目录</p>
-    <div v-for="row in rows" :key="row.id.join('-')" class="choice">
-      <label
-        ><input
-          :checked="selected.includes(row.id)"
-          @change="select(row.id, $event)"
-          type="checkbox"
-          :disabled="busy || !row.label || inventory.busy"
-        />{{ row.label || "当前用户无法解密此记录" }}</label
-      >
-      <button
-        :disabled="
-          busy ||
-          !row.label ||
-          inventory.busy ||
-          inventory.state.paused ||
-          !inventory.state.ready
-        "
-        @click="run('start', row.id)"
-      >
-        扫描此目录
-      </button>
-      <button :disabled="busy || inventory.busy" @click="run('remove', row.id)">
-        移除
-      </button>
-      <button
-        v-if="inventory.state.model_batch && row.label"
-        :disabled="busy"
-        @click="models(row)"
-      >
-        本批模型
-      </button>
-    </div>
-    <section v-if="preview">
+    <section v-if="preview" data-model-page>
       <h3>{{ preview.root.label }} · 本批模型（只读）</h3>
       <p v-if="!preview.items.length">此目录未发现模型候选</p>
       <ul>
@@ -293,5 +431,78 @@ summary {
 section,
 label {
   overflow-wrap: anywhere;
+}
+
+details[data-scan-choices] {
+  padding: 0;
+}
+details[data-scan-choices] > summary {
+  display: none;
+}
+.scope-note {
+  color: #605674;
+  margin: 5px 0 18px;
+}
+.scope-group,
+.scope-docker {
+  padding: 0;
+  border-top: 1px solid #eeebf4;
+}
+.choice-list {
+  border-radius: 15px;
+  border-color: #e7e3ed;
+}
+.choice-list > .inv-bar {
+  padding: 10px 24px;
+  background: #faf9fc;
+}
+.scope-group summary,
+.scope-docker {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px;
+  color: #221a35;
+  cursor: pointer;
+  margin: 0;
+}
+.scope-group summary > svg {
+  width: 16px;
+}
+.scope-group[open] summary > svg {
+  transform: rotate(90deg);
+}
+.scope-group:nth-child(even) .inv-symbol {
+  background: #e8f0ff;
+  color: #3269bd;
+}
+.scope-group:nth-child(3n) .inv-symbol {
+  background: #e4f6f3;
+  color: #187f73;
+}
+.inv-symbol {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+.scope-group span {
+  color: #7054b2;
+}
+.choice {
+  padding: 3px 14px 3px 58px;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+}
+.choice label {
+  margin: 0;
+  flex-wrap: nowrap;
+}
+.scope-docker span {
+  margin-left: auto;
+}
+.inv-bar {
+  flex-wrap: wrap;
+}
+.inv-foot details {
+  padding: 4px 0 0;
 }
 </style>
