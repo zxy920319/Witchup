@@ -48,3 +48,55 @@ it("offers a separate repair after an installation conflict", async () => {
   });
   expect(v.text()).toContain("已登记");
 });
+
+it("shows explicit feedback for repeated checks even when the path stays the same", async () => {
+  const call = vi
+    .mocked(invoke)
+    .mockReset()
+    .mockResolvedValueOnce(true)
+    .mockResolvedValue({
+      current: "current/WuMode.exe",
+      registered: "current/WuMode.exe",
+      matches: true,
+    });
+  const v = mount(Login, { props: { mode: "general" } });
+  await flushPromises();
+  for (const n of [1, 2]) {
+    await v.get("[data-target]").trigger("click");
+    await flushPromises();
+    expect(v.text()).toContain("启动项与当前版本一致");
+    expect(v.text()).toContain("第 " + n + " 次检查");
+  }
+  expect(call.mock.calls.slice(1)).toEqual([
+    ["login_target"],
+    ["login_target"],
+  ]);
+  v.unmount();
+});
+it("distinguishes an absent target from another installation without modifying it", async () => {
+  const call = vi
+    .mocked(invoke)
+    .mockReset()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce({ current: "new", registered: null, matches: false })
+    .mockResolvedValueOnce({
+      current: "new",
+      registered: "old",
+      matches: false,
+    });
+  const v = mount(Login, { props: { mode: "general" } });
+  await flushPromises();
+  await v.get("[data-target]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("没有登记程序");
+  await v.get("[data-target]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("old");
+  expect(v.text()).toContain("new");
+  expect(v.get("[data-repair]").text()).toContain("改为当前版本");
+  expect(call.mock.calls.slice(1)).toEqual([
+    ["login_target"],
+    ["login_target"],
+  ]);
+  v.unmount();
+});

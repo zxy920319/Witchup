@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import AutoFinish, { type Choice } from "./AutoFinish.vue";
 import CheckoutRemoval from "./CheckoutRemoval.vue";
+import { taskSnapshot } from "./taskSnapshot";
 import InstallCheck from "./InstallCheck.vue";
 import Batch from "./Batch.vue";
 import ExternalIndex from "./ExternalIndex.vue";
@@ -13,7 +14,8 @@ import { useInventory } from "./inventory";
 const inventory = useInventory();
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, Search } from "@lucide/vue";
-const emit = defineEmits<{ open: [cursor: number[]] }>();
+defineProps<{ connected?: boolean }>();
+const emit = defineEmits<{ settings: []; open: [cursor: number[]] }>();
 const checkNames = {
   diff: "差异检查",
   build: "编译",
@@ -131,154 +133,251 @@ watch(
   () => void refresh(),
 );
 onMounted(refresh);
+const view = ref(0);
+const clock = ref(Date.now());
+let timer = 0;
+onMounted(() => {
+  timer = window.setInterval(() => (clock.value = Date.now()), 1000);
+});
+onUnmounted(() => clearInterval(timer));
+const current = computed(() => {
+  const cards = taskSnapshot(inventory, Math.max(Date.now(), clock.value));
+  if (!cards) return null;
+  return [...cards].filter(
+    ([, p]) =>
+      !["declined", "withdrawn", "stopped", "proposed", "applied"].includes(p),
+  );
+});
+const needs = (phase: string) =>
+  ["review", "change_review", "unknown", "stopped_pending"].includes(phase);
+const visible = computed(() =>
+  current.value?.filter(([, p]) => needs(p) === (view.value === 0)),
+);
+function locate(id: string) {
+  const target = Array.from(
+    document.querySelectorAll<HTMLElement>("[data-proposal-request]"),
+  ).find((el) => el.dataset.proposalRequest === id);
+  target?.scrollIntoView?.({ block: "center" });
+  target?.focus();
+}
 </script>
 <template>
-  <main>
-    <header>
-      <div>
-        <h1>任务中心</h1>
-        <span>本机最近 100 条记录 · 回执送达不代表工单验收通过</span>
-      </div>
-      <button class="outline" :disabled="loading" @click="refresh">
-        <RefreshCw />刷新
-      </button>
-    </header>
-    <InstallCheck />
-    <LocalTask :answers="tasks.filter((t) => t.text && !t.pending)" />
-    <Batch v-if="inventory.state.batch?.length" /><Schedule v-else />
-    <ExplainScan review />
-    <TicketReview />
-    <ExternalIndex />
-    <section>
-      <div class="tools">
-        <div class="search">
-          <Search /><input
-            data-filter
-            type="search"
-            aria-label="搜索受托任务"
-            v-model="query"
-            placeholder="项目、工单或请求 ID"
-          />
-        </div>
-        <select aria-label="工具" v-model="tool">
-          <option value="">全部工具</option>
-          <option v-for="v in ['codex', 'dsh', 'agy']" :key="v" :value="v">
-            {{ v.toUpperCase() }}
-          </option>
-        </select>
-        <select aria-label="记录筛选" v-model="filter">
-          <option value="">全部记录</option>
-          <option value="changes">受托变更</option>
-          <option value="pending">回执待同步</option>
-          <option value="text">有文本结果</option>
-          <option value="cancelled">已取消</option>
-          <option value="unknown">状态待核实</option>
-        </select>
-        <span>{{ filtered.length }} 条</span>
-      </div>
-      <p
-        class="meta"
-        role="status"
-        v-if="loading || failed || !filtered.length"
-      >
-        {{
-          loading
-            ? "正在读取本机记录…"
-            : failed
-              ? "无法核对本机记录，请刷新重试。"
-              : tasks.length
-                ? "没有匹配的记录"
-                : "暂无本机受托任务"
-        }}
-      </p>
-      <article
-        v-for="t in filtered.slice(page * 10, page * 10 + 10)"
-        :key="t.cursor.join('-')"
-      >
+  <main class="wu-page">
+    <div class="wu-wrap">
+      <header>
         <div>
-          <b
-            >{{ t.tool.toUpperCase() }} ·
-            {{
-              uncertain(t)
-                ? "回执不一致，待核实"
-                : phases[t.phase] || "状态待核实"
-            }}</b
+          <h1>任务中心</h1>
+          <span v-if="view === 2"
+            >本机最近 100 条记录 · 回执送达不代表工单验收通过</span
           >
-          <span
-            >{{ new Date(t.started * 1000).toLocaleString("zh-CN") }} ·
-            {{
-              uncertain(t)
-                ? "送达状态待核实"
-                : t.pending
-                  ? t.pending + " 条回执待同步"
-                  : "回执已送达"
-            }}</span
-          >
-          <AutoFinish
-            v-if="t.completion"
-            :cursor="t.cursor"
-            :initial="t.completion"
-            :phase="t.phase"
-          />
-          <div class="checks" v-if="t.change && t.checks" aria-label="本机验证">
-            <span
-              v-for="(label, id) in checkNames"
-              :key="id"
-              :class="{ passed: t.checks[id] === 'Passed' }"
-              >{{ label }} ·
-              {{
-                t.checks[id] === "Passed"
-                  ? "通过"
-                  : t.checks[id] === "NotRun"
-                    ? "未运行"
-                    : "待核实"
-              }}</span
-            >
-          </div>
-          <details>
-            <summary>工单 {{ t.ticket }}</summary>
-            <p v-if="t.checkout">
-              {{
-                t.checkout === "released"
-                  ? "已释放受托占用。没有可核验的清理登记时保留工作树"
-                  : "工作树已登记，待核对回执与租约，禁止回收"
-              }}
-            </p>
-            项目 {{ t.project }}<br />请求 {{ t.request }}
-            <p v-if="t.change">
-              验证状态仅依据本机执行回执，送达状态单独记录。
-            </p>
-            <ol v-if="!uncertain(t)">
-              <li v-for="[kind, at, ack] in t.events" :key="kind">
-                {{ new Date(at * 1000).toLocaleString("zh-CN") }} ·
-                {{ events[kind] }} · {{ ack ? "已送达" : "待同步" }}
-              </li>
-            </ol>
-          </details>
-          <CheckoutRemoval
-            v-if="t.checkout === 'released'"
-            :cursor="t.cursor"
-          />
         </div>
         <button
-          v-if="t.text"
           class="outline"
-          data-open-answer
-          @click="emit('open', t.cursor)"
+          :disabled="loading"
+          @click="
+            inventory.refresh(true);
+            refresh();
+          "
         >
-          查看结果
+          <RefreshCw />刷新
         </button>
-      </article>
-      <footer v-if="filtered.length > 10">
-        <button :disabled="!page" @click="page--">上一页</button>第
-        {{ page + 1 }} 页<button
-          :disabled="(page + 1) * 10 >= filtered.length"
-          @click="page++"
+      </header>
+      <div class="wu-tabs">
+        <button
+          v-for="(label, i) in ['需处理', '进行中', '历史记录']"
+          :key="i"
+          :aria-pressed="view === i"
+          @click="view = i"
         >
-          下一页
+          {{ label }}
+          {{
+            i === 2
+              ? ""
+              : (current?.filter(([, p]) => needs(p) === (i === 0)).length ??
+                "–")
+          }}
         </button>
-      </footer>
-    </section>
+      </div>
+      <div
+        v-if="view !== 2 && (!connected || inventory.state.paused)"
+        class="wu-lead warn"
+      >
+        <div class="wu-grow">
+          <b>{{
+            inventory.state.paused ? "已暂停接收新任务" : "尚未确认 Hub 连接"
+          }}</b>
+          <p>这里只显示本机任务。请在设备连接页核对接收状态。</p>
+        </div>
+        <button class="outline" @click="emit('settings')">检查设备连接</button>
+      </div>
+      <div v-if="view !== 2" class="wu-panel">
+        <div v-if="!current" class="wu-row">
+          本机任务记录暂时无法核对，请点击「刷新」。
+        </div>
+        <div v-else-if="!visible?.length" class="wu-row">
+          {{ view ? "当前没有正在进行的本机任务" : "暂无需要处理的本机任务" }}
+        </div>
+        <div v-for="[id, phase] in visible" :key="id" class="wu-row">
+          <div class="wu-grow">
+            <b>{{
+              phase === "change_review"
+                ? "检查文件变更"
+                : phase === "review"
+                  ? "核对本机请求"
+                  : needs(phase)
+                    ? "核对执行状态"
+                    : "正在处理"
+            }}</b>
+            <p>{{ id }}</p>
+          </div>
+          <button class="wu-link" @click="locate(id)">查看任务</button>
+        </div>
+      </div>
+      <Batch v-if="inventory.state.batch?.length" />
+      <details class="wu-sheet">
+        <summary>更多任务工具</summary>
+        <InstallCheck />
+        <LocalTask :answers="tasks.filter((t) => t.text && !t.pending)" />
+        <Schedule v-if="!inventory.state.batch?.length" />
+        <ExplainScan review />
+        <TicketReview />
+        <ExternalIndex />
+      </details>
+      <section v-show="view === 2">
+        <div class="tools">
+          <div class="search">
+            <Search /><input
+              data-filter
+              type="search"
+              aria-label="搜索受托任务"
+              v-model="query"
+              placeholder="项目、工单或请求 ID"
+            />
+          </div>
+          <select aria-label="工具" v-model="tool">
+            <option value="">全部工具</option>
+            <option v-for="v in ['codex', 'dsh', 'agy']" :key="v" :value="v">
+              {{ v.toUpperCase() }}
+            </option>
+          </select>
+          <select aria-label="记录筛选" v-model="filter">
+            <option value="">全部记录</option>
+            <option value="changes">受托变更</option>
+            <option value="pending">回执待同步</option>
+            <option value="text">有文本结果</option>
+            <option value="cancelled">已取消</option>
+            <option value="unknown">状态待核实</option>
+          </select>
+          <span>{{ filtered.length }} 条</span>
+        </div>
+        <p
+          class="meta"
+          role="status"
+          v-if="loading || failed || !filtered.length"
+        >
+          {{
+            loading
+              ? "正在读取本机记录…"
+              : failed
+                ? "无法核对本机记录，请刷新重试。"
+                : tasks.length
+                  ? "没有匹配的记录"
+                  : "暂无本机受托任务"
+          }}
+        </p>
+        <article
+          v-for="t in filtered.slice(page * 10, page * 10 + 10)"
+          :key="t.cursor.join('-')"
+        >
+          <div>
+            <b
+              >{{ t.tool.toUpperCase() }} ·
+              {{
+                uncertain(t)
+                  ? "回执不一致，待核实"
+                  : phases[t.phase] || "状态待核实"
+              }}</b
+            >
+            <span
+              >{{ new Date(t.started * 1000).toLocaleString("zh-CN") }} ·
+              {{
+                uncertain(t)
+                  ? "送达状态待核实"
+                  : t.pending
+                    ? t.pending + " 条回执待同步"
+                    : "回执已送达"
+              }}</span
+            >
+            <AutoFinish
+              v-if="t.completion"
+              :cursor="t.cursor"
+              :initial="t.completion"
+              :phase="t.phase"
+            />
+            <div
+              class="checks"
+              v-if="t.change && t.checks"
+              aria-label="本机验证"
+            >
+              <span
+                v-for="(label, id) in checkNames"
+                :key="id"
+                :class="{ passed: t.checks[id] === 'Passed' }"
+                >{{ label }} ·
+                {{
+                  t.checks[id] === "Passed"
+                    ? "通过"
+                    : t.checks[id] === "NotRun"
+                      ? "未运行"
+                      : "待核实"
+                }}</span
+              >
+            </div>
+            <details>
+              <summary>工单 {{ t.ticket }}</summary>
+              <p v-if="t.checkout">
+                {{
+                  t.checkout === "released"
+                    ? "已释放受托占用。没有可核验的清理登记时保留工作树"
+                    : "工作树已登记，待核对回执与租约，禁止回收"
+                }}
+              </p>
+              项目 {{ t.project }}<br />请求 {{ t.request }}
+              <p v-if="t.change">
+                验证状态仅依据本机执行回执，送达状态单独记录。
+              </p>
+              <ol v-if="!uncertain(t)">
+                <li v-for="[kind, at, ack] in t.events" :key="kind">
+                  {{ new Date(at * 1000).toLocaleString("zh-CN") }} ·
+                  {{ events[kind] }} · {{ ack ? "已送达" : "待同步" }}
+                </li>
+              </ol>
+            </details>
+            <CheckoutRemoval
+              v-if="t.checkout === 'released'"
+              :cursor="t.cursor"
+            />
+          </div>
+          <button
+            v-if="t.text"
+            class="outline"
+            data-open-answer
+            @click="emit('open', t.cursor)"
+          >
+            查看结果
+          </button>
+        </article>
+        <footer v-if="filtered.length > 10">
+          <button :disabled="!page" @click="page--">上一页</button>第
+          {{ page + 1 }} 页<button
+            :disabled="(page + 1) * 10 >= filtered.length"
+            @click="page++"
+          >
+            下一页
+          </button>
+        </footer>
+      </section>
+    </div>
   </main>
 </template>
 <style scoped>

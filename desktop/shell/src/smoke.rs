@@ -167,11 +167,15 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         if !until(|| {
             let _ = w.eval(
                 r#"
-            if (!document.querySelector('dialog[aria-labelledby=access-title]')) document.querySelector('[data-access]')?.click();
+            if (!document.querySelector('main[aria-labelledby=access-title]')) document.querySelector('[data-access]')?.click();
+            else if (document.querySelector('.settings-tabs button:last-child')?.getAttribute('aria-pressed') !== 'true')
+                document.querySelector('.settings-tabs button:last-child')?.click();
+            else if (document.querySelector('[data-recheck]')?.closest('details:not([open])'))
+                document.querySelector('[data-recheck]').closest('details').querySelector('summary').click();
             else if (!document.body.dataset.rechecked && document.querySelector('[data-recheck]') &&
-                     ((document.querySelectorAll('dialog[aria-labelledby=access-title] code').length === 3 &&
-                       document.querySelector('dialog[aria-labelledby=access-title] code')?.textContent.startsWith('https://')) ||
-                      document.querySelector('dialog[aria-labelledby=access-title]').textContent.includes('绑定冲突'))) {
+                     ((document.querySelectorAll('main[aria-labelledby=access-title] code').length === 3 &&
+                       document.querySelector('main[aria-labelledby=access-title] code')?.textContent.startsWith('https://')) ||
+                      document.querySelector('main[aria-labelledby=access-title]').textContent.includes('绑定冲突'))) {
                document.body.dataset.rechecked='yes';
                document.querySelector('[data-recheck]').click();
             }
@@ -199,8 +203,8 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
                 let _ = w.eval(
                     r#"
                 if (!document.body.dataset.reconnected &&
-                    document.querySelector('dialog[aria-labelledby=access-title]')?.textContent.includes('当前离线') &&
-                    !document.querySelector('dialog[aria-labelledby=access-title] code')) {
+                    document.querySelector('main[aria-labelledby=access-title]')?.textContent.includes('当前离线') &&
+                    !document.querySelector('main[aria-labelledby=access-title] code')) {
                     document.body.dataset.reconnected='yes';
                     window.dispatchEvent(new Event('online'));
                 }"#,
@@ -212,7 +216,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
             }
         }
         w.eval(
-            "document.querySelector('dialog[aria-labelledby=access-title] header button')?.click()",
+            "document.querySelector('main[aria-labelledby=access-title] [aria-label=关闭设置]')?.click()",
         )?;
     }
     if app.tray_by_id("witchup").is_none() {
@@ -312,11 +316,34 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         if state.job.lock().unwrap().paused || state.background.lock().unwrap().is_none() {
             return Ok(117);
         }
+        // Cancel only a synthetic inventory, while its first progress event is held.
+        let grant = Grant::inventory(&root, &state.dir, &[root.join("custom-home")], false)?;
+        let worker = Image {
+            path: std::env::current_exe()?.with_file_name("WuMode-File-Worker.exe"),
+            digest: PIN.ok_or("no worker")?,
+        };
+        let (seen, first) = std::sync::mpsc::sync_channel(1);
+        let (resume, gate) = std::sync::mpsc::sync_channel(1);
+        monitor_begin_scan(state.inner().clone(), worker, grant, false, move |_| {
+            let _ = seen.try_send(());
+            let _ = gate.recv_timeout(Duration::from_secs(10));
+        })?;
+        first.recv_timeout(Duration::from_secs(10))?;
+        tray_action(app, "cancel");
+        if state.job.lock().unwrap().active_scan().is_some() {
+            return Ok(139);
+        }
+        resume.send(())?;
+        if !until(|| state.job.lock().unwrap().grant.is_none())
+            || state.monitor.lock().unwrap().active() != Some(generation)
+        {
+            return Ok(140);
+        }
+        tray_action(app, "open");
+        if !until(|| matches!(w.is_visible(), Ok(true))) {
+            return Ok(126);
+        }
         if visual {
-            tray_action(app, "open");
-            if !until(|| matches!(w.is_visible(), Ok(true))) {
-                return Ok(126);
-            }
             thread::sleep(Duration::from_secs(3));
         }
         TRAY_TEST.store(true, Ordering::Release);
@@ -592,8 +619,8 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     }
     if !until(|| {
         let _ = restored.eval(r#"
-          if (!document.querySelector('dialog[aria-labelledby=access-title][open]')) document.querySelector('[data-access]')?.click();
-          else if (document.querySelector('dialog[aria-labelledby=access-title]')?.textContent.includes('服务和监听端口'))
+          if (!document.querySelector('main[aria-labelledby=access-title]')) document.querySelector('[data-access]')?.click();
+          else if (document.querySelector('main[aria-labelledby=access-title]')?.textContent.includes('服务和监听端口'))
             document.querySelector('[data-revoke-monitor]')?.click();
         "#);
         state.monitor.lock().unwrap().active().is_none()
@@ -604,7 +631,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     // loopback sink as the egress test, then read back and clear this slot.
     let profile = r#"
         (() => {
-          const d = document.querySelector('dialog[aria-labelledby=access-title]');
+          const d = document.querySelector('main[aria-labelledby=access-title]');
           if (!d) return;
           const ai = d.querySelector('.settings-tabs button:nth-child(2)');
           if (ai?.getAttribute('aria-pressed') === 'false') return ai.click();
@@ -637,13 +664,13 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
           } else if (d.dataset.step==='cleared' && d.textContent.includes('已清除本机配置') &&
                      !field('model').value && !field('clear-profile') &&
                      d.textContent.includes('未开启本机监控') && !document.querySelector('main table')) {
-            d.querySelector('header button')?.click();
+            d.querySelector('dialog')?.close();d.querySelector('[aria-label=关闭设置]')?.click();
           }
         })();
     "#.replace("TEST_PORT", &sink.local_addr()?.port().to_string());
     if !until(|| {
         let _ = restored.eval(&profile);
-        let _ = restored.eval("if (!document.querySelector('dialog[aria-labelledby=access-title]')) document.querySelector('[data-monitor-start]')?.click();");
+        let _ = restored.eval("if (!document.querySelector('main[aria-labelledby=access-title]')) document.querySelector('[data-monitor-start]')?.click();");
         sampled() && state.monitor.lock().unwrap().active() != Some(active)
     }) {
         return Ok(119);
@@ -824,15 +851,53 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let Some(w) = app.get_webview_window("main") else {
         return Ok(73);
     };
+    if std::env::args_os().skip(1).eq(["--codex-settings-smoke"]) {
+        // Exercise real IPC against disposable preferences. No model invocation.
+        let desktop = app.state::<Arc<Desktop>>();
+        if !desktop.dir.starts_with(tmp.path()) {
+            return Ok(139);
+        }
+        let script = r#"(()=>{
+        const find=s=>document.querySelector(s);
+        if (!find('.wu-settings'))return find('[data-access]')?.click();
+        const ai=find('.wu-tabs button:nth-child(2)');
+        if(ai?.getAttribute('aria-pressed')==='false')return ai.click();
+        const box=find('input[aria-label="将本机 Codex 设为默认 AI"]');
+        if(!box||box.disabled&&!box.checked)return;
+        if(!box.checked&&!location.hash){location.hash='saving';box.click();return}
+        if(box.checked&&find('.wu-lead h2')?.textContent.includes('Codex')){
+            if(location.hash==='#saving'){
+                location.hash='reload';
+                find('.wu-tabs button:first-child').click();
+            }else if(location.hash==='#reload'){
+                location.hash='saved';
+            }
+        }
+        })()"#;
+        if !until(|| {
+            let _ = w.eval(script);
+            w.url().is_ok_and(|url| url.fragment() == Some("saved"))
+        }) {
+            return Ok(140);
+        }
+        return Ok(0);
+    }
     if std::env::args_os().skip(1).eq(["--settings-smoke"]) {
         // Only interact with the disposable WebView; never save or connect.
         for (selector, marker) in [
             ("[data-access]", "settings-open"),
-            ("dialog[open] .diagnosis button", "settings-advanced"),
-            ("dialog[open] .settings-tabs button:nth-child(2)", "settings-ai"),
-            ("dialog[open] [data-model-settings]", "settings-model"),
+            (
+                ".wu-settings .wu-tabs button:nth-child(4)",
+                "settings-advanced",
+            ),
+            (
+                ".wu-settings .settings-tabs button:nth-child(2)",
+                "settings-ai",
+            ),
+            (".wu-settings [data-model-settings]", "settings-model"),
             ("dialog[open] [data-purpose]", "settings-purpose"),
-            ("dialog[open] header button", "settings-close"),
+            ("dialog[open] header button", "model-close"),
+            (".wu-settings [aria-label=关闭设置]", "settings-close"),
             ("[data-tasks]", "settings-tasks"),
         ] {
             let script = format!(
@@ -1191,6 +1256,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             r#"(() => {
             const panel=document.querySelector('details.install');
             if(!panel)return;
+            const tools=panel.closest('details.wu-sheet');
+            if(tools&&!tools.open){tools.querySelector('summary').click();return;}
             const choice=panel.querySelector('select');
             const buttons=panel.querySelectorAll('button');
             if(!panel.open){
@@ -1201,6 +1268,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             }else if(panel.innerText.includes('安装状态未知')){
                 buttons[2].click();
             }else if(panel.innerText.includes('尚未选择候选文件')){
+                document.querySelector('aside button').click();
                 location.hash='tool-check';
             }
         })()"#,
@@ -1212,7 +1280,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !until(|| {
         let _ = w.eval(r#"(() => {
             const field=document.querySelector('[data-filter]');
-            const dialog=document.querySelector('dialog[aria-labelledby=access-title][open],dialog[aria-labelledby=desk-title]');
+            const dialog=document.querySelector('main[aria-labelledby=access-title],dialog[aria-labelledby=desk-title]');
             const key=(key,mods={})=>window.dispatchEvent(new KeyboardEvent('keydown',{key,cancelable:true,...mods}));
             if(!field||!dialog)return;
             if(location.hash==='#tool-check'){
@@ -1220,11 +1288,11 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
                 if(document.activeElement!==field)return;
                 field.value='fixture';field.dispatchEvent(new Event('input',{bubbles:true}));
                 key('F1');location.hash='help';
-            }else if(dialog.open){
+            }else if(dialog.open||dialog.matches('main')){
                 const title=dialog.querySelector('h1,h2').textContent;
                 const expected={'#help':'键盘快捷键','#inbox':'需处理','#permissions':'设置'};
                 if(expected[location.hash]===title&&field.value==='fixture')
-                    dialog.querySelector('button').click();
+                    dialog.querySelector(dialog.matches('main')?'[aria-label=关闭设置]':'button').click();
             }else if(document.activeElement===field){
                 if(location.hash==='#help'){
                     key('Home',{altKey:true});location.hash='inbox';

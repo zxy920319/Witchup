@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
-import { onUnmounted, ref } from "vue";
+import { onMounted, onUnmounted, ref } from "vue";
 type Preference = {
-  protocol: "open_ai_compatible" | "ollama";
+  protocol: "open_ai_compatible" | "ollama" | "codex";
   endpoint: string;
   model: string;
   timeout_seconds: number;
@@ -14,7 +14,17 @@ type Saved = {
   preference: Preference | null;
   invalid: boolean;
 };
-const purpose = ref<"explain" | "ticket_review">("explain");
+const props = defineProps<{
+  initialPurpose?: "default" | "explain" | "ticket_review";
+}>();
+const emit = defineEmits<{ changed: [] }>();
+onMounted(() => {
+  if (props.initialPurpose) {
+    purpose.value = props.initialPurpose;
+    toggle();
+  }
+});
+const purpose = ref<"default" | "explain" | "ticket_review">("default");
 const blank = (): Preference => ({
   protocol: "ollama",
   endpoint: "",
@@ -23,13 +33,30 @@ const blank = (): Preference => ({
   credential: "anonymous",
 });
 const draft = ref(blank());
-function preset(port: number) {
+const available = ref<string[]>([]);
+async function preset(port: number) {
   draft.value = {
     ...blank(),
     protocol: port === 11434 ? "ollama" : "open_ai_compatible",
     endpoint: "http://127.0.0.1:" + port + (port === 11434 ? "" : "/v1"),
   };
-  message.value = "已填入常用本机地址。请核对端口并填写模型名，保存后生效。";
+  available.value = [];
+  const own = draft.value;
+  const endpoint = own.endpoint;
+  message.value = "正在检查本机模型…";
+  try {
+    const names = await invoke<string[]>("local_models", { port });
+    if (draft.value !== own || own.endpoint !== endpoint) return;
+    available.value = names;
+    if (names.length === 1 && !own.model) own.model = names[0];
+    message.value = names.length
+      ? "找到 " + names.length + " 个模型。核对后保存即可使用。"
+      : "服务已连接，未找到可用模型。";
+  } catch {
+    if (draft.value === own)
+      message.value =
+        "无法读取模型，请检查服务是否已启动，或手动填写地址和模型名。";
+  }
 }
 const saved = ref<Saved>();
 const busy = ref(false);
@@ -89,6 +116,7 @@ async function sync(action: "read" | "save" | "clear") {
   busy.value = true;
   message.value = "";
   if (action === "read") {
+    available.value = [];
     saved.value = undefined;
     draft.value = blank();
   }
@@ -110,7 +138,11 @@ async function sync(action: "read" | "save" | "clear") {
     ]);
     if (token !== attempt) return;
     saved.value = result;
-    draft.value = result.preference ? { ...result.preference } : blank();
+    if (action !== "read") emit("changed");
+    draft.value =
+      result.preference && result.preference.protocol !== "codex"
+        ? { ...result.preference }
+        : blank();
     if (action !== "read")
       message.value =
         action === "save"
@@ -118,6 +150,7 @@ async function sync(action: "read" | "save" | "clear") {
           : "已清除本机配置。";
   } catch {
     if (token === attempt) {
+      available.value = [];
       saved.value = undefined;
       draft.value = blank();
       message.value =
@@ -136,6 +169,7 @@ async function sync(action: "read" | "save" | "clear") {
     <button
       class="outline"
       type="button"
+      v-if="!initialPurpose"
       data-model-settings
       :aria-expanded="expanded"
       aria-controls="model-preferences"
@@ -145,11 +179,13 @@ async function sync(action: "read" | "save" | "clear") {
     </button>
     <div v-if="expanded" id="model-preferences">
       <p>
-        仅保存在本机。连接、凭据与外发范围尚未核实，保存不会发起请求，也不会更改工具登录。
+        保存会替换所选用途的配置。清除单独配置即可跟随默认
+        AI。请确认服务不会转发到其他地方。
       </p>
       <fieldset :disabled="busy">
         <label
           >用途<select data-purpose v-model="purpose" @change="sync('read')">
+            <option value="default">默认模型</option>
             <option value="explain">本机解释</option>
             <option value="ticket_review">工单审核</option>
           </select></label
@@ -160,7 +196,9 @@ async function sync(action: "read" | "save" | "clear") {
         <span v-else>{{
           saved?.preference
             ? "已保存 · 版本 " + saved.revision
-            : "尚无已确认配置"
+            : purpose === "default"
+              ? "尚无已确认配置"
+              : "跟随默认模型"
         }}</span>
         <template v-if="saved">
           <div class="tools wide">
@@ -175,58 +213,68 @@ async function sync(action: "read" | "save" | "clear") {
             </button>
           </div>
           <label
-            >协议<select data-protocol v-model="draft.protocol">
-              <option value="ollama">Ollama 原生</option>
-              <option value="open_ai_compatible">OpenAI 兼容</option>
-            </select></label
-          >
-          <label
-            >超时（秒）<input
-              type="number"
-              data-timeout
-              min="1"
-              max="300"
-              v-model.number="draft.timeout_seconds"
-          /></label>
-          <label class="wide"
-            >服务地址<input
-              data-endpoint
-              autocomplete="off"
-              spellcheck="false"
-              maxlength="512"
-              v-model="draft.endpoint"
-              placeholder="http://127.0.0.1:11434"
-          /></label>
-          <p class="wide">
-            使用 HTTPS 或本机回环 HTTP。支持根地址、/v1 和
-            /api。请勿填写密钥。回环地址仍可能代理外发。
-          </p>
-          <label
             >模型名<input
               data-model
+              list="available-models"
               autocomplete="off"
               maxlength="160"
               spellcheck="false"
               v-model="draft.model"
               placeholder="填写模型标识"
           /></label>
-          <label
-            >凭据<select data-credential v-model="draft.credential">
-              <option value="anonymous">不使用密钥</option>
-              <option value="protected_slot">本用途受保护凭据槽</option>
-            </select></label
+          <datalist id="available-models">
+            <option v-for="name in available" :key="name" :value="name" />
+          </datalist>
+          <details
+            class="wide"
+            :open="!initialPurpose || draft.credential === 'protected_slot'"
           >
-          <p v-if="draft.credential === 'protected_slot'" class="wide">
-            保存后，在 Windows
-            凭据管理器添加普通凭据。用下方已保存的名称作为地址，将密钥填入密码栏。仅支持
-            HTTPS。更改配置后需重新绑定，旧凭据请在 Windows 中删除。
-          </p>
-          <p v-if="saved.slot" class="wide">
-            已保存的凭据名称
-            <code style="overflow-wrap: anywhere; user-select: all">{{
-              saved.slot
-            }}</code>
-          </p>
+            <summary>自定义服务地址、协议和凭据</summary>
+            <label
+              >协议<select data-protocol v-model="draft.protocol">
+                <option value="ollama">Ollama 原生</option>
+                <option value="open_ai_compatible">OpenAI 兼容</option>
+              </select></label
+            >
+            <label
+              >超时（秒）<input
+                type="number"
+                data-timeout
+                min="1"
+                max="300"
+                v-model.number="draft.timeout_seconds"
+            /></label>
+            <label class="wide"
+              >服务地址<input
+                data-endpoint
+                autocomplete="off"
+                spellcheck="false"
+                maxlength="512"
+                v-model="draft.endpoint"
+                placeholder="http://127.0.0.1:11434"
+            /></label>
+            <p class="wide">
+              使用 HTTPS 或本机回环 HTTP。支持根地址、/v1 和
+              /api。请勿填写密钥。回环地址仍可能代理外发。
+            </p>
+            <label
+              >凭据<select data-credential v-model="draft.credential">
+                <option value="anonymous">不使用密钥</option>
+                <option value="protected_slot">本用途受保护凭据槽</option>
+              </select></label
+            >
+            <p v-if="draft.credential === 'protected_slot'" class="wide">
+              保存后，在 Windows
+              凭据管理器添加普通凭据。用下方已保存的名称作为地址，将密钥填入密码栏。仅支持
+              HTTPS。更改配置后需重新绑定，旧凭据请在 Windows 中删除。
+            </p>
+            <p v-if="saved.slot" class="wide">
+              已保存的凭据名称
+              <code style="overflow-wrap: anywhere; user-select: all">{{
+                saved.slot
+              }}</code>
+            </p>
+          </details>
         </template>
         <div class="tools wide">
           <button

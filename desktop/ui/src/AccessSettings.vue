@@ -1,16 +1,33 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
 import { computed, onMounted, onUnmounted, ref } from "vue";
-const props = defineProps<{ offline?: boolean; bindingFloor?: number }>();
-import { X } from "@lucide/vue";
+const props = defineProps<{
+  projectLabel?: string;
+  paused?: boolean;
+  offline?: boolean;
+  bindingFloor?: number;
+}>();
+import { X, PanelLeft, HardDrive, Activity, ShieldCheck } from "@lucide/vue";
 import LoginEntry from "./LoginEntry.vue";
 import ServiceStatus from "./ServiceStatus.vue";
-import InstallCheck from "./InstallCheck.vue";
+import AiPage from "./AiPage.vue";
 const tabs = ["通用", "AI 与模型", "设备连接", "高级"];
 const tab = ref(2);
-import ModelSettings from "./ModelSettings.vue";
+const trayError = ref(false);
+async function tray() {
+  trayError.value = false;
+  try {
+    await invoke("show_tray_menu");
+  } catch {
+    trayError.value = true;
+  }
+}
+const ai = ref<InstanceType<typeof AiPage>>();
+const device = ref<InstanceType<typeof AssistantLink>>();
+import AssistantLink from "./AssistantLink.vue";
 import UpdateCheck from "./UpdateCheck.vue";
 type Status = {
+  version?: string;
   receiver_check?: "distribution" | "client" | "verified";
   sequence: number;
   check: "checking" | "matched" | "expired" | "mismatch" | "unavailable" | null;
@@ -29,8 +46,14 @@ type Status = {
   hashing: boolean;
   monitor: [number, { services: boolean; performance: boolean }] | null;
 };
-const emit = defineEmits<{ close: []; refresh: []; retry: [] }>();
-const panel = ref<HTMLDialogElement>();
+const emit = defineEmits<{
+  tasks: [];
+
+  close: [];
+  refresh: [];
+  retry: [];
+}>();
+
 const previousFocus = document.activeElement;
 const status = ref<Status>();
 const masked = computed(
@@ -50,7 +73,10 @@ const checks = {
   unavailable: "无法核对原绑定，请检查 Client 与 Hub 连接。",
 };
 const scopes = [
-  ["Assistant 与 Agent", "仅限当前任务卡的单次批准。可在任务卡请求停止。"],
+  [
+    "Assistant 与 Agent",
+    "本机模型自动处理 Hub 审核。开发工具和文件操作按范围单独确认。",
+  ],
   ["Home 设备", "本机资源授权不含远端采集。请在对应设备的授权管理中核对。"],
   ["会话索引与正文", "本机监控不读取会话。查看索引和读取正文需要分别授权。"],
   [
@@ -139,7 +165,9 @@ async function revoke(action: "cancel" | "revoke_monitor", generation: number) {
     const stopped = await bounded(invoke<boolean>(action, { generation }));
     if (token !== epoch) return;
     message.value = stopped
-      ? "已撤销本次授权。"
+      ? action === "cancel"
+        ? "已请求取消扫描。"
+        : "已停止监控。"
       : "原授权已结束，未影响新任务。";
     emit("refresh");
   } catch {
@@ -153,7 +181,7 @@ async function revoke(action: "cancel" | "revoke_monitor", generation: number) {
 }
 onMounted(() => {
   document.addEventListener("visibilitychange", checkExpiry);
-  panel.value?.showModal();
+
   void update();
 });
 onUnmounted(() => {
@@ -161,262 +189,250 @@ onUnmounted(() => {
   clearTimeout(expiryTimer);
   ++epoch;
   clearTimeout(timer);
-  panel.value?.close();
-  if(previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+
+  if (
+    previousFocus instanceof HTMLElement &&
+    previousFocus.isConnected &&
+    document.activeElement === document.body
+  )
+    previousFocus.focus();
 });
 </script>
 <template>
-  <dialog
-    ref="panel"
-    aria-labelledby="access-title"
-    @cancel.prevent="emit('close')"
-  >
-    <header>
-      <h1 id="access-title">设置</h1>
-      <button aria-label="关闭设置" @click="emit('close')"><X /></button>
-    </header>
-    <div class="settings-tabs">
-      <button
-        v-for="(label, index) in tabs"
-        :key="label"
-        :aria-pressed="tab === index"
-        @click="tab = index"
-      >
-        {{ label }}
-      </button>
-    </div>
-    <section v-if="tab === 0">
-      <h2>启动与后台</h2>
-      <LoginEntry />
-      <p>关窗后 WuMode 留在系统托盘。可从托盘打开窗口、停止扫描或退出。</p>
-    </section>
-    <section v-show="tab === 1">
-      <h2>AI 与模型</h2>
-      <p>开发工具沿用各自的登录设置。检查安装不会运行任务。</p>
-      <InstallCheck v-if="tab === 1" />
-      <h2>分析与审核</h2>
-      <p>可分别为本机解释和工单审核配置 Ollama 或兼容接口。</p>
-      <ModelSettings />
-    </section>
-    <section v-show="tab === 2">
-      <p role="status" v-if="message">{{ message }}</p>
-      <p v-if="!status" role="status">
-        {{
-          unavailable
-            ? "暂时无法核对授权，仍可从托盘停止。"
-            : "正在读取本机授权…"
-        }}
-      </p>
-      <template v-else>
-        <h2>这台电脑</h2>
-        <div role="status" class="diagnosis">
-          <template v-if="status.receiver_check === 'client'"
-            >暂不能接收任务。启动时任务连接组件未通过核验。请在「高级」检查组件版本，更新后重新启动。无需重复配对。</template
-          >
-          <template v-else-if="status.receiver_check === 'distribution'"
-            >此版本未通过任务接收所需的安装检查。请检查安装包和文件组件。</template
-          >
-          <template v-else-if="status.receiver_check === 'verified'"
-            >任务组件已通过启动检查。能否接收任务还需核对项目连接和运行状态。</template
-          >
-          <template v-else>尚未确认任务组件状态。</template>
-          <button class="outline" @click="tab = 3">检查组件</button>
+  <main class="wu-page wu-settings" aria-labelledby="access-title">
+    <div class="wu-wrap">
+      <header>
+        <h1 id="access-title">设置</h1>
+        <button v-if="tab === 1" class="primary" @click="ai?.add()">
+          ＋ 添加 AI
+        </button>
+        <button
+          v-if="tab === 2"
+          class="outline"
+          @click="
+            update();
+            device?.sync();
+          "
+        >
+          重新检查
+        </button>
+        <button aria-label="关闭设置" @click="emit('close')"><X /></button>
+      </header>
+      <div class="settings-tabs wu-tabs">
+        <button
+          v-for="(label, index) in tabs"
+          :key="label"
+          :aria-pressed="tab === index"
+          @click="tab = index"
+        >
+          {{ label }}
+        </button>
+      </div>
+      <section class="wu-flat" v-show="tab === 0">
+        <h2 class="wu-title">启动方式</h2>
+        <LoginEntry v-if="tab === 0" mode="general" />
+        <h2 class="wu-title">后台活动</h2>
+        <div class="wu-panel">
+          <div class="wu-row">
+            <PanelLeft />
+            <div class="wu-grow">
+              <b>关闭窗口后保留在系统托盘</b>
+              <p>
+                {{ paused ? "已暂停新任务" : "后台运行" }} ·
+                {{
+                  status ? (status.scan ? "正在盘点" : "无扫描") : "活动待核对"
+                }}
+                ·
+                {{
+                  status
+                    ? status.monitor
+                      ? "监控已开启"
+                      : "未开启本机监控"
+                    : "监控待核对"
+                }}
+              </p>
+              <p v-if="trayError" role="alert">
+                无法打开菜单，请右键点击系统托盘中的 WuMode 图标。
+              </p>
+            </div>
+            <button class="outline" @click="tray">打开托盘菜单</button>
+          </div>
         </div>
-        <h2>项目连接</h2>
-        <p>
+        <template v-if="status && (status.scan || status.monitor)">
+          <h2 class="wu-title">正在进行的本机活动</h2>
+          <div class="wu-panel">
+            <div class="wu-row" v-if="status.scan">
+              <HardDrive />
+              <div class="wu-grow">
+                <b>正在盘点文件</b>
+                <p>
+                  {{ status.hashing ? "正在核对文件内容" : "仅读取文件信息" }} ·
+                  取消后保留已有记录
+                </p>
+              </div>
+              <button
+                class="outline"
+                data-cancel-scan
+                :disabled="busy"
+                @click="revoke('cancel', status.scan)"
+              >
+                取消扫描
+              </button>
+            </div>
+            <div class="wu-row" v-if="status.monitor">
+              <Activity />
+              <div class="wu-grow">
+                <b>正在监控本机资源</b>
+                <p>
+                  基础计数{{
+                    status.monitor[1].services ? " · 服务和监听端口" : ""
+                  }}{{
+                    status.monitor[1].performance ? " · GPU 和磁盘性能" : ""
+                  }}
+                  · 停止后清空本次趋势
+                </p>
+              </div>
+              <button
+                class="outline"
+                data-revoke-monitor
+                :disabled="busy"
+                @click="revoke('revoke_monitor', status.monitor[0])"
+              >
+                停止监控
+              </button>
+            </div>
+          </div></template
+        >
+        <p v-if="message" role="status">{{ message }}</p>
+      </section>
+      <AiPage v-if="tab === 1" ref="ai" />
+      <section class="wu-flat" v-show="tab === 2">
+        <AssistantLink
+          v-if="tab === 2 && status"
+          ref="device"
+          :check="status.receiver_check"
+          :paused="paused"
+          @tasks="emit('tasks')"
+          @advanced="tab = 3"
+          @ai="tab = 1"
+          @refresh="emit('refresh')"
+        />
+        <p role="status" v-if="message">{{ message }}</p>
+        <p v-if="!status" role="status">
           {{
-            offline
-              ? "当前离线，本机仍可停止。"
-              : masked
-                ? "尚未重新核对绑定。"
-                : status.check
-                  ? checks[status.check]
-                  : "还没有本次连接的核对结果。你仍可使用本机功能。"
+            unavailable
+              ? "暂时无法核对授权，仍可从托盘停止。"
+              : "正在读取本机授权…"
           }}
         </p>
-        <div v-if="!masked && status.check === 'matched' && status.pairing">
-          <p>
-            Hub 来源 <code>{{ status.pairing.origin }}</code>
-          </p>
-          <p>
-            设备 <code>{{ status.pairing.device }}</code>
-          </p>
-          <p>
-            项目 <code>{{ status.pairing.project }}</code>
-          </p>
-          <p>
-            核对时间
-            {{
-              new Date(status.pairing.checked_at * 1000).toLocaleString("zh-CN")
-            }}
-            ·
-            {{
-              status.pairing.expires_at === null
-                ? "Client 回读为长期授权"
-                : "授权有效至 " +
-                  new Date(status.pairing.expires_at * 1000).toLocaleString(
-                    "zh-CN",
-                  )
-            }}。撤销请前往 Hub 设备授权。
-          </p>
-          <p>
-            启动项目执行 {{ label(status.pairing.execution_start) }} · Memory
-            读取 {{ label(status.pairing.memory_read) }} · Vault 管理
-            {{ label(status.pairing.vault_manage) }}
-          </p>
-          <p>项目权限不授予本机目录访问权。</p>
-        </div>
-        <button
-          class="outline"
-          v-if="!masked && status.can_recheck"
-          data-recheck
-          :disabled="busy"
-          @click="recheck"
-        >
-          重新核对原绑定
-        </button>
-        <button
-          v-if="!offline && bindingFloor === Infinity"
-          class="outline"
-          @click="emit('retry')"
-        >
-          重试连接检查
-        </button>
-        <h2>本机临时授权</h2>
-        <article>
-          <div>
-            <b>Vault 文件盘点</b>
-            <p>
-              {{
-                status.scan
-                  ? "仅本次所选目录 · " +
-                    (status.hashing ? "允许计算内容哈希" : "仅文件信息") +
-                    " · 扫描结束失效"
-                  : "当前没有已授权的扫描"
-              }}
-            </p>
-            <p>撤销将取消扫描，已有盘点记录保留。</p>
+      </section>
+      <section class="wu-flat" v-show="tab === 3">
+        <h2 class="wu-title">组件与外部调用</h2>
+        <UpdateCheck
+          :version="status?.version"
+          :receiver="status?.receiver_check"
+        />
+        <LoginEntry v-if="tab === 3" mode="advanced" />
+        <h2 class="wu-title">项目范围</h2>
+        <div class="wu-panel">
+          <div class="wu-row">
+            <ShieldCheck />
+            <div class="wu-grow">
+              <b>{{ projectLabel }}</b>
+              <p>仅接收工单审核，不开放本机文件。</p>
+            </div>
+            <button class="wu-link" @click="tab = 2">管理设备连接</button>
           </div>
-          <button
-            class="outline"
-            data-cancel-scan
-            v-if="status.scan"
-            :disabled="busy"
-            @click="revoke('cancel', status.scan)"
-          >
-            撤销扫描
-          </button>
-        </article>
-        <article>
-          <div>
-            <b>资源观察</b>
-            <p v-if="status.monitor">
-              本次手动开启 · 基础计数{{
-                status.monitor[1].services ? " · 服务和监听端口" : ""
-              }}{{ status.monitor[1].performance ? " · GPU 和磁盘性能" : "" }}
-            </p>
-            <p v-else>未开启本机监控</p>
-            <p>关窗后继续低频采样，撤销或退出后清空趋势。</p>
-          </div>
-          <button
-            v-if="status.monitor"
-            class="outline"
-            data-revoke-monitor
-            :disabled="busy"
-            @click="revoke('revoke_monitor', status.monitor[0])"
-          >
-            撤销监控
-          </button>
-        </article>
-      </template>
-    </section>
-    <section v-show="tab === 3">
-      <h2>本机接口</h2>
-      <ServiceStatus v-if="tab === 3" /><UpdateCheck />
-      <h2>其他权限边界</h2>
-      <article v-for="[title, note] of scopes" :key="title">
-        <div>
-          <b>{{ title }}</b>
-          <p>{{ note }}</p>
         </div>
-      </article>
-    </section>
-  </dialog>
-</template>
-<style scoped>
-.settings-tabs {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  border-bottom: 1px solid #e6e2ed;
-  margin-bottom: 16px;
-}
-.settings-tabs button {
-  background: transparent;
-  color: #554d65;
-  border: none;
-  border-bottom: 3px solid transparent;
-  border-radius: 0;
-  padding: 12px;
-}
-.settings-tabs button[aria-pressed="true"] {
-  color: #6142b8;
-  border-color: currentColor;
-}
-.diagnosis {
-  background: #f5f2fb;
-  border-radius: 12px;
-  padding: 16px;
-  line-height: 1.75;
-}
-.diagnosis button {
-  display: block;
-  margin-top: 8px;
-}
+        <details class="wu-sheet">
+          <summary>查看文件盘点记录</summary>
+          <ServiceStatus />
+        </details>
 
-dialog {
-  width: min(630px, 92vw);
-  max-height: 86vh;
-  border: 0;
-  border-radius: 16px;
-  padding: 24px 28px;
-  color: #211a30;
-  box-shadow: 0 12px 40px #21183430;
-}
-dialog::backdrop {
-  background: #21183470;
-}
-header {
-  margin-bottom: 14px;
-}
-h1 {
-  font-size: 23px;
-}
-h2 {
-  color: #6142b8;
-  font-size: 15px;
-  margin: 20px 0 7px;
-}
-article {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-top: 1px solid #eeeaf5;
-  padding: 10px 0;
-  gap: 12px;
-}
-article button {
-  flex: none;
-}
-p {
-  font-size: 14px;
-  color: #595168;
-  margin: 4px 0;
-  overflow-wrap: anywhere;
-}
-[role="status"] {
-  background: #f3eefb;
-  padding: 10px;
-  border-radius: 8px;
-}
-</style>
+        <details
+          v-if="
+            status &&
+            (status.can_recheck ||
+              status.check ||
+              status.pairing ||
+              bindingFloor === Infinity)
+          "
+          class="wu-sheet"
+        >
+          <summary>排查旧版项目绑定</summary>
+          <p>仅用于核对旧版 Client 的项目绑定，不影响当前设备连接。</p>
+          <p>
+            {{
+              offline
+                ? "当前离线，本机仍可停止。"
+                : masked
+                  ? "尚未重新核对绑定。"
+                  : status.check
+                    ? checks[status.check]
+                    : "还没有本次连接的核对结果。你仍可使用本机功能。"
+            }}
+          </p>
+          <div v-if="!masked && status.check === 'matched' && status.pairing">
+            <p>
+              Hub 来源 <code>{{ status.pairing.origin }}</code>
+            </p>
+            <p>
+              设备 <code>{{ status.pairing.device }}</code>
+            </p>
+            <p>
+              项目 <code>{{ status.pairing.project }}</code>
+            </p>
+            <p>
+              核对时间
+              {{
+                new Date(status.pairing.checked_at * 1000).toLocaleString(
+                  "zh-CN",
+                )
+              }}
+              ·
+              {{
+                status.pairing.expires_at === null
+                  ? "Client 回读为长期授权"
+                  : "授权有效至 " +
+                    new Date(status.pairing.expires_at * 1000).toLocaleString(
+                      "zh-CN",
+                    )
+              }}。撤销请前往 Hub 设备授权。
+            </p>
+            <p>
+              启动项目执行 {{ label(status.pairing.execution_start) }} · Memory
+              读取 {{ label(status.pairing.memory_read) }} · Vault 管理
+              {{ label(status.pairing.vault_manage) }}
+            </p>
+            <p>项目权限不授予本机目录访问权。</p>
+          </div>
+          <button
+            class="outline"
+            v-if="!masked && status.can_recheck"
+            data-recheck
+            :disabled="busy"
+            @click="recheck"
+          >
+            重新核对原绑定
+          </button>
+          <button
+            v-if="!offline && bindingFloor === Infinity"
+            class="outline"
+            @click="emit('retry')"
+          >
+            重试连接检查
+          </button>
+        </details>
+        <details class="wu-sheet">
+          <summary>本机访问范围与数据使用</summary>
+          <article v-for="[title, note] of scopes" :key="title">
+            <div>
+              <b>{{ title }}</b>
+              <p>{{ note }}</p>
+            </div>
+          </article>
+        </details>
+      </section>
+    </div>
+  </main>
+</template>

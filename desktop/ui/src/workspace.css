@@ -1,0 +1,484 @@
+aside.wu-rail {
+  width: 210px;
+  padding: 24px 14px 14px;
+  gap: 4px;
+  z-index: 3;
+}
+.wu-rail ~ main {
+  margin-left: 210px;
+}
+.wu-rail > button,
+.wu-rail details button,
+.wu-rail summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 42px;
+  width: 100%;
+  padding: 8px 12px;
+  text-align: left;
+  border-radius: 8px;
+  color: #e4def1;
+  font-weight: 500;
+  cursor: pointer;
+}
+.wu-rail .brand {
+  margin-bottom: 10px;
+}
+.wu-rail p {
+  margin: 13px 12px 4px;
+  padding: 0;
+  color: #bbafce;
+}
+.wu-rail .selected,
+.wu-rail summary:hover {
+  background: #493368;
+  color: white;
+}
+.wu-rail details {
+  flex-shrink: 0;
+}
+.wu-rail details button {
+  font-size: 14px;
+  padding-left: 22px;
+}
+.wu-rail .device-foot {
+  margin-top: auto;
+  flex-shrink: 0;
+  border-top: 1px solid #493c61;
+  border-radius: 0;
+  padding-top: 16px;
+}
+.wu-rail .device-foot span {
+  display: grid;
+  gap: 2px;
+}
+.wu-rail .device-foot small {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 0;
+}
+.wu-rail .device-foot i {
+  width: 7px;
+  height: 7px;
+  border-radius: 100%;
+  background: #cbbfe5;
+}
+.wu-rail .device-foot i.online {
+  background: #6fdfb6;
+}
+.wu-rail.configuring ~ main:not(.wu-settings) {
+  display: none;
+}
+.wu-page {
+  --purple: #6142b8;
+  --line: #e6e2ed;
+  --muted: #69627a;
+  max-width: none;
+  padding: 0;
+  background: #f7f6fa;
+  color: #211a30;
+  font:
+    16px/1.5 Aptos,
+    "Segoe UI",
+    "Microsoft YaHei",
+    sans-serif;
+}
+.wu-wrap {
+  max-width: 1190px;
+  margin: auto;
+  padding: 32px clamp(22px, 3.8vw, 64px) 48px;
+}
+.wu-wrap > header {
+  margin: 0;
+  gap: 12px;
+}
+.wu-wrap > header h1 {
+  font-size: 28px;
+  margin: 0 auto 0 0;
+}
+.wu-page :is(button, input, select) {
+  font-size: 14px;
+}
+.wu-page button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  white-space: nowrap;
+  gap: 8px;
+}
+.wu-page .primary {
+  color: white;
+  background: var(--purple);
+}
+.wu-page .primary:hover {
+  background: #493290;
+}
+.wu-page .outline {
+  border: 1px solid #dcd7e7;
+  background: white;
+}
+.wu-tabs {
+  display: flex;
+  gap: 26px;
+  margin: 17px 0 24px;
+  overflow: auto;
+  border-bottom: 1px solid #dedbe7;
+}
+.wu-tabs button {
+  padding: 10px 2px 13px;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  color: #635c73;
+  font-size: 15px;
+}
+.wu-tabs button[aria-pressed="true"] {
+  color: var(--purple);
+  border-color: var(--purple);
+  background: none;
+}
+.wu-flat {
+  background: transparent !important;
+  padding: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}
+.wu-panel,
+.wu-lead,
+.wu-sheet {
+  background: white;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.wu-lead,
+.wu-row,
+.wu-title,
+.wu-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.wu-lead {
+  padding: 26px 28px;
+  gap: 24px;
+  margin-bottom: 28px;
+}
+.wu-lead.warn {
+  background: #fffbf3;
+  border-color: #efdbb9;
+}
+.wu-page .wu-art {
+  width: 100px;
+  height: auto;
+  flex-shrink: 0;
+}
+.wu-lead h2 {
+  font-size: 23px;
+  margin: 3px 0;
+  overflow-wrap: anywhere;
+}
+.wu-kicker {
+  color: #645874;
+  font-size: 13px;
+  font-weight: 600;
+}
+.wu-lead p,
+.wu-row p,
+.wu-sheet p {
+  color: #5d5568;
+  margin: 2px 0 0;
+}
+.wu-actions {
+  margin-top: 16px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.wu-title {
+  margin: 26px 0 12px;
+  font-size: 18px;
+  justify-content: space-between;
+}
+.wu-title time {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.wu-row {
+  padding: 17px 22px;
+  gap: 16px;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.wu-row + .wu-row {
+  border-top: 1px solid #eeeaf2;
+}
+.wu-row > svg {
+  color: var(--purple);
+  background: #f1edfc;
+  padding: 9px;
+  width: 37px;
+  height: 37px;
+  border-radius: 10px;
+}
+.wu-row p {
+  font-size: 13.5px;
+}
+.wu-grow {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wu-page .wu-link {
+  color: var(--purple);
+  font-weight: 600;
+}
+.wu-ok,
+.wu-muted,
+.wu-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.wu-ok {
+  color: #187751;
+}
+.wu-muted {
+  color: #685d77;
+}
+.wu-warn {
+  color: #935200;
+}
+.wu-sheet {
+  margin-top: 18px;
+  padding: 18px 22px;
+}
+.wu-sheet summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.wu-sheet article {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0;
+}
+.wu-sheet p {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.wu-page select,
+.wu-page input {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid #dcd7e7;
+  border-radius: 8px;
+  padding: 8px;
+  background: white;
+  color: inherit;
+}
+.wu-page .wu-row select {
+  max-width: 45%;
+  text-overflow: ellipsis;
+}
+.wu-page .wu-dialog {
+  width: min(640px, 92vw);
+  max-height: 86vh;
+  border: 1px solid var(--line);
+  padding: 24px;
+  border-radius: 16px;
+  color: inherit;
+}
+.wu-dialog::backdrop {
+  background: #21183466;
+}
+.wu-dialog header h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.wu-dialog .wu-row {
+  padding: 14px 0;
+}
+.wu-dialog .wu-row button {
+  margin-left: auto;
+}
+@media (max-width: 980px) {
+  .wu-page .wu-art {
+    width: 76px;
+  }
+  .wu-lead {
+    padding: 20px;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .wu-row {
+    padding: 15px;
+    gap: 10px;
+  }
+  .wu-tabs {
+    gap: 18px;
+  }
+  .wu-lead .wu-grow {
+    min-width: 220px;
+  }
+}
+@media (max-height: 760px) {
+  .wu-rail > button,
+  .wu-rail summary {
+    min-height: 34px;
+    padding: 5px 10px;
+  }
+  .wu-rail .brand {
+    margin-bottom: 0;
+  }
+  .wu-rail p {
+    margin-top: 6px;
+  }
+}
+@media (max-width: 740px) {
+  aside.wu-rail {
+    width: 168px;
+    padding: 14px 7px;
+  }
+  .wu-rail ~ main {
+    margin-left: 168px;
+  }
+  .wu-row {
+    flex-wrap: wrap;
+  }
+  .wu-row > svg {
+    display: none;
+  }
+  .wu-wrap {
+    padding: 18px 14px;
+  }
+  .wu-page .wu-row select {
+    max-width: 100%;
+  }
+  .wu-tabs {
+    gap: 12px;
+  }
+  .wu-page .wu-art {
+    width: 54px;
+  }
+  .wu-lead {
+    padding: 14px;
+  }
+}
+.wu-lead select {
+  max-width: 215px;
+  margin-bottom: 8px;
+}
+.wu-lead > div:not(.wu-grow) {
+  min-width: 0;
+  max-width: 42%;
+}
+.wu-lead > div:not(.wu-grow) select {
+  max-width: min(215px, 100%);
+}
+.wu-rail.configuring ~ section[data-proposal-request] {
+  display: none;
+}
+.wu-rail .brand::before {
+  content: "";
+  background: url("./logo.svg") center/contain no-repeat;
+  width: 32px;
+  height: 32px;
+}
+
+.wu-rail .panel-link {
+  margin-top: 0;
+}
+.wu-rail .device-foot span {
+  color: white;
+  font-size: 15px;
+}
+.wu-rail .device-foot small {
+  color: #d2c8e8;
+}
+.wu-dialog .model-settings {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.wu-dialog details.wide > summary {
+  cursor: pointer;
+  color: var(--purple);
+  padding: 6px 0;
+}
+.wu-dialog details.wide > label {
+  margin-top: 10px;
+}
+
+.wu-page .wu-switch {
+  background: #aaa3b6;
+  padding: 3px;
+  min-height: 0;
+  width: 44px;
+  height: 26px;
+  border-radius: 20px;
+  flex-shrink: 0;
+}
+.wu-switch span {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: white;
+}
+.wu-page .wu-switch[aria-checked="true"] {
+  background: var(--purple);
+  justify-content: flex-end;
+}
+.wu-page .wu-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--purple);
+  cursor: pointer;
+}
+
+.wu-page .wu-default {
+  margin: 0;
+  white-space: nowrap;
+  font-size: 14px;
+  cursor: pointer;
+}
+.wu-page .wu-row > svg {
+  flex-shrink: 0;
+}
+.wu-page .wu-row small {
+  overflow-wrap: anywhere;
+  max-width: 48%;
+}
+.wu-page .wu-panel > .wu-row {
+  flex-wrap: wrap;
+}
+
+.wu-settings .wu-flat > .wu-title:first-child {
+  margin-top: 0;
+}
+.wu-settings .wu-flat + .wu-panel {
+  margin-top: 12px;
+}
+.wu-settings .wu-paths {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.wu-settings .wu-paths p {
+  font-size: 13px;
+}
+.wu-check-result:has(> *) {
+  padding: 0 22px 18px;
+  font-size: 14px;
+}
+.wu-settings .wu-sheet[open] > summary {
+  margin-bottom: 14px;
+}
+.wu-settings .wu-sheet > p + div.wu-row {
+  padding: 16px 0 0;
+}

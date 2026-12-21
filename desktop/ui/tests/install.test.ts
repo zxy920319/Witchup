@@ -23,7 +23,7 @@ it("requests only a closed tool and action and never treats installation as logi
     action: "default",
     tool: "codex",
   });
-  expect(v.text()).toContain("登录状态未检查");
+  expect(v.text()).toContain("不检查登录状态");
   expect(v.text()).toContain("0.175.0");
   await v.find("select").setValue("dsh");
   expect(v.text()).not.toContain("0.175.0");

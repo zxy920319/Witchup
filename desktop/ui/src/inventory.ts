@@ -83,6 +83,7 @@ interface Snapshot {
   capacity_notice?: string | null;
   sequence: number;
   paused: boolean;
+  start_settings?: boolean;
   busy: boolean;
   ready: boolean;
   progress: Scan | null;

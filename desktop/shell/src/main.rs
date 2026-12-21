@@ -403,6 +403,7 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) -> Result<(), ()> {
 }
 #[derive(Serialize)]
 struct AccessStatus {
+    version: &'static str,
     receiver_check: Option<&'static str>,
     sequence: u64,
     can_recheck: bool,
@@ -515,6 +516,112 @@ async fn update_drain(
     Ok(DrainStatus { draining, activity })
 }
 #[tauri::command]
+async fn local_models(window: tauri::WebviewWindow, port: u16) -> Result<Vec<String>, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        model_settings::assistant::discover(port).map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[tauri::command]
+async fn assistant_boards(window: tauri::WebviewWindow) -> Result<Vec<String>, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) || !product_enabled() {
+        return Err(());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        witchup_core::tools::bridge::assistant_boards().map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[tauri::command]
+fn assistant_pause(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    tray_action(&app, "pause");
+    Ok(())
+}
+#[tauri::command]
+async fn assistant_connection(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    start: Option<String>,
+    forget: Option<String>,
+    open: bool,
+) -> Result<model_settings::assistant::Status, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) || !product_enabled() {
+        return Err(());
+    }
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = model_settings::assistant::settings(&dir, start, forget).map_err(|_| ())?;
+        if open {
+            let url = result["link"].as_str().ok_or(())?;
+            if !url.starts_with("https://") {
+                return Err(());
+            }
+            let wide = url.encode_utf16().chain([0]).collect::<Vec<_>>();
+            let ok = unsafe {
+                windows_sys::Win32::UI::Shell::ShellExecuteW(
+                    std::ptr::null_mut(),
+                    windows_sys::w!("open"),
+                    wide.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    1,
+                )
+            };
+            if (ok as isize) <= 32 {
+                return Err(());
+            }
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[tauri::command]
+fn show_tray_menu(
+    window: tauri::WebviewWindow,
+    menu: State<'_, Menu<tauri::Wry>>,
+) -> Result<(), ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    window.popup_menu(menu.inner()).map_err(|_| ())
+}
+#[tauri::command]
+async fn codex_available(window: tauri::WebviewWindow) -> Result<bool, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        witchup_core::tools::harness::codex_available().map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[tauri::command]
+async fn ai_catalog(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    remove: Option<Preference>,
+) -> Result<Vec<Preference>, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        model_settings::catalog(&dir, remove).map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[tauri::command]
 async fn model_settings_read(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
@@ -570,6 +677,7 @@ fn access_status(state: State<Arc<Desktop>>) -> Result<AccessStatus, ()> {
     let mut job = state.job.try_lock().map_err(|_| ())?;
     job.expire_pairing();
     Ok(AccessStatus {
+        version: env!("CARGO_PKG_VERSION"),
         receiver_check: RECEIVER_CHECK.get().copied(),
         sequence: job.sequence,
         can_recheck: job.binding.is_some() && !job.inspecting,
@@ -659,6 +767,7 @@ struct View {
     startup_check: Option<Observation>,
     busy: bool,
     paused: bool,
+    start_settings: bool,
     sequence: u64,
     progress: Option<Summary>,
     failure: bool,
@@ -693,6 +802,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         startup_check: job.startup_check,
         busy: job.grant.is_some(),
         paused: job.paused,
+        start_settings: std::env::args_os().skip(1).eq(["--settings"]),
         progress: job.last.clone(),
         sequence,
         failure: job.failure,
@@ -1056,7 +1166,7 @@ fn tray_action(app: &AppHandle, action: &str) {
             }
             j.paused = !j.paused;
             if j.paused {
-                let _=witchup_core::tools::proposal::completion::pause(&d.dir);
+                let _ = witchup_core::tools::proposal::completion::pause(&d.dir);
                 d.local_task.stop();
             }
             for slot in &j.batch {
@@ -1392,7 +1502,17 @@ fn main() {
                 dir,
                 job: Mutex::default(),
             }));
-            if crate::product_enabled() && std::env::args_os().len() == 1 {
+            if crate::product_enabled() && (std::env::args_os().len() == 1 || std::env::args_os().skip(1).eq(["--settings"])) {
+                let weak=Arc::downgrade(app.state::<Arc<Desktop>>().inner());
+                std::thread::spawn(move||{
+                  let mut receiver=model_settings::assistant::Receiver::default();
+                  while let Some(state)=weak.upgrade(){
+                    let active=||state.job.lock().is_ok_and(|j|!j.paused&&!j.quitting);
+                    if active(){let _=receiver.tick(&state.dir,active);}
+                    drop(state);
+                    std::thread::sleep(std::time::Duration::from_secs(8));
+                  }
+                });
                 proposal::finish_timer(app.handle().clone());
                 cleanup::removal::timer(app.handle().clone());
                 reports::timer(app.state::<Arc<Desktop>>().inner().clone());
@@ -1493,6 +1613,7 @@ fn main() {
                     &quit,
                 ],
             )?;
+            app.manage(menu.clone());
             TrayIconBuilder::with_id("witchup")
                 .tooltip("WuMode")
                 .icon(app.default_window_icon().unwrap().clone())
@@ -1569,7 +1690,9 @@ fn main() {
             update_drain,
             optional_versions,
             access_status,
-            model_settings_read,
+            local_models,
+            assistant_boards, assistant_pause, assistant_connection,
+            show_tray_menu, codex_available, ai_catalog, model_settings_read,
             model_settings_update,
             invalidate_binding,
             recheck_binding,
@@ -1640,7 +1763,7 @@ fn main() {
             proposal::selected_answer,
             pick_scan,
             reports::patrol,
-            startup::login_entry,
+            startup::login_target, startup::login_entry,
             startup::uri_entry,
             service::local_status,
             projects::project_index,

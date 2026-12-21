@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+import { it, expect, vi } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+import AssistantLink from "../src/AssistantLink.vue";
+import AiPage from "../src/AiPage.vue";
+let deviceOnly = true;
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (op: string, ...args: unknown[]) =>
+    deviceOnly && op === "model_settings_read"
+      ? Promise.resolve({ preference: { model: "Qwen" } })
+      : invoke(op, ...args),
+}));
+it("distinguishes a live pairing awaiting registration from a first connection", async () => {
+  invoke.mockResolvedValueOnce({
+    projects: 0,
+    phase: "recovering",
+    code: "fixture",
+  });
+  const v = mount(AssistantLink, { props: { check: "verified" } });
+  await flushPromises();
+  expect(v.text()).toContain("正在恢复任务接收");
+  expect(v.text()).not.toContain("打开 Hub 核对");
+  expect(v.text()).not.toContain("fixture");
+  v.unmount();
+});
+it("discovers a single Hub but waits for its confirmation", async () => {
+  const url =
+    "https://example.test/app/#board?project=00000000-0000-0000-0000-000000000001";
+  invoke
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce([url])
+    .mockResolvedValueOnce({
+      projects: 0,
+      origin: "https://example.test",
+      code: "fixture",
+    });
+  const v = mount(AssistantLink, { props: { check: "verified" } });
+  await flushPromises();
+  expect(v.find("input").exists()).toBe(false);
+  await v.get(".primary").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("assistant_connection", {
+    start: url,
+    open: false,
+    forget: null,
+  });
+  expect(v.text()).toContain("打开 Hub 核对");
+  expect(v.text()).toContain("Qwen");
+  expect(v.text()).not.toContain("可以接收任务");
+  v.unmount();
+});
+it("never guesses between two workspaces", async () => {
+  invoke
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(["https://a.test/", "https://b.test/"]);
+  const v = mount(AssistantLink, { props: { check: "verified" } });
+  await flushPromises();
+  await v.get(".primary").trigger("click");
+  await flushPromises();
+  expect(v.findAll("option")).toHaveLength(3);
+  expect(invoke).toHaveBeenLastCalledWith("assistant_boards");
+  v.unmount();
+});
+it("uses the current revision when selecting a saved model for review", async () => {
+  deviceOnly = false;
+  const preference = {
+    model: "local",
+    endpoint: "http://127.0.0.1:8080/v1",
+    credential: "anonymous",
+  };
+  invoke.mockImplementation(async (op: string) =>
+    op === "ai_catalog" ? [preference] : { revision: 3, preference: null },
+  );
+  const v = mount(AiPage);
+  await flushPromises();
+  await v.get('[aria-label="工单审核"]').setValue("0");
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledWith("model_settings_update", {
+    purpose: "ticket_review",
+    expected: 3,
+    edit: { action: "save", preference },
+  });
+  v.unmount();
+});
+
+it("offers verified native Codex as a real default without changing anything on discovery", async () => {
+  deviceOnly = false;
+  invoke
+    .mockReset()
+    .mockImplementation(async (op: string) =>
+      op === "codex_available"
+        ? true
+        : op === "ai_catalog"
+          ? []
+          : { revision: 7, preference: null },
+    );
+  const v = mount(AiPage);
+  await flushPromises();
+  expect(invoke.mock.calls.some(([op]) => op === "model_settings_update")).toBe(
+    false,
+  );
+  await v.get('[aria-label="将本机 Codex 设为默认 AI"]').setValue(true);
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledWith("model_settings_update", {
+    purpose: "default",
+    expected: 7,
+    edit: {
+      action: "save",
+      preference: {
+        protocol: "codex",
+        endpoint: "codex://local",
+        model: "Codex (OpenAI)",
+        credential: "anonymous",
+        timeout_seconds: 90,
+      },
+    },
+  });
+  expect(v.get('[aria-label="工单审核"]').text()).toContain("Codex (OpenAI)");
+  v.unmount();
+});
+
+it("does not offer pairing when the Hub cannot be reached", async () => {
+  invoke.mockResolvedValueOnce({
+    projects: 0,
+    phase: "unavailable",
+    code: "fixture",
+  });
+  const v = mount(AssistantLink, { props: { check: "verified" } });
+  await flushPromises();
+  expect(v.text()).toContain("恢复后会自动重试");
+  expect(v.text()).not.toContain("打开 Hub 核对");
+  expect(v.text()).not.toContain("fixture");
+  v.unmount();
+});

@@ -2,6 +2,9 @@
 import { ref, onUnmounted } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
 
+import { Boxes } from "@lucide/vue";
+const props = defineProps<{ version?: string; receiver?: string }>();
+const checked = ref("");
 const reasons = {
   no_update: "两个版本相同，无需更新。",
   defer: "发布记录和回退条件尚未确认，暂缓更新。",
@@ -39,11 +42,18 @@ const installing = ref(false);
 const progress = ref("");
 async function install(offline: boolean) {
   installing.value = true;
-  progress.value = offline ? "选择清单与安装包，准备离线更新…" : "选择发布清单，确认后下载并检查安装包…";
+  progress.value = offline
+    ? "选择清单与安装包，准备离线更新…"
+    : "选择发布清单，确认后下载并检查安装包…";
   try {
     const channel = new Channel<string>();
-    channel.onmessage = (message) => { progress.value = message; };
-    progress.value = await invoke<string>("install_update", { offline, progress: channel });
+    channel.onmessage = (message) => {
+      progress.value = message;
+    };
+    progress.value = await invoke<string>("install_update", {
+      offline,
+      progress: channel,
+    });
   } catch (error) {
     progress.value = String(error);
     await prepare(null);
@@ -123,6 +133,7 @@ async function checkOptional() {
   probeError.value = false;
   try {
     optional.value = await invoke<Optional>("optional_versions");
+    checked.value = new Date().toLocaleTimeString("zh-CN");
   } catch {
     probeError.value = true;
   } finally {
@@ -146,132 +157,174 @@ async function compare() {
 }
 </script>
 <template>
-  <section aria-labelledby="update-heading">
-    <h2 id="update-heading">组件版本</h2>
-    <div class="row">
-      <p>
-        选择已解包的版本目录，比较宿主与文件组件。不会下载、安装或停止任务。
-      </p>
-      <button class="outline" type="button" :disabled="busy" @click="compare">
-        {{ busy ? "正在核对…" : "比较本地版本" }}
-      </button>
-    </div>
-    <div aria-live="polite">
-      <p v-if="error">
-        无法验证当前安装或所选目录。请使用完整的签名版本，并检查清单、证书与文件。
-      </p>
-      <div v-if="report" class="result">
-        <strong>当前 {{ report.current }} → 目标 {{ report.target }}</strong>
-        <p>{{ reasons[report.decision] }}</p>
-        <ul
-          v-if="report.activity && Object.values(report.activity).some(Boolean)"
-          aria-label="比较时尚未结束的工作"
+  <section class="wu-flat" aria-labelledby="update-heading">
+    <div class="wu-panel">
+      <div class="wu-row">
+        <Boxes />
+        <div class="wu-grow">
+          <b id="update-heading">组件与版本</b>
+          <p>
+            WuMode {{ props.version || "" }} ·
+            {{
+              props.receiver === "verified"
+                ? "启动时已通过任务组件检查"
+                : props.receiver === "client"
+                  ? "任务客户端未通过检查"
+                  : props.receiver === "distribution"
+                    ? "请检查安装包和文件组件"
+                    : "组件状态待核对"
+            }}
+          </p>
+          <p v-if="checked && optional" role="status">
+            已核对本机文件 · {{ checked }}
+          </p>
+        </div>
+        <button
+          class="outline"
+          data-optional
+          :disabled="probing"
+          @click="checkOptional"
         >
-          <template v-for="(label, name) in activities" :key="name">
-            <li v-if="report.activity[name]">{{ label }}</li>
-          </template>
-        </ul>
-        <p v-if="report.changed.length">
-          变更组件：{{
-            report.changed
-              .map((name) =>
-                name === "WuMode.exe" ? "桌面宿主" : "文件组件",
-              )
-              .join("、")
-          }}
-        </p>
-        <p>
-          清单声明的来源：{{ report.source
-          }}{{ report.internal ? "（内部演练）" : "" }}
-        </p>
-        <p>仅核对本地文件，尚未验证发布记录。</p>
+          {{ probing ? "正在核对…" : "检查组件" }}
+        </button>
+      </div>
+      <div class="wu-check-result" aria-live="polite">
+        <p v-if="probeError">暂时无法核对可选工具，仍可比较桌面版本。</p>
+        <div v-if="optional" class="result">
+          <p>
+            Client ·
+            {{ clients[optional.installation?.client ?? "unavailable"] }}
+          </p>
+          <p>
+            Skill ·
+            {{ skills[optional.installation?.skill_revision ?? "unavailable"] }}
+          </p>
+          <dl>
+            <div v-for="tool in optional.tools" :key="tool.tool">
+              <dt>{{ names[tool.tool] }}</dt>
+              <dd>{{ tool.matched_version ?? "未核实" }}</dd>
+            </div>
+          </dl>
+          <p>
+            仅显示与已核验文件匹配的版本。未测试登录和协议，也未授予调用权限。
+          </p>
+        </div>
       </div>
     </div>
-    <div class="row">
+    <details class="wu-sheet">
+      <summary>比较版本与安装更新</summary>
+      <div class="row">
+        <p>
+          选择已解包的版本目录，比较宿主与文件组件。不会下载、安装或停止任务。
+        </p>
+        <button
+          class="outline"
+          type="button"
+          data-compare
+          :disabled="busy"
+          @click="compare"
+        >
+          {{ busy ? "正在核对…" : "比较本地版本" }}
+        </button>
+      </div>
+      <div class="wu-check-result" aria-live="polite">
+        <p v-if="error">
+          无法验证当前安装或所选目录。请使用完整的签名版本，并检查清单、证书与文件。
+        </p>
+        <div v-if="report" class="result">
+          <strong>当前 {{ report.current }} → 目标 {{ report.target }}</strong>
+          <p>{{ reasons[report.decision] }}</p>
+          <ul
+            v-if="
+              report.activity && Object.values(report.activity).some(Boolean)
+            "
+            aria-label="比较时尚未结束的工作"
+          >
+            <template v-for="(label, name) in activities" :key="name">
+              <li v-if="report.activity[name]">{{ label }}</li>
+            </template>
+          </ul>
+          <p v-if="report.changed.length">
+            变更组件：{{
+              report.changed
+                .map((name) =>
+                  name === "WuMode.exe" ? "桌面宿主" : "文件组件",
+                )
+                .join("、")
+            }}
+          </p>
+          <p>
+            清单声明的来源：{{ report.source
+            }}{{ report.internal ? "（内部演练）" : "" }}
+          </p>
+          <p>仅核对本地文件，尚未验证发布记录。</p>
+        </div>
+      </div>
+      <h2>更新准备</h2>
       <p>
-        核对独立 Client、Skill 和可选工具的本机文件。不会启动工具或修改配置。
+        选择已批准的 .release.json 清单。安装前会再次确认，失败时检查 Windows
+        Installer 是否恢复了原版本。
       </p>
-      <button
-        type="button"
-        class="outline"
-        data-optional
-        :disabled="probing"
-        @click="checkOptional"
-      >
-        {{ probing ? "正在核对文件…" : "检查可选工具" }}
-      </button>
-    </div>
-    <div aria-live="polite">
-      <p v-if="probeError">暂时无法核对可选工具，仍可比较桌面版本。</p>
-      <div v-if="optional" class="result">
-        <p>
-          Client · {{ clients[optional.installation?.client ?? "unavailable"] }}
-        </p>
-        <p>
-          Skill ·
-          {{ skills[optional.installation?.skill_revision ?? "unavailable"] }}
-        </p>
-        <dl>
-          <div v-for="tool in optional.tools" :key="tool.tool">
-            <dt>{{ names[tool.tool] }}</dt>
-            <dd>{{ tool.matched_version ?? "未核实" }}</dd>
-          </div>
-        </dl>
-        <p>
-          仅显示与已核验文件匹配的版本。未测试登录和协议，也未授予调用权限。
-        </p>
+      <div class="row">
+        <button type="button" :disabled="installing" @click="install(false)">
+          下载并安装更新
+        </button>
+        <button
+          type="button"
+          class="outline"
+          :disabled="installing"
+          @click="install(true)"
+        >
+          使用离线安装包
+        </button>
       </div>
-    </div>
-    <h2>更新准备</h2>
-    <p>选择已批准的 .release.json 清单。安装前会再次确认，失败时检查 Windows Installer 是否恢复了原版本。</p>
-    <div class="row">
-      <button type="button" :disabled="installing" @click="install(false)">下载并安装更新</button>
-      <button type="button" class="outline" :disabled="installing" @click="install(true)">使用离线安装包</button>
-    </div>
-    <p role="status">{{ progress }}</p>
-    <p>
-      暂停接收新扫描、复制、隔离和受托任务，已有任务可继续。10
-      分钟后自动解除，不改变托盘暂停设置。
-    </p>
-    <div class="row">
-      <button
-        data-drain
-        class="outline"
-        type="button"
-        :disabled="waiting"
-        @click="prepare(true)"
-      >
-        暂停接收新任务
-      </button>
-      <button
-        class="outline"
-        type="button"
-        :disabled="waiting"
-        @click="prepare(null)"
-      >
-        查看进度
-      </button>
-      <button
-        data-resume
-        class="outline"
-        type="button"
-        :disabled="waiting"
-        @click="prepare(false)"
-      >
-        解除更新暂停
-      </button>
-    </div>
-    <p v-if="lost" role="alert">无法核对暂停状态，请重新查看进度。暂勿安装。</p>
-    <div v-else-if="drain" role="status">
-      <p v-if="!drain.draining">未启用更新暂停。</p>
-      <p v-else-if="Object.values(drain.activity).some(Boolean)">
-        正在等待以下工作结束或完成核对。
+      <p role="status">{{ progress }}</p>
+      <p>
+        暂停接收新扫描、复制、隔离和受托任务，已有任务可继续。10
+        分钟后自动解除，不改变托盘暂停设置。
       </p>
-      <p v-else>本次检查未发现待处理工作。尚未安装或切换版本。</p>
-      <template v-for="(label, name) in activities" :key="name">
-        <p v-if="drain.activity[name]">{{ label }}</p>
-      </template>
-    </div>
+      <div class="row">
+        <button
+          data-drain
+          class="outline"
+          type="button"
+          :disabled="waiting"
+          @click="prepare(true)"
+        >
+          暂停接收新任务
+        </button>
+        <button
+          class="outline"
+          type="button"
+          :disabled="waiting"
+          @click="prepare(null)"
+        >
+          查看进度
+        </button>
+        <button
+          data-resume
+          class="outline"
+          type="button"
+          :disabled="waiting"
+          @click="prepare(false)"
+        >
+          解除更新暂停
+        </button>
+      </div>
+      <p v-if="lost" role="alert">
+        无法核对暂停状态，请重新查看进度。暂勿安装。
+      </p>
+      <div v-else-if="drain" role="status">
+        <p v-if="!drain.draining">未启用更新暂停。</p>
+        <p v-else-if="Object.values(drain.activity).some(Boolean)">
+          正在等待以下工作结束或完成核对。
+        </p>
+        <p v-else>本次检查未发现待处理工作。尚未安装或切换版本。</p>
+        <template v-for="(label, name) in activities" :key="name">
+          <p v-if="drain.activity[name]">{{ label }}</p>
+        </template>
+      </div>
+    </details>
   </section>
 </template>
 <style scoped>

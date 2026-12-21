@@ -1,4 +1,5 @@
 //! Local preferences. Only an explicit, individually reviewed CPU question can send data.
+pub mod assistant;
 pub mod cpu;
 use crate::{Result, explanation::Protocol, store};
 use rusqlite::{OptionalExtension, params};
@@ -8,12 +9,14 @@ use std::path::Path;
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Use {
+    Default,
     Explain,
     TicketReview,
 }
 impl Use {
     fn key(self) -> &'static str {
         match self {
+            Self::Default => "default",
             Self::Explain => "explain",
             Self::TicketReview => "ticket_review",
         }
@@ -40,6 +43,17 @@ pub struct Preference {
 }
 impl Preference {
     fn validate(&self) -> Result<()> {
+        if self.protocol == Protocol::Codex {
+            return if self.endpoint == "codex://local"
+                && self.model == "Codex (OpenAI)"
+                && matches!(self.credential, Credential::Anonymous)
+                && self.timeout_seconds == 90
+            {
+                Ok(())
+            } else {
+                Err("invalid Codex configuration".into())
+            };
+        }
         let endpoint = &self.endpoint;
         if endpoint.len() > 512
             || !endpoint.is_ascii()
@@ -96,9 +110,34 @@ fn open(dir: &Path) -> Result<rusqlite::Connection> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS model_preferences (
         purpose TEXT PRIMARY KEY, revision INTEGER NOT NULL, preference TEXT
-    )",
+    );
+    CREATE TABLE IF NOT EXISTS ai_catalog (preference TEXT PRIMARY KEY)",
     )?;
     Ok(c)
+}
+
+pub fn catalog(dir: &Path, remove: Option<Preference>) -> Result<Vec<Preference>> {
+    let c = open(dir)?;
+    if let Some(p) = remove {
+        p.validate()?;
+        c.execute(
+            "DELETE FROM ai_catalog WHERE preference=?1",
+            [serde_json::to_string(&p)?],
+        )?;
+    }
+    let mut stmt = c.prepare("SELECT preference FROM ai_catalog ORDER BY rowid DESC")?;
+    let mut list = Vec::new();
+    for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        if let Ok(p) = serde_json::from_str::<Preference>(&row?) {
+            if p.protocol != Protocol::Codex
+                && matches!(p.credential, Credential::Anonymous)
+                && p.validate().is_ok()
+            {
+                list.push(p)
+            }
+        }
+    }
+    Ok(list)
 }
 
 pub fn read(dir: &Path, purpose: Use) -> Result<Saved> {
@@ -124,6 +163,16 @@ pub fn read(dir: &Path, purpose: Use) -> Result<Saved> {
     })
 }
 
+/// Keep the override revision separate so removing an override during a request
+/// invalidates it even if the default happens to have the same model and revision.
+pub fn effective(dir: &Path, purpose: Use) -> Result<(u32, Saved)> {
+    let own = read(dir, purpose)?;
+    if own.invalid || own.preference.is_some() || matches!(purpose, Use::Default) {
+        return Ok((own.revision, own));
+    }
+    Ok((own.revision, read(dir, Use::Default)?))
+}
+
 pub fn update(
     dir: &Path,
     purpose: Use,
@@ -132,10 +181,22 @@ pub fn update(
 ) -> Result<Saved> {
     if let Some(p) = &preference {
         p.validate()?;
+        if p.protocol == Protocol::Codex && !crate::tools::harness::codex_available()? {
+            return Err("Codex unavailable".into());
+        }
     }
     let raw = preference.as_ref().map(serde_json::to_string).transpose()?;
     let revision = expected.checked_add(1).ok_or("revision exhausted")?;
-    let c = open(dir)?;
+    let mut db = open(dir)?;
+    let c = db.transaction()?;
+    let previous: Option<String> = c
+        .query_row(
+            "SELECT preference FROM model_preferences WHERE purpose=?1",
+            [purpose.key()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
     // Keep a revision on clear so that stale windows cannot revive old settings.
     let changed = if expected == 0 {
         c.execute(
@@ -150,6 +211,24 @@ pub fn update(
     if changed != 1 {
         return Err("settings changed".into());
     }
+    if preference.is_some() {
+        for value in [previous, raw].into_iter().flatten() {
+            if let Ok(p) = serde_json::from_str::<Preference>(&value) {
+                if p.protocol != Protocol::Codex
+                    && matches!(p.credential, Credential::Anonymous)
+                    && p.validate().is_ok()
+                {
+                    c.execute(
+                        "INSERT OR IGNORE INTO ai_catalog(preference) VALUES(?1)",
+                        [serde_json::to_string(&p)?],
+                    )?;
+                }
+            }
+        }
+    } else if let Some(previous) = previous {
+        c.execute("DELETE FROM ai_catalog WHERE preference=?1", [previous])?;
+    }
+    c.commit()?;
     Ok(Saved {
         slot: cpu::slot(purpose, revision, preference.as_ref()),
         revision,
@@ -161,6 +240,48 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_retains_switched_models_but_never_copies_credentials() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path();
+        update(path, Use::Default, 0, Some(sample("http://localhost:8080")))?;
+        update(
+            path,
+            Use::Default,
+            1,
+            Some(sample("http://localhost:11434")),
+        )?;
+        let mut secret = sample("https://example.org");
+        secret.credential = Credential::ProtectedSlot;
+        update(path, Use::Explain, 0, Some(secret))?;
+        assert_eq!(catalog(path, None)?.len(), 2);
+        assert_eq!(
+            catalog(path, Some(sample("http://localhost:8080")))?.len(),
+            1
+        );
+        Ok(())
+    }
+    #[test]
+    fn default_and_overrides() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        update(
+            path,
+            Use::Default,
+            0,
+            Some(sample("http://localhost:11434")),
+        )?;
+        update(path, Use::Explain, 0, Some(sample("http://localhost:8080")))?;
+        let route =
+            |purpose| -> Result<_> { Ok(effective(path, purpose)?.1.preference.unwrap().endpoint) };
+        assert_eq!(route(Use::TicketReview)?, "http://localhost:11434");
+        assert_eq!(route(Use::Explain)?, "http://localhost:8080");
+        update(path, Use::Explain, 1, None)?;
+        assert_eq!(route(Use::Explain)?, "http://localhost:11434");
+        update(path, Use::Default, 1, None)?;
+        assert!(effective(path, Use::Explain)?.1.preference.is_none());
+        Ok(())
+    }
     fn sample(endpoint: &str) -> Preference {
         Preference {
             protocol: Protocol::Ollama,

@@ -9,7 +9,7 @@ const mock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
   invoke: (...args: unknown[]) =>
-    args[0] === "list_disks" ? Promise.resolve([]) : mock(...args),
+    args[0] === "assistant_connection" ? Promise.resolve(null) : args[0] === "list_disks" ? Promise.resolve([]) : mock(...args),
 }));
 const init = {
   ready: true,
@@ -1865,7 +1865,7 @@ it("refreshes the inbox between groups without duplicate requests or stale quota
         .trigger("click");
       await flushPromises();
       const panel = v.get('dialog[aria-labelledby="desk-title"]');
-      expect(panel.text()).toContain("待审批 " + (2 - seq));
+      expect(panel.text()).toContain("需确认 " + (2 - seq));
       expect(panel.text()).toContain("运行中 " + Number(seq === 0));
       if (seq === 1) expect(panel.text()).toContain("停止中 1");
       if (seq === 2)

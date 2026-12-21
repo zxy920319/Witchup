@@ -1,0 +1,431 @@
+<script setup lang="ts">
+import { ref, onMounted, computed, nextTick } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { Terminal, Monitor, ListChecks, Layers, X } from "@lucide/vue";
+import DeviceArt from "./DeviceArt.vue";
+import ModelSettings from "./ModelSettings.vue";
+import InstallCheck from "./InstallCheck.vue";
+const uses = ["default", "explain", "ticket_review"] as const;
+type Use = (typeof uses)[number];
+type Profile = {
+  preference: null | {
+    model: string;
+    endpoint: string;
+    credential: string;
+    protocol: string;
+  };
+  revision: number;
+  invalid: boolean;
+};
+const saved = ref<Partial<Record<Use, Profile>>>({});
+const rows = [
+  { id: "explain", label: "本机分析", icon: Monitor },
+  { id: "ticket_review", label: "工单审核", icon: ListChecks },
+] as const;
+const codex = {
+  protocol: "codex",
+  endpoint: "codex://local",
+  model: "Codex (OpenAI)",
+  credential: "anonymous",
+  timeout_seconds: 90,
+};
+const codexReady = ref<boolean>(),
+  checking = ref(false);
+const chosen = computed(() =>
+  uses.filter((k) => saved.value[k]?.preference?.protocol === "codex"),
+);
+const included = computed(() => codexReady.value || chosen.value.length > 0);
+async function checkCodex() {
+  if (checking.value) return;
+  checking.value = true;
+  try {
+    codexReady.value = (await invoke("codex_available")) === true;
+  } catch {
+    codexReady.value = false;
+  } finally {
+    checking.value = false;
+  }
+}
+function describe(m: Model) {
+  return m.protocol === "codex"
+    ? "本机命令行 · 使用 Codex 登录，内容发送给 OpenAI"
+    : m.endpoint;
+}
+function same(a?: Model | null, b?: Model | null) {
+  return a?.protocol === "codex"
+    ? b?.protocol === "codex"
+    : JSON.stringify(a) === JSON.stringify(b);
+}
+type Model = NonNullable<Profile["preference"]>;
+const library = ref<Model[]>([]);
+const models = computed(() => {
+  const list: Model[] = [];
+  for (const m of [
+    ...uses.map((p) => saved.value[p]?.preference),
+    ...library.value,
+    ...(included.value ? [codex] : []),
+  ]) {
+    if (m && !list.some((item) => same(m, item))) list.push(m);
+  }
+  return list;
+});
+function active(m: Model) {
+  return uses.find((p) => same(saved.value[p]?.preference, m));
+}
+function selected(p: Use) {
+  return models.value.findIndex((m) => same(m, saved.value[p]?.preference));
+}
+async function remove(m: Model) {
+  if (active(m)) return;
+  try {
+    await invoke("ai_catalog", { remove: m });
+    await read();
+  } catch {
+    message.value = "无法移除模型。";
+  }
+}
+const dialog = ref<HTMLDialogElement>(),
+  mode = ref(""),
+  purpose = ref<Use>("default"),
+  message = ref(""),
+  busy = ref(false);
+let generation = 0;
+async function read() {
+  const id = ++generation;
+  try {
+    const profiles = await Promise.all(
+      uses.map((purpose) =>
+        invoke<Profile>("model_settings_read", { purpose }),
+      ),
+    );
+    const catalog = await invoke<Model[]>("ai_catalog", { remove: null });
+    if (id === generation)
+      library.value = Array.isArray(catalog) ? catalog : [];
+    if (id === generation)
+      saved.value = Object.fromEntries(uses.map((p, i) => [p, profiles[i]]));
+  } catch {
+    if (id === generation) message.value = "无法读取 AI 设置，请重新检查。";
+  }
+}
+onMounted(() => {
+  void read();
+  void checkCodex();
+});
+function name(p: Use) {
+  const s = saved.value[p];
+  return s?.invalid
+    ? "配置需要检查"
+    : s?.preference?.model || (p === "default" ? "尚未选择 AI" : "跟随默认");
+}
+async function open(view: string, p: Use = "default") {
+  mode.value = view;
+  purpose.value = p;
+  await nextTick();
+  dialog.value?.showModal();
+}
+function add() {
+  open("add");
+}
+defineExpose({ add });
+async function assign(p: Use, event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const source = select.value;
+  select.value = String(selected(p));
+  if (source === "edit") {
+    open("model", p);
+    return;
+  }
+  await choose(p, source);
+}
+async function choose(p: Use, source: string) {
+  const profile = saved.value[p];
+  if (!profile || busy.value) return;
+  busy.value = true;
+  try {
+    const preference =
+      source === "codex" ? codex : models.value[Number(source)];
+    if (preference?.protocol === "codex" && !codexReady.value) return;
+    if (
+      source !== "-1" &&
+      (!preference || preference.credential !== "anonymous")
+    )
+      return;
+    await invoke("model_settings_update", {
+      purpose: p,
+      expected: profile.revision,
+      edit:
+        source !== "-1" ? { action: "save", preference } : { action: "clear" },
+    });
+    message.value = "已保存。后续任务使用新设置。";
+    if (mode.value === "tool") dialog.value?.close();
+  } catch {
+    message.value = "未确认更改，请重新核对。";
+  } finally {
+    await read();
+    busy.value = false;
+  }
+}
+</script>
+<template>
+  <div class="wu-lead">
+    <DeviceArt :ok="!!saved.default?.preference" />
+    <div class="wu-grow">
+      <span class="wu-kicker">默认 AI</span>
+      <h2>{{ name("default") }}</h2>
+      <p>
+        {{
+          saved.default?.preference
+            ? describe(saved.default.preference)
+            : "选择用于分析和审核的模型"
+        }}
+        · 更改只影响之后的任务。
+      </p>
+    </div>
+    <div>
+      <select
+        v-if="models.length"
+        aria-label="默认 AI"
+        :disabled="busy"
+        :value="selected('default')"
+        @change="assign('default', $event)"
+      >
+        <option disabled value="-1">选择默认 AI</option>
+        <option
+          v-for="(m, i) in models"
+          :key="i"
+          :value="i"
+          :disabled="
+            m.credential !== 'anonymous' ||
+            (m.protocol === 'codex' && !codexReady)
+          "
+        >
+          {{ m.model }} ·
+          {{ m.protocol === "codex" ? "本机命令行" : m.endpoint }}
+        </option></select
+      ><button
+        class="outline"
+        data-model-settings
+        :aria-expanded="mode === 'model'"
+        @click="open('model')"
+      >
+        {{ models.length ? "配置模型" : "切换默认 AI" }}
+      </button>
+    </div>
+  </div>
+  <p role="status" v-if="message">{{ message }}</p>
+  <h2 class="wu-title">按用途选择</h2>
+  <div class="wu-panel">
+    <div class="wu-row">
+      <Terminal />
+      <div class="wu-grow">
+        <b>开发任务</b>
+        <p>本机工作树任务使用 Codex。Hub 受托任务沿用任务指定的工具。</p>
+      </div>
+      <button class="wu-link" @click="open('tool')">
+        {{ codexReady ? "Codex · 管理" : "检查工具" }}
+      </button>
+    </div>
+    <div class="wu-row" v-for="r in rows" :key="r.id">
+      <component :is="r.icon" />
+      <div class="wu-grow">
+        <b>{{ r.label }}</b>
+        <p>
+          {{
+            r.id === "explain"
+              ? "解释本机 CPU 采样摘要"
+              : "使用 Codex 时，Hub 会在发送前提示确认"
+          }}
+        </p>
+      </div>
+      <select
+        :aria-label="r.label"
+        :disabled="busy"
+        :value="selected(r.id)"
+        @change="assign(r.id, $event)"
+      >
+        <option value="-1">跟随默认 · {{ name("default") }}</option>
+        <option
+          v-for="(m, i) in models"
+          :key="i"
+          :value="i"
+          :disabled="
+            m.credential !== 'anonymous' ||
+            (m.protocol === 'codex' && !codexReady)
+          "
+        >
+          {{ m.model }} ·
+          {{ m.protocol === "codex" ? "本机命令行" : m.endpoint }}
+        </option>
+        <option value="edit">单独配置…</option>
+      </select>
+    </div>
+  </div>
+  <h2 class="wu-title">
+    我的 AI<button
+      class="wu-link"
+      @click="
+        message = '';
+        read();
+        checkCodex();
+      "
+    >
+      重新检查
+    </button>
+  </h2>
+  <div class="wu-panel">
+    <div class="wu-row">
+      <Terminal />
+      <div class="wu-grow">
+        <b>Codex</b>
+        <p>
+          {{ describe(codex) }}。{{
+            chosen.length
+              ? chosen
+                  .map(
+                    (k) =>
+                      ({
+                        default: "默认 AI",
+                        explain: "本机分析",
+                        ticket_review: "工单审核",
+                      })[k],
+                  )
+                  .join("、")
+              : "开发、分析与审核"
+          }}
+        </p>
+      </div>
+      <span :class="codexReady ? 'wu-ok' : 'wu-muted'">{{
+        checking ? "检查中" : codexReady ? "可用" : "需检查安装或登录"
+      }}</span>
+      <label v-if="codexReady" class="wu-default"
+        ><input
+          type="checkbox"
+          aria-label="将本机 Codex 设为默认 AI"
+          :checked="chosen.includes('default')"
+          :disabled="busy || !saved.default || chosen.includes('default')"
+          @change="choose('default', 'codex')"
+        />设为默认</label
+      >
+      <button class="wu-link" @click="open('tool')">管理</button>
+    </div>
+    <div
+      class="wu-row"
+      v-for="(m, i) in models.filter((x) => x.protocol !== 'codex')"
+      :key="i"
+    >
+      <Layers />
+      <div class="wu-grow">
+        <b>{{ m.model }}</b>
+        <p>{{ m.endpoint }} · 分析与审核</p>
+      </div>
+      <span class="wu-muted">{{ active(m) ? "已配置" : "已保存" }}</span>
+      <button
+        v-if="active(m)"
+        class="wu-link"
+        @click="open('model', active(m))"
+      >
+        管理
+      </button>
+      <button v-else class="wu-link" @click="remove(m)">移除</button>
+    </div>
+    <div class="wu-row">
+      <Terminal />
+      <div class="wu-grow">
+        <b>本机工具检查</b>
+        <p>DSH、AGY 等 · 检查安装或选择其他程序</p>
+      </div>
+      <button class="wu-link" @click="open('tool')">管理</button>
+    </div>
+  </div>
+  <dialog class="wu-dialog" ref="dialog" @close="mode = ''">
+    <header>
+      <h2>
+        {{
+          mode === "tool"
+            ? "命令行工具"
+            : mode === "model"
+              ? "配置模型"
+              : "添加 AI"
+        }}
+      </h2>
+      <button aria-label="关闭" @click="dialog?.close()"><X /></button>
+    </header>
+    <template v-if="mode === 'add'">
+      <div class="wu-row">
+        <Terminal />
+        <div>
+          命令行工具
+          <p>Codex、DSH 等开发工具</p>
+        </div>
+        <button class="outline" @click="open('tool')">选择工具</button>
+      </div>
+      <div class="wu-row">
+        <Layers />
+        <div>
+          本机模型或兼容服务
+          <p>Ollama、llama.cpp、OpenAI 兼容接口</p>
+        </div>
+        <button class="primary" @click="open('model')">配置模型</button>
+      </div></template
+    >
+    <template v-if="mode === 'tool'">
+      <div class="wu-row">
+        <Terminal />
+        <div class="wu-grow">
+          <b>本机 Codex</b>
+          <p>
+            {{
+              checking
+                ? "正在检查…"
+                : codexReady
+                  ? "已核验安装和登录状态"
+                  : "请检查受支持的 Codex 版本，并在本机登录。"
+            }}
+          </p>
+        </div>
+        <button class="outline" @click="checkCodex" :disabled="checking">
+          重新检查
+        </button>
+      </div>
+      <p>
+        使用 Codex 时，所选用途的内容会通过本机命令行发送给
+        OpenAI，可能消耗账号额度。跟随默认的用途也会一起切换。
+      </p>
+      <label class="wu-row" v-for="k in uses" :key="k">
+        <input
+          type="checkbox"
+          :aria-label="
+            'Codex · ' +
+            {
+              default: '默认 AI',
+              explain: '本机分析',
+              ticket_review: '工单审核',
+            }[k]
+          "
+          :checked="chosen.includes(k)"
+          :disabled="
+            busy ||
+            !saved[k] ||
+            (!codexReady && !chosen.includes(k)) ||
+            (k === 'default' && chosen.includes(k))
+          "
+          @change="choose(k, chosen.includes(k) ? '-1' : 'codex')"
+        />
+        <span class="wu-grow">{{
+          {
+            default: "设为默认 AI",
+            explain: "单独用于本机分析",
+            ticket_review: "单独用于工单审核",
+          }[k]
+        }}</span><small>{{ name(k) }}</small>
+      </label>
+      <p v-if="message" role="status">{{ message }}</p>
+      <InstallCheck
+    /></template>
+    <ModelSettings
+      v-if="mode === 'model'"
+      :initial-purpose="purpose"
+      @changed="read"
+    />
+  </dialog>
+</template>

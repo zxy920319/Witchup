@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskSnapshot } from "./taskSnapshot";
 import BindingStatus from "./BindingStatus.vue";
 
 import VolumeSnapshot from "./VolumeSnapshot.vue";
@@ -18,38 +19,8 @@ const now = ref(0);
 let timer = 0;
 onBeforeUnmount(() => clearInterval(timer));
 const summary = computed(() => {
-  const age = Math.max(Date.now(), now.value) - inventory.lastSnapshotAt;
-  if (age < 0 || age > 4000) return null;
-  const s = inventory.state;
-  const cards = [s.proposal, ...(s.batch ?? []).map((b) => b.card)];
-  const byRequest = new Map<string, string>();
-  for (const card of cards) {
-    if (!card) continue;
-    if (
-      ![
-        "checking",
-        "waiting",
-        "review",
-        "starting",
-        "running",
-        "stopping",
-        "reconciling",
-        "declined",
-        "withdrawn",
-        "stopped_pending",
-        "stopped",
-        "proposed",
-        "change_review",
-        "applying",
-        "applied",
-        "unknown",
-      ].includes(card.phase)
-    )
-      return null;
-    const old = byRequest.get(card.request);
-    if (!card.request || (old && old !== card.phase)) return null;
-    byRequest.set(card.request, card.phase);
-  }
+  const byRequest = taskSnapshot(inventory, Math.max(Date.now(), now.value));
+  if (!byRequest) return null;
   const phases = [...byRequest.values()];
   return {
     entries: [...byRequest].filter(([, p]) =>
@@ -137,7 +108,7 @@ defineExpose({ open });
       </p>
       <template v-else>
         <p>
-          本机受托请求 · 待审批 {{ summary.pending }} · 运行中
+          本机任务 · 需确认 {{ summary.pending }} · 运行中
           {{ summary.running }} · 待核对 {{ summary.unknown }}
           <span v-if="summary.starting"> · 启动中 {{ summary.starting }}</span>
           <span v-if="summary.stopping"> · 停止中 {{ summary.stopping }}</span>

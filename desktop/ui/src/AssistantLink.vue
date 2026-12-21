@@ -1,0 +1,324 @@
+<script setup lang="ts">
+import { invoke } from "@tauri-apps/api/core";
+import { ref, computed, onMounted, onUnmounted } from "vue";
+import { Monitor, Boxes, ShieldCheck, Cloud, Layers } from "@lucide/vue";
+import DeviceArt from "./DeviceArt.vue";
+const props = defineProps<{ check?: string; paused?: boolean }>();
+const emit = defineEmits<{ tasks: []; advanced: []; ai: []; refresh: [] }>();
+type Link = {
+  device: string;
+  phase?: string;
+  origin: string;
+  code: string;
+  projects: number;
+  model: string;
+};
+const link = ref<Link | null>(),
+  address = ref(""),
+  error = ref(""),
+  busy = ref(false),
+  manual = ref(false),
+  choices = ref<string[]>([]),
+  checked = ref(""),
+  details = ref(false),
+  forget = ref(false);
+const verified = computed(() => props.check === "verified"),
+  connected = computed(() => !!link.value?.projects);
+const ready = computed(
+  () =>
+    verified.value && connected.value && !!link.value?.model && !props.paused,
+);
+const resuming = computed(
+  () => link.value?.phase === "recovering" || link.value?.phase === "checking",
+);
+const unavailable = computed(() => link.value?.phase === "unavailable");
+const title = computed(() =>
+  !verified.value
+    ? "暂不能接收任务"
+    : props.paused
+      ? "新任务已暂停"
+      : link.value === undefined
+        ? "正在检查设备连接"
+        : !link.value
+          ? "这台电脑还未连接 Hub"
+          : unavailable.value
+            ? "暂时无法核对 Hub 状态"
+            : !connected.value
+              ? resuming.value
+                ? link.value.phase === "checking"
+                  ? "正在检查 Hub 连接"
+                  : "正在恢复任务接收"
+                : "等待 Hub 确认连接"
+              : !link.value.model
+                ? "已连接，选择审核模型"
+                : "这台电脑可以接收任务",
+);
+let timer = 0,
+  live = true;
+async function sync(action = "read") {
+  if (busy.value || !verified.value) return;
+  busy.value = true;
+  clearTimeout(timer);
+  try {
+    if (action === "discover") {
+      choices.value = await invoke<string[]>("assistant_boards").catch(
+        () => [],
+      );
+      if (!live) return;
+      if (choices.value.length !== 1) {
+        manual.value = true;
+        return;
+      }
+      address.value = choices.value[0];
+      action = "start";
+    }
+    if (action === "pause") {
+      await invoke("assistant_pause");
+      emit("refresh");
+    }
+    link.value = await invoke<Link | null>("assistant_connection", {
+      start: action === "start" ? address.value.trim() : null,
+      forget: action === "forget" ? link.value?.device : null,
+      open: action === "open",
+    });
+    checked.value = new Date().toLocaleTimeString("zh-CN");
+    if (action === "read" && link.value) error.value = "";
+    if (action !== "read") {
+      error.value = "";
+      manual.value = false;
+      forget.value = false;
+    }
+  } catch {
+    if (action === "read") link.value = undefined;
+    error.value = "未能完成检查，请确认 Hub 地址和本机连接。";
+    if (action === "start") manual.value = true;
+  } finally {
+    busy.value = false;
+    if (live) timer = window.setTimeout(() => sync(), 4000);
+  }
+}
+defineExpose({ sync });
+const configured = ref("正在读取…");
+async function readModel() {
+  type Profile = { invalid: boolean; preference?: { model: string } };
+  try {
+    const get = (purpose: string) =>
+      invoke<Profile>("model_settings_read", { purpose });
+    const review = await get("ticket_review");
+    const profile =
+      review.invalid || review.preference ? review : await get("default");
+    configured.value = profile.invalid
+      ? "模型配置需要检查"
+      : profile.preference?.model || "选择本机 AI";
+  } catch {
+    configured.value = "无法读取本机配置";
+  }
+}
+onMounted(() => {
+  void sync();
+  void readModel();
+});
+onUnmounted(() => {
+  live = false;
+  clearTimeout(timer);
+});
+</script>
+<template>
+  <div class="wu-lead" :class="{ warn: !ready }">
+    <DeviceArt :ok="ready" :paused="paused" />
+    <div class="wu-grow">
+      <div class="wu-kicker">这台电脑</div>
+      <h2>{{ title }}</h2>
+      <p v-if="check === 'client'">
+        启动时任务连接组件未通过核验。请在「高级」检查组件版本，更新后重新启动。无需重复配对。
+      </p>
+      <p v-else-if="check === 'distribution'">
+        此版本未通过任务接收所需的安装检查。请检查安装包和文件组件。
+      </p>
+      <p v-else-if="!verified">尚未确认任务组件状态。</p>
+      <p v-else-if="paused">恢复后继续接收任务，也会恢复本机任务队列。</p>
+      <p v-else-if="link === null">
+        连接一次，现有和新建项目都能使用这台电脑。文件盘点和监控可独立使用。
+      </p>
+      <p v-else-if="unavailable">
+        请检查网络和 Hub
+        是否可用。连接信息已保留，恢复后会自动重试，无需重新配对。
+      </p>
+      <p v-else-if="resuming">
+        {{
+          link?.phase === "recovering"
+            ? "Hub 已确认这台电脑。重启后可能需要约 30 秒，WuMode 会自动重试，无需重新配对。"
+            : "正在向 Hub 核对设备状态，请稍候。"
+        }}
+      </p>
+      <p v-else-if="link && !connected">
+        {{ link.origin }} · 首次连接请核对
+        <b>{{ link.code }}</b>。已确认过请检查网络和 Hub 设备状态。
+      </p>
+      <p v-else-if="connected">
+        {{
+          ready
+            ? "Hub 工单审核使用 " + link?.model
+            : "请检查审核 AI 的服务或登录状态。"
+        }}
+      </p>
+      <div class="wu-actions">
+        <button v-if="!verified" class="primary" @click="emit('advanced')">
+          检查组件
+        </button>
+        <button
+          v-else-if="paused"
+          class="primary"
+          :disabled="busy"
+          @click="sync('pause')"
+        >
+          恢复新任务
+        </button>
+        <button
+          v-else-if="link === null && !manual"
+          class="primary"
+          :disabled="busy"
+          @click="sync('discover')"
+        >
+          {{ busy ? "正在查找 Hub…" : "连接这台电脑" }}
+        </button>
+        <button
+          v-else-if="link && !connected && !resuming && !unavailable"
+          class="primary"
+          :disabled="busy"
+          @click="sync('open')"
+        >
+          打开 Hub 核对
+        </button>
+        <button
+          v-else-if="connected && !ready"
+          class="primary"
+          @click="emit('ai')"
+        >
+          选择 AI
+        </button>
+        <button v-else-if="ready" class="primary" @click="emit('tasks')">
+          查看任务
+        </button>
+        <button
+          v-if="connected && !paused"
+          class="outline"
+          :disabled="busy"
+          @click="sync('pause')"
+        >
+          暂停新任务
+        </button>
+        <button class="wu-link" @click="details = !details">
+          {{ details ? "收起" : "查看" }}诊断详情
+        </button>
+      </div>
+      <div v-if="manual && !link" class="wu-actions">
+        <select
+          v-if="choices.length > 1"
+          v-model="address"
+          aria-label="选择 Hub"
+        >
+          <option value="">选择 Hub</option>
+          <option v-for="url in choices" :key="url" :value="url">
+            {{ url.split("/app/")[0] }}
+          </option>
+        </select>
+        <input
+          v-else
+          class="wu-grow"
+          v-model="address"
+          placeholder="粘贴 Hub 项目看板链接"
+          aria-label="Hub 项目看板链接"
+        />
+        <button
+          class="primary"
+          :disabled="busy || !address.trim()"
+          @click="sync('start')"
+        >
+          继续
+        </button>
+      </div>
+      <p role="alert" v-if="error">{{ error }}</p>
+      <p v-if="details">
+        {{ link?.origin || "未确认 Hub 来源" }} ·
+        {{ verified ? "任务组件已通过启动检查。" : "组件尚未通过检查。" }}打开
+        Desktop 不会自动建立首次连接。<button
+          class="wu-link"
+          @click="emit('advanced')"
+        >
+          组件与诊断
+        </button>
+      </p>
+    </div>
+  </div>
+  <h2 class="wu-title">
+    连接检查<time v-if="checked">最近核对 {{ checked }}</time>
+  </h2>
+  <div class="wu-panel">
+    <div class="wu-row">
+      <Monitor />
+      <div class="wu-grow">
+        <b>本机功能</b>
+        <p>文件盘点、资源监控和本机记录</p>
+      </div>
+      <span class="wu-ok">可使用</span>
+    </div>
+    <div class="wu-row">
+      <Boxes />
+      <div class="wu-grow">
+        <b>任务连接组件</b>
+        <p>{{ verified ? "已通过兼容性检查" : "当前版本未通过核验" }}</p>
+      </div>
+      <span :class="verified ? 'wu-ok' : 'wu-warn'">{{
+        verified ? "正常" : "需要检查"
+      }}</span>
+    </div>
+    <div class="wu-row">
+      <ShieldCheck />
+      <div class="wu-grow">
+        <b>项目范围</b>
+        <p>包含之后新建的项目，不更改本机文件访问范围</p>
+      </div>
+      <span class="wu-muted">{{
+        connected
+          ? link?.projects + " 个项目"
+          : unavailable
+            ? "待核对"
+            : resuming
+              ? "核对中"
+              : "待连接"
+      }}</span>
+    </div>
+    <div class="wu-row">
+      <Cloud />
+      <div class="wu-grow">
+        <b>Hub 任务接收</b>
+        <p>{{ link?.origin || "连接后自动接收工单审核" }}</p>
+      </div>
+      <span :class="ready ? 'wu-ok' : 'wu-muted'">{{
+        ready ? "可接收" : paused ? "已暂停" : "未就绪"
+      }}</span>
+    </div>
+  </div>
+  <h2 class="wu-title">运行偏好</h2>
+  <div class="wu-panel">
+    <div class="wu-row">
+      <Layers />
+      <div class="wu-grow">
+        <b>工单审核</b>
+        <p>{{ link?.model || configured }}</p>
+      </div>
+      <button class="wu-link" @click="emit('ai')">AI 与模型</button>
+    </div>
+  </div>
+  <details v-if="link" class="wu-sheet">
+    <summary>管理连接</summary>
+    <p>停止 Hub 派发请先在 Hub 断开这台电脑。忘记连接仅移除本机记录。</p>
+    <button v-if="!forget" class="outline" @click="forget = true">
+      忘记本机连接</button
+    ><template v-else
+      ><button :disabled="busy" @click="sync('forget')">确认忘记</button
+      ><button @click="forget = false">取消</button></template
+    >
+  </details>
+</template>

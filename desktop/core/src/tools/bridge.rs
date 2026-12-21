@@ -720,3 +720,50 @@ mod tests {
         assert!(Binding::parse(&[0; 1025]).is_err());
     }
 }
+
+pub fn assistant_boards() -> Result<Vec<String>> {
+    let home = profile()?;
+    let image = home.join(r".local\bin\witchup.exe");
+    let mut pins = Pins::default();
+    pins.file(&image, CLIENT_SHA256)?;
+    let cwd = tempfile::tempdir()?;
+    pins.dir(cwd.path())?;
+    let env = super::process::environment(&home)?;
+    let run = |args: &[&str], input: &[u8]| -> Result<Value> {
+        let result = Run {
+            single_process: false,
+            image: &image,
+            cwd: cwd.path(),
+            env: env.clone(),
+            args,
+            input,
+            timeout: Duration::from_secs(30),
+        }
+        .execute(|_| Ok(()), || true)?;
+        if result.code != 0 || result.diagnostics > 0 {
+            return Err("client unavailable or diagnostic".into());
+        }
+        crate::unique::check(&result.stdout).map_err(|_| "ambiguous client reply")?;
+        serde_json::from_slice(&result.stdout).map_err(|_| "invalid client reply".into())
+    };
+
+    let rows = run(&["projects", "--access"], b"")?;
+    let mut boards = std::collections::BTreeMap::new();
+    for row in rows.as_array().ok_or("connections")? {
+        let (Some(raw), Some(id)) = (row["origin"].as_str(), row["project_id"].as_str()) else {
+            continue;
+        };
+        if row["unified_device"] != true
+            || !url::Url::parse(raw)
+                .is_ok_and(|u| u.scheme() == "https" && u.origin().ascii_serialization() == raw)
+            || id.len() != 36
+            || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        {
+            continue;
+        }
+        boards
+            .entry(raw)
+            .or_insert_with(|| format!("{raw}/app/#board?project={id}"));
+    }
+    Ok(boards.into_values().collect())
+}

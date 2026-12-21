@@ -62,6 +62,16 @@ pub async fn local_status(
         .map_err(|_| "读取中断")?
 }
 fn inspect(d: &Desktop, request: &str, cancel: Option<u64>) -> Result<Status, String> {
+    // A one-shot UI read never starts, stops or borrows a protocol session.
+    if request == "snapshot" && cancel.is_none() {
+        let last = witchup_core::service::last(&d.dir).map_err(|_| "无法读取上次完整结果")?;
+        let mut j = d.job.lock().unwrap();
+        return Ok(Status {
+            reply: call(&mut j, br#"{"action":"status"}"#),
+            job: (j.scan_job.id > 0).then(|| j.scan_job.clone()),
+            last,
+        });
+    }
     let (reply, job) = {
         let mut j = d.job.lock().unwrap();
         if cancel.is_some() && !j.service.bound_status(request.as_bytes()) {
