@@ -71,7 +71,7 @@ async function check(action: "default" | "select" | "recheck") {
   >
     <summary>本机工具检查</summary>
     <p>
-      仅核对安装文件。登录状态未检查，执行需另行授权。自选文件只在本次运行中记录，不会更改调度设置。
+      这里只检查安装文件，不检查登录状态。手动选择的文件仅用于本次核验，不改变任务使用的工具。
     </p>
     <div class="actions">
       <select

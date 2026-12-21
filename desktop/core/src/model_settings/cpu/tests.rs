@@ -66,6 +66,7 @@ fn explicit_review_sends_exact_preview_to_one_loopback_provider() -> crate::Resu
             let answer = json!({"decision":"ok","limits":"none","evidence":"sample","next":"wait"})
                 .to_string();
             let body = match protocol {
+                Protocol::Codex => unreachable!(),
                 Protocol::Ollama => json!({"message":{"content":answer}}),
                 Protocol::OpenAiCompatible => json!({"choices":[{"message":{"content":answer}}]}),
             }
@@ -163,5 +164,28 @@ fn refusal_revoke_and_settings_change_make_no_connection() -> crate::Result<()> 
         server.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn live_codex_cpu() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let choice = Preference {
+        protocol: Protocol::Codex,
+        endpoint: "codex://local".into(),
+        model: "Codex (OpenAI)".into(),
+        credential: Credential::Anonymous,
+        timeout_seconds: 90,
+    };
+    crate::model_settings::update(dir.path(), Use::Explain, 0, Some(choice))?;
+    let answer = explain(
+        dir.path(),
+        8,
+        &rows(),
+        || true,
+        |s| s.contains("OpenAI") && s.contains("样本数 3"),
+    )?;
+    assert!(!answer.decision.is_empty());
     Ok(())
 }

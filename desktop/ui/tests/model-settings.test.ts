@@ -26,7 +26,7 @@ it("reads on demand and saves only typed preferences for the selected purpose", 
   await v.get("[data-model-settings]").trigger("click");
   await flushPromises();
   expect(call).toHaveBeenCalledWith("model_settings_read", {
-    purpose: "explain",
+    purpose: "default",
   });
   for (const [name, value] of Object.entries({
     protocol: profile.protocol,
@@ -40,7 +40,7 @@ it("reads on demand and saves only typed preferences for the selected purpose", 
   await v.get("[data-save-profile]").trigger("click");
   await flushPromises();
   expect(call).toHaveBeenLastCalledWith("model_settings_update", {
-    purpose: "explain",
+    purpose: "default",
     expected: 0,
     edit: { action: "save", preference: profile },
   });
@@ -68,7 +68,7 @@ it("rejects inline secrets before IPC and never echoes host errors or retries a 
   await v.get("[data-clear-profile]").trigger("click");
   await flushPromises();
   expect(call).toHaveBeenLastCalledWith("model_settings_update", {
-    purpose: "explain",
+    purpose: "default",
     expected: 4,
     edit: { action: "clear" },
   });
@@ -118,7 +118,7 @@ it("clears a rejected stored profile only at its observed revision", async () =>
   await v.get("[data-clear-profile]").trigger("click");
   await flushPromises();
   expect(call).toHaveBeenLastCalledWith("model_settings_update", {
-    purpose: "explain",
+    purpose: "default",
     expected: 7,
     edit: { action: "clear" },
   });

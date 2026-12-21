@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { mount } from "@vue/test-utils";
-import { invoke } from "@tauri-apps/api/core";
+
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import Access from "../src/AccessSettings.vue";
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-const call = vi.mocked(invoke);
+const call = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (op: string, ...args: unknown[]) =>
+    op === "model_settings_read"
+      ? Promise.resolve({ preference: null })
+      : call(op, ...args),
+}));
 const active = {
   sequence: 7,
   check: "matched",
@@ -125,7 +130,7 @@ it("reports only checked identities and removes them on conflict or unavailable 
   const v = mount(Access);
   await vi.advanceTimersByTimeAsync(1);
   expect(v.text()).toContain("device-a");
-  expect(v.text()).toContain("仅文件信息");
+  expect(v.text()).toContain("仅读取文件信息");
   expect(v.text()).toContain("GPU 和磁盘性能");
   expect(v.text()).not.toContain("服务和监听端口");
   await vi.advanceTimersByTimeAsync(2000);
@@ -166,4 +171,46 @@ it("does not restore access from a late status reply", async () => {
   expect(v.text()).not.toContain("device-a");
   expect(v.find("[data-revoke-monitor]").exists()).toBe(false);
   v.unmount();
+});
+
+it("separates receiver failure from project access and keeps both AI paths discoverable", async () => {
+  call.mockResolvedValue({ ...active, receiver_check: "client" });
+  const v = mount(Access);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(v.text()).toContain("暂不能接收任务");
+  expect(v.text()).toContain("project-b");
+  await v.findAll(".settings-tabs button")[1].trigger("click");
+  expect(v.get("[data-model-settings]").isVisible()).toBe(true);
+  expect(v.text()).toContain("本机工具检查");
+  v.unmount();
+});
+
+it("keeps new scans and diagnostics out of general while retaining stop controls", async () => {
+  call.mockImplementation(async (op) =>
+    op === "access_status" ? active : op === "login_entry" ? false : null,
+  );
+  const v = mount(Access);
+  await vi.advanceTimersByTimeAsync(1);
+  await v.findAll(".settings-tabs button")[0].trigger("click");
+  await vi.advanceTimersByTimeAsync(1);
+  const general = v.get("section.wu-flat");
+  expect(general.text()).not.toContain("选择目录");
+  expect(general.text()).not.toContain("开启查询");
+  expect(general.get("[data-cancel-scan]").isVisible()).toBe(true);
+  expect(general.get("[data-revoke-monitor]").isVisible()).toBe(true);
+  expect(call.mock.calls.some(([op]) => op === "local_status")).toBe(false);
+  v.unmount();
+});
+
+it("项目范围随设备恢复更新，无需离开高级页", async () => {
+  call.mockResolvedValue(null);
+  const v = mount(Access, { props: { projectLabel: "正在核对 Hub 连接。" } });
+  try {
+    await v.findAll("button").find(b => b.text() === "高级")!.trigger("click");
+    expect(v.text()).toContain("正在核对 Hub 连接。");
+    await v.setProps({ projectLabel: "已连接 7 个项目。" });
+    expect(v.text()).toContain("已连接 7 个项目。");
+  } finally {
+    v.unmount();
+  }
 });

@@ -122,7 +122,7 @@ async function act(pair: boolean, restore = false) {
       {{
         store.state.proposal
           ? "本次调度状态见执行卡片。"
-          : "暂无待调度计划。请从可信启动器传入单次计划。"
+          : "本机暂未收到任务计划。若已发送，请在设置中检查设备连接。"
       }}
     </p>
     <p v-if="message && (!task || task.request === lastRequest)" role="status">

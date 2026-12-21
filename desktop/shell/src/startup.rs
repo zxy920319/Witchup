@@ -67,6 +67,44 @@ fn replace(key: &RegKey, old: &str, new: &str) -> io::Result<()> {
     key.delete_value(NAME)?;
     apply(key, new, true)
 }
+#[derive(Serialize)]
+pub struct LoginTarget {
+    current: String,
+    registered: Option<String>,
+    matches: bool,
+}
+fn inspect_target(key: &RegKey, path: &str) -> Result<LoginTarget, String> {
+    let cmd = command(path).ok_or("当前程序路径不适用")?;
+    let registered = match present(key, NAME, &cmd) {
+        Ok(false) => None,
+        Ok(true) => Some(path.to_owned()),
+        Err(_) => Some(
+            previous(key)
+                .map_err(
+                    |_| "无法识别 Windows 启动命令，已保留原项。请在 Windows 启动应用中核对。",
+                )?
+                .trim_matches('"')
+                .to_owned(),
+        ),
+    };
+    Ok(LoginTarget {
+        matches: registered.as_deref() == Some(path),
+        current: path.to_owned(),
+        registered,
+    })
+}
+#[tauri::command]
+pub fn login_target(window: tauri::WebviewWindow) -> Result<LoginTarget, String> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) || cfg!(feature = "smoke")
+    {
+        return Err("请在 WuMode 主窗口检查。".into());
+    }
+    let path = std::env::current_exe().map_err(|_| "无法读取当前程序位置")?;
+    let key = HKCU
+        .open_subkey_with_flags(RUN, KEY_QUERY_VALUE)
+        .map_err(|_| "无法读取 Windows 登录启动项")?;
+    inspect_target(&key, path.to_str().ok_or("无法读取当前路径")?)
+}
 #[tauri::command]
 pub async fn login_entry(
     window: tauri::WebviewWindow,
@@ -255,7 +293,7 @@ pub async fn uri_entry(
 ) -> Result<&'static str, String> {
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
- let live=||window.label()=="main"&&window.is_visible().unwrap_or(false)&&cfg!(debug_assertions)&&!cfg!(feature="smoke");
+ let live=||window.label()=="main"&&window.is_visible().unwrap_or(false)&&crate::product_enabled()&&!cfg!(feature="smoke");
  if !live(){return Err("窗口不可用".to_owned())}
  let _guard=d.candidates.try_lock().map_err(|_|"请稍后再试")?;
  witchup_core::tools::skill_sync::uri_handler(current_handler,register,|p|cleanup::confirm_action(&window,&format!("允许此 CLI 为当前 Windows 用户注册 witchup-core 链接？今后浏览器可请求启动 CLI。本次不打开链接。\n{p}"),windows_sys::w!("确认注册启动器")),live).map_err(|_|"无法核验 CLI 或注册结果，请重新检查。".to_owned())
@@ -290,5 +328,26 @@ fn handler_fixture() -> io::Result<()> {
     assert_eq!(handler(&base, "fixture", image)?, "verified");
     cmd.set_value("DelegateExecute", &"other")?;
     assert_eq!(handler(&base, "fixture", image)?, "conflict");
+    tx.rollback()
+}
+
+#[test]
+fn login_target_distinguishes_disabled_same_other_and_unknown() -> io::Result<()> {
+    let tx = Transaction::new()?;
+    let (key, _) = HKCU.create_subkey_transacted(
+        format!("Software\\WitchupLoginCheck{}", std::process::id()),
+        &tx,
+    )?;
+    let current = r"C:\App\WuMode.exe";
+    assert!(inspect_target(&key, current).unwrap().registered.is_none());
+    key.set_value(NAME, &command(current).unwrap())?;
+    assert!(inspect_target(&key, current).unwrap().matches);
+    let other = r"C:\Old\WuMode.exe";
+    key.set_value(NAME, &command(other).unwrap())?;
+    let result = inspect_target(&key, current).unwrap();
+    assert!(!result.matches);
+    assert_eq!(result.registered.as_deref(), Some(other));
+    key.set_value(NAME, &"unrecognized")?;
+    assert!(inspect_target(&key, current).is_err());
     tx.rollback()
 }

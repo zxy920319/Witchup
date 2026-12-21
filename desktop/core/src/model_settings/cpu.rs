@@ -2,7 +2,7 @@
 //! All local scopes below refer to the current desktop profile, never a Hub grant.
 #[cfg(test)]
 mod tests;
-use super::{Credential, Preference, Protocol, Use, read};
+use super::{Credential, Preference, Protocol, Use, effective};
 use crate::{
     explanation::{
         Assessment, Authentication, Destination, Explanation, Facts, ModelRoute, Purpose,
@@ -84,6 +84,7 @@ fn payload(p: &Preference, facts: Facts) -> Option<(url::Url, String)> {
         }
     }
     let path = match (p.protocol, url.path().trim_end_matches('/')) {
+        (Protocol::Codex, _) => "",
         (Protocol::Ollama, "" | "/api") => "/api/chat",
         (Protocol::OpenAiCompatible, "" | "/v1") => "/v1/chat/completions",
         _ => return None,
@@ -92,6 +93,9 @@ fn payload(p: &Preference, facts: Facts) -> Option<(url::Url, String)> {
     let prompt = format!(
         "{QUESTION} 样本数 {samples}，最新 {latest:.1}%，中位数 {median:.1}%，峰值 {peak:.1}%。"
     );
+    if p.protocol == Protocol::Codex {
+        return Some((url, prompt));
+    }
     let mut body =
         json!({"model":p.model,"stream":false,"messages":[{"role":"user","content":prompt}]});
     if p.protocol == Protocol::Ollama {
@@ -102,6 +106,7 @@ fn payload(p: &Preference, facts: Facts) -> Option<(url::Url, String)> {
 fn decode(protocol: Protocol, bytes: &[u8]) -> Option<Assessment> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let path = match protocol {
+        Protocol::Codex => return None,
         Protocol::Ollama => "/message/content",
         Protocol::OpenAiCompatible => "/choices/0/message/content",
     };
@@ -116,7 +121,7 @@ pub fn explain(
     review: impl FnOnce(&str) -> bool,
 ) -> Result<Assessment, &'static str> {
     let facts = summary(rows, generation).ok_or("samples")?;
-    let saved = read(dir, Use::Explain).map_err(|_| "settings")?;
+    let (override_revision, saved) = effective(dir, Use::Explain).map_err(|_| "settings")?;
     let p = saved.preference.ok_or("settings")?;
     let (url, body) = payload(&p, facts).ok_or("route")?;
     let endpoint = id(url.as_str());
@@ -151,8 +156,10 @@ pub fn explain(
     let session = Explanation::select(key, facts, now, until).map_err(|_| "samples")?;
     let valid = || {
         active()
-            && read(dir, Use::Explain).ok().is_some_and(|s| {
-                s.revision == saved.revision
+            && effective(dir, Use::Explain).ok().is_some_and(|(rev, s)| {
+                rev == override_revision
+                    && s.slot == saved.slot
+                    && s.revision == saved.revision
                     && s.preference
                         .as_ref()
                         .and_then(|v| serde_json::to_vec(v).ok())
@@ -163,10 +170,14 @@ pub fn explain(
             && Instant::now() < until
     };
     let mode = saved.slot.as_deref().unwrap_or("匿名");
-    let preview = format!(
-        "本机 CPU · 订阅 {generation} · 配置版本 {} · 本次有效 60 秒\nPOST {url}\n凭据：{mode}\n\n{body}\n\n请核实此服务是最终处理方。若存在代理转发或去向不明，请取消。确定仅允许本次发送。",
-        saved.revision
-    );
+    let preview = if p.protocol == Protocol::Codex {
+        format!("使用本机 Codex 登录，将以下 CPU 摘要发送至 OpenAI。仅本次有效。\n\n{body}")
+    } else {
+        format!(
+            "本机 CPU · 订阅 {generation} · 配置版本 {} · 本次有效 60 秒\nPOST {url}\n凭据：{mode}\n\n{body}\n\n请核实此服务是最终处理方。若存在代理转发或去向不明，请取消。确定仅允许本次发送。",
+            saved.revision
+        )
+    };
     let failure = Cell::new("changed");
     session
         .ask_reviewed(
@@ -185,6 +196,11 @@ pub fn explain(
                     .min(until.saturating_duration_since(Instant::now()));
                 if timeout.as_millis() == 0 {
                     return Err("expired".into());
+                }
+                if p.protocol == Protocol::Codex {
+                    let text = crate::tools::harness::codex_json(&body, valid)?;
+                    failure.set("invalid");
+                    return Ok(serde_json::from_str::<Assessment>(&text)?);
                 }
                 let bytes = crate::model_http::send(
                     &url,

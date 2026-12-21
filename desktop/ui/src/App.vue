@@ -37,8 +37,60 @@ import LocalMonitor from "./LocalMonitor.vue";
 import SpaceMap from "./SpaceMap.vue";
 import AccessSettings from "./AccessSettings.vue";
 const settings = ref(false);
+const connected = ref<boolean>();
+const projectScope = ref("正在检查…");
+const pendingDevice = ref("");
+let connectionTimer = 0,
+  disposed = false;
+async function checkDevice() {
+  try {
+    const link = await invoke<{ projects: number; phase?: string } | null>(
+      "assistant_connection",
+      { start: null, forget: null, open: false },
+    );
+    connected.value = !!link?.projects;
+    projectScope.value = link?.projects
+      ? "已连接 " + link.projects + " 个项目。"
+      : !link
+        ? "尚未连接 Hub。"
+        : link.phase === "unavailable"
+          ? "暂时无法核对项目范围。"
+          : link.phase === "recovering" || link.phase === "checking"
+            ? "正在核对 Hub 连接。"
+            : "等待 Hub 确认连接。";
+    pendingDevice.value = !link
+      ? ""
+      : link.phase === "unavailable"
+        ? "待核对"
+        : link.phase === "recovering"
+          ? "恢复中"
+          : link.phase === "checking"
+            ? "检查中"
+            : "待确认";
+  } catch {
+    connected.value = undefined;
+    projectScope.value = "暂时无法读取项目范围。";
+  }
+  if (!disposed) connectionTimer = window.setTimeout(checkDevice, 8000);
+}
+onMounted(checkDevice);
+onUnmounted(() => {
+  disposed = true;
+  clearTimeout(connectionTimer);
+});
+function navigateRail(e: MouseEvent) {
+  const button = (e.target as HTMLElement).closest("button");
+  if (
+    button &&
+    !button.hasAttribute("data-access") &&
+    !button.closest("dialog")
+  )
+    settings.value = false;
+}
 import type { Metric } from "./monitor";
-const metric = ref<Metric | "gpu" | "receive" | "send" | "read" | "write">("cpu");
+const metric = ref<Metric | "gpu" | "receive" | "send" | "read" | "write">(
+  "cpu",
+);
 const historyLimit = ref(30);
 import SavedAnswer from "./SavedAnswer.vue";
 import Proposal from "./Proposal.vue";
@@ -110,7 +162,6 @@ function openInventory(history: boolean, modelsOnly = false) {
   });
 }
 function openMonitor() {
-
   historyPoint.value = undefined;
   section.value = "monitor";
   const saved = returnPoint;
@@ -123,12 +174,24 @@ function openMonitor() {
 }
 const startupChecks = {
   checking: "正在通过 Client 核对 Hub 执行记录…",
-  expired: "Hub 授权已到期，请在设备与权限中重新核对。",
+  expired: "Hub 授权已到期，请在设置中重新核对。",
   matched: "已核对 Hub 执行记录。此结果仅供查看。",
   mismatch: "绑定或执行记录与 Hub 不一致，未接管任务。",
   unavailable: "未能核对 Hub 执行记录。本机盘点仍可使用。",
 };
 const store = useInventory();
+watch(
+  () => store.state.start_settings,
+  (start) => {
+    if (start) settings.value = true;
+  },
+  { once: true },
+);
+let previousScroll = 0;
+watch(settings, (open) => {
+  if (open) previousScroll = window.scrollY;
+  nextTick(() => window.scrollTo(0, open ? 0 : previousScroll));
+});
 // A connectivity hint can invalidate a result, never grant access. Wait for
 // the native sequence barrier before displaying either polling stream again.
 const offline = ref(!navigator.onLine);
@@ -235,13 +298,28 @@ watch([() => store.modelsOnly, () => store.minimum], () => {
   clearTimeout(debounce);
   void store.load();
 });
-async function showTasks() {
+async function showTasks(request?: string) {
+  settings.value = false;
   section.value = "tasks";
   await nextTick();
+  if (request) {
+    const target = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-proposal-request]"),
+    ).find((el) => el.dataset.proposalRequest === request);
+    if (target) {
+      target.focus();
+      target.scrollIntoView?.({ block: "center" });
+      return;
+    }
+  }
   document.querySelector<HTMLElement>("[data-tasks]")?.focus();
 }
 function keys(e: KeyboardEvent) {
-  if (settings.value) return;
+  if (settings.value) {
+    if (e.key === "Escape" && !document.querySelector("dialog[open]"))
+      settings.value = false;
+    return;
+  }
   if (
     !panel.value?.$el.isConnected ||
     e.defaultPrevented ||
@@ -261,7 +339,10 @@ function keys(e: KeyboardEvent) {
           : null;
   if (page) {
     e.preventDefault();
-    if (!e.repeat) panel.value?.open(page);
+    if (!e.repeat) {
+      if (page === "access") settings.value = true;
+      else panel.value?.open(page);
+    }
     return;
   }
   const filter = document.querySelector<HTMLInputElement>(
@@ -346,26 +427,28 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <aside>
-    <div class="brand">
-      WuMode
-    </div>
+  <aside
+    class="wu-rail"
+    :class="{ configuring: settings }"
+    @click.capture="navigateRail"
+  >
+    <div class="brand">WuMode</div>
     <p>本机存储</p>
     <button
-      :class="{ selected: section === 'files' }"
+      :class="{ selected: !settings && section === 'files' }"
       @click="section = 'files'"
     >
       <HardDrive />文件盘点
     </button>
     <button
-      :class="{ selected: section === 'history' }"
+      :class="{ selected: !settings && section === 'history' }"
       @click="section = 'history'"
     >
       <History />扫描历史
     </button>
     <button
       data-monitor
-      :class="{ selected: section === 'monitor' }"
+      :class="{ selected: !settings && section === 'monitor' }"
       @click="openMonitor()"
     >
       <Activity />本机监控
@@ -382,89 +465,122 @@ onUnmounted(() => {
     <small v-if="stopStatus && !monitoring" role="alert">{{
       stopStatus
     }}</small>
-    <button
-      data-staging
-      :class="{ selected: section === 'staging' }"
-      @click="section = 'staging'"
-    >
-      <FolderSync />跨卷暂存
-    </button>
-    <button
-      data-cleanup
-      :class="{ selected: section === 'cleanup' }"
-      @click="section = 'cleanup'"
-    >
-      <ShieldCheck />清理与恢复
-    </button>
-    <button
-      data-apps
-      :class="{ selected: section === 'apps' }"
-      @click="section = 'apps'"
-    >
-      <Boxes />安装清单
-    </button>
-    <button
-      data-processes
-      :class="{ selected: section === 'processes' }"
-      @click="section = 'processes'"
-    >
-      <Cpu />本机进程
-    </button>
-    <button
-      data-environment
-      :class="{ selected: section === 'environment' }"
-      @click="section = 'environment'"
-    >
-      <Boxes />工具环境
-    </button>
-    <button
-      data-report
-      :class="{ selected: section === 'report' }"
-      @click="section = 'report'"
-    >
-      <Clock3 />巡检与报告<span v-if="store.state.capacity_notice" role="alert">
-        · 容量提醒</span
+    <details>
+      <summary>更多本机工具</summary>
+      <button
+        data-staging
+        :class="{ selected: !settings && section === 'staging' }"
+        @click="section = 'staging'"
       >
-    </button>
-    <button
-      data-editor
-      :class="{ selected: section === 'edits' }"
-      @click="section = 'edits'"
-    >
-      <Files />文本编辑
-    </button>
+        <FolderSync />跨卷暂存
+      </button>
+      <button
+        data-cleanup
+        :class="{ selected: !settings && section === 'cleanup' }"
+        @click="section = 'cleanup'"
+      >
+        <ShieldCheck />清理与恢复
+      </button>
+      <button
+        data-apps
+        :class="{ selected: !settings && section === 'apps' }"
+        @click="section = 'apps'"
+      >
+        <Boxes />安装清单
+      </button>
+      <button
+        data-processes
+        :class="{ selected: !settings && section === 'processes' }"
+        @click="section = 'processes'"
+      >
+        <Cpu />本机进程
+      </button>
+      <button
+        data-environment
+        :class="{ selected: !settings && section === 'environment' }"
+        @click="section = 'environment'"
+      >
+        <Boxes />工具环境
+      </button>
+      <button
+        data-report
+        :class="{ selected: !settings && section === 'report' }"
+        @click="section = 'report'"
+      >
+        <Clock3 />巡检与报告<span
+          v-if="store.state.capacity_notice"
+          role="alert"
+        >
+          · 容量提醒</span
+        >
+      </button>
+      <button
+        data-editor
+        :class="{ selected: !settings && section === 'edits' }"
+        @click="section = 'edits'"
+      >
+        <Files />文本编辑
+      </button>
+
+      <button
+        data-observe
+        :class="{ selected: !settings && section === 'observe' }"
+        @click="section = 'observe'"
+      >
+        <Clock3 />授权观察
+      </button>
+    </details>
     <p>Assistant</p>
     <button
-      data-observe
-      :class="{ selected: section === 'observe' }"
-      @click="section = 'observe'"
-    >
-      <Clock3 />授权观察
-    </button>
-    <button
       data-tasks
-      :class="{ selected: section === 'tasks' }"
+      :class="{ selected: !settings && section === 'tasks' }"
       @click="section = 'tasks'"
     >
-      <ListChecks />受托任务{{
+      <ListChecks />任务中心{{
         store.state.batch?.length ? " · " + store.state.batch.length : ""
       }}
     </button>
     <SavedAnswer ref="saved" />
-    <button data-access @click="settings = true">
-      <ShieldCheck />设备与权限
+    <button
+      data-access
+      :class="{ selected: settings }"
+      @click="settings = true"
+    >
+      <ShieldCheck />设置
     </button>
-    <small><ShieldCheck />文件操作需授权</small>
-    <button class="panel-link" @click="panel?.open('inbox')">设备收件箱</button>
+    <button data-access class="device-foot" @click="settings = true">
+      <HardDrive /><span
+        >这台电脑<small
+          ><i :class="{ online: connected && !store.state.paused }" />{{
+            store.state.paused
+              ? "已暂停"
+              : connected === undefined
+                ? "待检查"
+                : connected
+                  ? "已连接"
+                  : pendingDevice
+                    ? pendingDevice
+                    : "未连接"
+          }}</small
+        ></span
+      >
+    </button>
+    <button class="panel-link" @click="panel?.open('inbox')">需处理</button>
     <button @click="panel?.open('help')">快捷键 · F1</button>
-    <button @click="panel?.open('access')"><ShieldCheck />执行与权限</button>
+
     <button @click="invoke('quit_desktop')">退出 WuMode / Quit</button>
   </aside>
   <AccessSettings
+    :project-label="projectScope"
     v-if="settings"
     :offline="offline"
     :binding-floor="bindingFloor"
     @retry="connectionChanged()"
+    :paused="store.state.paused"
+    @tasks="
+      settings = false;
+      showTasks();
+    "
     @close="settings = false"
     @refresh="store.refresh"
   />
@@ -479,7 +595,9 @@ onUnmounted(() => {
   <LocalMonitor
     v-if="monitoring || monitorActive"
     v-show="monitoring"
-    ref="monitor" v-model:metric="metric" v-model:limit="historyLimit"
+    ref="monitor"
+    v-model:metric="metric"
+    v-model:limit="historyLimit"
     :visible="monitoring"
     @active="monitorActive = $event"
     @stopping="updateStop"
@@ -507,7 +625,12 @@ onUnmounted(() => {
   <Applications v-else-if="section === 'apps'" :size="size" />
   <Cleanup v-else-if="section === 'cleanup'" />
   <Staging v-else-if="section === 'staging'" />
-  <TaskHistory v-else-if="section === 'tasks'" @open="saved?.select($event)" />
+  <TaskHistory
+    :connected="connected"
+    @settings="settings = true"
+    v-else-if="section === 'tasks'"
+    @open="saved?.select($event)"
+  />
   <main v-else-if="!monitoring">
     <button v-if="historyPoint" data-back-history @click="backToHistory">
       <ChevronLeft />返回扫描历史
@@ -544,7 +667,9 @@ onUnmounted(() => {
       <button
         v-else
         :class="historyView ? 'primary' : 'outline'"
-        :disabled="store.stale || store.busy || store.state.paused || !store.state.ready"
+        :disabled="
+          store.stale || store.busy || store.state.paused || !store.state.ready
+        "
         @click="store.start(hash, hash && reconcile, excludePrivate)"
       >
         <FolderOpen />{{ store.pending ? "等待选择…" : "选择文件夹" }}
@@ -631,7 +756,10 @@ onUnmounted(() => {
       卷离线，本次未更新盘点。恢复后请重新选择目录。
     </p>
     <p role="status" v-if="!historyView && store.last?.status === 'partial'">
-      部分项目离线或读取失败，当前仅显示可读取的项目。本次不更新完整基线，也不统计增减。<span v-if="store.history.some(row => row.status === 'complete')">已保留上次完整基线</span>
+      部分项目离线或读取失败，当前仅显示可读取的项目。本次不更新完整基线，也不统计增减。<span
+        v-if="store.history.some((row) => row.status === 'complete')"
+        >已保留上次完整基线</span
+      >
     </p>
     <template v-if="historyView">
       <section v-if="store.history.length">
@@ -649,8 +777,18 @@ onUnmounted(() => {
           <tbody>
             <tr v-for="row in store.history" :key="row.id">
               <td>
-                <span v-if="row.id === store.last?.id">{{ date(row.started) }} · </span><button v-if="row.id === store.last?.id" :data-scan-row="row.id" @click="openResult(row.id)">查看明细</button>
-                <span v-else tabindex="-1" :data-scan-row="row.id">{{ date(row.started) }}</span>
+                <span v-if="row.id === store.last?.id"
+                  >{{ date(row.started) }} · </span
+                ><button
+                  v-if="row.id === store.last?.id"
+                  :data-scan-row="row.id"
+                  @click="openResult(row.id)"
+                >
+                  查看明细
+                </button>
+                <span v-else tabindex="-1" :data-scan-row="row.id">{{
+                  date(row.started)
+                }}</span>
               </td>
               <td style="white-space: normal; overflow-wrap: anywhere">
                 {{ row.quick ? "快速 · " : ""

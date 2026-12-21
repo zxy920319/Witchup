@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { Search } from "@lucide/vue";
 type Status = {
   reply: { code: string; state: string; epoch: number; actions: string[] };
   job: { id: number; state: string } | null;
@@ -9,6 +10,7 @@ type Status = {
 const info = ref<Status>(),
   busy = ref(false),
   error = ref("");
+const feedback = ref("");
 const labels: Record<string, string> = {
   offline: "未启动",
   ready: "就绪",
@@ -20,28 +22,18 @@ const labels: Record<string, string> = {
   failed: "失败",
   partial: "部分完成",
 };
-async function check(action = "status", cancel: number | null = null) {
+async function check() {
   if (busy.value) return;
   busy.value = true;
   error.value = "";
-  const epoch =
-    ["stop", "restart"].includes(action) || cancel
-      ? info.value?.reply.epoch
-      : undefined;
+  info.value = undefined;
   try {
-    const result = await invoke<Status>("local_status", {
-      request: JSON.stringify({ action, epoch }),
-      cancel,
+    info.value = await invoke<Status>("local_status", {
+      request: "snapshot",
+      cancel: null,
     });
-    if (result.reply.code !== "ok")
-      throw new Error(
-        result.reply.code === "busy"
-          ? "请等待本次操作结束"
-          : "连接已变化，请刷新",
-      );
-    info.value = result;
+    feedback.value = "查询完成 · " + new Date().toLocaleTimeString("zh-CN");
   } catch (e) {
-    info.value = undefined;
     error.value = String(e);
   } finally {
     busy.value = false;
@@ -49,37 +41,41 @@ async function check(action = "status", cancel: number | null = null) {
 }
 </script>
 <template>
-  <section>
-    <p>本机状态接口 · {{ info ? labels[info.reply.state] : "未查询" }}</p>
-    <button data-health :disabled="busy" @click="check()">查询</button>
-    <template v-if="info">
-      <button
-        v-if="info.reply.actions.includes('start')"
-        :disabled="busy"
-        @click="check('start')"
-      >
-        启动
-      </button>
-      <template v-else>
-        <button :disabled="busy" @click="check('restart')">重启</button>
-        <button :disabled="busy" @click="check('stop')">停止接口</button>
-        <p v-if="info.last">
-          上次完整扫描 ·
-          {{ new Date(info.last.started * 1000).toLocaleString() }} ·
-          {{ info.last.files }} 个文件
-        </p>
-        <p v-if="info.job">
-          本次运行 #{{ info.job.id }} · {{ labels[info.job.state] }}
-          <button
-            v-if="info.job.state === 'running'"
-            :disabled="busy"
-            @click="check('status', info.job.id)"
-          >
-            取消这次扫描
-          </button>
-        </p>
-      </template></template
-    >
-    <p role="alert" v-if="error">{{ error }}</p>
-  </section>
+  <div class="wu-row">
+    <Search />
+    <div class="wu-grow">
+      <b>本次扫描与上次完整盘点</b>
+      <p role="status">
+        {{
+          busy
+            ? "查询中…"
+            : info
+              ? feedback
+              : "只读取这台电脑上的记录，不会开始扫描。"
+        }}
+      </p>
+    </div>
+    <button class="wu-link" data-health :disabled="busy" @click="check">
+      {{ info ? "重新查询" : "查询记录" }}
+    </button>
+  </div>
+  <div class="wu-row" v-if="info && (info.last || info.job)">
+    <div class="wu-grow">
+      <p v-if="info.last">
+        上次完整扫描 ·
+        {{ new Date(info.last.started * 1000).toLocaleString("zh-CN") }} ·
+        {{ info.last.files }} 个文件
+      </p>
+      <p v-if="info.job">
+        本次运行 #{{ info.job.id }} · {{ labels[info.job.state] }}
+        <span v-if="info.job.state === 'running'"
+          >如需取消，请前往「通用」中的本机活动。</span
+        >
+      </p>
+    </div>
+  </div>
+  <p class="wu-row" v-if="info && !info.last && !info.job">
+    当前没有扫描，也没有完整盘点记录。
+  </p>
+  <p class="wu-row" role="alert" v-if="error">{{ error }}</p>
 </template>

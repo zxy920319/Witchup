@@ -69,7 +69,7 @@ it("keeps a local comparison read-only and discards stale results on cancel", as
   call.mockResolvedValueOnce(pair).mockResolvedValueOnce(null);
   const view = mount(UpdateCheck);
   expect(call).not.toHaveBeenCalled();
-  await view.get("button").trigger("click");
+  await view.get("[data-compare]").trigger("click");
   await flushPromises();
   expect(view.text()).toContain("当前 0.1.0 → 目标 0.1.1");
   expect(view.text()).toContain("暂缓更新");
@@ -78,7 +78,7 @@ it("keeps a local comparison read-only and discards stale results on cancel", as
   expect(view.text()).not.toContain("文件扫描");
   expect(view.text()).toContain("桌面宿主、文件组件");
   expect(view.text()).toContain("内部演练");
-  await view.get("button").trigger("click");
+  await view.get("[data-compare]").trigger("click");
   await flushPromises();
   expect(view.text()).not.toContain("0.1.1");
   expect(view.text()).not.toContain("无法验证");
@@ -89,15 +89,15 @@ it("disables repeat selection and hides native errors", async () => {
   let reject!: (error: Error) => void;
   call.mockImplementationOnce(() => new Promise((_, fail) => (reject = fail)));
   const view = mount(UpdateCheck);
-  await view.get("button").trigger("click");
-  expect(view.get("button").element.disabled).toBe(true);
-  await view.get("button").trigger("click");
+  await view.get("[data-compare]").trigger("click");
+  expect(view.get("[data-compare]").element.disabled).toBe(true);
+  await view.get("[data-compare]").trigger("click");
   expect(call).toHaveBeenCalledTimes(1);
   reject(new Error("private-path"));
   await flushPromises();
   expect(view.text()).toContain("无法验证");
   expect(view.text()).not.toContain("private-path");
-  expect(view.get("button").element.disabled).toBe(false);
+  expect(view.get("[data-compare]").element.disabled).toBe(false);
   view.unmount();
 });
 it("distinguishes no update from a denied rollback", async () => {
@@ -114,10 +114,10 @@ it("distinguishes no update from a denied rollback", async () => {
       target: "0.0.9",
     });
   const view = mount(UpdateCheck);
-  await view.get("button").trigger("click");
+  await view.get("[data-compare]").trigger("click");
   await flushPromises();
   expect(view.text()).toContain("无需更新");
-  await view.get("button").trigger("click");
+  await view.get("[data-compare]").trigger("click");
   await flushPromises();
   expect(view.text()).toContain("回退前需保留新增数据");
   expect(view.text()).not.toContain("无需更新");

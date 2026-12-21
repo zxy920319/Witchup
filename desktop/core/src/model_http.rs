@@ -46,6 +46,46 @@ pub(crate) fn send(
     json: Option<&[u8]>,
     slot: Option<&str>,
 ) -> io::Result<Vec<u8>> {
+    transfer(
+        url,
+        timeout,
+        active,
+        json,
+        slot.map(authorization).transpose()?,
+    )
+}
+
+#[derive(Debug)]
+pub(crate) struct AssistantDenied;
+impl std::fmt::Display for AssistantDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hub did not accept the device")
+    }
+}
+impl std::error::Error for AssistantDenied {}
+
+pub(crate) fn assistant(url: &url::Url, json: &[u8], token: &str) -> io::Result<Vec<u8>> {
+    if url.scheme() != "https" || token.len() != 64 || !token.bytes().all(|v| v.is_ascii_hexdigit())
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let header = Secret(PREFIX.encode_utf16().chain(token.encode_utf16()).collect());
+    transfer(
+        url,
+        Duration::from_secs(5),
+        || true,
+        Some(json),
+        Some(header),
+    )
+}
+
+fn transfer(
+    url: &url::Url,
+    timeout: Duration,
+    active: impl Fn() -> bool,
+    json: Option<&[u8]>,
+    secret: Option<Secret>,
+) -> io::Result<Vec<u8>> {
     let deadline = Instant::now() + timeout;
     let ms = timeout.as_millis() as i32;
     let host = wide(url.host_str().ok_or(io::ErrorKind::InvalidInput)?);
@@ -55,7 +95,7 @@ pub(crate) fn send(
         .ok_or(io::ErrorKind::InvalidInput)?;
     let flags = match url.scheme() {
         "https" => WINHTTP_FLAG_SECURE,
-        "http" if slot.is_none() && url.host_str() == Some("127.0.0.1") => 0,
+        "http" if secret.is_none() && url.host_str() == Some("127.0.0.1") => 0,
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
     let valid = || {
@@ -107,7 +147,17 @@ pub(crate) fn send(
                 WINHTTP_ADDREQ_FLAG_ADD,
             ))?;
         }
-        let secret = slot.map(authorization).transpose()?;
+
+        // Hub requires same-origin POSTs even from the native assistant.
+        if url.path().starts_with("/assistant/v1/") && secret.is_some() {
+            let origin = wide(&format!("Origin: {}", url.origin().ascii_serialization()));
+            check(WinHttpAddRequestHeaders(
+                req.0,
+                origin.as_ptr(),
+                u32::MAX,
+                WINHTTP_ADDREQ_FLAG_ADD,
+            ))?;
+        }
         if let Some(header) = &secret {
             check(WinHttpAddRequestHeaders(
                 req.0,
@@ -131,6 +181,11 @@ pub(crate) fn send(
             null_mut(),
         ))?;
         if status != 200 {
+            #[cfg(test)]
+            eprintln!("HTTP status {status}");
+            if url.path() == "/assistant/v1/projects" && matches!(status, 401 | 403) {
+                return Err(io::Error::other(AssistantDenied));
+            }
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut data = Vec::new();
