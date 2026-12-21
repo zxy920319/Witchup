@@ -1,7 +1,8 @@
 #requires -Version 7.2
 [CmdletBinding()]
 param([string]$WixArchive, [switch]$Rehearsal, [switch]$DownloadWix,
-      [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool, [string]$InternalVerifier, [string]$ClientHash)
+      [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool, [string]$InternalVerifier, [string]$ClientHash,
+      [string]$DesktopRpcHash = $env:WITCHUP_DESKTOP_RPC_V1_SHA256)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
@@ -9,6 +10,10 @@ $previousWorker = $env:WITCHUP_PACKAGE_WORKER
 $previousCert = $env:WITCHUP_WORKER_CERT_SHA256
 $previousImage = $env:WITCHUP_WORKER_IMAGE_SHA256
 $previousMft = $env:WITCHUP_MFT_IMAGE_SHA256
+$previousRpc = $env:WITCHUP_DESKTOP_RPC_V1_SHA256
+if (!$Rehearsal -and !$InternalVerifier -and ($DesktopRpcHash -notmatch '^[a-fA-F0-9]{64}$' -or $DesktopRpcHash -match '^0+$')) {
+    throw 'Task reception requires a separately approved -DesktopRpcHash.'
+}
 $previousClient = $env:WITCHUP_CLIENT_SHA256
 if (!$Rehearsal -and !$InternalVerifier -and ($ClientHash -notmatch '^[A-Fa-f0-9]{64}$' -or $ClientHash -match '^0+$')) {
     throw 'A production build requires the reviewed Client SHA-256 (-ClientHash).'
@@ -73,6 +78,7 @@ try {
     # Rehearsals stay diagnostic-only even on a developer machine with local RC pins.
     $env:WITCHUP_WORKER_CERT_SHA256 = $null
     $env:WITCHUP_WORKER_IMAGE_SHA256 = $null
+    $env:WITCHUP_DESKTOP_RPC_V1_SHA256 = $null
     $env:WITCHUP_CLIENT_SHA256 = $null
     $env:WITCHUP_MFT_IMAGE_SHA256 = $null
     $images = @('WuMode.exe','WuMode-File-Worker.exe')
@@ -83,6 +89,7 @@ try {
         if (!$publisher -or $publisher.Thumbprint -ne $SignerThumbprint) { throw 'Worker publisher mismatch' }
         $env:WITCHUP_WORKER_CERT_SHA256 = $publisher.GetCertHashString('SHA256')
         $env:WITCHUP_WORKER_IMAGE_SHA256 = (Get-FileHash -LiteralPath $env:WITCHUP_PACKAGE_WORKER).Hash
+        $env:WITCHUP_DESKTOP_RPC_V1_SHA256 = $DesktopRpcHash.ToLowerInvariant()
         $env:WITCHUP_CLIENT_SHA256 = $ClientHash.ToLowerInvariant()
         cargo build --offline --locked --release -p witchup-core --bin WuMode-MFT
         if ($LASTEXITCODE) {throw 'MFT build failed'}
@@ -173,6 +180,7 @@ try {
     $env:WITCHUP_WORKER_CERT_SHA256 = $previousCert
     $env:WITCHUP_WORKER_IMAGE_SHA256 = $previousImage
     $env:WITCHUP_MFT_IMAGE_SHA256 = $previousMft
+    $env:WITCHUP_DESKTOP_RPC_V1_SHA256 = $previousRpc
     $env:WITCHUP_CLIENT_SHA256 = $previousClient
     $env:WITCHUP_PACKAGE_WORKER = $previousWorker
     Pop-Location
