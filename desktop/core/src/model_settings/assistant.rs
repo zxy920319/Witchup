@@ -38,7 +38,7 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     }
     Ok(b)
 }
-fn id() -> Result<String> {
+pub(crate) fn id() -> Result<String> {
     Ok(uuid(random()?))
 }
 fn db(dir: &Path) -> Result<rusqlite::Connection> {

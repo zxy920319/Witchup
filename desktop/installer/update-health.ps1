@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SignerThumbprint,
     [Parameter(Mandatory,ParameterSetName='Installed')][string]$Baseline,
     [Parameter(Mandatory,ParameterSetName='Fixture')][switch]$PayloadOnly,
+    [switch]$PreviousVersion,
     [switch]$InternalSigned
 )
 $ErrorActionPreference='Stop'
@@ -74,7 +75,12 @@ try {
         $hostReport.tool_trust -cne 'not_granted' -or $worker -cne "witchup-file-worker $Version WF01") {
         throw 'Runtime and package disagree'
     }
-    [ordered]@{version=$Version; protocol='WF01'; runtime_verified=$true; registration_verified=(!$PayloadOnly); replay=$false} | ConvertTo-Json -Compress
+    $checkReceiver = !$InternalSigned -and !$PreviousVersion
+    if ($checkReceiver) {
+        . "$PSScriptRoot/receiver-gate.ps1"
+        Assert-TaskReceiver $root $manifest
+    }
+    [ordered]@{receiver_verified=$checkReceiver; version=$Version; protocol='WF01'; runtime_verified=$true; registration_verified=(!$PayloadOnly); replay=$false} | ConvertTo-Json -Compress
 } finally {
     foreach ($stream in $locks) { $stream.Dispose() }
 }

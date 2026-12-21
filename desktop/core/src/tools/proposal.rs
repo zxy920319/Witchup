@@ -398,6 +398,16 @@ struct Client {
     cwd: tempfile::TempDir,
     image: std::path::PathBuf,
 }
+#[derive(Debug)]
+struct InvalidClientSignature;
+
+impl std::fmt::Display for InvalidClientSignature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Client signature validation failed")
+    }
+}
+impl std::error::Error for InvalidClientSignature {}
+
 fn pinned_client(pins: &mut Pins) -> Result<std::path::PathBuf> {
     let (image, digest) = if cfg!(debug_assertions)
         || (cfg!(feature = "local-rc") && option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256").is_none())
@@ -414,7 +424,7 @@ fn pinned_client(pins: &mut Pins) -> Result<std::path::PathBuf> {
     };
     let file = pins.file(&image, digest.ok_or("missing client protocol pin")?)?;
     if !cfg!(debug_assertions) && option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256").is_some() {
-        super::package::signed(&image, &file)?;
+        super::package::signed(&image, &file).map_err(|_| InvalidClientSignature)?;
     }
     Ok(image)
 }
@@ -422,9 +432,34 @@ fn pinned_client(pins: &mut Pins) -> Result<std::path::PathBuf> {
 pub fn check_client() -> Result<()> {
     pinned_client(&mut Pins::default()).map(|_| ())
 }
-pub fn task_client_ready() -> bool {
-    (cfg!(debug_assertions) || option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256").is_some())
-        && check_client().is_ok()
+fn receiver_failure(error: &(dyn std::error::Error + 'static)) -> &'static str {
+    if error.is::<InvalidClientSignature>() {
+        "CLIENT_SIGNATURE_INVALID"
+    } else if error.is::<super::package::DigestMismatch>() {
+        "CLIENT_HASH_MISMATCH"
+    } else if error.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        "CLIENT_NOT_FOUND"
+    } else {
+        "CLIENT_CHECK_FAILED"
+    }
+}
+
+pub fn task_client_status() -> &'static str {
+    if !cfg!(debug_assertions) && option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256").is_none() {
+        return "RPC_PIN_MISSING";
+    }
+    match check_client() {
+        Ok(()) => "verified",
+        Err(error) => receiver_failure(error.as_ref()),
+    }
+}
+
+#[test]
+fn distinguishes_receiver_failures() {
+    use std::io::{Error, ErrorKind};
+    assert_eq!(receiver_failure(&InvalidClientSignature), "CLIENT_SIGNATURE_INVALID");
+    assert_eq!(receiver_failure(&Error::from(ErrorKind::NotFound)), "CLIENT_NOT_FOUND");
+    assert_eq!(receiver_failure(&Error::from(ErrorKind::PermissionDenied)), "CLIENT_CHECK_FAILED");
 }
 
 impl Client {

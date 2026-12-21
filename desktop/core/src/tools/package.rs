@@ -384,6 +384,16 @@ fn target(path: &Path) -> Result<PathBuf> {
     }
     Ok(t)
 }
+#[derive(Debug)]
+pub(super) struct DigestMismatch(&'static str, usize);
+
+impl std::fmt::Display for DigestMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} release digest mismatch at index {}", self.0, self.1)
+    }
+}
+impl std::error::Error for DigestMismatch {}
+
 impl Pins {
     pub(super) fn dir(&mut self, p: &Path) -> Result<()> {
         if self.dirs.contains_key(p) {
@@ -453,11 +463,7 @@ impl Pins {
                 ARCHIVE => "archive",
                 _ => "external",
             };
-            return Err(format!(
-                "{component} release digest mismatch at index {}",
-                self.files.len()
-            )
-            .into());
+            return Err(DigestMismatch(component, self.files.len()).into());
         }
         f.rewind()?;
         self.files.push(f.try_clone()?);

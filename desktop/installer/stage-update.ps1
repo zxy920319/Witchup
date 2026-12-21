@@ -85,7 +85,7 @@ try {
         $sig = Get-AuthenticodeSignature -LiteralPath $part
         if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
             $sig.SignerCertificate.Thumbprint -ne $SignerThumbprint) { throw 'Package publisher mismatch' }
-        & (Join-Path $PSScriptRoot 'check-layout.ps1') $part $Version
+        & (Join-Path $PSScriptRoot 'check-layout.ps1') $part $Version -IncludeMft:(!$InternalSigned)
     } finally { $lock.Dispose() }
     if (!$InternalSigned -and $sig.SignerCertificate.Subject -eq $sig.SignerCertificate.Issuer) {
         throw 'Self-signed package requires explicit internal mode'

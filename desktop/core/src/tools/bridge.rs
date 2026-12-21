@@ -728,7 +728,9 @@ pub fn assistant_boards() -> Result<Vec<String>> {
     pins.file(&image, CLIENT_SHA256)?;
     let cwd = tempfile::tempdir()?;
     pins.dir(cwd.path())?;
-    let env = super::process::environment(&home)?;
+    let mut env = super::process::environment(&home)?;
+    // CLI discovery requires a profile namespace. Never borrow an agent session.
+    env.insert("CODEX_THREAD_ID".into(), crate::model_settings::assistant::id()?);
     let run = |args: &[&str], input: &[u8]| -> Result<Value> {
         let result = Run {
             single_process: false,
@@ -766,4 +768,11 @@ pub fn assistant_boards() -> Result<Vec<String>> {
             .or_insert_with(|| format!("{raw}/app/#board?project={id}"));
     }
     Ok(boards.into_values().collect())
+}
+
+#[test]
+#[ignore = "requires an approved local unified Client profile"]
+fn discover_local_workspace() -> Result<()> {
+    assert!(!assistant_boards()?.is_empty(), "no workspace discovered");
+    Ok(())
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { receiverMessage } from "./receiver";
 import { invoke } from "@tauri-apps/api/core";
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { Monitor, Boxes, ShieldCheck, Cloud, Layers } from "@lucide/vue";
@@ -28,30 +29,33 @@ const ready = computed(
   () =>
     verified.value && connected.value && !!link.value?.model && !props.paused,
 );
+const pending = ref(false);
 const resuming = computed(
   () => link.value?.phase === "recovering" || link.value?.phase === "checking",
 );
 const unavailable = computed(() => link.value?.phase === "unavailable");
 const title = computed(() =>
-  !verified.value
-    ? "暂不能接收任务"
-    : props.paused
-      ? "新任务已暂停"
-      : link.value === undefined
-        ? "正在检查设备连接"
-        : !link.value
-          ? "这台电脑还未连接 Hub"
-          : unavailable.value
-            ? "暂时无法核对 Hub 状态"
-            : !connected.value
-              ? resuming.value
-                ? link.value.phase === "checking"
-                  ? "正在检查 Hub 连接"
-                  : "正在恢复任务接收"
-                : "等待 Hub 确认连接"
-              : !link.value.model
-                ? "已连接，选择审核模型"
-                : "这台电脑可以接收任务",
+  pending.value && link.value && !connected.value
+    ? "请在 Hub 确认连接"
+    : !verified.value
+      ? "暂不能接收任务"
+      : props.paused
+        ? "新任务已暂停"
+        : link.value === undefined
+          ? "正在检查设备连接"
+          : !link.value
+            ? "这台电脑还未连接 Hub"
+            : unavailable.value
+              ? "暂时无法核对 Hub 状态"
+              : !connected.value
+                ? resuming.value
+                  ? link.value.phase === "checking"
+                    ? "正在检查 Hub 连接"
+                    : "正在恢复任务接收"
+                  : "等待 Hub 确认连接"
+                : !link.value.model
+                  ? "已连接，选择审核模型"
+                  : "这台电脑可以接收任务",
 );
 let timer = 0,
   live = true;
@@ -61,16 +65,24 @@ async function sync(action = "read") {
   clearTimeout(timer);
   try {
     if (action === "discover") {
-      choices.value = await invoke<string[]>("assistant_boards").catch(
-        () => [],
-      );
+      error.value = "";
+      choices.value = await invoke<string[]>("assistant_boards");
       if (!live) return;
       if (choices.value.length !== 1) {
+        address.value = "";
         manual.value = true;
         return;
       }
       address.value = choices.value[0];
       action = "start";
+    }
+    if (
+      action === "start" &&
+      !/[?&]project=[0-9a-f-]{36}(&|$)/i.test(address.value.trim())
+    ) {
+      error.value =
+        "未找到 Hub 连接信息。请重试自动查找，或粘贴具体看板的完整链接，项目列表页无法用于手动连接。";
+      return;
     }
     if (action === "pause") {
       await invoke("assistant_pause");
@@ -81,8 +93,19 @@ async function sync(action = "read") {
       forget: action === "forget" ? link.value?.device : null,
       open: action === "open",
     });
+    if (connected.value || !link.value) pending.value = false;
+    if (action === "start" && link.value && live) {
+      pending.value = true;
+      manual.value = false;
+      action = "open";
+      await invoke("assistant_connection", {
+        start: null,
+        forget: null,
+        open: true,
+      });
+    }
     checked.value = new Date().toLocaleTimeString("zh-CN");
-    if (action === "read" && link.value) error.value = "";
+    if (action === "read" && connected.value) error.value = "";
     if (action !== "read") {
       error.value = "";
       manual.value = false;
@@ -90,7 +113,18 @@ async function sync(action = "read") {
     }
   } catch {
     if (action === "read") link.value = undefined;
-    error.value = "未能完成检查，请确认 Hub 地址和本机连接。";
+    if (action === "discover") {
+      manual.value = true;
+      choices.value = [];
+    }
+    error.value =
+      action === "open"
+        ? "未能打开浏览器，请点击「打开 Hub 核对」重试。"
+        : action === "discover"
+          ? "暂时无法查找 Hub，请检查网络后重试。"
+          : action === "start"
+            ? "无法建立连接，请检查完整的 HTTPS 看板链接。"
+            : "未能读取设备连接状态，请稍后重试。";
     if (action === "start") manual.value = true;
   } finally {
     busy.value = false;
@@ -129,8 +163,8 @@ onUnmounted(() => {
     <div class="wu-grow">
       <div class="wu-kicker">这台电脑</div>
       <h2>{{ title }}</h2>
-      <p v-if="check === 'client'">
-        启动时任务连接组件未通过核验。请在「高级」检查组件版本，更新后重新启动。无需重复配对。
+      <p v-if="receiverMessage(check)">
+        {{ receiverMessage(check) }} 无需重复配对。
       </p>
       <p v-else-if="check === 'distribution'">
         此版本未通过任务接收所需的安装检查。请检查安装包和文件组件。
@@ -138,7 +172,12 @@ onUnmounted(() => {
       <p v-else-if="!verified">尚未确认任务组件状态。</p>
       <p v-else-if="paused">恢复后继续接收任务，也会恢复本机任务队列。</p>
       <p v-else-if="link === null">
-        连接一次，现有和新建项目都能使用这台电脑。文件盘点和监控可独立使用。
+        首次连接会打开
+        Hub。核对短码并确认一次，即可接收所有现有和新建项目的审核任务，不会开放本机文件。
+      </p>
+      <p v-else-if="pending && link && !connected">
+        请在 {{ link.origin }} 核对短码
+        <b>{{ link.code }}</b>，确认后自动连接所有项目。
       </p>
       <p v-else-if="unavailable">
         请检查网络和 Hub
@@ -175,15 +214,19 @@ onUnmounted(() => {
           恢复新任务
         </button>
         <button
-          v-else-if="link === null && !manual"
+          v-else-if="link === null"
           class="primary"
           :disabled="busy"
           @click="sync('discover')"
         >
-          {{ busy ? "正在查找 Hub…" : "连接这台电脑" }}
+          {{
+            busy ? "正在查找 Hub…" : manual ? "重新查找 Hub" : "连接这台电脑"
+          }}
         </button>
         <button
-          v-else-if="link && !connected && !resuming && !unavailable"
+          v-else-if="
+            link && !connected && (pending || (!resuming && !unavailable))
+          "
           class="primary"
           :disabled="busy"
           @click="sync('open')"
@@ -227,7 +270,7 @@ onUnmounted(() => {
           v-else
           class="wu-grow"
           v-model="address"
-          placeholder="粘贴 Hub 项目看板链接"
+          placeholder="未发现 Hub，可粘贴完整看板链接手动连接"
           aria-label="Hub 项目看板链接"
         />
         <button
@@ -240,14 +283,9 @@ onUnmounted(() => {
       </div>
       <p role="alert" v-if="error">{{ error }}</p>
       <p v-if="details">
-        {{ link?.origin || "未确认 Hub 来源" }} ·
-        {{ verified ? "任务组件已通过启动检查。" : "组件尚未通过检查。" }}打开
-        Desktop 不会自动建立首次连接。<button
-          class="wu-link"
-          @click="emit('advanced')"
-        >
-          组件与诊断
-        </button>
+        {{ link?.origin || "尚未连接 Hub" }} ·
+        {{ verified ? "任务组件已通过启动检查。" : "组件尚未通过检查。"
+        }}<button class="wu-link" @click="emit('advanced')">组件与诊断</button>
       </p>
     </div>
   </div>

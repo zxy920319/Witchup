@@ -1,6 +1,6 @@
 [package]
 name = "witchup-core"
-version = "0.1.10"
+version = "0.1.14"
 edition = "2024"
 publish = false
 

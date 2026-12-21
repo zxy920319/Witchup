@@ -1376,20 +1376,20 @@ fn main() {
         if info || task_host || attach.is_some() {
             let trusted = cfg!(debug_assertions)
                 || (crate::product_enabled() && status == distribution::Status::Verified);
-            let ready =
-                trusted && runtime.is_some() && witchup_core::tools::proposal::task_client_ready();
+            let reason = if !trusted {
+                "distribution"
+            } else if runtime.is_none() {
+                "webview"
+            } else {
+                match witchup_core::tools::proposal::task_client_status() {
+                    "verified" => "ready",
+                    failure => failure,
+                }
+            };
+            let ready = reason == "ready";
             if info {
                 use std::io::Write;
                 let mut out = std::io::stdout().lock();
-                let reason = if !trusted {
-                    "distribution"
-                } else if runtime.is_none() {
-                    "webview"
-                } else if !ready {
-                    "client"
-                } else {
-                    "ready"
-                };
                 let _ = writeln!(
                     out,
                     r#"{{"protocol":1,"ready":{ready},"reason":"{reason}","actions":["submit","status","cancel","recover"]}}"#
@@ -1528,10 +1528,8 @@ fn main() {
             // Only a native launcher may select a scoped plan, never the WebView.
             let receiver_check = if !crate::product_enabled() || !distribution_ready() {
                 "distribution"
-            } else if !witchup_core::tools::proposal::task_client_ready() {
-                "client"
             } else {
-                "verified"
+                witchup_core::tools::proposal::task_client_status()
             };
             let _ = RECEIVER_CHECK.set(receiver_check);
             if receiver_check == "verified" {

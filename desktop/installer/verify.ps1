@@ -68,6 +68,10 @@ foreach ($component in $manifest.components) {
         throw 'Invalid component metadata'
     }
 }
+if ($SignerThumbprint -and !$InternalVerifier) {
+    . "$PSScriptRoot/receiver-gate.ps1"
+    Assert-TaskReceiver $dir $manifest
+}
 function Test-DesktopCheck([string]$Exe,[int]$ExpectedCode) {
     $result = & $Exe --self-check | ConvertFrom-Json
     if ($LASTEXITCODE -ne $ExpectedCode -or $result.exit_code -ne $ExpectedCode -or

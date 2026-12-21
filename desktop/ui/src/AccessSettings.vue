@@ -28,7 +28,7 @@ import AssistantLink from "./AssistantLink.vue";
 import UpdateCheck from "./UpdateCheck.vue";
 type Status = {
   version?: string;
-  receiver_check?: "distribution" | "client" | "verified";
+  receiver_check?: "distribution" | "verified" | keyof typeof import("./receiver").receiverFailures;
   sequence: number;
   check: "checking" | "matched" | "expired" | "mismatch" | "unavailable" | null;
   can_recheck: boolean;
