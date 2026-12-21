@@ -23,6 +23,18 @@ const store = useInventory(),
   starting = ref(false),
   error = ref("");
 const quick = ref(true);
+function regular() {
+  quick.value = false;
+  mode.value = "files";
+  mft.value = false;
+}
+function reconcileChoices(list: Choice[]) {
+  choices.value = list;
+  const keys = new Set(list.flatMap((r) => (r.label ? [r.id.join()] : [])));
+  for (const k of ["files", "models", "flows"] as const)
+    folders.value[k] = folders.value[k].filter((key) => keys.has(key));
+}
+defineExpose({ regular, reconcileChoices });
 const mft = ref(false);
 const key = "inventory.drives.v1";
 const locked = computed(() => store.busy || store.state.busy || starting.value);
@@ -127,9 +139,11 @@ watch(
 );
 async function directories(kind: "add" | "list") {
   try {
-    choices.value = await invoke<Choice[]>("scan_choices", {
-      action: { kind },
-    });
+    reconcileChoices(
+      await invoke<Choice[]>("scan_choices", {
+        action: { kind },
+      }),
+    );
     editing.value = true;
     error.value = "";
   } catch {
@@ -207,6 +221,8 @@ async function start() {
 }
 onMounted(() => {
   void refresh();
+  if (Object.values(folders.value).some((ids) => ids.length))
+    void directories("list");
   timer = window.setInterval(refresh, 30000);
   document.addEventListener("visibilitychange", refresh);
 });
@@ -328,12 +344,8 @@ onBeforeUnmount(() => {
       </label>
     </div>
     <label v-if="mode === 'files' && !hash"
-      ><input
-        type="checkbox"
-        v-model="quick"
-        :disabled="locked"
-      />快速盘点（开始扫描）<span
-        >读取目录列表和逻辑大小。需要分配空间与文件操作时，请取消勾选。</span
+      ><input type="checkbox" v-model="quick" :disabled="locked" />快速盘点<span
+        >只读目录列表和逻辑大小。取消勾选改为常规扫描，可核实分配空间、核对工具环境。</span
       ></label
     >
     <label
@@ -349,9 +361,31 @@ onBeforeUnmount(() => {
       <input type="checkbox" data-mft v-model="mft" :disabled="locked" />MFT
       盘点（按需请求管理员权限）
       <span
-        >优先用 USN 变更日志更新本地索引。重建时会在内存处理整卷文件名和大小，包含私密目录。仅保存授权范围内的结果和编号。</span
+        >优先用 USN
+        变更日志更新本地索引。重建时会在内存处理整卷文件名和大小，包含私密目录。仅保存授权范围内的结果和编号。</span
       >
     </label>
+    <p class="notice" v-if="hasScope">
+      本次范围 ·
+      {{
+        mode === "files" ? selected.map((d) => d.letter + " 盘").join("、") : ""
+      }}
+      {{
+        extra
+          .map(
+            (id) =>
+              choices.find((c) => c.id.join() === id)?.label ||
+              "待核对的常用目录",
+          )
+          .join("、")
+      }}
+      ·
+      {{
+        mode === "files" && quick && !hash
+          ? "快速盘点 · 先看空间和文件分布，不能核对工具环境"
+          : "常规扫描 · 完整结束后可核对工具环境"
+      }}
+    </p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="mode !== 'files'">
       请设置本预设的目录，独立扫描，不含上方磁盘。已选

@@ -3,6 +3,7 @@
 pub mod client;
 pub mod coordinator;
 pub mod delegation;
+pub mod discovery;
 pub mod distribution;
 pub mod explanation;
 mod listing;

@@ -1,0 +1,358 @@
+<script setup lang="ts">
+import { computed, ref, watch, onBeforeUnmount } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { FolderOpen, Search } from "@lucide/vue";
+import Docker from "./Docker.vue";
+import { useInventory } from "./inventory";
+const store = useInventory();
+const props = defineProps<{ id: number; size: (n: number | null) => string }>();
+const emit = defineEmits<{
+  saved: [];
+  tools: [];
+  environment: [];
+  tab: [string];
+}>();
+type Group = {
+  kind: string;
+  path: string;
+  marker: string;
+  files: number;
+  bytes: number;
+  models: number;
+  flows: number;
+  small: number;
+};
+type Catalog = { groups: Group[]; omitted: number };
+const labels = {
+  map: "空间地图",
+  projects: "项目与工作树",
+  models: "模型与绘画",
+  docker: "Docker",
+  agents: "Agent 与会话",
+  skills: "Skills",
+  mcp: "MCP",
+  plugins: "插件",
+  folders: "目录与小文件",
+  cache: "开发工具缓存",
+};
+const tab = ref<keyof typeof labels>("map");
+const catalog = ref<Catalog>(),
+  query = ref(""),
+  page = ref(0),
+  msg = ref(""),
+  busy = ref(false),
+  loading = ref(false),
+  picked = ref<number[]>([]);
+let seq = 0;
+function clear() {
+  seq++;
+  catalog.value = undefined;
+  loading.value = busy.value = false;
+  msg.value = "";
+  picked.value = [];
+}
+async function load() {
+  clear();
+  if (document.hidden) return;
+  const n = seq;
+  loading.value = true;
+  try {
+    const result = await invoke<Catalog>("discover", { id: props.id });
+    if (n === seq && result?.groups) catalog.value = result;
+  } catch (e) {
+    if (n === seq)
+      msg.value =
+        typeof e === "string" ? e : "分类暂不可用，仍可查看文件明细。";
+  } finally {
+    if (n === seq) loading.value = false;
+  }
+}
+function visible() {
+  if (document.hidden) clear();
+  else void load();
+}
+document.addEventListener("visibilitychange", visible);
+onBeforeUnmount(() => {
+  clear();
+  document.removeEventListener("visibilitychange", visible);
+});
+watch(() => props.id, load, { immediate: true });
+watch(tab, (t) => {
+  emit("tab", t);
+  query.value = msg.value = "";
+  picked.value = [];
+  page.value = 0;
+});
+watch(query, () => {
+  page.value = 0;
+  picked.value = [];
+});
+const all = computed(
+  () => catalog.value?.groups.map((g, index) => ({ ...g, index })) ?? [],
+);
+const shown = computed(() =>
+  all.value.filter(
+    (g) =>
+      g.kind === tab.value &&
+      g.path.toLowerCase().includes(query.value.toLowerCase().trim()),
+  ),
+);
+const metrics = computed(() => {
+  const rows = shown.value;
+  const sum = (field: "bytes" | "files" | "small" | "models" | "flows") =>
+    rows.reduce((n, r) => n + r[field], 0);
+  const names = new Set(
+    rows.map((g) => g.path.split("\\").pop()?.toLowerCase()),
+  ).size;
+  const sources = new Set(
+    rows.map((g) => g.path.split("\\").slice(0, -1).join("\\")),
+  ).size;
+  const common = {
+    文件数: sum("files").toLocaleString(),
+    逻辑大小: props.size(sum("bytes")),
+  };
+  switch (tab.value) {
+    case "models":
+      return {
+        模型文件: sum("models"),
+        工作流候选: sum("flows"),
+        所在目录: rows.length,
+        合计占用: props.size(sum("bytes")),
+      };
+    case "projects":
+      return {
+        项目目录: rows.length,
+        "Git 仓库": rows.filter((r) => r.marker === "Git 仓库").length,
+        工作树或子模块: rows.filter((r) => r.marker === "Git 工作树或子模块")
+          .length,
+        合计占用: props.size(sum("bytes")),
+      };
+    case "skills":
+    case "plugins":
+      return {
+        [tab.value === "skills" ? "技能目录名" : "插件目录名"]: names,
+        安装位置: rows.length,
+        来源目录: sources,
+        安装占用: props.size(sum("bytes")),
+      };
+    case "folders":
+      return {
+        目录分组: rows.length,
+        "小于 64 KiB": sum("small").toLocaleString(),
+        ...common,
+      };
+    case "cache":
+      return {
+        缓存与依赖位置: rows.length,
+        最大位置: props.size(rows[0]?.bytes ?? 0),
+        ...common,
+      };
+    case "mcp":
+      return { 配置位置: rows.length, 来源目录: sources, ...common };
+    default:
+      return { 工具目录: rows.length, 目录名称: names, ...common };
+  }
+});
+async function use(indices: number[], save: boolean) {
+  if (busy.value) return;
+  const n = seq;
+  busy.value = true;
+  msg.value = "";
+  try {
+    await invoke("use_groups", { id: props.id, indices, save });
+    if (n === seq && save) {
+      picked.value = [];
+      msg.value = "已保存到常用扫描范围。";
+      emit("saved");
+    }
+  } catch (e) {
+    if (n === seq)
+      msg.value = typeof e === "string" ? e : "操作未完成，请重新核对目录。";
+  } finally {
+    if (n === seq) busy.value = false;
+  }
+}
+</script>
+<template>
+  <nav class="catalog" aria-label="扫描结果分类">
+    <button
+      v-for="(label, key) in labels"
+      :key="key"
+      :aria-pressed="tab === key"
+      @click="tab = key"
+    >
+      {{ label }}
+    </button>
+  </nav>
+  <p v-if="loading" role="status">正在根据扫描记录归纳常用目录…</p>
+  <p v-if="msg" role="status">
+    {{ msg }} <button v-if="!catalog" @click="load">重试</button>
+  </p>
+  <Docker v-if="tab === 'docker' && !store.archived" />
+  <p v-else-if="tab === 'docker'">
+    历史文件快照不包含实时 Docker 状态。请返回最新结果读取。
+  </p>
+  <template v-else-if="tab !== 'map'">
+    <div class="tools">
+      <label class="search"
+        ><Search /><input
+          type="search"
+          v-model="query"
+          placeholder="搜索名称或目录"
+      /></label>
+      <button v-if="tab === 'cache'" @click="emit('tools')">
+        维护工具缓存
+      </button>
+      <button
+        v-if="['skills', 'plugins', 'agents', 'mcp'].includes(tab)"
+        @click="emit('environment')"
+      >
+        核对工具环境
+      </button>
+      <button
+        v-if="!store.archived"
+        class="primary"
+        :disabled="!picked.length || busy"
+        @click="use(picked, true)"
+      >
+        加入常用范围（{{ picked.length }}）
+      </button>
+    </div>
+    <p class="notice" v-if="tab === 'projects'">
+      按项目清单和 Git 入口归纳。只识别 .git
+      的类型，工作树归属和合并状态需另行核实。
+    </p>
+    <p
+      class="notice"
+      v-if="['agents', 'skills', 'plugins', 'mcp'].includes(tab)"
+    >
+      仅统计本次可见的目录和配置文件。私密 Agent
+      目录、会话正文、凭据均不读取。未发现不代表未安装。
+    </p>
+    <p v-if="catalog?.omitted" role="alert">
+      分类数量超限，部分路径未汇总。请缩小范围后重扫。
+    </p>
+    <section v-if="catalog" class="summary">
+      <div v-for="(value, key) in metrics" :key="key">
+        <span>{{ key }}</span><strong>{{ value }}</strong>
+      </div>
+    </section>
+    <p v-if="catalog && !shown.length">
+      当前范围没有匹配项。请核对搜索词或扫描范围。
+    </p>
+    <section v-if="shown.length">
+      <div
+        class="group"
+        v-for="r in shown.slice(page * 40, page * 40 + 40)"
+        :key="r.index"
+      >
+        <label
+          ><input
+            v-if="!store.archived"
+            type="checkbox"
+            v-model="picked"
+            :value="r.index"
+            :disabled="
+              r.marker.includes('受保护') ||
+              busy ||
+              (picked.length >= 32 && !picked.includes(r.index))
+            "
+          /><span
+            >{{ r.path || "扫描根目录"
+            }}<small
+              >{{ r.marker }}
+              {{
+                r.marker.includes("受保护")
+                  ? ""
+                  : " · " + r.files.toLocaleString() + " 个文件"
+              }}</small
+            ></span
+          ></label
+        >
+        <strong>{{
+          r.marker.includes("受保护") ? "未读取" : size(r.bytes)
+        }}</strong>
+        <button
+          v-if="!r.marker.includes('受保护')"
+          :disabled="busy"
+          @click="use([r.index], false)"
+        >
+          <FolderOpen />定位目录
+        </button>
+      </div>
+      <footer v-if="shown.length > 40">
+        <button :disabled="!page" @click="page--">上一页</button
+        >{{ page + 1 }} / {{ Math.ceil(shown.length / 40)
+        }}<button :disabled="(page + 1) * 40 >= shown.length" @click="page++">
+          下一页
+        </button>
+      </footer>
+    </section>
+  </template>
+  <p
+    v-else-if="catalog && all.some((r) => r.kind !== 'folders')"
+    class="notice"
+  >
+    已归纳
+    {{ all.filter((r) => r.kind !== "folders").length }}
+    个分类位置。切换分类，勾选下次要扫描的目录。加入范围不会删除内容。
+  </p>
+</template>
+<style scoped>
+.catalog,
+.tools,
+.group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.catalog button {
+  padding: 7px 10px;
+}
+.catalog button[aria-pressed="true"] {
+  color: #5935ad;
+  background: #ede8fc;
+}
+section.summary {
+  padding: 18px 22px;
+  margin-bottom: 16px;
+}
+section:has(.group) {
+  padding: 0 20px;
+}
+.group {
+  padding: 10px 0;
+  border-bottom: 1px solid #eeeaf5;
+  padding-bottom: 10px;
+}
+.group label {
+  flex: 1;
+  min-width: 170px;
+  overflow-wrap: anywhere;
+  display: flex;
+}
+small,
+.summary strong {
+  display: block;
+  margin-top: 5px;
+}
+.summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+.summary div {
+  border-left: 2px solid #e8defc;
+  padding-left: 14px;
+}
+.summary strong {
+  font-size: 19px;
+}
+@media (max-width: 1000px) {
+  .summary {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+</style>

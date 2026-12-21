@@ -52,7 +52,7 @@ pub async fn read_docker(
         {
             return Ok(None);
         }
-        let view = Arc::new(inventory(valid).map_err(|_| ())?);
+        let mut snapshot=inventory(valid).map_err(|_|())?; snapshot.load_protection(&d.dir).map_err(|_|())?;let view=Arc::new(snapshot);
         let rows = view.clone();
         let mut slot = s.loaded.lock().map_err(|_| ())?;
         if s.next.load(Ordering::Acquire) != id {
@@ -68,7 +68,8 @@ pub async fn read_docker(
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Remove { index: usize },
-    PruneCache,
+    PruneCache { days: Option<u16> },
+    Protect { index: usize, locked: bool },
 }
 #[tauri::command]
 pub async fn docker_action(
@@ -89,7 +90,30 @@ pub async fn docker_action(
         let view = s.loaded.lock().map_err(|_| ())?.take().ok_or(())?;
         let index = match action {
             Action::Remove { index } => Some(index),
-            Action::PruneCache => None,
+            Action::PruneCache { days } => {
+                return view
+                    .prune(&d.dir, days.unwrap_or(30), valid, |message| {
+                        cleanup::confirm_action(
+                            &window,
+                            message,
+                            windows_sys::w!("确认清理构建缓存"),
+                        )
+                    })
+                    .map_err(|_| ());
+            }
+            Action::Protect { index, locked } => {
+                return view
+                    .protect(&d.dir, index, locked, |message| {
+                        valid()
+                            && cleanup::confirm_action(
+                                &window,
+                                message,
+                                windows_sys::w!("Docker 保护"),
+                            )
+                            && valid()
+                    })
+                    .map_err(|_| ());
+            }
         };
         view.apply(&d.dir, index, valid, |message| {
             cleanup::confirm_action(&window, message, windows_sys::w!("确认本机 Docker 操作"))

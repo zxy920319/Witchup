@@ -7,14 +7,50 @@ pub use action::{Receipt, apply};
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Npm,
+    Pnpm,
     Pip,
     Uv,
+}
+
+// Resolve only an unambiguous default installation. Never run a PATH shim.
+fn pnpm_program(home: &Path) -> Result<PathBuf> {
+    let root = home.join(r"AppData\Local\pnpm");
+    let global = root.join(r"global\v11");
+    let _pins = local_directory(&global)?;
+    let store = fs::canonicalize(root.join(r"store\v11\links\@\pnpm\directory"))?;
+    let mut found = None;
+    for entry in fs::read_dir(global)?.take(65) {
+        let dir = entry?.path();
+        let Some(name) = dir.file_name().and_then(|v| v.to_str()) else {
+            continue;
+        };
+        if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let Ok(exe) = fs::canonicalize(dir.join(r"node_modules\pnpm\pnpm.exe")) else {
+            continue;
+        };
+        if !exe.starts_with(&store) || !exe.ends_with(r"node_modules\pnpm\pnpm.exe") {
+            continue;
+        }
+        let path = PathBuf::from(
+            exe.to_str()
+                .and_then(|s| s.strip_prefix(r"\\?\"))
+                .ok_or("unsupported path")?,
+        );
+        if found.as_ref().is_some_and(|p| p != &path) {
+            return Err("multiple pnpm versions".into());
+        }
+        found = Some(path);
+    }
+    found.ok_or("pnpm not found".into())
 }
 
 impl Kind {
     pub fn location(self) -> &'static str {
         match self {
             Self::Npm => "npm-cache",
+            Self::Pnpm => r"pnpm\store",
             Self::Pip => r"pip\Cache",
             Self::Uv => r"uv\cache",
         }
@@ -22,6 +58,7 @@ impl Kind {
     fn override_key(self) -> &'static str {
         match self {
             Self::Npm => "NPM_CONFIG_CACHE",
+            Self::Pnpm => "npm_config_store_dir",
             Self::Pip => "PIP_CACHE_DIR",
             Self::Uv => "UV_CACHE_DIR",
         }
@@ -37,6 +74,7 @@ impl Kind {
             open(&path, false).is_ok()
         }
         match self {
+            Self::Pnpm => pnpm_program(home).is_ok_and(present),
             Self::Npm => {
                 present(r"C:\Program Files\nodejs\node.exe".into())
                     && present(r"C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js".into())

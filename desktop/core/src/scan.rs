@@ -24,11 +24,63 @@ use witchup_file_worker::{Request, Worker};
 
 const BLOCK: u32 =
     FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+// Only retain the type of the directory entry already seen in the parent listing.
+// Never open Git metadata or walk into an excluded Agent home.
+fn marker(
+    g: &Grant,
+    parent: &Path,
+    name: &str,
+    attr: u32,
+) -> Option<(String, String, &'static str)> {
+    if attr & (FILE_ATTRIBUTE_REPARSE_POINT | BLOCK) != 0 || g.collection.is_some() {
+        return None;
+    }
+    let directory = attr & FILE_ATTRIBUTE_DIRECTORY != 0;
+    let kind = match name.to_ascii_lowercase().as_str() {
+        ".git" if directory => "Git 仓库",
+        ".git" => "Git 工作树或子模块",
+        ".codex" | ".dsh" | ".claude" | ".gemini" | ".opencode" | ".antigravity"
+        | ".codex-home" | ".dsh-home" | ".hermes" | ".cursor" | ".windsurf" | ".cline" | ".roo"
+        | ".aider" | ".continue" | ".kiro" | ".qwen" | ".trae" | ".kilo" | ".copilot"
+        | ".openclaw"
+            if directory =>
+        {
+            "受保护的工具目录"
+        }
+        _ => return None,
+    };
+    if g.excludes
+        .contains(&parent.join(name).to_string_lossy().to_lowercase())
+    {
+        return None;
+    }
+    let rel = parent.strip_prefix(&g.root).ok()?.to_str()?;
+    let key = format!("{}{rel}", g.prefix);
+    Some((key.trim_end_matches('\\').to_owned(), name.to_owned(), kind))
+}
+fn insert_marker(tx: &rusqlite::Connection, id: i64, m: &(String, String, &str)) -> Result<()> {
+    tx.prepare_cached("INSERT OR REPLACE INTO discovery_markers VALUES(?,?,?,?)")?
+        .execute(params![id, m.0, m.1, m.2])?;
+    Ok(())
+}
 pub(crate) fn private(name: &str) -> bool {
     let s = name.trim_end_matches([' ', '.']).to_ascii_lowercase();
     matches!(
         s.as_str(),
-        ".codex"
+        ".hermes"
+            | ".cursor"
+            | ".windsurf"
+            | ".cline"
+            | ".roo"
+            | ".aider"
+            | ".continue"
+            | ".kiro"
+            | ".qwen"
+            | ".trae"
+            | ".kilo"
+            | ".copilot"
+            | ".openclaw"
+            | ".codex"
             | ".dsh"
             | ".codex-internal"
             | ".codex-home"
@@ -627,6 +679,11 @@ impl Walker<'_> {
             };
             let p = path.join(name);
             if private(name)
+                && let Some(m) = marker(self.grant, path, name, attr)
+            {
+                insert_marker(self.db, self.summary.id, &m)?
+            }
+            if private(name)
                 || self
                     .grant
                     .excludes
@@ -951,8 +1008,12 @@ fn run_scan(
                     params![scope],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 ).optional()?
-            } else { None };
-            journal::index(grant, &tx, &mut summary, seed, previous, |s| progress(s, None))?;
+            } else {
+                None
+            };
+            journal::index(grant, &tx, &mut summary, seed, previous, |s| {
+                progress(s, None)
+            })?;
         } else {
             for grant in grant.roots() {
                 Walker {

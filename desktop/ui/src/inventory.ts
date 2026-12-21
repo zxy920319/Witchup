@@ -124,6 +124,7 @@ export const useInventory = defineStore("inventory", () => {
   const duplicates = ref(false),
     large = ref(false);
   const scanMinimum = ref(0);
+  const draftChoices=ref<number[][]>([]);
   const minimum = computed(() =>
     duplicates.value ? (large.value ? 16 * 1024 * 1024 : 0) : null,
   );
@@ -306,7 +307,7 @@ export const useInventory = defineStore("inventory", () => {
   async function start(
     hash: boolean,
     reconcile = false,
-    excludePrivate = false,
+    excludePrivate = false, minimumMiB=scanMinimum.value,
   ) {
     if (stale.value || busy.value || state.value.paused || !state.value.ready)
       return;
@@ -317,7 +318,7 @@ export const useInventory = defineStore("inventory", () => {
         await invoke<boolean>("pick_scan", {
           hash, excludePrivate,
           reconcile,
-          ...(hash && scanMinimum.value ? { minimum: scanMinimum.value } : {}),
+          ...(hash && minimumMiB ? { minimum: minimumMiB } : {}),
         })
       )
         await refresh();
@@ -345,6 +346,7 @@ export const useInventory = defineStore("inventory", () => {
     state,
     stale,
     history,
+    latest,
     archived,
     reopen,
     last,
@@ -359,6 +361,7 @@ export const useInventory = defineStore("inventory", () => {
     large,
     minimum,
     scanMinimum,
+    draftChoices,
     busy,
     pending,
     load,

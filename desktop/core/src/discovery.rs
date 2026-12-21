@@ -1,0 +1,350 @@
+//! Classify published file metadata. This never enumerates the live filesystem.
+use crate::{Result, store};
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+#[derive(Default, Serialize, Debug)]
+pub struct Group {
+    pub kind: &'static str,
+    pub path: String,
+    pub files: u64,
+    pub bytes: u64,
+    pub small: u64,
+    pub models: u64,
+    pub flows: u64,
+    pub marker: &'static str,
+}
+#[derive(Serialize)]
+pub struct Catalog {
+    pub groups: Vec<Group>,
+    pub omitted: u64,
+}
+
+fn root_for(ranges: &[String], relative: &str) -> Option<PathBuf> {
+    let (root, tail) = if ranges.len() == 1 {
+        (ranges[0].as_str(), relative)
+    } else {
+        let (key, tail) = relative.split_once('\\').unwrap_or((relative, ""));
+        let root = ranges.iter().find_map(|s| {
+            s.split_once(" · ")
+                .filter(|(k, _)| *k == key)
+                .map(|(_, r)| r)
+        })?;
+        (root, tail)
+    };
+    if tail.contains([':', '/', '\0']) || tail.split('\\').any(|p| matches!(p, "." | "..")) {
+        return None;
+    }
+    let path = Path::new(root).join(tail);
+    path.is_absolute().then_some(path)
+}
+
+pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
+    let ranges = store::history(dir)?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or("missing scan")?
+        .ranges;
+    store::snapshot(dir, id, true, |tx| {
+        let mut projects = HashSet::new();
+        let mut markers=tx.prepare("SELECT path FROM entries WHERE run=? AND (path LIKE '%package.json' OR path LIKE '%Cargo.toml' OR path LIKE '%pyproject.toml' OR path LIKE '%go.mod' OR path LIKE '%.gitignore' OR path LIKE '%CMakeLists.txt' OR path LIKE '%pom.xml' OR path LIKE '%.sln') LIMIT 50001")?;
+        let mut rows = markers.query([id])?;
+        let mut omitted = 0;
+        while let Some(row) = rows.next()? {
+            let p: String = row.get(0)?;
+            let (base, file) = p.rsplit_once('\\').unwrap_or(("", &p));
+            if !base.split('\\').any(dependency)
+                && (matches!(
+                    file.to_ascii_lowercase().as_str(),
+                    "package.json"
+                        | "cargo.toml"
+                        | "pyproject.toml"
+                        | "go.mod"
+                        | ".gitignore"
+                        | "cmakelists.txt"
+                        | "pom.xml"
+                ) || file.ends_with(".sln"))
+            {
+                projects.insert(base.to_owned());
+            }
+        }
+        let mut groups = HashMap::<(&str, String), Group>::new();
+        let mut m =
+            tx.prepare("SELECT parent,name,kind FROM discovery_markers WHERE run=? LIMIT 16001")?;
+        let mut found = m.query([id])?;
+        while let Some(row) = found.next()? {
+            if groups.len() >= 16000 {
+                omitted += 1;
+                break;
+            }
+            let parent: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let (kind, path, marker) = match row.get_ref(2)?.as_str()? {
+                "Git 仓库" => ("projects", parent, "Git 仓库"),
+                "Git 工作树或子模块" => ("projects", parent, "Git 工作树或子模块"),
+                _ => (
+                    "agents",
+                    Path::new(&parent).join(name).to_string_lossy().to_string(),
+                    "受保护的工具目录",
+                ),
+            };
+            if kind == "projects" {
+                projects.insert(path.clone());
+            }
+            groups.insert(
+                (kind, path.clone()),
+                Group {
+                    kind,
+                    path,
+                    marker,
+                    ..Default::default()
+                },
+            );
+        }
+        let mut q =
+            tx.prepare("SELECT path,bytes,category FROM entries WHERE run=? ORDER BY path")?;
+        let mut cursor = q.query([id])?;
+        while let Some(row) = cursor.next()? {
+            let p: &str = row.get_ref(0)?.as_str()?;
+            let bytes: u64 = row.get(1)?;
+            let category = row.get_ref(2)?.as_str()?;
+            let (parent, file) = p.rsplit_once('\\').unwrap_or(("", p));
+            let mut path = parent;
+            loop {
+                if projects.contains(path) {
+                    add(
+                        &mut groups,
+                        &mut omitted,
+                        ("projects", path, "项目标记"),
+                        bytes,
+                        false,
+                        false,
+                    );
+                    break;
+                }
+                if path.is_empty() {
+                    break;
+                }
+                path = path.rsplit_once('\\').map_or("", |x| x.0);
+            }
+            let model = category.starts_with("model");
+            let mut flow = false;
+            let mut start = 0;
+            let mut hit = None;
+            for name in parent.split('\\') {
+                let end = start + name.len();
+                let lower = name.to_ascii_lowercase();
+                let tag = match lower.as_str() {
+                    "skills" | "plugins" | "extensions" => {
+                        let rest = parent.get(end + 1..).unwrap_or("");
+                        let child = rest.split('\\').next().unwrap_or("");
+                        let end = if child.is_empty() {
+                            end
+                        } else {
+                            end + 1 + child.len()
+                        };
+                        Some((
+                            if lower == "skills" {
+                                "skills"
+                            } else {
+                                "plugins"
+                            },
+                            &parent[..end],
+                            "安装目录",
+                        ))
+                    }
+                    "workflows" | "workflow" => {
+                        flow = file.to_ascii_lowercase().ends_with(".json");
+                        Some(("models", &parent[..end], "工作流"))
+                    }
+                    "output" | "input" if parent.to_ascii_lowercase().contains("comfyui") => {
+                        Some(("models", &parent[..end], "素材与生成结果"))
+                    }
+                    "models" | "checkpoints" | "loras" | "vae" | "embeddings" => {
+                        Some(("models", &parent[..end], "模型目录"))
+                    }
+                    ".agents" | ".cursor" | ".windsurf" | ".hermes" | ".cline" | ".roo"
+                    | ".aider" | ".continue" | ".kiro" | ".qwen" | ".trae" | ".kilo"
+                    | ".copilot" | ".openclaw" | ".claude" | ".codex" | ".gemini" | ".opencode"
+                    | ".dsh" | ".antigravity" | ".ollama" | ".lmstudio" | ".cache-huggingface" => {
+                        Some(("agents", &parent[..end], "工具目录"))
+                    }
+                    "npm-cache" | "_cacache" | "pnpm-store" | ".pnpm-store" | "__pycache__"
+                    | ".pytest_cache" | ".ruff_cache" | ".gradle" | "huggingface" => {
+                        Some(("cache", &parent[..end], "缓存候选"))
+                    }
+                    "cache" | "caches"
+                        if start > 0
+                            && matches!(
+                                parent[..start - 1]
+                                    .rsplit('\\')
+                                    .next()
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase()
+                                    .as_str(),
+                                "pip" | "uv" | "npm" | "pnpm" | "yarn" | "cargo"
+                            ) =>
+                    {
+                        Some(("cache", &parent[..end], "工具缓存"))
+                    }
+                    _ if dependency(name) => Some(("cache", &parent[..end], "依赖目录")),
+                    _ => None,
+                };
+                if let Some(t) = tag {
+                    hit = Some(t);
+                    if matches!(t.0, "skills" | "plugins" | "cache") {
+                        break;
+                    }
+                }
+                start = end + 1;
+            }
+            if model && !matches!(hit, Some(("models", _, _))) {
+                hit = Some(("models", parent, "模型文件"))
+            }
+            if matches!(
+                file.to_ascii_lowercase().as_str(),
+                "mcp.json" | ".mcp.json" | "mcp_servers.json" | "mcp_config.json"
+            ) {
+                hit = Some(("mcp", parent, "配置文件"))
+            }
+            if file.eq_ignore_ascii_case("skill.md") && !matches!(hit, Some(("skills", _, _))) {
+                hit = Some(("skills", parent, "技能说明"))
+            }
+            if let Some(tag) = hit {
+                add(&mut groups, &mut omitted, tag, bytes, model, flow)
+            }
+            let prefix = parent
+                .split('\\')
+                .take(if ranges.len() > 1 { 3 } else { 2 })
+                .collect::<Vec<_>>()
+                .join("\\");
+            add(
+                &mut groups,
+                &mut omitted,
+                ("folders", &prefix, "目录分组"),
+                bytes,
+                false,
+                false,
+            );
+        }
+        let mut groups = groups.into_values().collect::<Vec<_>>();
+        for item in &mut groups {
+            if let Some(p) = root_for(&ranges, &item.path) {
+                item.path = p.to_string_lossy().to_string()
+            }
+        }
+        groups.sort_by(|a, b| {
+            b.bytes
+                .cmp(&a.bytes)
+                .then(a.path.cmp(&b.path))
+                .then(a.kind.cmp(b.kind))
+        });
+        Ok(Catalog { groups, omitted })
+    })
+}
+fn dependency(s: &str) -> bool {
+    matches!(s, "node_modules" | ".venv" | "vendor" | ".pnpm")
+}
+fn add(
+    groups: &mut HashMap<(&'static str, String), Group>,
+    omitted: &mut u64,
+    (kind, path, marker): (&'static str, &str, &'static str),
+    bytes: u64,
+    model: bool,
+    flow: bool,
+) {
+    let key = (kind, path.to_owned());
+    if groups.len() >= 16000 && !groups.contains_key(&key) {
+        *omitted += 1;
+        return;
+    }
+    let g = groups.entry(key).or_insert_with(|| Group {
+        kind,
+        path: path.to_owned(),
+        marker,
+        ..Default::default()
+    });
+    g.files += 1;
+    g.bytes += bytes;
+    g.small += u64::from(bytes < 65536);
+    g.models += u64::from(model);
+    g.flows += u64::from(flow);
+}
+
+#[test]
+fn separates_volumes() {
+    let paths = [r"C盘-1 · C:\".into(), r"D盘-2 · D:\dev".into()];
+    assert_eq!(
+        root_for(&paths, r"D盘-2\code").unwrap(),
+        PathBuf::from(r"D:\dev\code")
+    );
+    assert!(root_for(&paths, r"C盘-1\..\private").is_none());
+    assert!(root_for(&paths, r"D盘-1\code").is_none());
+}
+
+#[test]
+fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()> {
+    use crate::{Grant, Image};
+    let state = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let base = root.path().join("demo");
+    for name in [
+        "Cargo.toml",
+        "node_modules/demo/package.json",
+        "skills/review/SKILL.md",
+        "skills/review/readme",
+        "ComfyUI/workflows/test.json",
+        "models/example.gguf",
+        "pip/Cache/x.bin",
+        "mcp.json",
+    ] {
+        let p = base.join(name);
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        std::fs::write(p, b"123")?;
+    }
+    std::fs::create_dir(base.join(".git"))?;
+    std::fs::create_dir(base.join(".codex"))?;
+    std::fs::write(base.join(".codex/private.txt"), "hidden")?;
+    let grant = Grant::local(root.path(), &[], false)?.quick()?;
+    let summary = crate::scan(
+        state.path(),
+        &Image {
+            path: PathBuf::new(),
+            digest: [0; 32],
+        },
+        &grant,
+        |_| {},
+    )?;
+    let c = catalog(state.path(), summary.id)?;
+    assert_eq!(c.omitted, 0);
+    let count = |kind: &str| {
+        c.groups
+            .iter()
+            .filter(|g| g.kind == kind)
+            .map(|g| g.files)
+            .sum::<u64>()
+    };
+    assert_eq!(count("skills"), 2);
+    assert_eq!(count("projects"), 8);
+    assert_eq!(count("folders"), 8);
+    assert_eq!(count("mcp"), 1);
+    assert_eq!(count("models"), 2);
+    assert_eq!(count("cache"), 2);
+    assert_eq!(c.groups.iter().filter(|g| g.kind == "projects").count(), 1);
+    let project = c.groups.iter().find(|g| g.kind == "projects").unwrap();
+    assert_eq!(project.marker, "Git 仓库");
+    assert_eq!(
+        std::fs::canonicalize(&project.path)?,
+        std::fs::canonicalize(&base)?
+    );
+    assert!(
+        c.groups
+            .iter()
+            .any(|g| g.kind == "agents" && g.files == 0 && g.path.ends_with(".codex"))
+    );
+    assert!(catalog(state.path(), summary.id + 1).is_err());
+    Ok(())
+}

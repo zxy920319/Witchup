@@ -5,6 +5,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 const BATCH: usize = 512;
 #[derive(Default)]
 struct Batch {
+    markers: Vec<(String, String, &'static str)>,
     rows: Vec<(String, u64, &'static str)>,
     excluded: u64,
     offline: u64,
@@ -87,6 +88,13 @@ fn walk(
             continue;
         };
         if private(name) {
+            if let Some(m) = marker(g, dir, name, attr) {
+                batch.markers.push(m);
+                if batch.markers.len() >= BATCH {
+                    out.send(std::mem::take(batch))
+                        .map_err(|_| "index stopped")?;
+                }
+            }
             batch.excluded += 1;
             continue;
         }
@@ -196,6 +204,9 @@ pub(super) fn index(
                 summary.links += batch.links;
                 summary.offline += batch.offline;
                 summary.errors += batch.errors;
+                for m in &batch.markers {
+                    insert_marker(tx, summary.id, m)?
+                }
                 insert_rows(tx, summary.id, &batch.rows)?;
                 summary.files += batch.rows.len() as u64;
                 for (_, bytes, _) in batch.rows {

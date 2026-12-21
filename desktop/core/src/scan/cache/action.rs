@@ -13,6 +13,7 @@ pub struct Receipt {
 
 fn program(kind: Kind, home: &Path) -> Result<PathBuf> {
     let path = match kind {
+        Kind::Pnpm => pnpm_program(home)?,
         Kind::Npm => PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
         Kind::Uv => home.join(r".local\bin\uv.exe"),
         Kind::Pip => (11..=14)
@@ -91,6 +92,15 @@ fn execute(
         cmd.env(key, dir);
     }
     let action = match kind {
+        Kind::Pnpm => {
+            cmd.env("npm_config_ignore_scripts", "true")
+                .env("npm_config_offline", "true")
+                .env("npm_config_manage_package_manager_versions", "false")
+                .arg("--store-dir")
+                .arg(root)
+                .args(["store", "prune"]);
+            "pnpm store prune · 清理未引用的包"
+        }
         Kind::Pip => {
             cmd.env("PIP_CONFIG_FILE", "nul")
                 .args([

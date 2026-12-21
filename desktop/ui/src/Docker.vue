@@ -9,10 +9,15 @@ type Row = {
   state: string;
   size: string;
   eligible: boolean;
+  protected?: boolean;
 };
 type Report = [number, { rows: Row[]; totals: string[][] }];
-type Action = { kind: "remove"; index: number } | { kind: "prune_cache" };
+type Action =
+  | { kind: "protect"; index: number; locked: boolean }
+  | { kind: "remove"; index: number }
+  | { kind: "prune_cache"; days?: number };
 const status = {
+  updated: "保护设置已保存，重新读取后生效。",
   removed: "已确认移除",
   cancelled: "已取消",
   pruned: "缓存清理命令已完成，卷清单未变。请重新读取核对容量。",
@@ -22,6 +27,7 @@ const view = ref<Report>(),
   busy = ref(false),
   info = ref(""),
   page = ref(0);
+const days = ref(30);
 const stale = ref(false);
 let turn = 0,
   timer = 0;
@@ -84,7 +90,7 @@ onBeforeUnmount(() => {
   <section>
     <h2>本机 Docker</h2>
     <p>
-      只连接本机管道。移除不会进入隔离区。运行中的容器和被引用的卷不能移除。
+      默认保护所有容器。关联的镜像和卷不能移除。只连接本机管道。移除不会进入隔离区。运行中的容器和被引用的卷不能移除。
     </p>
     <button class="outline" data-docker :disabled="busy" @click="run()">
       读取本机资源
@@ -109,13 +115,25 @@ onBeforeUnmount(() => {
           </tr>
         </tbody>
       </table>
+      <label
+        >构建缓存
+        <select
+          v-model.number="days"
+          :disabled="stale"
+          aria-label="构建缓存时间范围"
+        >
+          <option v-for="d in [3, 7, 30, 90, 180]" :value="d" :key="d">
+            超过 {{ d }} 天未用
+          </option>
+        </select></label
+      >
       <button
         data-prune
         :disabled="stale"
         class="outline"
-        @click="run({ kind: 'prune_cache' })"
+        @click="run({ kind: 'prune_cache', ...(days === 30 ? {} : { days }) })"
       >
-        清理超过 720 小时未用的构建缓存
+        清理超过 {{ days }} 天未用的构建缓存
       </button>
       <p>{{ view[1].rows.length }} 项 · 快照保留 2 分钟</p>
       <table>
@@ -141,10 +159,22 @@ onBeforeUnmount(() => {
               <button
                 class="outline"
                 data-remove
-                :disabled="stale || !row.eligible"
+                :disabled="stale || !row.eligible || row.protected"
                 @click="run({ kind: 'remove', index: page * 30 + i })"
               >
-                {{ row.eligible ? "移除" : "受保护" }}
+                {{ row.eligible && !row.protected ? "移除" : "受保护" }}
+              </button>
+              <button
+                :disabled="stale"
+                @click="
+                  run({
+                    kind: 'protect',
+                    index: page * 30 + i,
+                    locked: !row.protected,
+                  })
+                "
+              >
+                {{ row.protected ? "解除保护" : "保护" }}
               </button>
             </td>
           </tr>

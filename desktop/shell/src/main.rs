@@ -1480,6 +1480,7 @@ fn main() {
             if task_host && std::env::args_os().skip(1).eq(["--recover-task"]) {
                 std::process::exit(witchup_core::client::task::recover(&dir));
             }
+            app.manage(Arc::new(choices::Index::default()));
             app.manage(Arc::new(Desktop {
                 tree_query: Mutex::default(),
                 model_query: Mutex::default(),
@@ -1766,6 +1767,8 @@ fn main() {
             service::local_status,
             projects::project_index,
             choices::scan_choices,
+            choices::discover,
+            choices::use_groups,
             choices::list_disks,
             choices::scan_disks,
             choices::batch_models,

@@ -4,6 +4,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { preferences } from "./preferences";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
+defineEmits<{ prepare: []; tools: [] }>();
+const needsScan = computed(
+  () =>
+    !inventory.last ||
+    inventory.archived ||
+    inventory.last.quick ||
+    (inventory.last.ranges?.length ?? 0) > 1,
+);
 type Rule = { id: number; path: string; kind: string; expires?: number | null };
 type Held = {
   id: number;
@@ -13,6 +21,8 @@ type Held = {
   at: number;
 };
 type Row = {
+  created_seconds?: number | null;
+  idle_seconds?: number | null;
   entry: number;
   relative: string;
   bytes: number;
@@ -405,9 +415,30 @@ const actions: Record<string, string> = {
   tree_restore: "恢复受托工作树",
   dependency_restore: "恢复依赖",
 };
-const low = computed(
-  () => preview.value?.rows.filter((r) => r.kind === "low") ?? [],
+const rulesPanel = ref<HTMLElement>(),
+  workPanel = ref<HTMLElement>();
+const recent = ref(false),
+  days = ref(30);
+const periods = computed(() =>
+  recent.value ? [1, 3, 7, 30, 0] : [3, 7, 30, 90, 180],
 );
+function setMode(value: boolean) {
+  recent.value = value;
+  days.value = value ? 1 : 30;
+  selected.value = [];
+}
+const filtered = computed(
+  () =>
+    preview.value?.rows.filter((r) => {
+      if (recent.value)
+        return (
+          !days.value ||
+          (r.created_seconds != null && r.created_seconds <= days.value * 86400)
+        );
+      return r.idle_seconds != null && r.idle_seconds > days.value * 86400;
+    }) ?? [],
+);
+const low = computed(() => filtered.value.filter((r) => r.kind === "low"));
 const onlyLow = computed(
   () =>
     selected.value.length > 0 &&
@@ -606,12 +637,72 @@ async function act(action: string, id = 0) {
       <button
         class="primary"
         data-preview
-        :disabled="busy || !inventory.last || inventory.busy"
+        :disabled="busy || needsScan || inventory.busy"
         @click="act('preview', inventory.last?.id)"
       >
         生成预览
       </button>
     </header>
+    <section class="quick">
+      <div class="tools">
+        <h2>快速清理</h2>
+        <button @click="$emit('tools')">工具缓存</button>
+        <button @click="rulesPanel?.scrollIntoView()">管理保护</button>
+        <button @click="workPanel?.scrollIntoView()">工作树与依赖</button>
+      </div>
+      <p class="notice" v-if="needsScan">
+        文件预览需要单个目录的常规内容扫描。工具缓存、工作树可单独维护。
+        <button @click="$emit('prepare')">选择目录并读取文件内容查重</button>
+      </p>
+      <nav aria-label="清理时间依据">
+        <button
+          :disabled="busy"
+          :aria-pressed="!recent"
+          @click="setMode(false)"
+        >
+          长期未用</button
+        ><button :disabled="busy" :aria-pressed="recent" @click="setMode(true)">
+          最近产生
+        </button>
+      </nav>
+      <label
+        >时间范围<select
+          aria-label="时间范围"
+          :disabled="busy"
+          v-model.number="days"
+          @change="selected = []"
+        >
+          <option v-for="n in periods" :key="n" :value="n">
+            {{
+              !n
+                ? "全部时间"
+                : recent
+                  ? n === 1
+                    ? "最近 24 小时"
+                    : "最近 " + n + " 天"
+                  : "超过 " + n + " 天未使用"
+            }}
+          </option>
+        </select></label
+      >
+      <p>
+        {{
+          recent
+            ? "按文件创建时间筛选。"
+            : "按系统记录的最近访问或修改时间估算，跳过未知时间。"
+        }}仅筛选已核验候选。清理预览需要选择原目录，并在常规扫描时启用内容查重。
+      </p>
+      <p v-if="preview">
+        符合条件 {{ filtered.length }} / {{ preview.rows.length }} 项 ·
+        {{ filtered.reduce((n, r) => n + r.bytes, 0).toLocaleString() }} 字节
+        <button
+          :disabled="busy || !filtered.length"
+          @click="selected = filtered.slice(0, 20).map((r) => r.entry)"
+        >
+          {{ filtered.length > 20 ? "选择前 20 项" : "选择全部" }}
+        </button>
+      </p>
+    </section>
     <p role="status" v-if="message">{{ message }}</p>
     <p v-for="name in failed" :key="name">未确认 · {{ name }}</p>
     <section v-if="preview">
@@ -624,6 +715,7 @@ async function act(action: string, id = 0) {
         <button
           class="outline"
           :disabled="busy || !selected.length"
+          data-hold
           @click="act('hold')"
         >
           确认隔离
@@ -667,8 +759,11 @@ async function act(action: string, id = 0) {
       <p v-if="!preview.rows.length">
         没有可核验的候选。请开启内容检测并检查规则。
       </p>
+      <p v-else-if="!filtered.length">
+        这个时间范围内没有符合条件的项目。可以更换时间范围。
+      </p>
       <p v-else>最多显示 200 项，每批最多选择 20 项。清单不自动勾选。</p>
-      <label v-for="row in preview.rows" :key="row.entry"
+      <label v-for="row in filtered" :key="row.entry"
         ><input
           type="checkbox"
           data-cleanup-entry
@@ -752,7 +847,7 @@ async function act(action: string, id = 0) {
     </section>
     <section>
       <div class="tools">
-        <h2>清理规则</h2>
+        <h2 ref="rulesPanel">清理规则</h2>
         <button
           v-for="(label, kind) in names"
           :key="kind"
@@ -763,8 +858,9 @@ async function act(action: string, id = 0) {
         </button>
       </div>
       <p>
-        仅限本机 Temp 或白名单内至少 14
-        天未修改的候选。保护和排除优先，同一目录需要先移除保护或排除规则才能加入白名单。满
+        仅限本机 Temp 或白名单内的候选。近 14 天修改过的临时文件、日志和 Python
+        字节码仅可人工核对后隔离，其余候选至少 14
+        天未修改。保护和排除优先，同一目录需要先移除保护或排除规则才能加入白名单。满
         30 天的 .tmp 标为低风险。
       </p>
       <div class="line" v-for="r in records.rules" :key="r.id">
@@ -787,7 +883,7 @@ async function act(action: string, id = 0) {
     </section>
     <section>
       <div class="tools">
-        <h2>完工目录估算</h2>
+        <h2 ref="workPanel">完工目录估算</h2>
         <button
           data-tree-estimate
           :disabled="busy || inventory.busy"
@@ -1033,6 +1129,32 @@ async function act(action: string, id = 0) {
   </main>
 </template>
 <style scoped>
+.quick {
+  padding: 20px;
+}
+.quick nav {
+  margin-block: 14px;
+}
+.quick select {
+  border: 1px solid #dedbe8;
+  background: white;
+  border-radius: 8px;
+  padding: 8px 14px;
+  margin-left: 12px;
+  font: inherit;
+  color: inherit;
+}
+.quick label {
+  display: flex;
+  align-items: center;
+}
+.quick .tools {
+  justify-content: flex-start;
+  gap: 12px;
+}
+.quick h2 {
+  margin-right: auto;
+}
 .danger {
   color: #9f2631;
   border: 1px solid #d5989f;

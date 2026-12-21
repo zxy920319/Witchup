@@ -15,6 +15,8 @@ const call = vi.mocked(invoke),
   }));
 async function open() {
   call.mockResolvedValueOnce(rows);
+  if (localStorage.getItem("inventory.plan.v1"))
+    call.mockResolvedValueOnce([{ id: Array(16).fill(3), label: "extra" }]);
   const v = mount(DiskScan, {
     props: { hash: false, reconcile: true, size: String },
   });

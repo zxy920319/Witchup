@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-const props = defineProps<{ id: number | null }>();
+const props = defineProps<{ id: number | null; reason?: string }>();
+defineEmits<{ rescan: [] }>();
 type Item = {
   kind: "agent" | "mcp" | "plugin" | "skill";
   name: string;
@@ -94,7 +95,7 @@ async function run(kind: string) {
     if (id === turn)
       info.value =
         kind === "review"
-          ? "无法完成核对，请检查配置格式和扫描状态。需要最新完整扫描。"
+          ? "无法完成核对。请先清空附加配置重试，若仍失败，请检查当前扫描明细是否可用。"
           : outcomes.unconfirmed;
   } finally {
     busy.value = false;
@@ -124,11 +125,22 @@ onBeforeUnmount(() => {
         <h1>工具环境</h1>
         <span>本机静态核对 · 不读取会话，不执行配置中的命令</span>
       </div>
-      <button data-env-review :disabled="busy || !id" @click="run('review')">
+      <button
+        data-env-review
+        :disabled="busy || !id || !!reason"
+        @click="run('review')"
+      >
         核对当前范围
       </button>
     </header>
     <p v-if="!id">请先在文件盘点页完成一次项目目录扫描。</p>
+    <p v-if="reason" class="notice">
+      扫描 #{{ id }} · {{ reason }}。工具环境需要最新且完整的常规扫描。<button
+        @click="$emit('rescan')"
+      >
+        返回文件盘点，选择项目目录
+      </button>
+    </p>
     <details>
       <summary>附加已脱敏的项目配置（可选）</summary>
       <p>

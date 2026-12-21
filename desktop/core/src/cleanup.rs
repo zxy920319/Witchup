@@ -248,7 +248,9 @@ fn eligible(dir: &Path, path: &Path, rs: &[Rule], file: &File) -> Option<&'stati
         .ok()?
         .as_secs()
         / 86400;
-    if age < 14 {
+    // Fresh temp/log files may only be reviewed for reversible isolation.
+    // Incomplete downloads and dump files still require the full cooling period.
+    if age < 14 && !matches!(ext.as_str(), "tmp" | "log" | "pyc") {
         return None;
     }
     let folded = PathBuf::from(path.to_str()?.to_lowercase());
@@ -274,7 +276,9 @@ fn eligible(dir: &Path, path: &Path, rs: &[Rule], file: &File) -> Option<&'stati
             allowed = true
         }
     }
-    allowed.then_some(if ext == "tmp" && age >= 30 {
+    allowed.then_some(if age < 14 {
+        "recent"
+    } else if ext == "tmp" && age >= 30 {
         "low"
     } else {
         "review"
@@ -287,6 +291,8 @@ pub struct Candidate {
     pub bytes: u64,
     pub allocated: Option<u64>,
     pub kind: &'static str,
+    pub created_seconds: Option<u64>,
+    pub idle_seconds: Option<u64>,
     #[serde(skip)]
     stamp: [u8; 32],
     #[serde(skip)]
@@ -346,7 +352,15 @@ impl Preview {
                 };
                 let stamp = r.get::<_, [u8; 32]>(3)?;
                 if location_stamp(&f, &relative)? == stamp {
+                    let metadata = f.metadata()?;
+                    let seconds = |t: std::io::Result<std::time::SystemTime>| {
+                        t.ok()?.elapsed().ok().map(|d| d.as_secs())
+                    };
+                    let modified = seconds(metadata.modified());
+                    let accessed = seconds(metadata.accessed());
                     rows.push(Candidate {
+                        created_seconds: seconds(metadata.created()),
+                        idle_seconds: modified.zip(accessed).map(|(a, b)| a.min(b)),
                         entry: r.get(0)?,
                         relative,
                         bytes: r.get(2)?,

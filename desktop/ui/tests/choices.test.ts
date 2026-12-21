@@ -48,7 +48,7 @@ it("does not start an unreadable saved choice", async () => {
   expect(v.get(".choice button").attributes("disabled")).toBeDefined();
   v.unmount();
 });
-it("submits only ordered selected identities and drops selection after a refresh", async () => {
+it("submits only ordered selected identities and preserves selection after a refresh", async () => {
   const v = mount(ScanChoices, { props: { hash: true, reconcile: true } });
   const rows = [1, 2, 3].map((n) => ({
     id: Array(16).fill(n),
@@ -62,7 +62,7 @@ it("submits only ordered selected identities and drops selection after a refresh
   await flushPromises();
   const boxes = v.findAll("input");
   await boxes[2].setValue(true);
-  expect(v.findAll("button")[2].attributes("disabled")).toBeDefined();
+  expect(v.findAll("button")[2].attributes("disabled")).toBeUndefined();
   await boxes[0].setValue(true);
   await v.findAll("button")[2].trigger("click");
   await flushPromises();
@@ -74,7 +74,21 @@ it("submits only ordered selected identities and drops selection after a refresh
   });
   await v.findAll("button")[1].trigger("click");
   await flushPromises();
-  expect(v.findAll("button")[2].attributes("disabled")).toBeDefined();
+  expect(v.findAll("button")[2].attributes("disabled")).toBeUndefined();
+  call
+    .mockResolvedValueOnce(structuredClone(rows))
+    .mockRejectedValueOnce("保存失败")
+    .mockResolvedValueOnce(structuredClone([rows[0], rows[2]]));
+  for (let i = 0; i < 3; i++) {
+    await v.findAll(".choice")[1].findAll("button")[1].trigger("click");
+    await flushPromises();
+    expect(v.findAll("input").filter((b) => b.element.checked)).toHaveLength(2);
+  }
+  expect(v.findAll(".choice")).toHaveLength(2);
+  call.mockResolvedValueOnce([rows[2]]);
+  await v.findAll(".choice")[0].findAll("button")[1].trigger("click");
+  await flushPromises();
+  expect(v.get("input").element.checked).toBe(true);
   v.unmount();
 });
 it("pages a batch without supplying paths and discards results on change", async () => {

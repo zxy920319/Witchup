@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, onBeforeUnmount } from "vue";
+import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
@@ -8,7 +8,22 @@ type Choice = { id: number[]; label: string | null };
 const rows = ref<Choice[]>([]),
   busy = ref(false),
   error = ref("");
-const selected = ref<number[][]>([]);
+const message = ref("");
+const selected = computed({
+  get: () => inventory.draftChoices,
+  set: (value: number[][]) => {
+    inventory.draftChoices = value;
+  },
+});
+const overlap = computed(() => {
+  const paths = rows.value
+    .filter((r) => r.label && selected.value.includes(r.id))
+    .map((r) => r.label!.toLowerCase().replace(/\\+$/, "") + "\\");
+  return paths.some((p, i) =>
+    paths.some((other, j) => i !== j && other.startsWith(p)),
+  );
+});
+const emit = defineEmits<{ changed: [Choice[]] }>();
 function select(id: number[], event: Event) {
   const others = selected.value.filter((item) => item !== id);
   if ((event.target as HTMLInputElement).checked) others.push(id);
@@ -48,17 +63,16 @@ let version = 0;
 function reset() {
   ++version;
   preview.value = undefined;
-  selected.value = [];
   rows.value = [];
   error.value = "";
 }
 async function run(
-  kind: "list" | "add" | "remove" | "start",
+  kind: "list" | "import" | "export" | "add" | "remove" | "start",
   id?: number[],
   additional?: number[][],
 ) {
   if (busy.value) return;
-  preview.value = undefined;
+  message.value = "";
   const seq = ++version;
   busy.value = true;
   error.value = "";
@@ -81,27 +95,60 @@ async function run(
         action: id ? { kind, id } : { kind },
       });
       if (seq === version) {
+        const current = new Map(
+          result.filter((r) => r.label).map((r) => [r.id.join(","), r]),
+        );
+        selected.value = selected.value.flatMap((key) => {
+          const row = current.get(key.join(","));
+          return row ? [row.id] : [];
+        });
+        if (preview.value && !current.has(preview.value.root.id.join(",")))
+          preview.value = undefined;
+        if (kind === "remove" && id)
+          message.value = result.some((r) => r.id.join(",") === id.join(","))
+            ? "已保留目录。"
+            : "已从常用范围移除。文件、项目登记和历史记录保留。";
+        if (kind === "import")
+          message.value =
+            "已合并常用目录，新增 " +
+            Math.max(0, result.length - rows.value.length) +
+            " 项。";
+        if (kind === "export")
+          message.value = "已导出 " + result.length + " 个常用目录。";
         rows.value = result;
-        selected.value = [];
+        emit("changed", result);
       }
     }
   } catch (e) {
     if (seq === version) {
       error.value =
         typeof e === "string" ? e : "操作未完成，请重新打开扫描设置。";
-      rows.value = [];
-      selected.value = [];
+      message.value = "已保留本次勾选，请刷新目录核对。";
     }
   } finally {
     busy.value = false;
+    if (seq !== version && !document.hidden && panel.value?.open)
+      void run("list");
   }
 }
+const panel = ref<HTMLDetailsElement>();
+function show() {
+  if (!panel.value) return;
+  if (panel.value.open) void run("list");
+  else panel.value.open = true;
+}
+defineExpose({ show });
 function toggle(e: Event) {
-  reset();
   if ((e.target as HTMLDetailsElement).open) void run("list");
 }
 function hide() {
-  if (document.hidden) reset();
+  if (document.hidden) {
+    ++version;
+    preview.value = undefined;
+    rows.value = [];
+    message.value = error.value = "";
+  } else if (document.querySelector("details[data-scan-choices][open]"))
+    void run("list");
 }
 document.addEventListener("visibilitychange", hide);
 onBeforeUnmount(() => {
@@ -110,7 +157,7 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <details data-scan-choices @toggle="toggle">
+  <details ref="panel" data-scan-choices @toggle="toggle">
     <summary>常用扫描目录</summary>
     <p>仅保存选择。每次扫描前重新确认范围和查重选项，移除选择不会删除文件。</p>
     <div class="tools">
@@ -119,19 +166,49 @@ onBeforeUnmount(() => {
       </button>
       <button :disabled="busy" @click="run('list')">刷新目录</button>
       <button
-        v-if="rows.length > 1"
+        v-if="rows.length"
         :disabled="
           busy ||
-          selected.length < 2 ||
+          !selected.length ||
+          overlap ||
+          inventory.stale ||
           inventory.busy ||
           inventory.state.paused ||
           !inventory.state.ready
         "
         @click="run('start', selected[0], selected.slice(1))"
       >
-        合并扫描选中目录（{{ selected.length }}）
+        扫描选中目录（{{ selected.length }}）
+      </button>
+      <button
+        v-if="rows.length > 1"
+        :disabled="busy || inventory.busy"
+        @click="
+          selected = selected.length
+            ? []
+            : rows.filter((r) => r.label).map((r) => r.id)
+        "
+      >
+        {{ selected.length ? "清空勾选" : "全选常用目录" }}
+      </button>
+      <button :disabled="busy" @click="run('import')">导入目录</button>
+      <button :disabled="busy || !rows.length" @click="run('export')">
+        导出目录
       </button>
     </div>
+    <p role="status" v-if="message">{{ message }}</p>
+    <p role="alert" v-if="overlap">
+      已选目录相互包含。请保留上层目录或只选择需要的子目录。
+    </p>
+    <p v-if="selected.length && rows.length" class="notice">
+      本次选中 {{ selected.length }} 个目录 ·
+      {{
+        rows
+          .filter((r) => selected.includes(r.id))
+          .map((r) => r.label)
+          .join("、")
+      }}
+    </p>
     <p v-if="rows.length > 1">
       请勾选互不包含的目录。逐项确认后生成一份快照。取消将停止整个扫描。
     </p>
@@ -143,7 +220,6 @@ onBeforeUnmount(() => {
     <div v-for="row in rows" :key="row.id.join('-')" class="choice">
       <label
         ><input
-          v-if="rows.length > 1"
           :checked="selected.includes(row.id)"
           @change="select(row.id, $event)"
           type="checkbox"
@@ -162,7 +238,9 @@ onBeforeUnmount(() => {
       >
         扫描此目录
       </button>
-      <button :disabled="busy" @click="run('remove', row.id)">移除</button>
+      <button :disabled="busy || inventory.busy" @click="run('remove', row.id)">
+        移除
+      </button>
       <button
         v-if="inventory.state.model_batch && row.label"
         :disabled="busy"

@@ -156,6 +156,8 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
  CREATE INDEX IF NOT EXISTS by_digest ON entries(run,digest);
  CREATE TABLE IF NOT EXISTS quick_journal(run INTEGER PRIMARY KEY,data BLOB NOT NULL,digest BLOB NOT NULL,listed INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS checkpoint(run INTEGER PRIMARY KEY,files INTEGER,bytes INTEGER);
+ CREATE TABLE IF NOT EXISTS discovery_markers(run INTEGER,parent TEXT,name TEXT,kind TEXT,PRIMARY KEY(run,parent,name));
+ CREATE TRIGGER IF NOT EXISTS forget_markers AFTER DELETE ON checkpoint BEGIN DELETE FROM discovery_markers WHERE run=OLD.run; END;
  CREATE TABLE IF NOT EXISTS mft_usage(run INTEGER PRIMARY KEY,used INTEGER NOT NULL);
  CREATE TRIGGER IF NOT EXISTS forget_mft AFTER DELETE ON checkpoint BEGIN DELETE FROM mft_usage WHERE run=OLD.run; END;
  CREATE TRIGGER IF NOT EXISTS forget_journal AFTER DELETE ON checkpoint BEGIN DELETE FROM quick_journal WHERE run=OLD.run; END;
@@ -374,7 +376,7 @@ pub(crate) fn published<T>(
 ) -> Result<T> {
     snapshot(dir, id, false, read)
 }
-fn snapshot<T>(
+pub(crate) fn snapshot<T>(
     dir: &Path,
     id: i64,
     archive: bool,
