@@ -16,6 +16,7 @@ const outcomes = {
 const view = ref<View>(),
   busy = ref(false),
   info = ref("");
+const stale = ref(false);
 let turn = 0,
   timer = 0;
 function clear() {
@@ -38,11 +39,12 @@ async function run(index?: number) {
     if (index === undefined) {
       const next = await invoke<View | null>("read_models");
       if (!next || id !== turn) return;
+      stale.value = false;
       view.value = next;
       timer = window.setTimeout(() => {
         if (turn === id) {
-          clear();
-          info.value = "快照已过期";
+          stale.value = true;
+          info.value = "当前为历史数据，请重新读取后再操作。";
         }
       }, 60000);
     } else if (before) {
@@ -74,7 +76,7 @@ onBeforeUnmount(() => {
 <template>
   <section>
     <h2>本机 Ollama</h2>
-    <p>驻留仅代表占用内存，不代表正在推理。快照保留 60 秒。</p>
+    <p>驻留仅代表占用内存，不代表正在推理。60 秒后转为只读。</p>
     <button data-resident class="outline" :disabled="busy" @click="run()">
       查询驻留模型
     </button>
@@ -98,7 +100,12 @@ onBeforeUnmount(() => {
           <td>{{ size(row.size) }}</td>
           <td>{{ size(row.size_vram) }}</td>
           <td>
-            <button data-unload class="outline" @click="run(i)">
+            <button
+              data-unload
+              :disabled="stale"
+              class="outline"
+              @click="run(i)"
+            >
               从内存卸载
             </button>
           </td>
