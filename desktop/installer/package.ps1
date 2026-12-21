@@ -1,7 +1,8 @@
 #requires -Version 7.2
 [CmdletBinding()]
 param([string]$WixArchive, [switch]$Rehearsal, [switch]$DownloadWix,
-      [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool, [string]$InternalVerifier, [string]$ClientHash)
+      [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool, [string]$InternalVerifier, [string]$ClientHash,
+      [string]$DesktopRpcHash = $env:WITCHUP_DESKTOP_RPC_V1_SHA256)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
@@ -9,9 +10,27 @@ $previousWorker = $env:WITCHUP_PACKAGE_WORKER
 $previousCert = $env:WITCHUP_WORKER_CERT_SHA256
 $previousImage = $env:WITCHUP_WORKER_IMAGE_SHA256
 $previousMft = $env:WITCHUP_MFT_IMAGE_SHA256
+$previousRpc = $env:WITCHUP_DESKTOP_RPC_V1_SHA256
+if (!$Rehearsal -and !$InternalVerifier -and ($DesktopRpcHash -notmatch '^[a-fA-F0-9]{64}$' -or $DesktopRpcHash -match '^0+$')) {
+    throw 'Task reception requires a separately approved -DesktopRpcHash.'
+}
 $previousClient = $env:WITCHUP_CLIENT_SHA256
 if (!$Rehearsal -and !$InternalVerifier -and ($ClientHash -notmatch '^[A-Fa-f0-9]{64}$' -or $ClientHash -match '^0+$')) {
     throw 'A production build requires the reviewed Client SHA-256 (-ClientHash).'
+}
+. "$PSScriptRoot/receiver-gate.ps1"
+$production = !$Rehearsal -and !$InternalVerifier
+if ($production) {
+    # Discovery and RPC use the same installed image but separate approvals.
+    if ($env:WITCHUP_INDEPENDENT_CLIENT_SHA256 -cne $DesktopRpcHash.ToLowerInvariant() -or
+        $env:WITCHUP_EMBEDDED_SKILL_SHA256 -cnotmatch '^[0-9a-f]{64}\z') {
+        throw 'Review the discovery Client and embedded Skill pins for this RPC release.'
+    }
+    $policy = Get-Content "$PSScriptRoot/client-policy.json" -Raw | ConvertFrom-Json
+    $client = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local\bin\witchup.exe'
+    $publisher = (Get-AuthenticodeSignature -LiteralPath $client).SignerCertificate.Thumbprint
+    Assert-ClientPolicy $policy $DesktopRpcHash $publisher
+    if ((Get-FileHash -LiteralPath $client).Hash -ne $DesktopRpcHash) { throw 'CLIENT_HASH_MISMATCH' }
 }
 if ($Rehearsal) {
     if ($SignerThumbprint -or $TimestampServer -or $SignTool -or $InternalVerifier) { throw 'Rehearsal does not sign' }
@@ -73,6 +92,7 @@ try {
     # Rehearsals stay diagnostic-only even on a developer machine with local RC pins.
     $env:WITCHUP_WORKER_CERT_SHA256 = $null
     $env:WITCHUP_WORKER_IMAGE_SHA256 = $null
+    $env:WITCHUP_DESKTOP_RPC_V1_SHA256 = $null
     $env:WITCHUP_CLIENT_SHA256 = $null
     $env:WITCHUP_MFT_IMAGE_SHA256 = $null
     $images = @('WuMode.exe','WuMode-File-Worker.exe')
@@ -83,6 +103,7 @@ try {
         if (!$publisher -or $publisher.Thumbprint -ne $SignerThumbprint) { throw 'Worker publisher mismatch' }
         $env:WITCHUP_WORKER_CERT_SHA256 = $publisher.GetCertHashString('SHA256')
         $env:WITCHUP_WORKER_IMAGE_SHA256 = (Get-FileHash -LiteralPath $env:WITCHUP_PACKAGE_WORKER).Hash
+        $env:WITCHUP_DESKTOP_RPC_V1_SHA256 = $DesktopRpcHash.ToLowerInvariant()
         $env:WITCHUP_CLIENT_SHA256 = $ClientHash.ToLowerInvariant()
         cargo build --offline --locked --release -p witchup-core --bin WuMode-MFT
         if ($LASTEXITCODE) {throw 'MFT build failed'}
@@ -143,6 +164,11 @@ try {
         client='independent'; migration='no automatic cutover'; recovery='Recovery.txt'
         notices='ThirdPartyNotices.txt'; notices_sha256=(Get-FileHash "$payload/ThirdPartyNotices.txt").Hash
     }
+    if ($production) {
+        $manifest.client_policy = $policy
+        $manifest.desktop_rpc_sha256 = $DesktopRpcHash.ToLowerInvariant()
+        Assert-TaskReceiver $payload $manifest
+    }
     $manifest | ConvertTo-Json -Depth 6 | Set-Content "$payload/components.json" -Encoding utf8NoBOM
     $obj = Join-Path $out 'Witchup.wixobj'
     $suffix = if ($Rehearsal) {'-rehearsal'} elseif ($InternalVerifier) {'-internal'} else {''}
@@ -173,6 +199,7 @@ try {
     $env:WITCHUP_WORKER_CERT_SHA256 = $previousCert
     $env:WITCHUP_WORKER_IMAGE_SHA256 = $previousImage
     $env:WITCHUP_MFT_IMAGE_SHA256 = $previousMft
+    $env:WITCHUP_DESKTOP_RPC_V1_SHA256 = $previousRpc
     $env:WITCHUP_CLIENT_SHA256 = $previousClient
     $env:WITCHUP_PACKAGE_WORKER = $previousWorker
     Pop-Location

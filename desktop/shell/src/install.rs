@@ -35,7 +35,7 @@ pub async fn install_update(
             ($($name:literal),*) => { $(std::fs::write(slot.join($name), include_bytes!(concat!("../../installer/", $name)))?;)* };
         }
         embed!("desktop-update.ps1", "stage-update.ps1", "switch-update.ps1",
-               "check-layout.ps1", "check-machine.ps1", "check-shortcut.ps1", "update-health.ps1");
+               "check-layout.ps1", "check-machine.ps1", "check-shortcut.ps1", "update-health.ps1", "receiver-gate.ps1");
         let mut cmd = Command::new(r"C:\Program Files\PowerShell\7\pwsh.exe");
         cmd.current_dir(&slot).creation_flags(0x08000000)
             .args(["-NoProfile", "-STA", "-File", "desktop-update.ps1", "-Directory"])

@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "min_protocol": 1,
+  "protocol": 1,
+  "approved": [
+    {
+      "sha256": "80656946cf1b6230e70e98d0aae37636a891220edaf6a0ad071ea84ea0104aae",
+      "publisher": "75809A309210F8FA716BA6BA331E6A0A873075DD"
+    }
+  ],
+  "revoked": []
+}

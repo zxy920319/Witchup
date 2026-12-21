@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { receiverMessage } from "./receiver";
 import { ref, onUnmounted } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
 
@@ -168,8 +169,8 @@ async function compare() {
             {{
               props.receiver === "verified"
                 ? "启动时已通过任务组件检查"
-                : props.receiver === "client"
-                  ? "任务客户端未通过检查"
+                : receiverMessage(props.receiver)
+                  ? receiverMessage(props.receiver)
                   : props.receiver === "distribution"
                     ? "请检查安装包和文件组件"
                     : "组件状态待核对"

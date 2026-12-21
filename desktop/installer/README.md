@@ -11,7 +11,7 @@ The MSI is for the current user. The wizard supports a custom installation folde
 
 The manifest records relative paths under INSTALLFOLDER, the source commit, version, architecture, hashes, protocol bounds, Authenticode results, dependency notices and recovery instructions. Rehearsal permits unsigned files for testing but cannot authorize scanning. The project license is unspecified. Confirm redistribution terms and review notices before release.
 
-For a trusted build, pass -ClientHash with the independently reviewed SHA-256 of the supported Client. It pins the optional Client without installing it. Rehearsal and internal verification packages remain diagnostic-only. On the authorized signing machine omit `-Rehearsal` and supply `-SignTool` (absolute Windows SDK signtool.exe path), `-SignerThumbprint` (current user's code signing certificate) and `-TimestampServer` (approved RFC 3161 endpoint). Signing requires timestamp service connectivity. The Preview build signs a staged worker and optional-use WuMode-MFT.exe before compiling the host against those exact bytes, then signs the staged host and finally the MSI. Cargo outputs stay unsigned. Pass the independently expected `-SignerThumbprint` to verify.ps1 as well. Verification checks the MSI before extraction and all packaged executables before launch.
+For a trusted build, pass -ClientHash with the independently reviewed SHA-256 of the supported Client. Also supply -DesktopRpcHash (or WITCHUP_DESKTOP_RPC_V1_SHA256) for the separately approved signed task Client. Follow the [mandatory receiver checks](#receiver-release-checks) below. Rehearsal and internal verification packages remain diagnostic-only. On the authorized signing machine omit `-Rehearsal` and supply `-SignTool` (absolute Windows SDK signtool.exe path), `-SignerThumbprint` (current user's code signing certificate) and `-TimestampServer` (approved RFC 3161 endpoint). Signing requires timestamp service connectivity. The Preview build signs a staged worker and optional-use WuMode-MFT.exe before compiling the host against those exact bytes, then signs the staged host and finally the MSI. Cargo outputs stay unsigned. Pass the independently expected `-SignerThumbprint` to verify.ps1 as well. Verification checks the MSI before extraction and all packaged executables before launch.
 
 Both packaging and verification inspect the compiled MSI tables with Windows Installer in read-only mode. The original MSI supports maintenance. A separate build with the same version must be blocked to prevent duplicate registrations. Increment the three-part version for upgrades. The checks cover upgrade ranges, downgrade protection, the order of removal within the rollback transaction, per-user registry entries and absence of service or environment tables.
 
@@ -48,7 +48,7 @@ On the Windows build machine run `python -I validation/client.py` from the repos
 
 ## Clean-machine checkpoints
 
-Copy check-machine.ps1 and check-shortcut.ps1 together to the disposable test machine. Use 64-bit Windows PowerShell 5.1 or PowerShell 7 under the same test account throughout. Keep the baseline outside the installation directory. The scripts only read state and emit JSON. They never start installed executables or call install, repair or uninstall.
+Copy check-machine.ps1, check-shortcut.ps1, receiver-gate.ps1 and update-health.ps1 together to the disposable test machine. Use 64-bit PowerShell 7.2 or newer under the same test account throughout. Keep the baseline outside the installation directory. The health check runs the signature-checked desktop and worker probes and reads registration. It never installs, repairs or uninstalls.
 
 Run `./test-layout.ps1 -Msi $msi -Version $version` with PowerShell 7.2 or newer for offline regression. It verifies the original and rejects five modified temporary copies covering the shortcut target, arguments, working directory, component attributes and host file ownership. These checks do not exercise Windows Installer rollback.
 
@@ -57,7 +57,7 @@ $dir = Join-Path $env:LOCALAPPDATA 'Witchup test installation'
 $baseline = Join-Path $PWD 'before.json'
 ./check-machine.ps1 Before $dir | Set-Content -Encoding utf8 -LiteralPath $baseline
 # After each signed install, repair, upgrade or rollback, use the expected release values.
-./check-machine.ps1 Installed $dir -Baseline $baseline -Version $version -SignerThumbprint $thumbprint
+./update-health.ps1 -Directory $dir -Baseline $baseline -Version $version -SignerThumbprint $thumbprint -ManifestSha256 $approvedManifestHash
 # After uninstall
 ./check-machine.ps1 Removed $dir -Baseline $baseline
 ```
@@ -76,9 +76,54 @@ For a separately reviewed CLI build, set both
 `WITCHUP_INDEPENDENT_CLIENT_SHA256` (the signed witchup.exe) and
 `WITCHUP_EMBEDDED_SKILL_SHA256` (the exact witchup/SKILL.md emitted by that
 CLI into an empty disposable profile) to lowercase SHA-256 values before
-building. Omit both to keep the previous approved pair. A partial or malformed
+building. Only diagnostic builds may omit both. A partial or malformed
 pair fails compilation. Do not derive trust from PATH or an existing user Skill.
 These pins control CLI identity for inspection, native bridge, Skill sync and
 URI registration. Desktop RPC approval and the adjacent package Client retain
 their separate pins. Test the approved pair with
 `cargo test -p witchup-core --lib temporary_skill_sync -- --ignored`.
+
+## Receiver release checks
+
+A release candidate must pass all of these steps. Keep the results with the
+ticket and identify the source commit, MSI digest and target environment.
+Diagnostic packages cannot qualify. Do not promote a candidate on MSI exit
+code or local readiness alone.
+
+1. Review the exact Client image for desktop RPC v1 and CLI discovery.
+   Review the embedded Skill separately. Record the approved SHA-256 and
+   signer thumbprint in client-policy.json by PR. The Client has no reliable
+   semantic version, so the exact build digest identifies the allowed build.
+   An entry in revoked always wins. The minimum accepted protocol is 1.
+   Set both discovery variables described above and pass the two reviewed
+   package hashes. Never learn approvals from PATH or a detected file.
+2. Run test-receiver.ps1, then package.ps1 with the approved signer and
+   timestamp service. The production build probes the signed host before
+   packaging. Its selected RPC hash and policy are included in components.json
+   inside the signed MSI. The adjacent release JSON is only a handoff.
+   Changes and revocations require a new signed build. An edit on disk
+   cannot change the compiled pin or revoke copies already distributed.
+3. On the target test account verify.ps1 must pass against the original MSI
+   and payload with the independently approved SignerThumbprint. For updates,
+   switch-update.ps1 checks the locked MSI by administrative extraction
+   before changing the registration. Use this revision of the coordinator
+   when upgrading from a host that predates the checks. The old host embeds
+   its own scripts. A direct MSI launch bypasses the coordinator.
+4. After installation use update-health.ps1 with the original baseline and
+   independently approved manifest digest as shown above. Require all three
+   booleans runtime_verified, registration_verified and receiver_verified.
+   The probe must exit 0 with protocol 1, boolean ready=true and reason ready.
+   Never use PayloadOnly as installed evidence. PreviousVersion is only for
+   source inspection and rollback. Neither counts as target acceptance.
+5. On an authorized test Hub use a non-sensitive test ticket. Confirm the
+   matching device code once, check the project count and review model,
+   dispatch one approved review, and verify the same ticket and a single
+   result on Hub and Desktop. Restart and confirm no duplicate delivery.
+   Record the ticket ID, result, version and time without tokens or codes.
+   An offline Hub, missing consent, missing model or absent result leaves
+   live acceptance pending. Do not auto-pair or submit real work to test it.
+
+If a check fails, stop promotion. Missing RPC configuration requires a new
+Desktop build. Missing, mismatched or untrusted Client images require the
+approved signed Client. Preserve device state. For an interrupted update
+follow [recovery](updates.md) before any further installation.

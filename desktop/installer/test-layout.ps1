@@ -1,10 +1,10 @@
 #requires -Version 7.2
 # Modify only disposable MSI copies. Never invoke installer actions.
-param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$Version)
+param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$Version, [switch]$IncludeMft)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $check = Join-Path $PSScriptRoot 'check-layout.ps1'
-& $check $Msi $Version
+& $check $Msi $Version -IncludeMft:$IncludeMft
 $original = (Get-FileHash -LiteralPath $Msi).Hash
 $cases = @(
     ,@("UPDATE ``Shortcut`` SET ``Target``='[#Companion]'", 'Unexpected shortcut')
@@ -27,7 +27,7 @@ try {
                 finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view) }
                 [void]$db.Commit()
             } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db) }
-            try { & $check $copy $Version; throw 'Unexpected acceptance' }
+            try { & $check $copy $Version -IncludeMft:$IncludeMft; throw 'Unexpected acceptance' }
             catch { if (!$_.Exception.Message.StartsWith($case[1])) { throw } }
         } finally { Remove-Item -LiteralPath $copy }
     }

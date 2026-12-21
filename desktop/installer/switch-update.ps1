@@ -28,8 +28,22 @@ $marker=Join-Path $data 'update.pending'
 $manifest=Join-Path $root 'components.json'
 $exe=Join-Path $root 'WuMode.exe'
 function Assert-Health([version]$Version,[string]$Digest) {
-    $result=& "$PSScriptRoot/update-health.ps1" -Directory $root -Version $Version.ToString() -ManifestSha256 $Digest -SignerThumbprint $SignerThumbprint -Baseline $Baseline -InternalSigned:$InternalSigned | ConvertFrom-Json
+    $result=& "$PSScriptRoot/update-health.ps1" -Directory $root -Version $Version.ToString() -ManifestSha256 $Digest -SignerThumbprint $SignerThumbprint -Baseline $Baseline -InternalSigned:$InternalSigned -PreviousVersion:($Version -eq $From) | ConvertFrom-Json
+    if ($Version -eq $To -and !$InternalSigned -and !$result.receiver_verified) { throw 'Receiver not verified' }
     if (!$result.runtime_verified -or !$result.registration_verified) { throw 'Unconfirmed runtime or registration' }
+}
+# Inspect the actual locked MSI before recording an installation or repair.
+function Assert-TargetPackage([string]$Path) {
+    & "$PSScriptRoot/check-layout.ps1" $Path $To.ToString() -IncludeMft:(!$InternalSigned)
+    if ($InternalSigned) { return }
+    $extract = Join-Path ([IO.Path]::GetTempPath()) ("preflight-" + [guid]::NewGuid().ToString('N'))
+    $argsList = '/a "' + $Path + '" /qn /norestart TARGETDIR="' + $extract + '"'
+    $proc = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'msiexec.exe') -ArgumentList $argsList -Wait -PassThru -WindowStyle Hidden
+    if ($proc.ExitCode) { throw "Preflight extraction failed ($($proc.ExitCode))" }
+    $dirs = @(Get-ChildItem -LiteralPath $extract -Filter components.json -File -Recurse)
+    if ($dirs.Count -ne 1) { throw 'Expected one target inventory' }
+    $result = & "$PSScriptRoot/update-health.ps1" -Directory $dirs[0].DirectoryName -Version $To.ToString() -ManifestSha256 $ToManifest -SignerThumbprint $SignerThumbprint -PayloadOnly | ConvertFrom-Json
+    if (!$result.receiver_verified) { throw 'Receiver preflight failed' }
 }
 function Get-ColdCheckpoint([string]$Pin) {
     $lock=[IO.File]::Open($exe,'Open','Read','Read')
@@ -126,7 +140,7 @@ try {
                 (!$InternalSigned -and $sig.SignerCertificate.Subject -eq $sig.SignerCertificate.Issuer)) {
                 throw 'Untrusted installer'
             }
-            & "$PSScriptRoot/check-layout.ps1" $path $To.ToString()
+            Assert-TargetPackage $path
             Assert-Health $From $FromManifest
             $intent.boot=Get-BootStamp
             $intent.checkpoint=Get-ColdCheckpoint $FromManifest
@@ -186,7 +200,7 @@ try {
                     (!$InternalSigned -and $sig.SignerCertificate.Subject -eq $sig.SignerCertificate.Issuer)) {
                     throw 'Repair source mismatch'
                 }
-                & "$PSScriptRoot/check-layout.ps1" $path $To.ToString()
+                Assert-TargetPackage $path
                 $engine=New-Object -ComObject WindowsInstaller.Installer
                 $products=@($engine.RelatedProducts('{ECA12882-FCC1-4D25-BA99-425069625DCC}') | ForEach-Object { $_ })
                 $db=$engine.OpenDatabase($path,0)

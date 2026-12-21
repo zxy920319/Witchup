@@ -11,6 +11,19 @@ vi.mock("@tauri-apps/api/core", () => ({
       ? Promise.resolve({ preference: { model: "Qwen" } })
       : invoke(op, ...args),
 }));
+it.each([
+  ["RPC_PIN_MISSING", "更新 WuMode"],
+  ["CLIENT_NOT_FOUND", "未找到任务 Client"],
+  ["CLIENT_HASH_MISMATCH", "版本不匹配"],
+  ["CLIENT_SIGNATURE_INVALID", "签名未通过验证"],
+  ["CLIENT_CHECK_FAILED", "文件访问权限"],
+])("explains %s without initiating pairing", async (check, hint) => {
+  const v = mount(AssistantLink, { props: { check } });
+  await flushPromises();
+  expect(v.text()).toContain(hint);
+  expect(v.text()).not.toContain("连接这台电脑");
+  v.unmount();
+});
 it("distinguishes a live pairing awaiting registration from a first connection", async () => {
   invoke.mockResolvedValueOnce({
     projects: 0,
@@ -41,13 +54,50 @@ it("discovers a single Hub but waits for its confirmation", async () => {
   await v.get(".primary").trigger("click");
   await flushPromises();
   expect(invoke).toHaveBeenLastCalledWith("assistant_connection", {
+    start: null,
+    open: true,
+    forget: null,
+  });
+  expect(invoke).toHaveBeenCalledWith("assistant_connection", {
     start: url,
     open: false,
     forget: null,
   });
+  expect(v.text()).toContain("fixture");
   expect(v.text()).toContain("打开 Hub 核对");
   expect(v.text()).toContain("Qwen");
   expect(v.text()).not.toContain("可以接收任务");
+  v.unmount();
+});
+it("reopens the same pending connection after browser launch failure", async () => {
+  const url =
+    "https://hub.test/app/#board?project=00000000-0000-0000-0000-000000000001";
+  const pending = {
+    projects: 0,
+    origin: "https://hub.test",
+    code: "1234",
+    phase: "checking",
+  };
+  invoke
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce([url])
+    .mockResolvedValueOnce(pending)
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValueOnce(pending);
+  const v = mount(AssistantLink, { props: { check: "verified" } });
+  await flushPromises();
+  await v.get(".primary").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("未能打开浏览器");
+  expect(v.text()).toContain("1234");
+  await v.get(".primary").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("assistant_connection", {
+    start: null,
+    forget: null,
+    open: true,
+  });
+  expect(v.find('[role="alert"]').exists()).toBe(false);
   v.unmount();
 });
 it("never guesses between two workspaces", async () => {
