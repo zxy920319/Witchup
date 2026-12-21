@@ -87,7 +87,7 @@ pub async fn quick_docker(
         if !valid()
             || (images.is_empty() && days.is_none())
             || images.len() > 20
-            || days.is_some_and(|n| !matches!(n, 3 | 7 | 30 | 90 | 180))
+            || days.is_some_and(|n| !matches!(n, 1 | 3 | 7 | 30 | 90 | 180))
         {
             return Err(());
         }

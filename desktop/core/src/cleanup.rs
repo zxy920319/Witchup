@@ -1,6 +1,8 @@
 //! User-selected, content-verified moves and separately confirmed disposal.
 #[path = "activity.rs"]
 pub mod activity;
+#[path = "leftovers.rs"]
+pub mod leftovers;
 #[path = "preference.rs"]
 mod preference;
 #[path = "purge.rs"]
@@ -352,13 +354,13 @@ pub fn cache_permitted(dir: &Path, kind: super::cache::Kind) -> Result<bool> {
 
 impl Preview {
     // Independent, consented, bounded inventory. No path is accepted from web content.
-    pub fn temporary(dir: &Path, image: &Image, live: impl Fn() -> bool) -> Result<(Self, bool)> {
+    pub fn temporary(dir: &Path, live: impl Fn() -> bool) -> Result<(Self, bool)> {
         let at = std::time::Instant::now();
         let grant = Grant::local(&temp_root()?, &[dir.to_owned()], true)?;
         let rs = rules(&database(dir)?)?;
         let mut rows = Vec::new();
         let mut partial = false;
-        let mut worker = Worker::spawn(&image.path, image.digest, |_| Ok(()))?;
+
         let mut budget = 256u64 * 1024 * 1024;
         for (i, item) in fs::read_dir(&grant.root)?.enumerate() {
             if i % 128 == 0 && !live() {
@@ -402,15 +404,6 @@ impl Preview {
             }
             budget -= m.len();
             let stamp = location_stamp(&f, &relative)?;
-            let info = worker.inspect(
-                Request {
-                    job: 1,
-                    sequence: rows.len() as u64 + 1,
-                    hash: true,
-                },
-                &f,
-                &live,
-            )?;
             let seconds =
                 |v: io::Result<std::time::SystemTime>| v.ok()?.elapsed().ok().map(|t| t.as_secs());
             rows.push(Candidate {
@@ -420,7 +413,7 @@ impl Preview {
                 allocated: None,
                 kind,
                 stamp,
-                digest: info.digest.ok_or("no digest")?,
+                digest: [0; 32], // Metadata only until native confirmation.
                 created_seconds: seconds(m.created()),
                 idle_seconds: seconds(m.modified())
                     .zip(seconds(m.accessed()))
@@ -525,6 +518,27 @@ impl Preview {
         } else {
             crate::store::published(dir, self.id, |_| Ok(()))?;
         }
+        let mut checked = row.clone();
+        if self.temp_at.is_some() {
+            let source = open(&p, false)?;
+            if location_stamp(&source, &row.relative)? != row.stamp {
+                return Err("changed".into());
+            }
+            let mut worker = Worker::spawn(&image.path, image.digest, |_| Ok(()))?;
+            checked.digest = worker
+                .inspect(
+                    Request {
+                        job: 1,
+                        sequence: 1,
+                        hash: true,
+                    },
+                    &source,
+                    || true,
+                )?
+                .digest
+                .ok_or("digest")?;
+        }
+        let row = &checked;
         let f = verified(image, &p, &row.relative, row.stamp, row.digest)?;
         if eligible(dir, &p, &self.rs, &f) != Some(row.kind) {
             return Err("not eligible".into());
@@ -629,7 +643,7 @@ pub fn present(dir: &Path, root: &Path, id: i64) -> Result<bool> {
     if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("bad locator".into());
     }
-    let path = relative_path(&grant, &name)?;
+    let path = leftovers::recovery_path(&grant, &name)?;
     let parent = path.parent().ok_or("parent")?;
     let _pins = local_directory(parent)?;
     let folder = parent.join(".witchup-vault-hold");
@@ -659,7 +673,7 @@ fn restore_one(dir: &Path, root: &Path, id: i64, image: &Image) -> Result<()> {
     if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("bad locator".into());
     }
-    let p = relative_path(&grant, &name)?;
+    let p = leftovers::recovery_path(&grant, &name)?;
     let folder = p.parent().ok_or("no parent")?.join(".witchup-vault-hold");
     let _pins = local_directory(&folder)?;
     crate::coordinator::Ledger::require_idle(dir, &_pins)?;

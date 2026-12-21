@@ -460,10 +460,13 @@ const recent = computed({
     set: (v: number) => (inventory.cleanDays = v),
   });
 const periods = computed(() =>
-  recent.value ? [1, 3, 7, 30, 0] : [3, 7, 30, 90, 180],
+  recent.value ? [1, 3, 7, 30, 90, 0] : [1, 3, 7, 30, 90, 180, 0],
 );
 function setMode(value: boolean) {
-  if (recent.value === value && detail.value !== "history") return;
+  if (recent.value === value) {
+    detail.value = null;
+    return;
+  }
   detail.value = null;
   recent.value = value;
   days.value = value ? 1 : 30;
@@ -709,8 +712,8 @@ async function act(action: string, id = 0) {
           <b>时间范围</b>
           <small>{{
             recent
-              ? "临时文件按创建时间筛选。工具缓存和镜像不限时间。"
-              : "临时文件按访问和修改时间筛选，跳过时间未知项。"
+              ? "按创建时间筛选。整项维护需单独选择。"
+              : "按最后访问或修改时间筛选。整项维护需单独选择。"
           }}</small>
         </div>
         <select
@@ -734,6 +737,10 @@ async function act(action: string, id = 0) {
       </div>
       <QuickPlan
         ref="quick"
+        :draft="inventory.cleanDraft"
+        :project="inventory.quickProject"
+        @unfocus="inventory.quickProject = undefined"
+        :scan-id="inventory.latest?.id"
         :days="days"
         :recent="recent"
         :disabled="busy || inventory.busy"
@@ -949,7 +956,9 @@ async function act(action: string, id = 0) {
       </div>
       <p v-if="!records.holds.length">暂无隔离文件</p>
       <p v-else>
-        隔离文件仍占用磁盘空间。自动清除已关闭，满 30 天也不会自动删除。
+        隔离文件仍占用磁盘空间。自动清除已关闭，满 30
+        天也不会自动删除。核对项目产物时选择原项目根目录，AI
+        临时文件选择用户主目录。
       </p>
       <p v-if="records.holds.some((h) => h.phase !== 'held')" role="alert">
         上次操作中断。请重新选择原扫描目录核对文件。即使文件已在原位置，也需核对内容后才能结清记录。遇到同名冲突时会保留双方文件。
@@ -1165,7 +1174,7 @@ async function act(action: string, id = 0) {
         </button>
       </div>
       <p data-remote-status role="status" v-if="remote">{{ remote }}</p>
-      <h3>受托工作树暂存与恢复</h3>
+      <h3>工作树暂存与恢复</h3>
       <p>
         填写上方工单号，选择已完工且停止使用的受托工作树。核对交付后可将整树暂存到同级目录，名称以
         .witchup-parked 结尾。保留分支和 Git 登记，不释放空间。恢复时无需联网。
@@ -1182,7 +1191,7 @@ async function act(action: string, id = 0) {
         :disabled="busy || inventory.busy"
         @click="holdTree(true)"
       >
-        恢复或处理暂存中断…
+        恢复工作树或处理暂存中断…
       </button>
       <p v-if="treeResult" role="status">{{ treeResult }}</p>
       <h3>依赖目录暂存与恢复</h3>
@@ -1360,7 +1369,8 @@ p {
 }
 
 .clean-view .quick {
-  padding: 0;
+  padding: 4px;
+  overflow: visible;
   margin: 0 0 20px;
 }
 .quick .time {

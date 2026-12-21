@@ -1,19 +1,33 @@
 <script setup lang="ts">
-import { computed, ref, watch, onBeforeUnmount } from "vue";
-import { invoke } from "@tauri-apps/api/core";
 import {
-  ChevronRight,
-  ShieldCheck,
-  ArrowLeft,
-  CheckCircle,
-  RefreshCw,
-} from "@lucide/vue";
+  computed,
+  ref,
+  watch,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+} from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { ChevronRight, ShieldCheck, CheckCircle, RefreshCw } from "@lucide/vue";
 const props = defineProps<{
   recent: boolean;
   days: number;
   disabled: boolean;
+  scanId?: number;
+  project?: { id: number; index: number; path: string };
+  draft?: {
+    wanted: string[];
+    choices: Record<string, boolean>;
+    tickets: Record<string, string>;
+    expanded: Record<string, boolean>;
+  };
 }>();
-const emit = defineEmits<{ lock: [boolean]; finished: []; prepare: [] }>();
+const emit = defineEmits<{
+  lock: [boolean];
+  unfocus: [];
+  finished: [];
+  prepare: [];
+}>();
 type FileRow = {
   relative: string;
   entry: number;
@@ -44,6 +58,24 @@ type Resource = {
   size: string;
 };
 type Docker = [number, { rows: Resource[]; totals: string[][] }];
+type Batch = {
+  revision: number;
+  partial: boolean;
+  outputs: (Omit<FileRow, "relative" | "entry"> & {
+    path: string;
+    root: string;
+  })[];
+  trees: { path: string; main: string; branch: string; locked: boolean }[];
+};
+const batch = ref<Batch>();
+const draft = reactive(
+  props.draft ?? {
+    wanted: ["files"],
+    choices: {} as Record<string, boolean>,
+    tickets: {} as Record<string, string>,
+    expanded: {} as Record<string, boolean>,
+  },
+);
 const groups = [
   {
     id: "files",
@@ -51,9 +83,29 @@ const groups = [
     help: "当前用户 Temp 顶层 · 最多预览 200 个候选，默认隔离，可恢复",
   },
   {
+    id: "artifacts",
+    name: "项目构建产物",
+    help: "已知构建目录中的编译中间文件、调试符号与映射文件 · 可恢复",
+  },
+  {
+    id: "custom",
+    name: "自定义临时文件",
+    help: "仅检查清理白名单目录顶层，常用扫描目录不会自动加入",
+  },
+  {
+    id: "ai",
+    name: "AI 遗留文件",
+    help: "本机 AI 工具临时与缓存目录中的日志和临时文件 · 不含会话和配置",
+  },
+  {
     id: "build",
     name: "Docker 构建缓存",
     help: "仅清理超过所选天数未使用的构建缓存",
+  },
+  {
+    id: "trees",
+    name: "Git 工作树",
+    help: "已合入 main 的附加工作树 · 核验后暂存，不释放空间。受托工作树另需工单号",
   },
   {
     id: "tools",
@@ -72,7 +124,10 @@ const tools: Record<string, string> = {
   npm: "校验并回收",
   pnpm: "清理未引用项",
 };
-const wanted = ref(["files"]),
+const wanted = computed({
+    get: () => draft.wanted,
+    set: (v: string[]) => (draft.wanted = v),
+  }),
   pending = ref(false),
   review = ref(false),
   running = ref(false);
@@ -91,11 +146,12 @@ const size = (n: number) =>
       : n >= 1024
         ? (n / 1024).toFixed(1) + " KiB"
         : n + " B";
-const matches = (f: FileRow) =>
-  props.recent
+const matches = (f: Pick<FileRow, "idle_seconds" | "created_seconds">) =>
+  !props.days ||
+  (props.recent
     ? !props.days ||
       (f.created_seconds != null && f.created_seconds <= props.days * 86400)
-    : f.idle_seconds != null && f.idle_seconds > props.days * 86400;
+    : f.idle_seconds != null && f.idle_seconds > props.days * 86400);
 type Item = {
   key: string;
   label: string;
@@ -104,10 +160,15 @@ type Item = {
   index?: number;
   low?: boolean;
   blocked?: boolean;
+  tree?: boolean;
 };
 const sections = computed(() =>
   groups
-    .filter((g) => wanted.value.includes(g.id))
+    .filter(
+      (g) =>
+        wanted.value.includes(g.id) &&
+        !(g.id === "build" && (props.recent || !props.days)),
+    )
     .map((g) => {
       const items: Item[] = [];
       const rows = docker.value?.[1].rows ?? [];
@@ -117,7 +178,7 @@ const sections = computed(() =>
         for (const f of report.value?.files?.rows ?? [])
           if (matches(f))
             items.push({
-              key: "f" + f.entry,
+              key: "f:" + f.relative,
               index: f.entry,
               label: f.relative,
               note:
@@ -127,6 +188,37 @@ const sections = computed(() =>
               bytes: f.bytes,
               low: f.kind === "low",
             });
+      } else if (g.id === "artifacts" || g.id === "ai" || g.id === "custom") {
+        if (g.id === "custom")
+          empty = "没有符合条件的文件，可在保护清单中添加白名单";
+        if (!batch.value) empty = "尚未核对，请检查项目或指定仓库";
+        batch.value?.outputs.forEach((f, index) => {
+          if (f.kind === g.id && matches(f))
+            items.push({
+              index,
+              key: "o:" + f.path,
+              label: f.path,
+              note: size(f.bytes) + " · 隔离后恢复根目录 " + f.root,
+              bytes: f.bytes,
+            });
+        });
+      } else if (g.id === "trees") {
+        empty = "未发现附加工作树，可指定 Git 主仓库重新检查";
+        batch.value?.trees.forEach((t, index) =>
+          items.push({
+            index,
+            key: "w:" + t.path,
+            label: t.path,
+            note:
+              t.branch +
+              " · " +
+              (t.locked
+                ? "Git 已锁定"
+                : "仅限已停用的干净工作树，执行前逐棵核验"),
+            tree: true,
+            blocked: t.locked,
+          }),
+        );
       } else if (g.id === "tools") {
         for (const [name, p, allowed] of report.value?.caches ?? []) {
           const reason = !p
@@ -158,7 +250,7 @@ const sections = computed(() =>
         const line = docker.value[1].totals.find((t) => t[0] === "Build Cache");
         if (line && Number(line[1]) > 0)
           items.push({
-            key: "build",
+            key: "build:" + props.days,
             label: "超过 " + props.days + " 天未使用",
             note: "缓存总量 " + line[2] + " · 实际回收量由 Docker 决定",
           });
@@ -171,7 +263,7 @@ const sections = computed(() =>
             rows.filter((x) => x.kind === "image" && x.id === r.id).length === 1
           )
             items.push({
-              key: "i" + index,
+              key: "i:" + r.id,
               index,
               label: r.name,
               note: r.size + " · " + r.id.slice(0, 19),
@@ -185,16 +277,15 @@ const sections = computed(() =>
         hint:
           g.id === "build"
             ? items[0]?.label
-            : g.id === "images"
-              ? items.length + " 个无引用镜像"
-              : g.id === "files"
-                ? "可隔离 " +
-                  size(items.reduce((s, i) => s + (i.bytes ?? 0), 0))
-                : "缓存估算 " +
+            : g.id === "trees"
+              ? "逐棵核验"
+              : g.id === "images"
+                ? items.length + " 个无引用镜像"
+                : (g.id === "tools" ? "缓存占用（非预计释放）" : "可隔离 ") +
                   size(
                     items
                       .filter((i) => !i.blocked)
-                      .reduce((s, i) => s + (i.bytes ?? 0), 0),
+                      .reduce((n, i) => n + (i.bytes ?? 0), 0),
                   ),
         available: items.filter((i) => !i.blocked).slice(0, 20),
       };
@@ -205,12 +296,20 @@ const chosen = computed(() =>
     g.items.filter((i) => !i.blocked && selected.value.includes(i.key)),
   ),
 );
+const outputs = computed(() =>
+  chosen.value.filter((i) => i.key.startsWith("o:")),
+);
+const trees = computed(() => chosen.value.filter((i) => i.tree));
+
 const files = computed(() => chosen.value.filter((i) => i.key.startsWith("f")));
 const canDelete = computed(
   () => files.value.length > 0 && files.value.every((i) => i.low),
 );
 const irreversible = computed(
-  () => permanent.value || chosen.value.length > files.value.length,
+  () =>
+    permanent.value ||
+    chosen.value.length >
+      files.value.length + outputs.value.length + trees.value.length,
 );
 const amount = computed(() =>
   size(files.value.reduce((n, i) => n + (i.bytes ?? 0), 0)),
@@ -232,6 +331,7 @@ function clear() {
   }
   epoch++;
   clearTimeout(timer);
+  clearTimeout(debounce);
   if (report.value?.files)
     void invoke("cleanup_discard", { number: report.value.files.number }).catch(
       () => {},
@@ -239,6 +339,7 @@ function clear() {
   if (docker.value) void invoke("close_docker").catch(() => {});
   report.value = undefined;
   docker.value = undefined;
+  batch.value = undefined;
   review.value = false;
   selected.value = [];
   expired.value = false;
@@ -258,38 +359,105 @@ onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", hide);
   clear();
 });
+const whole = (id: string) => ["trees", "tools", "images"].includes(id);
+function restoreSelection() {
+  permanent.value = false;
+  selected.value = sections.value.flatMap((g) =>
+    g.items
+      .filter(
+        (i) =>
+          !i.blocked &&
+          (draft.choices[i.key] ?? (g.id === "files" && !!i.bytes)),
+      )
+      .slice(0, 20)
+      .map((i) => i.key),
+  );
+}
+function pick(items: Item[], on: boolean) {
+  let count = 0;
+  for (const i of items)
+    if (!i.blocked) draft.choices[i.key] = on && count++ < 20;
+  restoreSelection();
+}
+function toggleItem(i: Item, on: boolean) {
+  draft.choices[i.key] = on;
+  permanent.value = false;
+  selected.value = on
+    ? [...selected.value, i.key]
+    : selected.value.filter((k) => k !== i.key);
+}
+function reset() {
+  emit("unfocus");
+  draft.choices = {};
+  draft.wanted = ["files"];
+  draft.tickets = {};
+  draft.expanded = {};
+  clear();
+  void preview();
+}
 watch(
   () => [props.recent, props.days],
-  (next, old) => {
-    if (!running.value) {
-      if (review.value && next[0] === old[0]) {
-        selected.value = selected.value.filter(
-          (key) => !key.startsWith("f") && key !== "build",
-        );
-        permanent.value = false;
-        return;
-      }
-      clear();
-      results.value = [];
-      if (props.recent)
-        wanted.value = wanted.value.filter((x) => x !== "build");
-    }
+  () => {
+    if (running.value) return;
+
+    for (const key in draft.choices)
+      if (!key.startsWith("f:") && !key.startsWith("o:"))
+        delete draft.choices[key];
+    restoreSelection();
   },
 );
-function pick(items: Item[], on: boolean) {
-  permanent.value = false;
-  const other = selected.value.filter((k) => !items.some((i) => i.key === k));
-  selected.value = on
-    ? [
-        ...other,
-        ...items
-          .filter((i) => !i.blocked)
-          .slice(0, 20)
-          .map((i) => i.key),
-      ]
-    : other;
+let debounce = 0;
+function schedule() {
+  clearTimeout(debounce);
+  if (!wanted.value.length) {
+    clear();
+    return;
+  }
+  debounce = window.setTimeout(() => void preview(), 250);
 }
-async function preview() {
+onBeforeUnmount(() => clearTimeout(debounce));
+onMounted(() => {
+  if (props.draft && wanted.value.every((k) => k === "files" || k === "tools"))
+    schedule();
+});
+function changeGroup(id: string, on: boolean) {
+  wanted.value = on
+    ? [...wanted.value, id]
+    : wanted.value.filter((k) => k !== id);
+  if (!on) {
+    restoreSelection();
+    if (
+      !review.value &&
+      wanted.value.every((k) => k === "files" || k === "tools")
+    )
+      schedule();
+    return;
+  }
+  if (
+    review.value &&
+    ((id === "files" && report.value?.files) ||
+      (id === "tools" && report.value?.caches.length) ||
+      (id === "images" && docker.value) ||
+      (id === "build" && docker.value))
+  ) {
+    restoreSelection();
+    return;
+  }
+  if (wanted.value.some((k) => !["files", "tools"].includes(k))) {
+    clear();
+    return;
+  }
+  schedule();
+}
+async function preview(pickRepo = false) {
+  clearTimeout(debounce);
+  if (pickRepo) emit("unfocus");
+  if (
+    pickRepo &&
+    !wanted.value.includes("artifacts") &&
+    !wanted.value.includes("trees")
+  )
+    wanted.value = [...wanted.value, "artifacts", "trees"];
   if (pending.value || running.value || props.disabled || !wanted.value.length)
     return;
   clear();
@@ -326,7 +494,30 @@ async function preview() {
         issues.value.push("本机检查未完成，请确认没有其他扫描正在运行。");
       }
     }
-    if (has("images") || has("build")) {
+    if (has("artifacts") || has("ai") || has("custom") || has("trees")) {
+      step.value = "正在检查项目与 AI 遗留文件…";
+      try {
+        const data = await invoke<Batch | null>("quick_sources", {
+          id: props.project?.id ?? props.scanId ?? null,
+          position: pickRepo ? null : (props.project?.index ?? null),
+          projects: has("artifacts"),
+          agents: has("ai"),
+          custom: has("custom"),
+          trees: has("trees"),
+          pick: pickRepo,
+        });
+        if (n !== epoch) return;
+        if (data) {
+          batch.value = data;
+          if (data.partial)
+            issues.value.push("部分位置不可读或已达检查上限，结果不完整。");
+        } else issues.value.push("已取消项目与 AI 检查。");
+      } catch {
+        if (n !== epoch) return;
+        issues.value.push("未能核对项目，请指定主仓库重试。");
+      }
+    }
+    if (has("images") || (has("build") && !props.recent && props.days)) {
       try {
         step.value = "正在核对本机 Docker 资源…";
         const d = await invoke<Docker | null>("read_docker");
@@ -340,13 +531,9 @@ async function preview() {
         );
       }
     }
-    if (!report.value && !docker.value) return;
+    if (!report.value && !docker.value && !batch.value) return;
     review.value = true;
-    for (const g of sections.value)
-      pick(
-        g.id === "files" ? g.items.filter((i) => i.bytes !== 0) : g.items,
-        true,
-      );
+    restoreSelection();
     timer = window.setTimeout(
       () => (expired.value = true),
       docker.value ? 115000 : 270000,
@@ -368,6 +555,7 @@ async function execute() {
     (permanent.value && !canDelete.value)
   )
     return;
+  clearTimeout(debounce);
   const n = epoch;
   running.value = true;
   emit("lock", true);
@@ -398,9 +586,48 @@ async function execute() {
       );
       if (blocked.length) return;
     }
+    if (outputs.value.length && live() && batch.value) {
+      const failed = await invoke<number[] | null>("quick_outputs", {
+        revision: batch.value.revision,
+        indices: outputs.value.map((i) => i.index),
+      });
+      if (!failed) {
+        log("已取消文件隔离");
+        return;
+      }
+      log(
+        "所选文件 · 已隔离 " + (outputs.value.length - failed.length) + " 项",
+      );
+      if (failed.length) {
+        for (const i of outputs.value)
+          if (failed.includes(i.index!))
+            log("未隔离，文件已变化、受保护或被占用 · " + i.label);
+        return;
+      }
+    }
+    for (const t of trees.value) {
+      if (!live() || !batch.value) return;
+      const result = await invoke<number[] | null>("quick_tree", {
+        revision: batch.value.revision,
+        index: t.index,
+        ticket: draft.tickets[t.key]?.trim() ?? "",
+      }).catch(() => undefined);
+      if (!result) {
+        log(
+          t.label +
+            (result === null
+              ? " · 已取消"
+              : " · 未确认，请在工作树与依赖中核对交付、占用和修改状态"),
+        );
+        return;
+      }
+      log(
+        t.label + " · 已暂存 " + result[0] + " 个文件，可在工作树与依赖中恢复",
+      );
+    }
     if (docker.value && live()) {
       const images = chosen.value.filter((i) => i.key.startsWith("i")),
-        build = selected.value.includes("build");
+        build = selected.value.includes("build:" + props.days);
       const labels = [
         ...(build ? ["构建缓存"] : []),
         ...images.map((i) => i.label),
@@ -443,6 +670,7 @@ async function execute() {
     if (n === epoch) {
       if (!results.value.at(-1)?.startsWith("已处理选中"))
         log("已停止，后续操作未继续。");
+      for (const i of chosen.value) draft.choices[i.key] = false;
       clear();
       running.value = false;
       emit("lock", false);
@@ -453,8 +681,21 @@ async function execute() {
 </script>
 <template>
   <div class="plan">
+    <p v-if="project" style="overflow-wrap: anywhere">
+      项目范围 · {{ project.path
+      }}<button
+        :disabled="running || pending"
+        class="inv-link"
+        @click="
+          clear();
+          emit('unfocus');
+        "
+      >
+        返回扫描范围
+      </button>
+    </p>
     <p v-if="review" class="lead">
-      <ShieldCheck />清理预览 · 可展开逐项选择。容器和卷不会被移除。<span
+      <ShieldCheck />清理预览 · 查看明细可逐项选择。容器和卷不会被移除。<span
         v-if="docker"
         >受保护容器
         {{
@@ -464,95 +705,149 @@ async function execute() {
         个</span
       >
     </p>
-    <fieldset :disabled="running || pending || disabled" v-if="!review">
-      <label
-        v-for="g in groups"
-        :key="g.id"
-        :class="{ muted: recent && g.id === 'build' }"
+    <template v-for="group in groups" :key="group.id">
+      <p v-if="group.id === 'trees'" class="separate">
+        单独维护 · 以下操作不受时间范围限制，需手动选择具体项目
+      </p>
+      <div
+        class="part"
+        :class="{ muted: group.id === 'build' && (recent || !days) }"
       >
-        <input
-          type="checkbox"
-          v-model="wanted"
-          :value="g.id"
-          :disabled="recent && g.id === 'build'"
-          :data-want="g.id"
-        />
-        <span
-          ><b>{{ g.name }}</b
-          ><small>{{
-            recent && g.id === "build"
-              ? "请切换到「长期未用」按使用时间清理"
-              : g.help
-          }}</small></span
-        >
-      </label>
-    </fieldset>
-    <template v-else
-      ><div v-for="g in sections" :key="g.id" class="part">
-        <label
-          ><input
+        <label>
+          <input
             type="checkbox"
-            :disabled="running || !g.available.length"
+            :data-want="group.id"
+            :disabled="
+              running ||
+              pending ||
+              disabled ||
+              (group.id === 'build' && (recent || !days))
+            "
             :checked="
-              !!g.available.length &&
-              g.items.filter((i) => selected.includes(i.key)).length ===
-                g.available.length
+              wanted.includes(group.id) &&
+              !(group.id === 'build' && (recent || !days))
             "
-            :indeterminate="
-              g.items.some((i) => selected.includes(i.key)) &&
-              g.items.filter((i) => selected.includes(i.key)).length <
-                g.available.length
+            @change="
+              changeGroup(group.id, ($event.target as HTMLInputElement).checked)
             "
-            @change="pick(g.items, ($event.target as HTMLInputElement).checked)"
           />
           <span
-            ><b>{{ g.name }}</b
+            ><b>{{ group.name }}</b
             ><small>{{
-              g.items.length
-                ? g.items.filter((i) => selected.includes(i.key)).length +
-                  " / " +
-                  g.items.length +
-                  " 项 · " +
-                  (g.id === "files" && g.items.every((i) => i.bytes === 0)
-                    ? "均为空文件，默认不选"
-                    : g.hint) +
-                  " · " +
-                  g.help
-                : g.empty
+              group.id === "build" && (recent || !days)
+                ? "请在长期未用中选择具体天数"
+                : group.help
             }}</small></span
-          ></label
-        >
-        <details
-          v-if="g.items.length"
-          :open="g.id === 'tools' && g.items.some((i) => i.blocked)"
-        >
-          <summary>
-            <ChevronRight />查看明细{{
-              g.items.length > 20 ? " · 每次最多选择 20 项" : ""
-            }}
-          </summary>
-          <div class="scroll">
-            <label v-for="i in g.items" :key="i.key"
-              ><input
-                type="checkbox"
-                v-model="selected"
-                :value="i.key"
-                :disabled="
-                  running ||
-                  i.blocked ||
-                  (!selected.includes(i.key) &&
-                    g.items.filter((x) => selected.includes(x.key)).length >=
-                      20)
+          >
+        </label>
+        <template v-if="review">
+          <div
+            v-for="g in sections.filter((v) => v.id === group.id)"
+            :key="g.id"
+            class="choices"
+          >
+            <small v-if="!g.items.length">{{ g.empty }}</small>
+            <template v-else>
+              <div class="summary">
+                <span
+                  >{{
+                    g.items.filter((i) => selected.includes(i.key)).length
+                  }}
+                  / {{ g.items.length }} 项 ·
+                  {{
+                    g.id === "files" && g.items.every((i) => i.bytes === 0)
+                      ? "均为空文件，默认不选"
+                      : g.hint
+                  }}</span
+                >
+                <button
+                  class="inv-link"
+                  :disabled="running || !g.available.length"
+                  @click="
+                    pick(
+                      g.items,
+                      !g.items.some((i) => selected.includes(i.key)),
+                    )
+                  "
+                >
+                  {{
+                    g.items.some((i) => selected.includes(i.key))
+                      ? "取消本类"
+                      : g.items.length > 20
+                        ? "选择前 20 项"
+                        : "选择本类"
+                  }}
+                </button>
+              </div>
+              <details
+                :open="
+                  draft.expanded[g.id] ?? (whole(g.id) || g.id !== 'files')
                 "
-                @change="permanent = false"
-              /><span
-                >{{ i.label }}<small>{{ i.note }}</small></span
-              ></label
-            >
+                @toggle="
+                  draft.expanded[g.id] = (
+                    $event.target as HTMLDetailsElement
+                  ).open
+                "
+              >
+                <summary>
+                  <ChevronRight />查看明细{{
+                    g.items.length > 20 ? " · 每批最多 20 项" : ""
+                  }}
+                </summary>
+                <div class="scroll">
+                  <div v-for="i in g.items" :key="i.key">
+                    <label
+                      ><input
+                        type="checkbox"
+                        :checked="selected.includes(i.key)"
+                        :data-item="i.key"
+                        :disabled="
+                          running ||
+                          i.blocked ||
+                          (!selected.includes(i.key) &&
+                            g.items.filter((x) => selected.includes(x.key))
+                              .length >= 20)
+                        "
+                        @change="
+                          toggleItem(
+                            i,
+                            ($event.target as HTMLInputElement).checked,
+                          )
+                        "
+                      />
+                      <span
+                        >{{ i.label }}<small>{{ i.note }}</small></span
+                      ></label
+                    >
+                    <input
+                      v-if="i.tree && selected.includes(i.key)"
+                      class="ticket"
+                      :disabled="running"
+                      v-model="draft.tickets[i.key]"
+                      placeholder="仅受托工作树填写工单号"
+                      aria-label="工作树工单号"
+                      maxlength="60"
+                    />
+                  </div>
+                </div>
+              </details>
+            </template>
           </div>
-        </details>
-      </div> </template
-    ><label v-if="canDelete" class="hard"
+        </template></div
+    ></template>
+    <div class="extras">
+      <button
+        class="inv-link"
+        :disabled="pending || running || disabled"
+        @click="preview(true)"
+      >
+        指定项目或 Git 主仓库…
+      </button>
+      <button class="inv-link" :disabled="pending || running" @click="reset">
+        重置选择
+      </button>
+    </div>
+    <label v-if="canDelete" class="hard"
       ><input
         type="checkbox"
         v-model="permanent"
@@ -565,9 +860,14 @@ async function execute() {
     </p>
     <div class="actions">
       <div v-if="!review">
-        <b>{{ pending ? step : "已选 " + wanted.length + " 类" }}</b><small
-          >下一步只读检查，可逐项取消。</small
-        >
+        <b>{{
+          pending
+            ? step
+            : "已选 " +
+              wanted.filter((k) => k !== "build" || (!recent && !!days))
+                .length +
+              " 类"
+        }}</b><small>只读预览，可逐项取消。</small>
       </div>
       <div v-else>
         <b>{{
@@ -575,27 +875,37 @@ async function execute() {
         }}</b><small v-if="files.length"
           >{{ permanent ? "永久清除" : "可恢复隔离" }} {{ amount
           }}{{ permanent ? "" : " · 不释放空间" }}</small
-        ><small v-if="irreversible" class="hard"
+        ><small v-if="outputs.length"
+          >其他文件隔离
+          {{ size(outputs.reduce((n, i) => n + (i.bytes ?? 0), 0)) }} ·
+          不释放空间</small
+        >
+
+        <small v-if="irreversible" class="hard"
           >缓存维护和永久移除无法撤销，实际释放量以执行结果为准。</small
         >
       </div>
       <button class="outline" v-if="pending" @click="cancelRead">
         取消检查
       </button>
-      <button class="outline" v-if="review" :disabled="running" @click="clear">
-        <ArrowLeft />返回选择
-      </button>
+
       <button
-        class="primary"
+        :class="review ? 'outline' : 'primary'"
         data-quick-preview
-        v-if="!review || expired"
-        :disabled="disabled || pending || !wanted.length"
-        @click="preview"
+        :disabled="
+          disabled ||
+          running ||
+          pending ||
+          !wanted.some((k) => k !== 'build' || (!recent && !!days))
+        "
+        @click="preview()"
       >
-        <RefreshCw v-if="expired" />{{ expired ? "重新检查" : "预览清理" }}
+        <RefreshCw v-if="expired" />{{
+          expired || review ? "重新检查" : "预览清理"
+        }}
       </button>
       <button
-        v-else
+        v-if="review && !expired"
         class="primary"
         data-quick-run
         :disabled="running || disabled || !chosen.length"
@@ -610,6 +920,7 @@ async function execute() {
 .plan {
   font-size: 15px;
   line-height: 1.55;
+  min-width: 0;
 }
 fieldset {
   border: 0;
@@ -644,7 +955,7 @@ label input {
   color: #766e87;
 }
 .part > label {
-  padding: 0;
+  padding: 4px 2px;
   border: 0;
 }
 details {
@@ -683,6 +994,10 @@ p {
   flex-wrap: wrap;
 }
 .actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  box-shadow: 0 -4px 14px #2c16500a;
   background: #fbfaff;
 }
 .actions div {
@@ -704,5 +1019,40 @@ svg {
 }
 .plan .hard {
   color: #a63634;
+}
+.choices {
+  margin: 8px 0 0 30px;
+  padding: 8px 12px;
+  background: #faf9fd;
+  border-radius: 10px;
+}
+.summary,
+.extras {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.extras {
+  padding: 10px 24px;
+}
+.choices details {
+  margin: 0;
+}
+.ticket {
+  margin: 4px 16px 14px 46px;
+  padding: 10px 14px;
+  border: 1px solid #dcd5ed;
+  border-radius: 8px;
+  max-width: 75%;
+}
+.plan small {
+  display: block;
+  color: #716b80;
+}
+.separate {
+  font-weight: 600;
 }
 </style>

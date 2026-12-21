@@ -110,7 +110,7 @@ export const useInventory = defineStore("inventory", () => {
   );
   const archived = computed(() => last.value?.id !== latest.value?.id);
   async function reopen(id: number | null) {
-    selected.value = id;
+    mapDirs.value=[];selected.value = id;
     filter.value = "";
     duplicates.value = false;
     modelsOnly.value = false;
@@ -123,6 +123,9 @@ export const useInventory = defineStore("inventory", () => {
   const offset = ref(0);
   const duplicates = ref(false),
     large = ref(false);
+  const excludedRecommendations=ref<string[]>([]), mapDirs=ref<string[]>([])
+  const quickProject=ref<{id:number,index:number,path:string}>();
+  const cleanDraft=ref({wanted:["files"],choices:{} as Record<string,boolean>,tickets:{} as Record<string,string>, expanded:{} as Record<string,boolean>});
   const cleanRecent=ref(false),cleanDays=ref(30);
   const withDocker=ref(false),dockerPending=ref(false);
   const knownGroups=ref<Record<string,string>>({});
@@ -215,7 +218,7 @@ export const useInventory = defineStore("inventory", () => {
       const result = await read(
         invoke<FileItem[]>("results", {
           id,
-          filter: query,
+          filter: query, ...(mapDirs.value.length?{prefix:mapDirs.value.join("\\")+"\\"}:{}),
           models: onlyModels,
           ...(onlyDuplicates !== null ? { duplicateMin: onlyDuplicates } : {}),
           offset: start,
@@ -289,7 +292,7 @@ export const useInventory = defineStore("inventory", () => {
           retryHistory = true;
           return;
         }
-        if (rows.find(s => s.status === "complete" || s.status === "partial")?.id !== latest.value?.id) selected.value = null;
+        if (rows.find(s => s.status === "complete" || s.status === "partial")?.id !== latest.value?.id) {selected.value = null;mapDirs.value=[];excludedRecommendations.value=[]}
         if (!next.busy && !["complete", "partial"].includes(rows[0]?.status ?? "")) dockerPending.value = false;
         history.value = rows;
         if (id !== last.value?.id) {
@@ -365,7 +368,7 @@ export const useInventory = defineStore("inventory", () => {
     large,
     minimum,
     scanMinimum,
-    draftChoices,cleanRecent,cleanDays,withDocker,dockerPending,knownGroups,
+    draftChoices,quickProject,excludedRecommendations,mapDirs,cleanDraft,cleanRecent,cleanDays,withDocker,dockerPending,knownGroups,
     busy,
     pending,
     load,

@@ -165,43 +165,44 @@ impl AgentUsage {
         Ok(())
     }
 }
+pub(crate) const AGENT_NAMES: &[&str] = &[
+    ".codex",
+    ".codex-home",
+    ".claude",
+    ".gemini",
+    ".hermes",
+    ".dsh",
+    ".dsh-home",
+    ".cursor",
+    ".opencode",
+    ".windsurf",
+    ".cline",
+    ".roo",
+    ".aider",
+    ".continue",
+    ".kiro",
+    ".qwen",
+    ".trae",
+    ".kilo",
+    ".copilot",
+    ".openclaw",
+    ".antigravity",
+    ".agents",
+    ".workbuddy",
+    ".codebuddy",
+    ".augment",
+    ".goose",
+    ".vscode",
+    ".vscode-insiders",
+    ".lmstudio",
+    ".ollama",
+];
 pub fn agent_usage(dir: &Path, live: impl Fn() -> bool) -> Result<Vec<AgentUsage>> {
     let base = crate::tools::package::profile()?;
     let _pins = local_directory(&base)?;
     let excluded = cleanup::exclusions(dir)?;
     let mut result = vec![];
-    for name in [
-        ".codex",
-        ".codex-home",
-        ".claude",
-        ".gemini",
-        ".hermes",
-        ".dsh",
-        ".dsh-home",
-        ".cursor",
-        ".opencode",
-        ".windsurf",
-        ".cline",
-        ".roo",
-        ".aider",
-        ".continue",
-        ".kiro",
-        ".qwen",
-        ".trae",
-        ".kilo",
-        ".copilot",
-        ".openclaw",
-        ".antigravity",
-        ".agents",
-        ".workbuddy",
-        ".codebuddy",
-        ".augment",
-        ".goose",
-        ".vscode",
-        ".vscode-insiders",
-        ".lmstudio",
-        ".ollama",
-    ] {
+    for &name in AGENT_NAMES {
         if !live() {
             return Err("hidden".into());
         }

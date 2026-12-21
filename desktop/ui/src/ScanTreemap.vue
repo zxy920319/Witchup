@@ -10,8 +10,8 @@ type Entry = {
   files: number;
   total: number;
 };
-const dirs = ref<string[]>([]),
-  data = ref<Entry[]>([]),
+const dirs = defineModel<string[]>("dirs", { default: () => [] });
+const data = ref<Entry[]>([]),
   error = ref(false),
   loading = ref(false),
   retry = ref(0);

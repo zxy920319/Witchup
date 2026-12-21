@@ -650,3 +650,56 @@ fn run_checkout(interruption: u8, nested: bool, automatic: Option<bool>) -> Resu
     assert!(tree.join("new").exists());
     Ok(())
 }
+
+#[test]
+fn local_merged_roundtrip() -> Result<()> {
+    let path = std::env::current_exe()?
+        .ancestors()
+        .find(|p| p.ends_with("debug") || p.ends_with("release"))
+        .unwrap()
+        .join("WuMode-File-Worker.exe");
+    use sha2::{Digest, Sha256};
+    let image = Image {
+        digest: Sha256::digest(fs::read(&path)?).into(),
+        path,
+    };
+    let temp = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("task");
+    let held = temp.path().join("task.witchup-parked");
+    git(temp.path(), &["init", "-b", "main", "repo"]);
+    fs::write(repo.join("hello.txt"), b"fixture")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "fixture"]);
+    git(
+        &repo,
+        &["worktree", "add", "-b", "task", tree.to_str().unwrap()],
+    );
+    let plan = || {
+        TreeHold::prepare_local(
+            Selection::finished(&tree, true)?,
+            Selection::finished(&repo, true)?,
+            dir,
+            &image,
+            &|| true,
+        )
+    };
+    fs::write(tree.join("hello.txt"), b"local changes")?;
+    assert!(plan().is_err());
+    fs::write(tree.join("hello.txt"), b"fixture")?;
+    plan()?.apply(&|| true)?;
+    assert!(held.exists() && !tree.exists());
+    TreeHold::prepare(
+        Selection::finished(&held, true)?,
+        Selection::finished(&repo, true)?,
+        dir,
+        &image,
+        None,
+        &|| true,
+    )?
+    .apply(&|| true)?;
+    assert_eq!(fs::read(tree.join("hello.txt"))?, b"fixture");
+    Ok(())
+}

@@ -275,7 +275,7 @@ impl Inventory {
         active: impl Fn() -> bool,
         confirm: impl FnOnce(&str) -> bool,
     ) -> Result<&'static str> {
-        if !matches!(days, 3 | 7 | 30 | 90 | 180) {
+        if !matches!(days, 1 | 3 | 7 | 30 | 90 | 180) {
             return Err("invalid age".into());
         }
         cli(&active, |q| {

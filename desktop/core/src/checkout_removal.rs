@@ -422,7 +422,7 @@ impl CheckoutRemoval {
                 live,
                 s.tree.starts_with(&s.main),
             )?;
-            if plan.recovery || plan.execution != self.execution || plan.root != self.root {
+            if plan.recovery || plan.execution != Some(self.execution) || plan.root != self.root {
                 return Err("assignment changed".into());
             }
             Ok(plan)

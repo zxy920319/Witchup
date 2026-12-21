@@ -842,6 +842,7 @@ async fn space_map(
 }
 #[tauri::command]
 async fn results(
+    prefix: Option<String>,
     state: State<'_, Arc<Desktop>>,
     id: i64,
     filter: String,
@@ -851,8 +852,16 @@ async fn results(
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let rows = witchup_core::history_page(&dir, id, &filter, offset, models, duplicate_min)
-            .map_err(|_| "索引不可用，请重新扫描".to_owned())?;
+        let rows = witchup_core::scoped_page(
+            &dir,
+            id,
+            &filter,
+            offset,
+            models,
+            duplicate_min,
+            prefix.as_deref().unwrap_or(""),
+        )
+        .map_err(|_| "索引不可用，请重新扫描".to_owned())?;
         #[cfg(feature = "smoke")]
         if !rows.is_empty() {
             smoke::RESULT_ID.store(id, std::sync::atomic::Ordering::Release);
@@ -1781,6 +1790,10 @@ fn main() {
             diagnostics::selected_capacity,
             applications::installed,
             cleanup::quick_inventory,
+            cleanup::batch::quick_sources,
+            cleanup::batch::quick_outputs,
+            cleanup::batch::quick_tree,
+            choices::scan_suggestions,
             applications::cache_preview,
             applications::cache_apply,
             applications::clear_installed,

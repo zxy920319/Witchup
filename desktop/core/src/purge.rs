@@ -68,7 +68,7 @@ impl Disposal {
     pub fn review(dir: &Path, root: &Path, id: i64, mode: Mode) -> Result<Self> {
         let grant = Grant::local(root, &[dir.to_owned()], true)?;
         let manifest = read(&database(dir)?, &grant, id, mode)?;
-        relative_path(&grant, &manifest.name)?;
+        leftovers::recovery_path(&grant, &manifest.name)?;
         Ok(Self {
             dir: dir.into(),
             grant,
@@ -100,7 +100,7 @@ impl Disposal {
         }
         self.grant.check_root()?;
         let m = &self.manifest;
-        let original = relative_path(&self.grant, &m.name)?;
+        let original = leftovers::recovery_path(&self.grant, &m.name)?;
         let folder = original
             .parent()
             .ok_or("parent")?
@@ -112,7 +112,17 @@ impl Disposal {
         crate::transfer::single_stream(&path)?;
         let registered = self.mode == Mode::Held
             && weight::recovery::disposable(&database(&self.dir)?, &self.grant, self.id).is_ok();
-        let kind = if registered {
+        let output = self.mode == Mode::Held
+            && leftovers::held_output(
+                &database(&self.dir)?,
+                self.id,
+                &m.name,
+                &original,
+                &m.rules,
+            )?;
+        let kind = if output {
+            "isolated output"
+        } else if registered {
             "weight"
         } else {
             eligible(&self.dir, &original, &m.rules, &f).ok_or("protected")?
@@ -145,7 +155,10 @@ impl Disposal {
         // The journal commit released the database lock. Recheck filesystem
         // exclusions and reject even a dangling entry at the original name.
         if !matches!(std::fs::symlink_metadata(&original), Err(e) if e.kind() == io::ErrorKind::NotFound)
-            || (!registered && eligible(&self.dir, &original, &m.rules, &f) != Some(kind))
+            || (output && !leftovers::held_output(&tx, self.id, &m.name, &original, &m.rules)?)
+            || (!registered
+                && !output
+                && eligible(&self.dir, &original, &m.rules, &f) != Some(kind))
         {
             return Err("conflict".into());
         }

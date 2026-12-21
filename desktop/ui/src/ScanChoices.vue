@@ -31,13 +31,21 @@ const message = ref("");
 const suggested = computed(
   () => props.catalog?.recommendations(rows.value.map((r) => r.label)) ?? [],
 );
-const skipped = ref<string[]>([]);
+const useRecommended = ref(false);
+const skipped = computed({
+  get: () => inventory.excludedRecommendations,
+  set: (v: string[]) => (inventory.excludedRecommendations = v),
+});
+const total = computed(() => selected.value.length + accepted.value.length);
 watch(
   () => props.scanId,
-  () => (skipped.value = []),
+  () => {
+    skipped.value = [];
+    useRecommended.value = false;
+  },
 );
 const accepted = computed(() =>
-  suggested.value
+  (rows.value.length && !useRecommended.value ? [] : suggested.value)
     .filter((r) => !skipped.value.includes(r.path))
     .map((r) => r.index),
 );
@@ -50,7 +58,13 @@ const selected = computed({
 const overlap = computed(() => {
   const paths = rows.value
     .filter((r) => r.label && selected.value.includes(r.id))
-    .map((r) => r.label!.toLowerCase().replace(/\\+$/, "") + "\\");
+    .map((r) => r.label!)
+    .concat(
+      suggested.value
+        .filter((r) => accepted.value.includes(r.index))
+        .map((r) => r.path),
+    )
+    .map((path) => path.toLowerCase().replace(/\\+$/, "") + "\\");
   return paths.some((p, i) =>
     paths.some((other, j) => i !== j && other.startsWith(p)),
   );
@@ -111,15 +125,24 @@ async function run(
   try {
     if (kind === "start") {
       if (
-        await invoke<boolean>("scan_choice", {
-          id,
-          ...(additional ? { additional } : {}),
-          hash: props.hash,
-          ...(props.hash && inventory.scanMinimum
-            ? { minimum: inventory.scanMinimum }
-            : {}),
-          reconcile: props.hash && props.reconcile,
-        })
+        additional && accepted.value.length
+          ? await invoke<boolean>("scan_suggestions", {
+              id: props.scanId,
+              indices: accepted.value,
+              ids: selected.value,
+              minimum: props.hash ? inventory.scanMinimum || 0 : 0,
+              hash: props.hash,
+              reconcile: props.hash && props.reconcile,
+            })
+          : await invoke<boolean>("scan_choice", {
+              id,
+              ...(additional ? { additional } : {}),
+              hash: props.hash,
+              ...(props.hash && inventory.scanMinimum
+                ? { minimum: inventory.scanMinimum }
+                : {}),
+              reconcile: props.hash && props.reconcile,
+            })
       ) {
         inventory.dockerPending = inventory.withDocker;
         await inventory.refresh();
@@ -269,17 +292,21 @@ onBeforeUnmount(() => {
       <summary>自动发现 · {{ suggested.length }} 个推荐目录</summary>
       <p>
         从这次扫描中优先选取各类占用较大的目录，跳过已保存和重叠位置。最多保存
-        32 个。保存后可再勾选扫描。
+        32 个。勾选后即可扫描，无需保存。
       </p>
       <div class="recommend-list">
         <label v-for="r in suggested" :key="r.path"
           ><input
             type="checkbox"
-            :checked="!skipped.includes(r.path)"
+            :checked="accepted.includes(r.index)"
             @change="
+              if (rows.length && !useRecommended) {
+                useRecommended = true;
+                skipped = suggested.map((s) => s.path);
+              }
               skipped = skipped.includes(r.path)
                 ? skipped.filter((p) => p !== r.path)
-                : [...skipped, r.path]
+                : [...skipped, r.path];
             "
           /><span
             ><b>{{ r.title }}</b> · {{ r.marker }}<br />{{ r.path }}</span
@@ -289,16 +316,19 @@ onBeforeUnmount(() => {
       <div class="inv-buttons">
         <button
           class="outline"
-          @click="skipped = accepted.length ? suggested.map((r) => r.path) : []"
+          @click="
+            skipped = accepted.length ? suggested.map((r) => r.path) : [];
+            useRecommended = true;
+          "
         >
           {{ accepted.length ? "取消全选" : "全部选择" }}
         </button>
         <button
-          class="primary"
+          class="outline"
           :disabled="busy || !accepted.length || catalog?.loadingSuggestions()"
           @click="catalog?.saveSuggestions(accepted)"
         >
-          保存选中的 {{ accepted.length }} 个目录
+          另存为常用目录（{{ accepted.length }}）
         </button>
       </div>
       <p role="status" v-if="catalog?.message()">{{ catalog.message() }}</p>
@@ -324,7 +354,7 @@ onBeforeUnmount(() => {
     <section class="choice-list">
       <div class="inv-bar">
         <b
-          >本次已选 {{ selected.length }} 个目录{{
+          >本次已选 {{ total }} 个目录{{
             inventory.withDocker ? " + Docker" : ""
           }}</b
         >
@@ -420,14 +450,17 @@ onBeforeUnmount(() => {
     </section>
     <div class="inv-foot">
       <div>
-        <b
-          >{{ selected.length }} 个目录{{
-            inventory.withDocker ? " + Docker" : ""
-          }}</b
-        >
-        <small>只扫描以上勾选的位置。未勾选的目录保留在清单中。</small>
-        <details v-if="selected.length">
+        <b>{{ total }} 个目录{{ inventory.withDocker ? " + Docker" : "" }}</b>
+        <small v-if="total > 32">最多一次扫描 32 个位置，请减少勾选。</small
+        ><small v-else>只扫描以上勾选的位置。未勾选的目录保留在清单中。</small>
+        <details v-if="total">
           <summary>查看本次范围</summary>
+          <p
+            v-for="r in suggested.filter((r) => accepted.includes(r.index))"
+            :key="r.path"
+          >
+            {{ r.path }}
+          </p>
           <p
             v-for="r in rows.filter((x) => selected.includes(x.id))"
             :key="r.id.join()"
@@ -441,7 +474,8 @@ onBeforeUnmount(() => {
         class="primary"
         :disabled="
           busy ||
-          !selected.length ||
+          !total ||
+          total > 32 ||
           overlap ||
           inventory.stale ||
           inventory.busy ||

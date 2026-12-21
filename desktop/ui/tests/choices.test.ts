@@ -126,3 +126,35 @@ it("pages a batch without supplying paths and discards results on change", async
   expect(v.find("[data-model-page]").exists()).toBe(false);
   v.unmount();
 });
+
+it("scans recommended positions without requiring a saved folder", async () => {
+  const catalog = {
+    recommendations: () => [
+      { path: "F:\\Sample", index: 3, title: "开发项目" },
+    ],
+    loadingSuggestions: () => false,
+    message: () => "",
+  };
+  const v = mount(ScanChoices, {
+    props: {
+      hash: false,
+      reconcile: false,
+      scanId: 71,
+      catalog: catalog as never,
+    },
+  });
+  expect(v.text()).toContain("本次已选 1 个目录");
+  call.mockResolvedValueOnce(false);
+  await v.get("[data-scan-selected]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith("scan_suggestions", {
+    id: 71,
+    indices: [3],
+    ids: [],
+    hash: false,
+    minimum: 0,
+    reconcile: false,
+  });
+  expect(call).toHaveBeenCalledTimes(1);
+  v.unmount();
+});

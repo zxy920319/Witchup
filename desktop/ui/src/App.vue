@@ -119,6 +119,16 @@ type Section =
   | "processes";
 const section = ref<Section>("files");
 const folders = ref(false);
+function modelFiles(duplicate: boolean) {
+  folders.value = false;
+  store.duplicates = duplicate;
+  void store.showModels(true);
+  nextTick(() =>
+    document
+      .querySelector("[data-model-filter]")
+      ?.scrollIntoView?.({ block: "center" }),
+  );
+}
 const diskPanel = ref<InstanceType<typeof DiskScan>>();
 const scanReason = computed(() => {
   const r = store.last;
@@ -126,7 +136,7 @@ const scanReason = computed(() => {
   if (store.archived) return "当前是历史记录";
   if (r.available === false) return "明细已失效";
   return [
-    r.quick ? "快速盘点仅供查看" : "",
+    r.quick ? "快速盘点已生成空间和分类结果" : "",
     r.status === "partial" || r.errors || r.offline
       ? "部分完成，" + r.errors + " 项读取失败，" + r.offline + " 项离线"
       : "",
@@ -1065,7 +1075,7 @@ onUnmounted(() => {
           离线 {{ store.last.offline }} · 无法读取 {{ store.last.errors }}
         </p>
         <p v-if="store.last.quick">
-          快速盘点仅供查看。未读取文件内容，未核实分配空间。
+          快速盘点已生成空间和分类结果。未读取文件内容，未核实分配空间。
         </p>
         <button class="primary" @click="rangeDialog?.close()">知道了</button>
       </dialog>
@@ -1077,7 +1087,7 @@ onUnmounted(() => {
         <div>
           {{ scanReason }}。{{
             store.last.status === "partial"
-              ? "已读取的文件仍可查看空间分布和分类。未读取的位置不计入统计。核对工具环境需完整常规扫描。"
+              ? "已读取的文件可以查看和分类。展开下方失败位置可单独重扫，工具环境需要完整常规扫描。"
               : "核对工具环境需要完整的常规扫描。"
           }}
           <small
@@ -1088,9 +1098,7 @@ onUnmounted(() => {
             >已保留上次完整基线</small
           >
         </div>
-        <button class="inv-link" @click="regularScan">
-          核对范围并常规重扫
-        </button>
+        <button class="inv-link" @click="regularScan">补充完整扫描</button>
       </div>
       <ScanCatalog
         ref="catalogPanel"
@@ -1098,13 +1106,15 @@ onUnmounted(() => {
         :id="store.last.id"
         :size="size"
         @tab="category = $event"
+        @quick="section = 'cleanup'"
+        @models="modelFiles"
         @scope="scopePanel"
         @saved="scopePanel"
         @tools="section = 'apps'"
         @environment="section = 'environment'"
       />
       <div v-show="category === 'map'">
-        <div class="stats">
+        <div class="stats" v-if="!store.mapDirs.length">
           <div>
             <span>文件数</span
             ><strong>{{ store.last.files.toLocaleString() }}</strong>
@@ -1167,7 +1177,10 @@ onUnmounted(() => {
         </nav>
         <FolderUsage
           v-if="folders"
-          :key="store.last.id"
+          :start-at="
+            store.mapDirs.length ? store.mapDirs.join('\\') + '\\' : ''
+          "
+          :key="store.last.id + store.mapDirs.join('/')"
           :id="store.last.id"
           :size="size"
         />

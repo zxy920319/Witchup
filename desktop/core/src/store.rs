@@ -318,7 +318,7 @@ pub fn selected_page(
     models: bool,
     duplicate_min: Option<u64>,
 ) -> Result<Vec<Item>> {
-    read_page(dir, id, filter, offset, models, duplicate_min, false)
+    read_page(dir, id, filter, offset, models, duplicate_min, false, "")
 }
 pub fn history_page(
     dir: &Path,
@@ -328,8 +328,20 @@ pub fn history_page(
     models: bool,
     duplicate_min: Option<u64>,
 ) -> Result<Vec<Item>> {
-    read_page(dir, id, filter, offset, models, duplicate_min, true)
+    read_page(dir, id, filter, offset, models, duplicate_min, true, "")
 }
+pub fn scoped_page(
+    dir: &Path,
+    id: i64,
+    filter: &str,
+    offset: u32,
+    models: bool,
+    duplicate_min: Option<u64>,
+    prefix: &str,
+) -> Result<Vec<Item>> {
+    read_page(dir, id, filter, offset, models, duplicate_min, true, prefix)
+}
+#[allow(clippy::too_many_arguments)]
 fn read_page(
     dir: &Path,
     id: i64,
@@ -338,6 +350,7 @@ fn read_page(
     models: bool,
     duplicate_min: Option<u64>,
     archive: bool,
+    prefix: &str,
 ) -> Result<Vec<Item>> {
     if filter.len() > 512 || filter.contains('\0') {
         return Err("invalid filter".into());
@@ -348,9 +361,10 @@ fn read_page(
         } else {
             "bytes DESC,path"
         };
-        let mut s=tx.prepare(&format!("SELECT e.path,e.bytes,e.allocated,e.category,EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path),e.rowid,(SELECT advice FROM locations WHERE run=e.run AND entry=e.rowid),CASE WHEN ?5 IS NOT NULL THEN (SELECT min(o.rowid) FROM entries o WHERE o.run=e.run AND o.digest=e.digest) END FROM entries e WHERE run=?1 AND (?4=0 OR category IN ('model','model_partial','model_disabled','model_blob')) AND instr(lower(path),lower(?2))>0 AND (?5 IS NULL OR (e.bytes>=?5 AND EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path))) ORDER BY {order} LIMIT 51 OFFSET ?3"))?;
-        Ok(
-            s.query_map(params![id, filter, offset, models, duplicate_min], |r| {
+        let mut s=tx.prepare(&format!("SELECT e.path,e.bytes,e.allocated,e.category,EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path),e.rowid,(SELECT advice FROM locations WHERE run=e.run AND entry=e.rowid),CASE WHEN ?5 IS NOT NULL THEN (SELECT min(o.rowid) FROM entries o WHERE o.run=e.run AND o.digest=e.digest) END FROM entries e WHERE run=?1 AND (?4=0 OR category IN ('model','model_partial','model_disabled','model_blob')) AND (?6='' OR instr(path,?6)=1) AND instr(lower(path),lower(?2))>0 AND (?5 IS NULL OR (e.bytes>=?5 AND EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path))) ORDER BY {order} LIMIT 51 OFFSET ?3"))?;
+        Ok(s.query_map(
+            params![id, filter, offset, models, duplicate_min, prefix],
+            |r| {
                 let path: String = r.get(0)?;
                 let category: String = r.get(3)?;
                 Ok(Item {
@@ -364,9 +378,9 @@ fn read_page(
                     entry: r.get(5)?,
                     advice: r.get(6)?,
                 })
-            })?
-            .collect::<rusqlite::Result<_>>()?,
-        )
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?)
     })
 }
 pub(crate) fn published<T>(

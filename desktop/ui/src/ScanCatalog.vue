@@ -23,6 +23,8 @@ const emit = defineEmits<{
   tools: [];
   environment: [];
   tab: [string];
+  quick: [];
+  models: [boolean];
 }>();
 type Group = {
   kind: string;
@@ -203,9 +205,58 @@ watch([query, projectType], () => {
 const all = computed(
   () => catalog.value?.groups.map((g, index) => ({ ...g, index })) ?? [],
 );
+const focusPath = computed(() => {
+  const parts = [...(store.mapDirs ?? [])];
+  if (!parts.length) return "";
+  const roots = store.last?.ranges ?? [];
+  const root =
+    roots.length === 1
+      ? roots[0]
+      : roots
+          .find((r) => r.startsWith(parts[0] + " · "))
+          ?.split(" · ")
+          .slice(1)
+          .join(" · ");
+  if (roots.length !== 1) parts.shift();
+  return [root?.replace(/\\+$/, ""), ...parts].filter(Boolean).join("\\");
+});
+watch(
+  () => store.mapDirs,
+  () => {
+    page.value = 0;
+    picked.value = [];
+    void store.load();
+  },
+);
+async function retryLocation(problem: number) {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    if (
+      await invoke("scan_suggestions", {
+        id: props.id,
+        problem,
+        indices: [],
+        ids: [],
+        hash: false,
+        minimum: 0,
+        reconcile: false,
+      })
+    )
+      await store.refresh();
+  } catch (e) {
+    msg.value = typeof e === "string" ? e : "请确认目录已连接并允许访问。";
+  } finally {
+    busy.value = false;
+  }
+}
 const shown = computed(() =>
   all.value.filter(
     (g) =>
+      (!focusPath.value ||
+        (g.path.toLowerCase() + "\\").startsWith(
+          focusPath.value.toLowerCase() + "\\",
+        )) &&
       g.kind === tab.value &&
       (g.kind !== "projects" ||
         projectType.value === "all" ||
@@ -337,13 +388,29 @@ async function use(indices: number[], save: boolean) {
   </dialog>
   <details v-if="catalog?.problems?.length" class="picked">
     <summary>查看读取失败的位置与建议（{{ catalog.problems.length }}）</summary>
-    <div v-for="[path, reason] in catalog.problems" :key="path">
-      <b>{{ reason }}</b><small>{{ path }}</small>
+    <div v-for="([path, reason], i) in catalog.problems" :key="path">
+      <b>{{ reason }}</b><small>{{ path }}</small
+      ><button
+        v-if="!store.archived"
+        class="inv-link"
+        :disabled="busy || store.busy"
+        @click="retryLocation(i)"
+      >
+        重扫所在目录
+      </button>
     </div>
     <button class="outline" v-if="!store.archived" @click="emit('scope')">
       选择需要重新扫描的文件夹
     </button>
   </details>
+  <div class="inv-bar" v-if="focusPath">
+    <b style="overflow-wrap: anywhere"
+      >{{
+        tab === "docker" ? "Docker 为本机实时数据，已保留目录" : "当前范围"
+      }}
+      · {{ focusPath }}</b
+    ><button class="inv-link" @click="store.mapDirs = []">返回全部范围</button>
+  </div>
   <nav class="catalog" aria-label="扫描结果分类">
     <button
       v-for="(label, key) in labels"
@@ -385,6 +452,12 @@ async function use(indices: number[], save: boolean) {
         MCP 按文件标记计数，不读取内容。</small
       >
       <p v-if="usage && !usage.length">未发现可统计的用户目录。</p>
+      <p v-if="usage?.length">
+        共 {{ usage.length }} 个工具目录 · 会话候选
+        {{ usage.reduce((n, u) => n + u.sessions, 0) }} 个 · 占用
+        {{ size(usage.reduce((n, u) => n + u.bytes, 0)) }}
+        <span v-if="usage.some((u) => u.incomplete)">（部分统计）</span>
+      </p>
       <div v-for="u in usage" :key="u.name" class="entry">
         <b
           >{{ u.name }} · {{ size(u.bytes) }}
@@ -399,7 +472,7 @@ async function use(indices: number[], save: boolean) {
     </section>
     <CacheInventory
       v-if="tab === 'cache' && !store.archived"
-      :rows="all.filter((r) => r.kind === 'cache')"
+      :rows="shown"
       :size="size"
       @locate="use([$event], false)"
     />
@@ -407,6 +480,36 @@ async function use(indices: number[], save: boolean) {
       扫描发现的缓存和依赖位置
     </h2>
     <div class="tools">
+      <button
+        v-if="tab === 'models'"
+        class="outline"
+        @click="
+          tab = 'map';
+          emit('models', false);
+        "
+      >
+        查看模型文件
+      </button>
+      <button
+        v-if="tab === 'models' && !store.last?.quick"
+        class="outline"
+        @click="
+          tab = 'map';
+          emit('models', true);
+        "
+      >
+        查看重复模型
+      </button>
+      <button
+        v-if="!store.archived && tab === 'agents'"
+        class="outline"
+        @click="
+          store.cleanDraft.wanted = ['ai'];
+          emit('quick');
+        "
+      >
+        检查 AI 遗留文件
+      </button>
       <select
         v-if="tab === 'projects'"
         v-model="projectType"
@@ -512,6 +615,18 @@ async function use(indices: number[], save: boolean) {
             ></span
           ></label
         >
+        <button
+          class="inv-link"
+          v-if="!store.archived && r.kind === 'projects'"
+          @click="
+            store.quickProject = { id, index: r.index, path: r.path };
+            store.cleanDraft.wanted =
+              r.marker === 'Git 仓库' ? ['trees', 'artifacts'] : ['artifacts'];
+            emit('quick');
+          "
+        >
+          检查项目遗留
+        </button>
         <strong>{{
           r.marker.includes("受保护") ? "未读取" : size(r.bytes)
         }}</strong>
@@ -548,7 +663,12 @@ async function use(indices: number[], save: boolean) {
       </footer>
     </section>
   </template>
-  <ScanTreemap v-else-if="!store.archived" :id="id" :size="size" />
+  <ScanTreemap
+    v-model:dirs="store.mapDirs"
+    v-else-if="!store.archived"
+    :id="id"
+    :size="size"
+  />
   <p
     v-if="tab === 'map' && catalog && all.some((r) => r.kind !== 'folders')"
     class="notice"

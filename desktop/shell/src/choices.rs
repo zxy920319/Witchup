@@ -580,3 +580,96 @@ pub async fn use_groups(
     .await
     .map_err(|_| "操作中断")?
 }
+
+#[tauri::command]
+pub async fn scan_suggestions(
+    state: State<'_, Arc<Desktop>>,
+    index: State<'_, Arc<Index>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    indices: Vec<usize>,
+    ids: Vec<[u8; 16]>,
+    minimum: u64,
+    hash: bool,
+    reconcile: bool,
+    problem: Option<usize>,
+) -> Result<bool, String> {
+    let d = state.inner().clone();
+    let cache = index.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = d.candidates.try_lock().map_err(|_| "请先完成当前确认")?;
+        if !visible(&window) || indices.len() + ids.len() > 32 || reconcile && !hash {
+            return Err("请核对范围，最多选择 32 个位置".into());
+        }
+        let catalog = cache
+            .lock()
+            .map_err(|_| "分类不可用")?
+            .as_ref()
+            .filter(|(key, _)| *key == id)
+            .ok_or("请重新读取扫描结果")?
+            .1
+            .clone();
+        let mut names = vec![];
+        let mut roots = if ids.is_empty() {
+            vec![]
+        } else {
+            saved::batch(&d.dir, &ids, hash, |name| {
+                names.push(name.to_string());
+                true
+            })
+            .map_err(|_| "已保存位置不可用")?
+        };
+        let mut paths = vec![];
+        if let Some(i) = problem {
+            let p = PathBuf::from(&catalog.problems.get(i).ok_or("位置已失效")?.0);
+            let path = if p.is_dir() {
+                p
+            } else {
+                p.parent().ok_or("目录不可用")?.to_owned()
+            };
+            paths.push(path)
+        } else {
+            for i in indices {
+                paths.push(PathBuf::from(
+                    &catalog.groups.get(i).ok_or("目录已失效")?.path,
+                ))
+            }
+        }
+        for p in paths {
+            roots.push(
+                Grant::local(&p, std::slice::from_ref(&d.dir), hash).map_err(|_| {
+                    format!("目录不可用或受保护，请取消勾选后重试：{}", p.display())
+                })?,
+            );
+            names.push(p.display().to_string())
+        }
+        let grant = Grant::combine(roots, minimum).map_err(|_| "所选目录重叠或不可用")?;
+        let mode = if hash {
+            "读取文件内容查重"
+        } else {
+            "盘点文件信息"
+        };
+        if !visible(&window)
+            || !cleanup::confirm_action(
+                &window,
+                &format!(
+                    "仅本次扫描以下目录？{mode}，不保存新目录。\n{}",
+                    names.join("\n")
+                ),
+                windows_sys::w!("确认扫描范围"),
+            )
+            || !visible(&window)
+        {
+            return Ok(false);
+        }
+        begin_combined(
+            &d,
+            worker_image().map_err(|_| "文件组件未验证")?,
+            grant,
+            reconcile,
+            ids,
+        )
+    })
+    .await
+    .map_err(|_| "扫描准备中断")?
+}

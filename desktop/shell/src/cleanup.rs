@@ -1,3 +1,5 @@
+#[path = "batch.rs"]
+pub mod batch;
 #[path = "checkout_removal.rs"]
 pub mod removal;
 use super::*;
@@ -6,6 +8,8 @@ use witchup_core::cleanup::{self as api, Candidate, Preview};
 pub struct Session {
     number: u64,
     preview: Option<Preview>,
+    batch: Option<batch::Batch>,
+    revision: u64,
 }
 #[derive(Serialize)]
 pub struct List {
@@ -38,19 +42,6 @@ pub async fn quick_inventory(
         if !live() || !(files || tools) {
             return Err(());
         }
-        let mut prompt = String::from("只读检查本机，生成清理预览？不会移动或删除文件。");
-        if files {
-            prompt.push_str(
-                "\n检查当前用户 Temp 顶层临时文件，读取候选文件内容以核对摘要，不读取子目录。",
-            )
-        }
-        if tools {
-            prompt.push_str("\n统计 uv、pip、npm 和 pnpm 默认缓存的文件数和大小，不运行工具。")
-        }
-        if !confirm_action(&window, &prompt, windows_sys::w!("生成清理预览")) || !live() {
-            return Ok(None);
-        }
-        let image = image().map_err(|_| ())?;
         let mut report = QuickReport {
             files: None,
             partial: false,
@@ -73,7 +64,7 @@ pub async fn quick_inventory(
                     .push((name, p, api::cache_permitted(&d.dir, kind).unwrap_or(false)));
             }
         }
-        if files && let Ok((preview, partial)) = Preview::temporary(&d.dir, &image, live) {
+        if files && let Ok((preview, partial)) = Preview::temporary(&d.dir, live) {
             s.number += 1;
             report.partial = partial;
             report.files = Some(List {
@@ -359,7 +350,7 @@ pub async fn cleanup_hold(
             .collect::<Vec<_>>()
             .join("\n");
         let msg = format!(
-            "将 {} 个文件移至同卷隔离区，可按原路径恢复。\n根目录：{}\n共 {} 字节。\n{}",
+            "核对文件摘要后，将 {} 个文件移至同卷隔离区，可按原路径恢复。\n根目录：{}\n共 {} 字节。\n{}",
             rows.len(),preview.root().display(),
             rows.iter().map(|r| r.bytes).sum::<u64>(),
             files
@@ -703,7 +694,7 @@ pub async fn completed_tree(
     if !check(&window, &d) || url.len() > 300 || ticket.len() > 60 {
         return Err("invalid".into());
     }
-    tauri::async_runtime::spawn_blocking(move || tree_action(d, window, restore, ticket, url))
+    tauri::async_runtime::spawn_blocking(move || tree_action(d, window, restore, ticket, url, None))
         .await
         .map_err(|_| "interrupted")?
 }
@@ -713,6 +704,7 @@ fn tree_action(
     restore: bool,
     ticket: String,
     url: String,
+    pair: Option<(PathBuf, PathBuf)>,
 ) -> Result<Option<(u64, u64)>, String> {
     use witchup_core::review::{PullRequest, Selection, TreeHold};
     let _lock = d.cleanup.try_lock().map_err(|_| "busy")?;
@@ -720,31 +712,33 @@ fn tree_action(
     let ask = |message: &str| {
         live()
             && !message.contains(['\r', '\t'])
-            && confirm_action(
-                &window,
-                message,
-                windows_sys::w!("受托工作树 · 核对单个目录"),
-            )
+            && confirm_action(&window, message, windows_sys::w!("工作树 · 核对单个目录"))
             && live()
     };
     if !live() {
         return Err("busy".to_string());
     }
-    let Some(root) = rfd::FileDialog::new()
-        .set_title(if restore {
-            "选择暂存目录，若中断后仍在原位则选择原目录"
-        } else {
-            "选择已完工且停止使用的受托工作树"
-        })
-        .pick_folder()
-    else {
-        return Ok(None);
-    };
-    if !live() {
-        return Ok(None);
-    }
-    let Some(main) = rfd::FileDialog::new().set_title("选择主仓库").pick_folder() else {
-        return Ok(None);
+    let local = pair.is_some() && ticket.is_empty();
+    let (root, main) = if let Some(paths) = pair {
+        paths
+    } else {
+        let Some(root) = rfd::FileDialog::new()
+            .set_title(if restore {
+                "选择暂存目录，若中断后仍在原位则选择原目录"
+            } else {
+                "选择已完工且停止使用的受托工作树"
+            })
+            .pick_folder()
+        else {
+            return Ok(None);
+        };
+        if !live() {
+            return Ok(None);
+        }
+        let Some(main) = rfd::FileDialog::new().set_title("选择主仓库").pick_folder() else {
+            return Ok(None);
+        };
+        (root, main)
     };
     let scope = format!("工作树 {}\n主仓库 {}", root.display(), main.display());
     if !ask(&format!(
@@ -755,7 +749,7 @@ fn tree_action(
     let selected = Selection::finished(&root, true).map_err(|_| "scope")?;
     let repo = Selection::finished(&main, true).map_err(|_| "scope")?;
     let worker = image()?;
-    let request = if restore {
+    let request = if restore || local {
         None
     } else {
         let project =
@@ -786,8 +780,12 @@ fn tree_action(
             .map_err(|_| "delivery")
     };
     let evidence = query()?;
-    let plan = TreeHold::prepare(selected, repo, &d.dir, &worker, evidence.as_ref(), &live)
-        .map_err(|_| "retain")?;
+    let plan = if local {
+        TreeHold::prepare_local(selected, repo, &d.dir, &worker, &live)
+    } else {
+        TreeHold::prepare(selected, repo, &d.dir, &worker, evidence.as_ref(), &live)
+    }
+    .map_err(|_| "retain")?;
     let (files, bytes) = plan.totals();
     let action = if restore {
         "恢复原目录并解除本次暂存锁"

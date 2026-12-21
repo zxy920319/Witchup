@@ -84,6 +84,9 @@ it("previews only, excluding protected images, volumes, containers, and in-use r
   expect(v.text()).toContain("one.log");
   for (const x of ["two.tmp", "never", "locked", "vault", "used"])
     expect(v.text()).not.toContain(x);
+  expect(v.text()).toContain("已选 1 项");
+  for (const key of ["build:3", "tpip", "i:sha256:example"])
+    await v.get('[data-item="' + key + '"]').setValue(true);
   expect(v.text()).toContain("已选 4 项");
   await v.get("[data-quick-run]").trigger("click");
   await flushPromises();
@@ -113,7 +116,7 @@ it("cancellation stops subsequent commands and mode changes invalidate the previ
   const w = await ready();
   await w.setProps({ recent: true });
   await flushPromises();
-  expect(w.find("[data-quick-run]").exists()).toBe(false);
+  expect(w.find('[data-item="build:3"]').exists()).toBe(false);
   expect(w.get("[data-want=build]").attributes("disabled")).toBeDefined();
   w.unmount();
 });
@@ -132,9 +135,62 @@ it("does not preselect empty temp files", async () => {
 it("deselects an entire category without losing other checks", async () => {
   const v = await ready();
   await v.get(".part input").setValue(false);
-  expect(v.text()).toContain("已选 3 项");
+  expect(v.text()).toContain("已选 0 项");
+  await v.get('[data-item="tpip"]').setValue(true);
+  expect(v.text()).toContain("已选 1 项");
   await v.get("[data-quick-run]").trigger("click");
   await flushPromises();
   expect(mock.mock.calls.some((c) => c[0] === "cleanup_hold")).toBe(false);
+  v.unmount();
+});
+
+it("remembers exclusions across a fresh preview and never carries an unrestricted operation into a new period", async () => {
+  const v = await ready();
+  const pip = () => v.get('[data-item="tpip"]');
+  await pip().setValue(true);
+  await pip().setValue(false);
+  await v.get('[data-item^="f:"]').setValue(false);
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("已选 0 项");
+  await pip().setValue(true);
+  await v.setProps({ days: 7 });
+  expect((pip().element as HTMLInputElement).checked).toBe(false);
+  v.unmount();
+});
+it("runs selected outputs and trees with snapshot indices only, stops on cancellation", async () => {
+  const v = mount(Quick, { props });
+  for (const id of ["files", "artifacts", "ai", "trees"])
+    await v.get('[data-want="' + id + '"]').setValue(id !== "files");
+  mock.mockResolvedValueOnce({
+    revision: 2,
+    trees: [{ path: "linked", branch: "feature", locked: false }],
+    outputs: ["ai", "artifacts"].map((kind) => ({
+      kind,
+      path: kind,
+      bytes: 23,
+      idle_seconds: 400000,
+    })),
+  });
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("已选 0 项");
+  for (const key of ["o:ai", "o:artifacts", "w:linked"])
+    await v.get('[data-item="' + key + '"]').setValue(true);
+  expect(v.get("[data-quick-run]").attributes("disabled")).toBeUndefined();
+  await v.get(".ticket").setValue("WI-040");
+  mock.mockResolvedValueOnce([]).mockResolvedValueOnce(null);
+  await v.get("[data-quick-run]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("quick_outputs", {
+    revision: 2,
+    indices: [1, 0],
+  });
+  expect(mock).toHaveBeenCalledWith("quick_tree", {
+    revision: 2,
+    index: 0,
+    ticket: "WI-040",
+  });
+  expect(v.text()).toContain("已停止");
   v.unmount();
 });
