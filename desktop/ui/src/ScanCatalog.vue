@@ -300,7 +300,7 @@ async function use(indices: number[], save: boolean) {
       <p class="notice">
         {{
           info.git
-            ? "直接读取本地登记，最多显示 256 个关联工作树。未检查本地修改、合并状态或是否仍在使用。"
+            ? "此处显示当前磁盘上的登记，不代表历史状态，最多显示 256 个关联工作树。未检查本地修改、合并状态或是否仍在使用。"
             : "按扫描时的逻辑大小排列，标记为候选的文件仍需核对。"
         }}
       </p>
@@ -516,12 +516,12 @@ async function use(indices: number[], save: boolean) {
           r.marker.includes("受保护") ? "未读取" : size(r.bytes)
         }}</strong>
         <button
-          v-if="r.marker === 'Git 仓库' && !store.archived"
+          v-if="r.marker === 'Git 仓库'"
           :disabled="busy"
           class="outline"
           @click="inspect(r.index, true)"
         >
-          分支与工作树
+          {{ store.archived ? "查看当前登记" : "分支与工作树" }}
         </button>
         <button
           v-if="!r.marker.includes('受保护') && r.files"

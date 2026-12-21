@@ -117,6 +117,18 @@ it("cancellation stops subsequent commands and mode changes invalidate the previ
   expect(w.get("[data-want=build]").attributes("disabled")).toBeDefined();
   w.unmount();
 });
+it("does not preselect empty temp files", async () => {
+  mock.mockResolvedValueOnce({
+    ...report,
+    files: { number: 91, rows: [{ ...report.files.rows[0], bytes: 0 }] },
+  });
+  const v = mount(Quick, { props });
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("均为空文件");
+  expect(v.get("[data-quick-run]").attributes("disabled")).toBeDefined();
+  v.unmount();
+});
 it("deselects an entire category without losing other checks", async () => {
   const v = await ready();
   await v.get(".part input").setValue(false);

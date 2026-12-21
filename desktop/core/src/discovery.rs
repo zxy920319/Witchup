@@ -476,6 +476,12 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
     assert_eq!(c.groups.iter().filter(|g| g.kind == "projects").count(), 1);
     let project = c.groups.iter().find(|g| g.kind == "projects").unwrap();
     assert_eq!(project.marker, "Git 仓库");
+    let list = contents(state.path(), summary.id, project, 0)?;
+    assert!(
+        list.iter()
+            .any(|(path, bytes, _)| path == "Cargo.toml" && *bytes == 3)
+    );
+    assert!(!list.iter().any(|(path, _, _)| path.contains("private.txt")));
     assert_eq!(
         std::fs::canonicalize(&project.path)?,
         std::fs::canonicalize(&base)?

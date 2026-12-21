@@ -98,10 +98,15 @@ impl AgentUsage {
                 self.incomplete = true;
                 continue;
             }
-            if private(name) {
+            let lower = name.to_ascii_lowercase();
+            // The separate, native-confirmed usage probe counts names and lengths only.
+            // Keep normal scans and every cleanup route out of these directories.
+            let session_root = depth == 0
+                && attr & FILE_ATTRIBUTE_DIRECTORY != 0
+                && matches!(lower.as_str(), "sessions" | "archived_sessions");
+            if private(name) && !session_root {
                 continue;
             }
-            let lower = name.to_ascii_lowercase();
             if attr & FILE_ATTRIBUTE_DIRECTORY != 0 {
                 let next = if depth == 0 { lower.as_str() } else { area };
                 if !matches!(
@@ -222,6 +227,21 @@ pub fn agent_usage(dir: &Path, live: impl Fn() -> bool) -> Result<Vec<AgentUsage
     }
     result.sort_by_key(|r| std::cmp::Reverse(r.bytes));
     Ok(result)
+}
+#[test]
+fn usage_only_counts_metadata_after_opt_in() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::create_dir(dir.path().join("sessions"))?;
+    fs::write(dir.path().join("sessions").join("demo.jsonl"), b"abc")?;
+    fs::write(
+        dir.path().join("sessions").join("auth.json"),
+        b"do not count",
+    )?;
+    assert!(private("sessions"));
+    let mut usage = AgentUsage::default();
+    usage.measure(dir.path(), 0, "", &mut 1000, &|| true)?;
+    assert_eq!((usage.sessions, usage.files, usage.bytes), (1, 1, 3));
+    Ok(())
 }
 fn diagnostic(
     g: &Grant,

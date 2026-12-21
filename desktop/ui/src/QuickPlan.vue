@@ -122,6 +122,7 @@ const sections = computed(() =>
               label: f.relative,
               note:
                 size(f.bytes) +
+                (f.bytes === 0 ? " · 空文件，默认不选" : "") +
                 (f.kind === "low" ? " · 可选永久清除" : " · 仅可隔离"),
               bytes: f.bytes,
               low: f.kind === "low",
@@ -341,7 +342,11 @@ async function preview() {
     }
     if (!report.value && !docker.value) return;
     review.value = true;
-    for (const g of sections.value) pick(g.items, true);
+    for (const g of sections.value)
+      pick(
+        g.id === "files" ? g.items.filter((i) => i.bytes !== 0) : g.items,
+        true,
+      );
     timer = window.setTimeout(
       () => (expired.value = true),
       docker.value ? 115000 : 270000,
@@ -508,7 +513,9 @@ async function execute() {
                   " / " +
                   g.items.length +
                   " 项 · " +
-                  g.hint +
+                  (g.id === "files" && g.items.every((i) => i.bytes === 0)
+                    ? "均为空文件，默认不选"
+                    : g.hint) +
                   " · " +
                   g.help
                 : g.empty
