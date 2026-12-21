@@ -84,7 +84,7 @@ impl AgentUsage {
         }
         let mut list = Entries::open(dir)?;
         while let Some(item) = list.next() {
-            if *budget == 0 || !live() {
+            if *budget == 0 || (*budget % 256 == 0 && !live()) {
                 self.incomplete = true;
                 break;
             }

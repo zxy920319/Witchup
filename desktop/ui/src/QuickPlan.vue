@@ -144,7 +144,10 @@ const sections = computed(() =>
           items.push({
             key: "t" + name,
             label: name + " · " + tools[name],
-            note: reason || size(p!.bytes) + " · " + p!.files + " 个文件",
+            note:
+              (p && !p.unavailable
+                ? "约 " + size(p.bytes) + " · " + p.files + " 个文件"
+                : "") + (reason ? " · " + reason : ""),
             bytes: p?.bytes,
             blocked: !!reason,
           });
@@ -186,7 +189,7 @@ const sections = computed(() =>
               : g.id === "files"
                 ? "可隔离 " +
                   size(items.reduce((s, i) => s + (i.bytes ?? 0), 0))
-                : "缓存占用 " +
+                : "缓存估算 " +
                   size(
                     items
                       .filter((i) => !i.blocked)
@@ -211,9 +214,21 @@ const irreversible = computed(
 const amount = computed(() =>
   size(files.value.reduce((n, i) => n + (i.bytes ?? 0), 0)),
 );
+const step = ref("");
 let epoch = 0,
   timer = 0;
+function cancelRead() {
+  if (!pending.value || running.value) return;
+  clear();
+  pending.value = false;
+  emit("lock", false);
+  issues.value = ["已取消预览，没有执行清理。"];
+}
 function clear() {
+  if (pending.value) {
+    void invoke("clear_installed").catch(() => {});
+    void invoke("close_docker").catch(() => {});
+  }
   epoch++;
   clearTimeout(timer);
   if (report.value?.files)
@@ -286,6 +301,7 @@ async function preview() {
   try {
     if (has("files") || has("tools")) {
       try {
+        step.value = "正在检查本机文件和缓存…";
         const p = await invoke<Preview | null>("quick_inventory", {
           files: has("files"),
           tools: has("tools"),
@@ -311,6 +327,7 @@ async function preview() {
     }
     if (has("images") || has("build")) {
       try {
+        step.value = "正在核对本机 Docker 资源…";
         const d = await invoke<Docker | null>("read_docker");
         if (n !== epoch) return;
         if (d) docker.value = d;
@@ -541,11 +558,9 @@ async function execute() {
     </p>
     <div class="actions">
       <div v-if="!review">
-        <b>{{
-          pending
-            ? "正在核对本机，请查看确认窗口…"
-            : "已选 " + wanted.length + " 类"
-        }}</b><small>下一步只读检查，可逐项取消。</small>
+        <b>{{ pending ? step : "已选 " + wanted.length + " 类" }}</b><small
+          >下一步只读检查，可逐项取消。</small
+        >
       </div>
       <div v-else>
         <b>{{
@@ -557,6 +572,9 @@ async function execute() {
           >缓存维护和永久移除无法撤销，实际释放量以执行结果为准。</small
         >
       </div>
+      <button class="outline" v-if="pending" @click="cancelRead">
+        取消检查
+      </button>
       <button class="outline" v-if="review" :disabled="running" @click="clear">
         <ArrowLeft />返回选择
       </button>

@@ -127,6 +127,73 @@ pub fn preview(kind: Kind, image: &Image, live: impl Fn() -> bool) -> Result<Pre
     Ok(result)
 }
 
+/// Directory metadata only. This estimate never replaces the two full worker
+/// checks performed by apply before executing a package manager.
+pub fn estimate(kind: Kind, live: impl Fn() -> bool) -> Result<Preview> {
+    if !live() || std::env::var_os(kind.override_key()).is_some() {
+        return Err("redirected or cancelled".into());
+    }
+    let home = crate::tools::package::profile()?;
+    let root = home.join(r"AppData\Local").join(kind.location());
+    let mut result = Preview {
+        tool_found: kind.installed(&home),
+        ..Preview::default()
+    };
+    let Ok(grant) = Grant::local(&root, &[], false) else {
+        result.unavailable = true;
+        return Ok(result);
+    };
+    let start = std::time::Instant::now();
+    let mut stack = vec![(grant.root.clone(), 0)];
+    let mut seen = 0;
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(_pins) = local_directory(&dir) else {
+            result.skipped += 1;
+            continue;
+        };
+        let Ok(mut items) = Entries::open(&dir) else {
+            result.skipped += 1;
+            continue;
+        };
+        while let Some(item) = items.next() {
+            if seen >= 100_000 || start.elapsed().as_secs() >= 6 {
+                result.truncated = true;
+                return Ok(result);
+            }
+            seen += 1;
+            if seen % 256 == 0 && !live() {
+                return Err("cancelled".into());
+            }
+            let Ok((name, attr)) = item else {
+                result.skipped += 1;
+                continue;
+            };
+            let Some(name) = name.to_str() else {
+                result.skipped += 1;
+                continue;
+            };
+            if private(name) || attr & (BLOCK | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                result.skipped += 1;
+                continue;
+            }
+            if attr & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                if depth < 64 {
+                    stack.push((dir.join(name), depth + 1))
+                } else {
+                    result.skipped += 1
+                }
+            } else {
+                result.bytes = result
+                    .bytes
+                    .checked_add(items.logical_size())
+                    .ok_or("overflow")?;
+                result.files += 1;
+            }
+        }
+    }
+    grant.check_root()?;
+    Ok(result)
+}
 struct Meter<'a> {
     worker: Worker,
     live: &'a dyn Fn() -> bool,

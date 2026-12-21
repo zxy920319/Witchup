@@ -361,7 +361,7 @@ impl Preview {
         let mut worker = Worker::spawn(&image.path, image.digest, |_| Ok(()))?;
         let mut budget = 256u64 * 1024 * 1024;
         for (i, item) in fs::read_dir(&grant.root)?.enumerate() {
-            if !live() {
+            if i % 128 == 0 && !live() {
                 return Err("cancelled".into());
             }
             if i >= 10000 || rows.len() >= 200 || at.elapsed().as_secs() >= 20 {

@@ -67,7 +67,7 @@ pub async fn quick_inventory(
                 if !live() {
                     return Err(());
                 }
-                let p = cache::preview(kind, &image, live).ok();
+                let p = cache::estimate(kind, live).ok();
                 report
                     .caches
                     .push((name, p, api::cache_permitted(&d.dir, kind).unwrap_or(false)));
