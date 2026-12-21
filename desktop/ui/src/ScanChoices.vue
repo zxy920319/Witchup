@@ -16,12 +16,31 @@ import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
-const props = defineProps<{ hash: boolean; reconcile: boolean }>();
+import type ScanCatalog from "./ScanCatalog.vue";
+const props = defineProps<{
+  hash: boolean;
+  reconcile: boolean;
+  catalog?: InstanceType<typeof ScanCatalog>;
+  scanId?: number;
+}>();
 type Choice = { id: number[]; label: string | null };
 const rows = ref<Choice[]>([]),
   busy = ref(false),
   error = ref("");
 const message = ref("");
+const suggested = computed(
+  () => props.catalog?.recommendations(rows.value.map((r) => r.label)) ?? [],
+);
+const skipped = ref<string[]>([]);
+watch(
+  () => props.scanId,
+  () => (skipped.value = []),
+);
+const accepted = computed(() =>
+  suggested.value
+    .filter((r) => !skipped.value.includes(r.path))
+    .map((r) => r.index),
+);
 const selected = computed({
   get: () => inventory.draftChoices,
   set: (value: number[][]) => {
@@ -246,7 +265,48 @@ onBeforeUnmount(() => {
       已保存
       {{ rows.length }} 个目录。这里只决定扫描哪些位置，勾选不会授权删除。
     </p>
+    <details class="recommended" v-if="suggested.length" :open="!rows.length">
+      <summary>自动发现 · {{ suggested.length }} 个推荐目录</summary>
+      <p>
+        从这次扫描中优先选取各类占用较大的目录，跳过已保存和重叠位置。最多保存
+        32 个。保存后可再勾选扫描。
+      </p>
+      <div class="recommend-list">
+        <label v-for="r in suggested" :key="r.path"
+          ><input
+            type="checkbox"
+            :checked="!skipped.includes(r.path)"
+            @change="
+              skipped = skipped.includes(r.path)
+                ? skipped.filter((p) => p !== r.path)
+                : [...skipped, r.path]
+            "
+          /><span
+            ><b>{{ r.title }}</b> · {{ r.marker }}<br />{{ r.path }}</span
+          ></label
+        >
+      </div>
+      <div class="inv-buttons">
+        <button
+          class="outline"
+          @click="skipped = accepted.length ? suggested.map((r) => r.path) : []"
+        >
+          {{ accepted.length ? "取消全选" : "全部选择" }}
+        </button>
+        <button
+          class="primary"
+          :disabled="busy || !accepted.length || catalog?.loadingSuggestions()"
+          @click="catalog?.saveSuggestions(accepted)"
+        >
+          保存选中的 {{ accepted.length }} 个目录
+        </button>
+      </div>
+      <p role="status" v-if="catalog?.message()">{{ catalog.message() }}</p>
+    </details>
     <p role="status" v-if="message">{{ message }}</p>
+    <p role="status" v-else-if="catalog?.message() && !suggested.length">
+      {{ catalog.message() }}
+    </p>
     <p role="alert" v-if="overlap">
       已选目录相互包含。请保留上层目录或只选择需要的子目录。
     </p>
@@ -254,7 +314,13 @@ onBeforeUnmount(() => {
       当前目录之后还有 {{ inventory.state.remaining_roots }} 个目录待扫描
     </p>
     <p role="status" v-if="busy || error">{{ error || "正在核对本机设置…" }}</p>
-    <p v-else-if="!rows.length">暂无可显示的目录</p>
+    <p v-else-if="!rows.length && !suggested.length">
+      {{
+        catalog?.loadingSuggestions()
+          ? "正在整理推荐目录…"
+          : "还没有常用目录。可以添加文件夹、导入备份或先扫描磁盘。"
+      }}
+    </p>
     <section class="choice-list">
       <div class="inv-bar">
         <b
@@ -504,5 +570,36 @@ details[data-scan-choices] > summary {
 }
 .inv-foot details {
   padding: 4px 0 0;
+}
+.recommended {
+  background: white;
+  border: 1px solid #e3deef;
+  border-radius: 14px;
+  padding: 18px 22px;
+  margin: 16px 0;
+}
+.recommended summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.recommend-list {
+  max-height: 34vh;
+  overflow: auto;
+  margin: 14px 0;
+}
+.recommend-list label {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 12px 8px;
+  margin: 0;
+  border-top: 1px solid #efecf5;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.recommend-list input {
+  flex: none;
+  margin-top: 3px;
 }
 </style>

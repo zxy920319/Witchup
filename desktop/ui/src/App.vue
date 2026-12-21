@@ -248,7 +248,7 @@ async function scopePanel() {
 watch(
   () => store.latest?.id,
   (id, prev) => {
-    if (id && prev !== id && !store.state.busy && (prev || !pane.value)) {
+    if (id && prev !== id && !store.state.busy) {
       pane.value = "results";
       category.value = "map";
     }
@@ -893,6 +893,8 @@ onUnmounted(() => {
         v-if="!historyView"
         v-show="activePane === 'scope'"
         ref="savedPanel"
+        :catalog="catalogPanel"
+        :scan-id="store.last?.id"
         @changed="diskPanel?.reconcileChoices($event)"
         :hash="hash"
         :reconcile="reconcile"
@@ -996,11 +998,13 @@ onUnmounted(() => {
                   @click="
                     folders = false;
                     section = 'files';
+                    pane = 'results';
+                    category = 'map';
                     store.reopen(row.id);
                   "
                 >
                   查看明细</button
-                ><small v-else>仅摘要</small>
+                ><small v-else-if="!row.available">仅摘要</small>
               </td>
               <td>{{ labels[row.status] }}</td>
               <template
@@ -1072,7 +1076,7 @@ onUnmounted(() => {
         <div>
           {{ scanReason }}。{{
             store.last.status === "partial"
-              ? "仅显示可读取的项目，请核对权限和离线盘。"
+              ? "已读取的文件仍可查看空间分布和分类。未读取的位置不计入统计。核对工具环境需完整常规扫描。"
               : "核对工具环境需要完整的常规扫描。"
           }}
           <small
@@ -1093,6 +1097,7 @@ onUnmounted(() => {
         :id="store.last.id"
         :size="size"
         @tab="category = $event"
+        @scope="scopePanel"
         @saved="scopePanel"
         @tools="section = 'apps'"
         @environment="section = 'environment'"

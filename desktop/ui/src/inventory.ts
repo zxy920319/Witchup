@@ -123,6 +123,7 @@ export const useInventory = defineStore("inventory", () => {
   const offset = ref(0);
   const duplicates = ref(false),
     large = ref(false);
+  const cleanRecent=ref(false),cleanDays=ref(30);
   const withDocker=ref(false),dockerPending=ref(false);
   const knownGroups=ref<Record<string,string>>({});
   const scanMinimum = ref(0);
@@ -364,7 +365,7 @@ export const useInventory = defineStore("inventory", () => {
     large,
     minimum,
     scanMinimum,
-    draftChoices,withDocker,dockerPending,knownGroups,
+    draftChoices,cleanRecent,cleanDays,withDocker,dockerPending,knownGroups,
     busy,
     pending,
     load,

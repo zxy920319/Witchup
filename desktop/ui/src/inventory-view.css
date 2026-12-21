@@ -115,6 +115,22 @@
   margin: 20px auto;
   font-size: 14px;
 }
+@media (max-height: 760px), (max-width: 1000px) {
+  .inventory-view .inv-foot {
+    position: static;
+  }
+}
+.inventory-view .notice {
+  flex-wrap: wrap;
+  line-height: 1.6;
+  padding: 14px 18px;
+}
+.inventory-view .notice > div {
+  flex: 1 1 260px;
+}
+.inventory-view .notice button {
+  flex-shrink: 0;
+}
 .inv-foot > div {
   min-width: 0;
   overflow-wrap: anywhere;

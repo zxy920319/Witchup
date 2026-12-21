@@ -56,7 +56,8 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
         while let Some(row) = rows.next()? {
             let p: String = row.get(0)?;
             let (base, file) = p.rsplit_once('\\').unwrap_or(("", &p));
-            if !base.split('\\').any(dependency)
+            if !base.split('\\').any(|part| dependency(&part.to_ascii_lowercase())
+                || matches!(part.to_ascii_lowercase().as_str(), "windows" | "system32" | "syswow64" | "winsxs" | "target" | ".git" | "dist"))
                 && (matches!(
                     file.to_ascii_lowercase().as_str(),
                     "package.json"
@@ -153,7 +154,7 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
                                 "plugins"
                             },
                             &parent[..end],
-                            "安装目录",
+                            "候选目录",
                         ))
                     }
                     "workflows" | "workflow" => {
@@ -303,6 +304,7 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
     for name in [
         "Cargo.toml",
         "node_modules/demo/package.json",
+        "Windows/System32/package.json",
         "skills/review/SKILL.md",
         "skills/review/readme",
         "ComfyUI/workflows/test.json",
@@ -337,8 +339,8 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
             .sum::<u64>()
     };
     assert_eq!(count("skills"), 2);
-    assert_eq!(count("projects"), 8);
-    assert_eq!(count("folders"), 8);
+    assert_eq!(count("projects"), 9);
+    assert_eq!(count("folders"), 9);
     assert_eq!(count("mcp"), 1);
     assert_eq!(count("models"), 2);
     assert_eq!(count("cache"), 2);

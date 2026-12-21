@@ -440,12 +440,19 @@ const actions: Record<string, string> = {
 };
 const rulesPanel = ref<HTMLElement>(),
   workPanel = ref<HTMLElement>();
-const recent = ref(false),
-  days = ref(30);
+const recent = computed({
+    get: () => inventory.cleanRecent,
+    set: (v: boolean) => (inventory.cleanRecent = v),
+  }),
+  days = computed({
+    get: () => inventory.cleanDays,
+    set: (v: number) => (inventory.cleanDays = v),
+  });
 const periods = computed(() =>
   recent.value ? [1, 3, 7, 30, 0] : [3, 7, 30, 90, 180],
 );
 function setMode(value: boolean) {
+  if (recent.value === value && detail.value !== "history") return;
   detail.value = null;
   recent.value = value;
   days.value = value ? 1 : 30;
@@ -687,7 +694,7 @@ async function act(action: string, id = 0) {
     <section class="quick" v-show="detail !== 'history'">
       <div class="inv-bar time">
         <div>
-          <b>时间范围</b>
+          <b>文件时间范围</b>
           <small>{{
             recent
               ? "按文件创建时间筛选，保留源码和个人作品。"
@@ -736,12 +743,12 @@ async function act(action: string, id = 0) {
                 filtered.reduce((n, r) => n + r.bytes, 0).toLocaleString() +
                 " 字节"
               : needsScan
-                ? "需要先对单个目录做内容查重"
+                ? "先选择一个目录，查重后预览可整理的文件"
                 : "先生成预览，逐项核对"
           }}</small>
         </div>
-        <button class="inv-link" v-if="needsScan" @click="togglePanel('files')">
-          <ChevronRight />查看明细
+        <button class="inv-link" v-if="needsScan" @click="$emit('prepare')">
+          <ChevronRight />选择文件夹并查重
         </button>
         <button
           v-else
@@ -756,14 +763,6 @@ async function act(action: string, id = 0) {
           <ChevronRight />{{ preview ? "刷新预览" : "生成预览" }}
         </button>
       </div>
-      <div v-if="detail === 'files' && needsScan" class="notice">
-        选择一个目录，读取内容核对候选。<button
-          class="outline"
-          @click="$emit('prepare')"
-        >
-          选择文件夹并查重
-        </button>
-      </div>
       <div
         class="inv-bar category"
         v-for="k in ['cache', 'images'] as const"
@@ -775,8 +774,8 @@ async function act(action: string, id = 0) {
             k === "cache" ? "Docker 构建缓存" : "未引用的 Docker 镜像"
           }}</b><small>{{
             k === "cache"
-              ? "通过本机引擎核对，按未使用时间单独清理"
-              : "需确认没有容器引用，再逐项选择"
+              ? "按未使用时间单独筛选，不按创建时间清理"
+              : "不受时间筛选影响，核对引用后逐项选择"
           }}</small>
         </div>
         <button class="inv-link" @click="togglePanel(k)">
@@ -785,7 +784,10 @@ async function act(action: string, id = 0) {
       </div>
       <div class="inv-bar category">
         <FolderGit2 />
-        <div><b>工作树与依赖</b><small>单独选择，保留分支</small></div>
+        <div>
+          <b>工作树与依赖</b
+          ><small>高级操作 · 核对本地修改、合并状态与依赖</small>
+        </div>
         <button class="inv-link" @click="togglePanel('work')">
           <ChevronRight />{{ detail === "work" ? "收起" : "查看明细" }}
         </button>
@@ -880,7 +882,7 @@ async function act(action: string, id = 0) {
         {{ row.kind === "low" ? "低风险" : "人工复核" }}</label
       >
     </section>
-    <div class="inv-foot" v-if="detail !== 'history'">
+    <div class="inv-foot" v-if="preview && detail === 'files'">
       <div>
         <b
           >已选 {{ selected.length }} 项 · 预计释放
@@ -1015,6 +1017,8 @@ async function act(action: string, id = 0) {
       </div>
     </section>
     <section v-show="detail === 'work'">
+      <h2>工作树与依赖</h2>
+      <p>先检查本地修改，再决定是否暂存。暂存只移动目录，不会释放空间。</p>
       <div class="tools">
         <h2 ref="workPanel">完工目录估算</h2>
         <button
@@ -1298,12 +1302,12 @@ async function act(action: string, id = 0) {
 }
 section {
   margin-bottom: 18px;
-  padding-bottom: 12px;
+  padding: 18px 22px;
 }
 p,
 label,
 .line {
-  margin: 8px 22px;
+  margin: 10px 0;
   overflow-wrap: anywhere;
 }
 .line {

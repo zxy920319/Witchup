@@ -116,13 +116,22 @@ onBeforeUnmount(() => {
       {{ busy ? "等待本机确认或核对…" : info }}
     </p>
     <template v-if="view">
+      <p class="notice">
+        已保护
+        {{
+          view[1].rows.filter((r) => r.kind === "container" && r.protected)
+            .length
+        }}
+        个容器。Docker
+        的估算包含已停止的受保护容器，不能作为实际可释放空间。请以下方逐项核对结果为准。
+      </p>
       <table>
         <thead>
           <tr>
             <th>类型</th>
             <th>数量</th>
             <th>容量</th>
-            <th>可回收</th>
+            <th>引擎估算（未扣保护）</th>
           </tr>
         </thead>
         <tbody>
@@ -211,11 +220,22 @@ onBeforeUnmount(() => {
 <style scoped>
 section {
   margin-block: 1rem;
+  padding: 20px 24px;
+  overflow-x: auto;
 }
 td,
 th {
   text-align: left;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+section > label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0 12px;
+}
+section > button {
+  margin: 4px 8px 8px 0;
 }
 </style>

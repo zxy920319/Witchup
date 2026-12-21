@@ -160,10 +160,45 @@ label {
   font-size: 14px;
   margin-bottom: 18px;
 }
-label input {
+label input:is([type="checkbox"], [type="radio"]) {
   height: 16px;
   width: 16px;
   margin: 0;
+}
+/* Form fields and cards need their own inset, including nested tools. */
+:where(
+  input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="color"],
+    [type="file"]
+  ),
+  textarea,
+  select
+) {
+  padding: 9px 12px;
+  min-height: 38px;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid #dcd7e8;
+  border-radius: 8px;
+  font: inherit;
+  color: inherit;
+  background: white;
+}
+:where(main section:not(:has(> table:first-child)), dialog) {
+  padding: 18px 22px;
+}
+:where(main section) > :where(p, h2, h3):first-child {
+  margin-top: 0;
+}
+main :is(input, textarea, select):focus-visible {
+  outline: 2px solid #7955cc;
+  outline-offset: 2px;
+}
+main :where(section, dialog, summary, p, small, label) {
+  overflow-wrap: anywhere;
 }
 .stats,
 section {

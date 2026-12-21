@@ -14,10 +14,12 @@ import ScanTreemap from "./ScanTreemap.vue";
 import CacheInventory from "./CacheInventory.vue";
 import Docker from "./Docker.vue";
 import { useInventory } from "./inventory";
+import { suggest } from "./suggestions";
 const store = useInventory();
 const props = defineProps<{ id: number; size: (n: number | null) => string }>();
 const emit = defineEmits<{
   saved: [];
+  scope: [];
   tools: [];
   environment: [];
   tab: [string];
@@ -47,8 +49,21 @@ const labels = {
 };
 const autoDocker = store.dockerPending && !store.archived;
 if (autoDocker) store.dockerPending = false;
+const dockerOpened = ref(autoDocker);
+const projectType = ref("all");
+const queries: Record<string, string> = {};
 const tab = ref<keyof typeof labels>("map");
 defineExpose({
+  recommendations: (saved: (string | null)[]) =>
+    store.archived
+      ? []
+      : suggest(all.value, saved).map((r) => ({
+          ...r,
+          title: labels[r.kind as keyof typeof labels],
+        })),
+  saveSuggestions: (indices: number[]) => use(indices, true),
+  loadingSuggestions: () => loading.value || busy.value,
+  message: () => msg.value,
   cachePage: () => {
     tab.value = "cache";
   },
@@ -67,6 +82,7 @@ function clear() {
   loading.value = busy.value = false;
   msg.value = "";
   picked.value = [];
+  page.value = 0;
 }
 async function load() {
   clear();
@@ -112,15 +128,16 @@ onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", visible);
 });
 watch(() => props.id, load, { immediate: true });
-watch(tab, (t) => {
+watch(tab, (t, previous) => {
+  if (t === "docker") dockerOpened.value = true;
+  queries[previous] = query.value;
   emit("tab", t);
-  query.value = msg.value = "";
-  picked.value = [];
+  query.value = queries[t] ?? "";
+  msg.value = "";
   page.value = 0;
 });
-watch(query, () => {
+watch([query, projectType], () => {
   page.value = 0;
-  picked.value = [];
 });
 const all = computed(
   () => catalog.value?.groups.map((g, index) => ({ ...g, index })) ?? [],
@@ -129,6 +146,9 @@ const shown = computed(() =>
   all.value.filter(
     (g) =>
       g.kind === tab.value &&
+      (g.kind !== "projects" ||
+        projectType.value === "all" ||
+        g.marker === projectType.value) &&
       g.path.toLowerCase().includes(query.value.toLowerCase().trim()),
   ),
 );
@@ -166,9 +186,9 @@ const metrics = computed(() => {
     case "plugins":
       return {
         [tab.value === "skills" ? "技能目录名" : "插件目录名"]: names,
-        安装位置: rows.length,
+        候选位置: rows.length,
         来源目录: sources,
-        安装占用: props.size(sum("bytes")),
+        目录占用: props.size(sum("bytes")),
       };
     case "folders":
       return {
@@ -224,7 +244,7 @@ async function use(indices: number[], save: boolean) {
     {{ msg }} <button v-if="!catalog" @click="load">重试</button>
   </p>
   <Docker
-    v-if="(autoDocker || tab === 'docker') && !store.archived"
+    v-if="dockerOpened && !store.archived"
     v-show="tab === 'docker'"
     :auto="autoDocker"
   />
@@ -243,6 +263,16 @@ async function use(indices: number[], save: boolean) {
       扫描发现的缓存和依赖位置
     </h2>
     <div class="tools">
+      <select
+        v-if="tab === 'projects'"
+        v-model="projectType"
+        aria-label="项目类型"
+      >
+        <option value="all">全部项目位置</option>
+        <option>Git 仓库</option>
+        <option>Git 工作树或子模块</option>
+        <option value="项目标记">其他项目候选</option>
+      </select>
       <label class="search"
         ><Search /><input
           type="search"
@@ -267,6 +297,16 @@ async function use(indices: number[], save: boolean) {
         加入常用范围（{{ picked.length }}）
       </button>
     </div>
+    <details v-if="picked.length" class="picked">
+      <summary>已选 {{ picked.length }} 个目录（包含其他分类）</summary>
+      <div v-for="i in picked" :key="i">
+        {{ all[i]?.path }}
+        <button class="outline" @click="picked = picked.filter((n) => n !== i)">
+          取消选择
+        </button>
+      </div>
+      <button @click="picked = []">清空选择</button>
+    </details>
     <p class="notice" v-if="tab === 'projects'">
       按项目清单和 Git 入口归纳。只识别 .git
       的类型，工作树归属和合并状态需另行核实。
@@ -355,7 +395,12 @@ async function use(indices: number[], save: boolean) {
   >
     已归纳
     {{ all.filter((r) => r.kind !== "folders").length }}
-    个分类位置。切换分类，勾选下次要扫描的目录。加入范围不会删除内容。
+    个分类位置。<template v-if="!store.archived"
+      >已按类别整理下次扫描建议，不会删除内容。
+      <button class="outline" @click="emit('scope')">
+        查看推荐目录
+      </button></template
+    >
   </p>
 </template>
 <style scoped>
@@ -383,13 +428,17 @@ section:has(.group) {
   padding: 0 20px;
 }
 .group {
-  padding: 10px 0;
+  padding: 12px 0;
   border-bottom: 1px solid #eeeaf5;
   padding-bottom: 10px;
 }
 .group label {
   flex: 1;
   min-width: 170px;
+  margin: 0;
+  gap: 12px;
+  flex-wrap: nowrap;
+  align-items: center;
   overflow-wrap: anywhere;
   display: flex;
 }
@@ -456,5 +505,27 @@ small,
 }
 .tools .search {
   margin-right: auto;
+}
+.group label span {
+  min-width: 0;
+  line-height: 1.55;
+}
+.group label input,
+.group label i {
+  flex: none;
+}
+.picked {
+  padding: 14px 18px;
+  border: 1px solid #e3deef;
+  border-radius: 12px;
+  margin: 12px 0;
+  background: white;
+  overflow-wrap: anywhere;
+}
+.picked summary {
+  cursor: pointer;
+}
+.picked div {
+  padding: 10px 0;
 }
 </style>

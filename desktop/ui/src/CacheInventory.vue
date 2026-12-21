@@ -218,6 +218,9 @@ async function run(kind: string, apply: boolean) {
   font-size: 19px;
   margin-top: 8px;
 }
+.tools-list {
+  padding: 0;
+}
 .tools-list .inv-bar {
   padding: 18px 24px;
   justify-content: flex-start;
