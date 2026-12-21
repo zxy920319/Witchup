@@ -38,7 +38,9 @@ import SpaceMap from "./SpaceMap.vue";
 import AccessSettings from "./AccessSettings.vue";
 const settings = ref(false);
 import type { Metric } from "./monitor";
-const metric = ref<Metric | "gpu" | "receive" | "send" | "read" | "write">("cpu");
+const metric = ref<Metric | "gpu" | "receive" | "send" | "read" | "write">(
+  "cpu",
+);
 const historyLimit = ref(30);
 import SavedAnswer from "./SavedAnswer.vue";
 import Proposal from "./Proposal.vue";
@@ -110,7 +112,6 @@ function openInventory(history: boolean, modelsOnly = false) {
   });
 }
 function openMonitor() {
-
   historyPoint.value = undefined;
   section.value = "monitor";
   const saved = returnPoint;
@@ -123,7 +124,7 @@ function openMonitor() {
 }
 const startupChecks = {
   checking: "正在通过 Client 核对 Hub 执行记录…",
-  expired: "Hub 授权已到期，请在设备与权限中重新核对。",
+  expired: "Hub 授权已到期，请在设置中重新核对。",
   matched: "已核对 Hub 执行记录。此结果仅供查看。",
   mismatch: "绑定或执行记录与 Hub 不一致，未接管任务。",
   unavailable: "未能核对 Hub 执行记录。本机盘点仍可使用。",
@@ -235,9 +236,19 @@ watch([() => store.modelsOnly, () => store.minimum], () => {
   clearTimeout(debounce);
   void store.load();
 });
-async function showTasks() {
+async function showTasks(request?: string) {
   section.value = "tasks";
   await nextTick();
+  if (request) {
+    const target = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-proposal-request]"),
+    ).find((el) => el.dataset.proposalRequest === request);
+    if (target) {
+      target.focus();
+      target.scrollIntoView?.({ block: "center" });
+      return;
+    }
+  }
   document.querySelector<HTMLElement>("[data-tasks]")?.focus();
 }
 function keys(e: KeyboardEvent) {
@@ -261,7 +272,10 @@ function keys(e: KeyboardEvent) {
           : null;
   if (page) {
     e.preventDefault();
-    if (!e.repeat) panel.value?.open(page);
+    if (!e.repeat) {
+      if (page === "access") settings.value = true;
+      else panel.value?.open(page);
+    }
     return;
   }
   const filter = document.querySelector<HTMLInputElement>(
@@ -347,9 +361,7 @@ onUnmounted(() => {
 </script>
 <template>
   <aside>
-    <div class="brand">
-      WuMode
-    </div>
+    <div class="brand">WuMode</div>
     <p>本机存储</p>
     <button
       :class="{ selected: section === 'files' }"
@@ -446,18 +458,16 @@ onUnmounted(() => {
       :class="{ selected: section === 'tasks' }"
       @click="section = 'tasks'"
     >
-      <ListChecks />受托任务{{
+      <ListChecks />任务中心{{
         store.state.batch?.length ? " · " + store.state.batch.length : ""
       }}
     </button>
     <SavedAnswer ref="saved" />
-    <button data-access @click="settings = true">
-      <ShieldCheck />设备与权限
-    </button>
+    <button data-access @click="settings = true"><ShieldCheck />设置</button>
     <small><ShieldCheck />文件操作需授权</small>
-    <button class="panel-link" @click="panel?.open('inbox')">设备收件箱</button>
+    <button class="panel-link" @click="panel?.open('inbox')">需处理</button>
     <button @click="panel?.open('help')">快捷键 · F1</button>
-    <button @click="panel?.open('access')"><ShieldCheck />执行与权限</button>
+
     <button @click="invoke('quit_desktop')">退出 WuMode / Quit</button>
   </aside>
   <AccessSettings
@@ -479,7 +489,9 @@ onUnmounted(() => {
   <LocalMonitor
     v-if="monitoring || monitorActive"
     v-show="monitoring"
-    ref="monitor" v-model:metric="metric" v-model:limit="historyLimit"
+    ref="monitor"
+    v-model:metric="metric"
+    v-model:limit="historyLimit"
     :visible="monitoring"
     @active="monitorActive = $event"
     @stopping="updateStop"
@@ -544,7 +556,9 @@ onUnmounted(() => {
       <button
         v-else
         :class="historyView ? 'primary' : 'outline'"
-        :disabled="store.stale || store.busy || store.state.paused || !store.state.ready"
+        :disabled="
+          store.stale || store.busy || store.state.paused || !store.state.ready
+        "
         @click="store.start(hash, hash && reconcile, excludePrivate)"
       >
         <FolderOpen />{{ store.pending ? "等待选择…" : "选择文件夹" }}
@@ -631,7 +645,10 @@ onUnmounted(() => {
       卷离线，本次未更新盘点。恢复后请重新选择目录。
     </p>
     <p role="status" v-if="!historyView && store.last?.status === 'partial'">
-      部分项目离线或读取失败，当前仅显示可读取的项目。本次不更新完整基线，也不统计增减。<span v-if="store.history.some(row => row.status === 'complete')">已保留上次完整基线</span>
+      部分项目离线或读取失败，当前仅显示可读取的项目。本次不更新完整基线，也不统计增减。<span
+        v-if="store.history.some((row) => row.status === 'complete')"
+        >已保留上次完整基线</span
+      >
     </p>
     <template v-if="historyView">
       <section v-if="store.history.length">
@@ -649,8 +666,18 @@ onUnmounted(() => {
           <tbody>
             <tr v-for="row in store.history" :key="row.id">
               <td>
-                <span v-if="row.id === store.last?.id">{{ date(row.started) }} · </span><button v-if="row.id === store.last?.id" :data-scan-row="row.id" @click="openResult(row.id)">查看明细</button>
-                <span v-else tabindex="-1" :data-scan-row="row.id">{{ date(row.started) }}</span>
+                <span v-if="row.id === store.last?.id"
+                  >{{ date(row.started) }} · </span
+                ><button
+                  v-if="row.id === store.last?.id"
+                  :data-scan-row="row.id"
+                  @click="openResult(row.id)"
+                >
+                  查看明细
+                </button>
+                <span v-else tabindex="-1" :data-scan-row="row.id">{{
+                  date(row.started)
+                }}</span>
               </td>
               <td style="white-space: normal; overflow-wrap: anywhere">
                 {{ row.quick ? "快速 · " : ""

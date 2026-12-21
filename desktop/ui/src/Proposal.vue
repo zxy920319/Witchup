@@ -115,6 +115,7 @@ async function decide(
 </script>
 <template>
   <section
+    :data-proposal-request="card.request"
     :id="batch ? undefined : 'current-task'"
     tabindex="-1"
     class="proposal"

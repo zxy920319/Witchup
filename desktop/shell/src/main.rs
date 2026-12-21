@@ -403,6 +403,7 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) -> Result<(), ()> {
 }
 #[derive(Serialize)]
 struct AccessStatus {
+    receiver_check: Option<&'static str>,
     sequence: u64,
     can_recheck: bool,
     check: Option<Observation>,
@@ -569,6 +570,7 @@ fn access_status(state: State<Arc<Desktop>>) -> Result<AccessStatus, ()> {
     let mut job = state.job.try_lock().map_err(|_| ())?;
     job.expire_pairing();
     Ok(AccessStatus {
+        receiver_check: RECEIVER_CHECK.get().copied(),
         sequence: job.sequence,
         can_recheck: job.binding.is_some() && !job.inspecting,
         check: job.startup_check,
@@ -1128,6 +1130,7 @@ fn tray_action(app: &AppHandle, action: &str) {
         _ => (),
     }
 }
+static RECEIVER_CHECK: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 static VERIFIED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 fn distribution_ready() -> bool {
     if cfg!(debug_assertions) {
@@ -1403,9 +1406,15 @@ fn main() {
                 summary::serve(|| Some(summary::reading(&local.upgrade()?.monitor)));
             });
             // Only a native launcher may select a scoped plan, never the WebView.
-            if crate::product_enabled() && distribution_ready()
-                && witchup_core::tools::proposal::task_client_ready()
-            {
+            let receiver_check = if !crate::product_enabled() || !distribution_ready() {
+                "distribution"
+            } else if !witchup_core::tools::proposal::task_client_ready() {
+                "client"
+            } else {
+                "verified"
+            };
+            let _ = RECEIVER_CHECK.set(receiver_check);
+            if receiver_check == "verified" {
                 proposal::listen_schedule(app.state::<Arc<Desktop>>().inner().clone(), app.handle().clone());
             }
             if crate::product_enabled() && std::env::args_os().skip(1).eq(["--desktop-batch"]) {
@@ -1467,7 +1476,7 @@ fn main() {
             let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
             let open = item("open", "打开 WuMode / Open WuMode")?;
             let scan_folder = item("scan", "选择目录盘点（仅文件属性）…")?;
-            let pause = item("pause", "暂停或恢复新任务")?;
+            let pause = item("pause", "暂停新任务")?;
             let stop_turn = item("stop_turn", "停止本次受托任务")?;
             let cancel = item("cancel", "取消当前扫描")?;
             let stop_monitor = item("stop_monitor", "停止本机监控并清空趋势")?;
@@ -1501,7 +1510,14 @@ fn main() {
                         show(tray.app_handle())
                     }
                 })
-                .on_menu_event(|app, event| tray_action(app, event.id().as_ref()))
+                .on_menu_event(move |app, event| {
+                    let action = event.id().as_ref();
+                    tray_action(app, action);
+                    if action == "pause" {
+                        let paused = app.state::<Arc<Desktop>>().job.lock().unwrap().paused;
+                        let _ = pause.set_text(if paused { "恢复新任务" } else { "暂停新任务" });
+                    }
+                })
                 .build(app)?;
             #[cfg(feature = "smoke")]
             smoke::start(app.handle().clone(), tmp);

@@ -23,6 +23,14 @@ const blank = (): Preference => ({
   credential: "anonymous",
 });
 const draft = ref(blank());
+function preset(port: number) {
+  draft.value = {
+    ...blank(),
+    protocol: port === 11434 ? "ollama" : "open_ai_compatible",
+    endpoint: "http://127.0.0.1:" + port + (port === 11434 ? "" : "/v1"),
+  };
+  message.value = "已填入常用本机地址。请核对端口并填写模型名，保存后生效。";
+}
 const saved = ref<Saved>();
 const busy = ref(false);
 const message = ref("");
@@ -155,6 +163,17 @@ async function sync(action: "read" | "save" | "clear") {
             : "尚无已确认配置"
         }}</span>
         <template v-if="saved">
+          <div class="tools wide">
+            <button type="button" class="outline" @click="preset(11434)">
+              Ollama
+            </button>
+            <button type="button" class="outline" @click="preset(8080)">
+              llama.cpp
+            </button>
+            <button type="button" class="outline" @click="preset(1234)">
+              LM Studio
+            </button>
+          </div>
           <label
             >协议<select data-protocol v-model="draft.protocol">
               <option value="ollama">Ollama 原生</option>

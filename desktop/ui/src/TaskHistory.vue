@@ -136,7 +136,7 @@ onMounted(refresh);
   <main>
     <header>
       <div>
-        <h1>受托任务</h1>
+        <h1>任务中心</h1>
         <span>本机最近 100 条记录 · 回执送达不代表工单验收通过</span>
       </div>
       <button class="outline" :disabled="loading" @click="refresh">

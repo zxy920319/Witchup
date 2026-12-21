@@ -167,3 +167,15 @@ it("does not restore access from a late status reply", async () => {
   expect(v.find("[data-revoke-monitor]").exists()).toBe(false);
   v.unmount();
 });
+
+it("separates receiver failure from project access and keeps both AI paths discoverable", async () => {
+  call.mockResolvedValue({ ...active, receiver_check: "client" });
+  const v = mount(Access);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(v.text()).toContain("暂不能接收任务");
+  expect(v.text()).toContain("project-b");
+  await v.findAll(".settings-tabs button")[1].trigger("click");
+  expect(v.get("[data-model-settings]").isVisible()).toBe(true);
+  expect(v.text()).toContain("本机工具检查");
+  v.unmount();
+});

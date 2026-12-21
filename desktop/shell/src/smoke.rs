@@ -606,6 +606,8 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         (() => {
           const d = document.querySelector('dialog[aria-labelledby=access-title]');
           if (!d) return;
+          const ai = d.querySelector('.settings-tabs button:nth-child(2)');
+          if (ai?.getAttribute('aria-pressed') === 'false') return ai.click();
           const open = d.querySelector('[data-model-settings]');
           if (open?.getAttribute('aria-expanded') === 'false') return open.click();
           const save = d.querySelector('[data-save-profile]');
@@ -822,6 +824,36 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let Some(w) = app.get_webview_window("main") else {
         return Ok(73);
     };
+    if std::env::args_os().skip(1).eq(["--settings-smoke"]) {
+        // Only interact with the disposable WebView; never save or connect.
+        for (selector, marker) in [
+            ("[data-access]", "settings-open"),
+            ("dialog[open] .diagnosis button", "settings-advanced"),
+            ("dialog[open] .settings-tabs button:nth-child(2)", "settings-ai"),
+            ("dialog[open] [data-model-settings]", "settings-model"),
+            ("dialog[open] [data-purpose]", "settings-purpose"),
+            ("dialog[open] header button", "settings-close"),
+            ("[data-tasks]", "settings-tasks"),
+        ] {
+            let script = format!(
+                r#"(() => {{
+                    const node = document.querySelector('{selector}');
+                    if (node && node.getClientRects().length && location.hash !== '#{marker}') {{
+                        node.click();
+                        location.hash = '{marker}';
+                    }}
+                }})()"#
+            );
+            if !until(|| {
+                let _ = w.eval(&script);
+                w.url().is_ok_and(|url| url.fragment() == Some(marker))
+            }) {
+                eprintln!("settings smoke failed at {marker}");
+                return Ok(138);
+            }
+        }
+        return Ok(0);
+    }
     let state = app.state::<Arc<Desktop>>();
     if std::env::args_os().skip(1).eq(["--desktop-batch"]) {
         // Read-only exercise. Never click dispatch, approval or handoff.
@@ -1180,7 +1212,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !until(|| {
         let _ = w.eval(r#"(() => {
             const field=document.querySelector('[data-filter]');
-            const dialog=document.querySelector('dialog[aria-labelledby=desk-title]');
+            const dialog=document.querySelector('dialog[aria-labelledby=access-title][open],dialog[aria-labelledby=desk-title]');
             const key=(key,mods={})=>window.dispatchEvent(new KeyboardEvent('keydown',{key,cancelable:true,...mods}));
             if(!field||!dialog)return;
             if(location.hash==='#tool-check'){
@@ -1189,8 +1221,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
                 field.value='fixture';field.dispatchEvent(new Event('input',{bubbles:true}));
                 key('F1');location.hash='help';
             }else if(dialog.open){
-                const title=dialog.querySelector('h2').textContent;
-                const expected={'#help':'键盘快捷键','#inbox':'设备收件箱','#permissions':'执行与权限'};
+                const title=dialog.querySelector('h1,h2').textContent;
+                const expected={'#help':'键盘快捷键','#inbox':'需处理','#permissions':'设置'};
                 if(expected[location.hash]===title&&field.value==='fixture')
                     dialog.querySelector('button').click();
             }else if(document.activeElement===field){

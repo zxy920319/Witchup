@@ -1,20 +1,19 @@
 <script setup lang="ts">
 import BindingStatus from "./BindingStatus.vue";
-import ServiceStatus from "./ServiceStatus.vue";
-import LoginEntry from "./LoginEntry.vue";
+
 import VolumeSnapshot from "./VolumeSnapshot.vue";
 import { ref, computed, onBeforeUnmount } from "vue";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
 const dialog = ref<HTMLDialogElement>();
 const titles = {
-  inbox: "设备收件箱",
-  access: "执行与权限",
+  inbox: "需处理",
+
   help: "键盘快捷键",
 };
 type Page = keyof typeof titles;
 const page = ref<Page>("inbox");
-const emit = defineEmits<{ tasks: [] }>();
+const emit = defineEmits<{ tasks: [request?: string] }>();
 const now = ref(0);
 let timer = 0;
 onBeforeUnmount(() => clearInterval(timer));
@@ -26,12 +25,36 @@ const summary = computed(() => {
   const byRequest = new Map<string, string>();
   for (const card of cards) {
     if (!card) continue;
+    if (
+      ![
+        "checking",
+        "waiting",
+        "review",
+        "starting",
+        "running",
+        "stopping",
+        "reconciling",
+        "declined",
+        "withdrawn",
+        "stopped_pending",
+        "stopped",
+        "proposed",
+        "change_review",
+        "applying",
+        "applied",
+        "unknown",
+      ].includes(card.phase)
+    )
+      return null;
     const old = byRequest.get(card.request);
     if (!card.request || (old && old !== card.phase)) return null;
     byRequest.set(card.request, card.phase);
   }
   const phases = [...byRequest.values()];
   return {
+    entries: [...byRequest].filter(([, p]) =>
+      ["review", "change_review", "unknown", "stopped_pending"].includes(p),
+    ),
     pending: phases.filter((p) => p === "review" || p === "change_review")
       .length,
     running: phases.filter((p) => p === "running").length,
@@ -68,10 +91,10 @@ function restore() {
   if (origin?.isConnected) origin.focus();
   origin = null;
 }
-function tasks() {
+function tasks(request?: string) {
   origin = null;
   dialog.value?.close();
-  emit("tasks");
+  emit("tasks", request);
 }
 defineExpose({ open });
 </script>
@@ -86,9 +109,9 @@ defineExpose({ open });
         <dt>F1</dt>
         <dd>打开快捷键帮助</dd>
         <dt>Alt + Home</dt>
-        <dd>查看设备收件箱</dd>
+        <dd>查看需处理</dd>
         <dt>Ctrl + Shift + E</dt>
-        <dd>查看执行与权限</dd>
+        <dd>打开设置</dd>
         <dt>Ctrl + F</dt>
         <dd>筛选当前文件或受托任务</dd>
         <dt>Enter</dt>
@@ -103,7 +126,14 @@ defineExpose({ open });
     </template>
     <template v-else>
       <p v-if="inventory.state.failure || !summary" role="status">
-        当前状态待核对
+        当前状态待核对 ·
+        {{
+          inventory.state.failure
+            ? "读取失败，请重试"
+            : inventory.lastSnapshotAt
+              ? "记录已过期或不一致"
+              : "正在读取本机记录"
+        }}
       </p>
       <template v-else>
         <p>
@@ -121,20 +151,38 @@ defineExpose({ open });
           {{ inventory.state.paused ? "已暂停" : "未暂停" }}
         </p>
       </template>
+      <template v-if="summary && !inventory.state.failure">
+        <button
+          class="outline"
+          v-for="[id, phase] in summary.entries"
+          :key="id"
+          @click="tasks(id)"
+        >
+          {{
+            phase === "review"
+              ? "查看运行任务"
+              : phase === "change_review"
+                ? "检查修改"
+                : "核对结果"
+          }}
+          · {{ id }}
+        </button>
+      </template>
+      <button
+        v-if="!summary || inventory.state.failure"
+        class="outline"
+        @click="inventory.refresh(true)"
+      >
+        重新读取本机记录
+      </button>
       <BindingStatus
         v-if="page === 'inbox' && summary && !inventory.state.failure"
       />
-      <template v-if="page === 'access'">
-        <LoginEntry />
-        <ServiceStatus v-if="showing" />
-        <p>文件操作只使用单独授权的范围。检查工具安装不会授予执行权限。</p>
-        <p>
-          原生受信工具可使用当前用户权限。运行前核对任务、工具和工作目录，写入变更另行确认。
-        </p>
-      </template>
-      <p v-else>只统计本机最近一次收到的任务卡片。未同步的任务不计入。</p>
+      <p>
+        只统计本机最近一次收到的任务卡片。未同步的任务不计入。远端待办尚未核对。
+      </p>
       <VolumeSnapshot v-if="showing && page === 'inbox'" />
-      <button class="outline" @click="tasks">查看受托任务</button>
+      <button class="outline" @click="tasks()">打开任务中心</button>
     </template>
   </dialog>
 </template>

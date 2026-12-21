@@ -1444,16 +1444,19 @@ it("retains monitor filters only and requires a fresh opt-in after visiting Vaul
       };
     if (op === "start_local") return ++id;
     if (op === "read_local")
-      return [{generation:id,
-        device: "local",
-        source: "Win32",
-        at_ms: Date.now(),
-        ttl_ms: 6000,
-        cpu_percent: 48,
-        available_bytes: 1024,
-        total_bytes: 2048,
-        process_count: 234,
-      }];
+      return [
+        {
+          generation: id,
+          device: "local",
+          source: "Win32",
+          at_ms: Date.now(),
+          ttl_ms: 6000,
+          cpu_percent: 48,
+          available_bytes: 1024,
+          total_bytes: 2048,
+          process_count: 234,
+        },
+      ];
     return [];
   });
   const v = mount(App);
@@ -1513,8 +1516,7 @@ it("keeps keyboard navigation scoped to the current panel and restores focus", a
     await input.setValue("demo");
     for (const [key, mods, title] of [
       ["F1", {}, "键盘快捷键"],
-      ["Home", { altKey: true }, "设备收件箱"],
-      ["E", { ctrlKey: true, shiftKey: true }, "执行与权限"],
+      ["Home", { altKey: true }, "需处理"],
     ] as const) {
       await send(key, mods);
       expect(dialog.open).toBe(true);
@@ -1523,6 +1525,18 @@ it("keeps keyboard navigation scoped to the current panel and restores focus", a
       expect(useInventory().filter).toBe("demo");
       dialog.close();
       expect(document.activeElement).toBe(input.element);
+    }
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal: vi.fn(),
+      close: vi.fn(),
+    });
+    try {
+      await send("E", { ctrlKey: true, shiftKey: true });
+      expect(v.get("#access-title").text()).toBe("设置");
+      await v.get('[aria-label="关闭设置"]').trigger("click");
+    } finally {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
     }
     await send("Escape");
     expect(useInventory().filter).toBe("");
@@ -1847,7 +1861,7 @@ it("refreshes the inbox between groups without duplicate requests or stale quota
       await v.findAll("aside button")[0].trigger("click");
       await v
         .findAll("aside button")
-        .find((b) => b.text().includes("设备收件箱"))!
+        .find((b) => b.text().includes("需处理"))!
         .trigger("click");
       await flushPromises();
       const panel = v.get('dialog[aria-labelledby="desk-title"]');
