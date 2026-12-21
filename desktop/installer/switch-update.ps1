@@ -14,6 +14,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Switch')][string]$Package,
     [Parameter(Mandatory,ParameterSetName='Recover')][switch]$Recover,
     [Parameter(ParameterSetName='Recover')][string]$RepairPackage,
+    [switch]$LocalPreview,
     [switch]$InternalSigned
 )
 $ErrorActionPreference='Stop'
@@ -27,6 +28,22 @@ $data=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'app.witc
 $marker=Join-Path $data 'update.pending'
 $manifest=Join-Path $root 'components.json'
 $exe=Join-Path $root 'WuMode.exe'
+# Explicit, local-only continuity for the existing Witchup developer installation.
+# Never infer a trusted pin from the supplied MSI or its release metadata.
+$previewPin='AD6595FD8B826D0EFD29A8ADA22C9AB141B9BB6AF24EDA9DC52BEE3FFBC1F903'
+function Assert-PreviewSigner($Signature) {
+    if ($Signature.Status -ne 'Valid' -or !$Signature.TimeStamperCertificate -or
+        $Signature.SignerCertificate.Thumbprint -ne $SignerThumbprint -or
+        $Signature.SignerCertificate.GetCertHashString('SHA256') -ne $previewPin) {
+        throw 'Local Preview publisher mismatch'
+    }
+}
+if ($LocalPreview) {
+    if ($InternalSigned -or $root -ne (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'WuMode Preview')) {
+        throw 'Expected existing local Preview installation'
+    }
+    Assert-PreviewSigner (Get-AuthenticodeSignature -LiteralPath $exe)
+}
 function Assert-Health([version]$Version,[string]$Digest) {
     $result=& "$PSScriptRoot/update-health.ps1" -Directory $root -Version $Version.ToString() -ManifestSha256 $Digest -SignerThumbprint $SignerThumbprint -Baseline $Baseline -InternalSigned:$InternalSigned -PreviousVersion:($Version -eq $From) | ConvertFrom-Json
     if ($Version -eq $To -and !$InternalSigned -and !$result.receiver_verified) { throw 'Receiver not verified' }
@@ -55,7 +72,7 @@ function Get-ColdCheckpoint([string]$Pin) {
         if ($entry.Count -ne 1 -or (Get-FileHash -InputStream $lock).Hash -ne $entry[0].sha256) { throw 'Host changed' }
         $report=@{operation='quiescence';directory=$data} | ConvertTo-Json -Compress | & $exe --update-check | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0 -or $report.decision -ne 'idle' -or $report.checkpoint -notmatch '^[0-9a-f]{64}$') {
-            throw 'Pending work, receipts or unsupported host. Keep current data.'
+            throw "Cannot confirm idle state (exit $LASTEXITCODE, report $($report | ConvertTo-Json -Compress)). Keep current data."
         }
         $report.checkpoint
     } finally { $lock.Dispose() }
@@ -97,8 +114,10 @@ try {
         package=$PackageSha256; publisher=$SignerThumbprint; internal=[bool]$InternalSigned
         baseline=(Get-FileHash -LiteralPath $Baseline).Hash
     }
+    if ($LocalPreview) { $intent['localPreviewPin']=$previewPin }
     if ($Recover) {
         $record=Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
+        if (!$LocalPreview -and $record.PSObject.Properties['localPreviewPin']) { throw 'Expected LocalPreview recovery' }
         foreach ($key in $intent.Keys) {
             if ($record.$key -ne $intent[$key]) { throw 'Recovery inputs differ from the original operation' }
         }
@@ -135,9 +154,10 @@ try {
         try {
             if ((Get-FileHash -InputStream $packageLock).Hash -ne $PackageSha256) { throw 'MSI changed' }
             $sig=Get-AuthenticodeSignature -LiteralPath $path
+            if ($LocalPreview) { Assert-PreviewSigner $sig }
             if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
                 $sig.SignerCertificate.Thumbprint -ne $SignerThumbprint -or
-                (!$InternalSigned -and $sig.SignerCertificate.Subject -eq $sig.SignerCertificate.Issuer)) {
+                (!$InternalSigned -and !$LocalPreview -and $sig.SignerCertificate.Subject -eq $sig.SignerCertificate.Issuer)) {
                 throw 'Untrusted installer'
             }
             Assert-TargetPackage $path
@@ -194,10 +214,11 @@ try {
             $lock=[IO.File]::Open($path,'Open','Read','Read')
             try {
                 $sig=Get-AuthenticodeSignature -LiteralPath $path
+                if ($LocalPreview) { Assert-PreviewSigner $sig }
                 if ((Get-FileHash -InputStream $lock).Hash -ne $PackageSha256 -or
                     $sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
                     $sig.SignerCertificate.Thumbprint -ne $SignerThumbprint -or
-                    (!$InternalSigned -and $sig.SignerCertificate.Subject -eq $sig.SignerCertificate.Issuer)) {
+                    (!$InternalSigned -and !$LocalPreview -and $sig.SignerCertificate.Subject -eq $sig.SignerCertificate.Issuer)) {
                     throw 'Repair source mismatch'
                 }
                 Assert-TargetPackage $path
