@@ -1,6 +1,6 @@
 {
   "productName": "WuMode",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "identifier": "app.witchup.desktop.preview",
   "build": { "frontendDist": "../ui/dist" },
   "app": {
