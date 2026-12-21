@@ -112,6 +112,51 @@ fn branch(main: &Path, admin: &Path) -> Result<(Vec<File>, PathBuf)> {
     }
     Ok((pins, path))
 }
+// Display registration metadata only. Never follow a gitdir supplied by a repository.
+pub fn registrations(path: &Path) -> Result<Vec<(String, String, bool)>> {
+    let _root = local_directory(path)?;
+    let dot = path.join(".git");
+    let _dot = open(&dot, true)?;
+    let head = |p: &Path| -> String {
+        let Ok(line) = marker_text(&p.join("HEAD")) else {
+            return "分支未知".into();
+        };
+        if let Some(branch) = line.strip_prefix(r"ref: refs\heads\")
+            && branch.len() <= 256
+            && !branch.chars().any(char::is_control)
+        {
+            return branch.replace('\\', "/");
+        }
+        "分离头指针或分支未知".into()
+    };
+    let mut list = vec![(path.display().to_string(), head(&dot), false)];
+    let base = dot.join("worktrees");
+    if absent(&base) {
+        return Ok(list);
+    }
+    let _pins = local_directory(&base)?;
+    for item in fs::read_dir(&base)?.take(256) {
+        let dir = item?.path();
+        let Ok(_pin) = open(&dir, true) else { continue };
+        if marker_text(&dir.join("commondir")).as_deref().ok() != Some(r"..\..") {
+            continue;
+        }
+        let Ok(raw) = marker_text(&dir.join("gitdir")) else {
+            continue;
+        };
+        let Some(target) = raw.strip_suffix(r"\.git") else {
+            continue;
+        };
+        if target.chars().any(char::is_control)
+            || target.as_bytes().get(1) != Some(&b':')
+            || !Path::new(target).is_absolute()
+        {
+            continue;
+        }
+        list.push((target.to_owned(), head(&dir), !absent(&dir.join("locked"))))
+    }
+    Ok(list)
+}
 fn git_dir(root: &Path, main: &Path) -> Result<PathBuf> {
     git_dir_at(root, root, main)
 }

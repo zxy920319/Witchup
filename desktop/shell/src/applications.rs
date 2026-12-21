@@ -244,8 +244,12 @@ pub async fn cache_apply(
                 && d.job.lock().is_ok_and(|j| !j.delegated())
         };
         let image = worker_image().map_err(|_| ())?;
+        let permitted = || witchup_core::cleanup::cache_permitted(&d.dir, kind).unwrap_or(false);
+        if !permitted() {
+            return Err(());
+        }
         cache::apply(kind, &image, live, |msg| {
-            cleanup::confirm_action(&window, msg, windows_sys::w!("确认缓存操作"))
+            cleanup::confirm_action(&window, msg, windows_sys::w!("确认缓存操作")) && permitted()
         })
         .map_err(|_| ())
     })

@@ -21,6 +21,7 @@ pub struct Group {
 pub struct Catalog {
     pub groups: Vec<Group>,
     pub omitted: u64,
+    pub problems: Vec<(String, String)>,
 }
 
 fn root_for(ranges: &[String], relative: &str) -> Option<PathBuf> {
@@ -49,6 +50,20 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
         .ok_or("missing scan")?
         .ranges;
     store::snapshot(dir, id, true, |tx| {
+        let mut problems = Vec::new();
+        let mut errors=tx.prepare("SELECT parent,name,kind FROM discovery_markers WHERE run=? AND kind LIKE '!%' LIMIT 100")?;
+        let mut failed = errors.query([id])?;
+        while let Some(row) = failed.next()? {
+            let parent: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let reason: String = row.get(2)?;
+            if let Some(base) = root_for(&ranges, &parent) {
+                problems.push((
+                    base.join(name).display().to_string(),
+                    reason[1..].to_string(),
+                ))
+            }
+        }
         let mut projects = HashSet::new();
         let mut markers=tx.prepare("SELECT path FROM entries WHERE run=? AND (path LIKE '%package.json' OR path LIKE '%Cargo.toml' OR path LIKE '%pyproject.toml' OR path LIKE '%go.mod' OR path LIKE '%.gitignore' OR path LIKE '%CMakeLists.txt' OR path LIKE '%pom.xml' OR path LIKE '%.sln') LIMIT 50001")?;
         let mut rows = markers.query([id])?;
@@ -56,25 +71,29 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
         while let Some(row) = rows.next()? {
             let p: String = row.get(0)?;
             let (base, file) = p.rsplit_once('\\').unwrap_or(("", &p));
-            if !base.split('\\').any(|part| dependency(&part.to_ascii_lowercase())
-                || matches!(part.to_ascii_lowercase().as_str(), "windows" | "system32" | "syswow64" | "winsxs" | "target" | ".git" | "dist"))
-                && (matches!(
-                    file.to_ascii_lowercase().as_str(),
-                    "package.json"
-                        | "cargo.toml"
-                        | "pyproject.toml"
-                        | "go.mod"
-                        | ".gitignore"
-                        | "cmakelists.txt"
-                        | "pom.xml"
-                ) || file.ends_with(".sln"))
+            if !base.split('\\').any(|part| {
+                dependency(&part.to_ascii_lowercase())
+                    || matches!(
+                        part.to_ascii_lowercase().as_str(),
+                        "windows" | "system32" | "syswow64" | "winsxs" | "target" | ".git" | "dist"
+                    )
+            }) && (matches!(
+                file.to_ascii_lowercase().as_str(),
+                "package.json"
+                    | "cargo.toml"
+                    | "pyproject.toml"
+                    | "go.mod"
+                    | ".gitignore"
+                    | "cmakelists.txt"
+                    | "pom.xml"
+            ) || file.ends_with(".sln"))
             {
                 projects.insert(base.to_owned());
             }
         }
         let mut groups = HashMap::<(&str, String), Group>::new();
         let mut m =
-            tx.prepare("SELECT parent,name,kind FROM discovery_markers WHERE run=? LIMIT 16001")?;
+            tx.prepare("SELECT parent,name,kind FROM discovery_markers WHERE run=? AND kind NOT LIKE '!%' LIMIT 16001")?;
         let mut found = m.query([id])?;
         while let Some(row) = found.next()? {
             if groups.len() >= 16000 {
@@ -139,7 +158,21 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
                 let end = start + name.len();
                 let lower = name.to_ascii_lowercase();
                 let tag = match lower.as_str() {
-                    "skills" | "plugins" | "extensions" => {
+                    "skills" | "plugins" | "extensions"
+                        if !parent.split('\\').any(|p| {
+                            matches!(
+                                p.to_ascii_lowercase().as_str(),
+                                "node_modules"
+                                    | "examples"
+                                    | "samples"
+                                    | "testdata"
+                                    | "fixtures"
+                                    | "xplugin"
+                                    | "target"
+                                    | "dist"
+                            )
+                        }) =>
+                    {
                         let rest = parent.get(end + 1..).unwrap_or("");
                         let child = rest.split('\\').next().unwrap_or("");
                         let end = if child.is_empty() {
@@ -167,11 +200,29 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
                     "models" | "checkpoints" | "loras" | "vae" | "embeddings" => {
                         Some(("models", &parent[..end], "模型目录"))
                     }
+                    "codex" | "claude" | "opencode" | "hermes"
+                        if parent
+                            .get(end + 1..)
+                            .and_then(|s| s.split('\\').next())
+                            .is_some_and(|s| {
+                                matches!(
+                                    s,
+                                    "worktrees" | "sessions" | "skills" | "plugins" | "agents"
+                                )
+                            }) =>
+                    {
+                        Some(("agents", &parent[..end], "工具数据"))
+                    }
                     ".agents" | ".cursor" | ".windsurf" | ".hermes" | ".cline" | ".roo"
                     | ".aider" | ".continue" | ".kiro" | ".qwen" | ".trae" | ".kilo"
                     | ".copilot" | ".openclaw" | ".claude" | ".codex" | ".gemini" | ".opencode"
                     | ".dsh" | ".antigravity" | ".ollama" | ".lmstudio" | ".cache-huggingface" => {
                         Some(("agents", &parent[..end], "工具目录"))
+                    }
+                    "target" | "dist" | ".next" | ".nuxt" | ".turbo"
+                        if path.len() > 0 && projects.contains(path) =>
+                    {
+                        Some(("cache", &parent[..end], "构建产物"))
                     }
                     "npm-cache" | "_cacache" | "pnpm-store" | ".pnpm-store" | "__pycache__"
                     | ".pytest_cache" | ".ruff_cache" | ".gradle" | "huggingface" => {
@@ -252,7 +303,85 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
                 .then(a.path.cmp(&b.path))
                 .then(a.kind.cmp(b.kind))
         });
-        Ok(Catalog { groups, omitted })
+        Ok(Catalog {
+            groups,
+            omitted,
+            problems,
+        })
+    })
+}
+pub fn contents(
+    dir: &Path,
+    id: i64,
+    group: &Group,
+    offset: u32,
+) -> Result<Vec<(String, u64, String)>> {
+    let ranges = store::history(dir)?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or("missing scan")?
+        .ranges;
+    let mut prefix = None;
+    for range in &ranges {
+        let (key, root) = if ranges.len() == 1 {
+            ("", range.as_str())
+        } else {
+            range.split_once(" · ").ok_or("range")?
+        };
+        if let Ok(rel) = Path::new(&group.path).strip_prefix(root) {
+            let mut raw = Path::new(key).join(rel).display().to_string();
+            if !raw.is_empty() && !raw.ends_with('\\') {
+                raw.push('\\')
+            }
+            prefix = Some(raw);
+            break;
+        }
+    }
+    let prefix = prefix.ok_or("outside scan")?;
+    store::snapshot(dir, id, true, |tx| {
+        let mut q=tx.prepare("SELECT path,bytes,category FROM entries WHERE run=? AND substr(path,1,length(?2))=?2 ORDER BY bytes DESC,path LIMIT 41 OFFSET ?3")?;
+        let mut rows = q.query(rusqlite::params![id, prefix, offset])?;
+        let mut result = vec![];
+        while let Some(row) = rows.next()? {
+            let p: &str = row.get_ref(0)?.as_str()?;
+            let path = p.strip_prefix(&prefix).ok_or("outside scope")?;
+            let category = row.get_ref(2)?.as_str()?;
+            let lower = p.to_lowercase();
+            let kind = if category == "protected" {
+                "受保护"
+            } else if lower
+                .split('\\')
+                .any(|s| matches!(s, "node_modules" | ".venv" | "vendor"))
+            {
+                "项目依赖"
+            } else if lower
+                .split('\\')
+                .any(|s| matches!(s, "target" | "dist" | ".next" | ".nuxt"))
+            {
+                "构建产物候选"
+            } else if lower.split('\\').any(|s| matches!(s, "loras" | "lora")) {
+                "LoRA"
+            } else if lower.split('\\').any(|s| s == "vae") {
+                "VAE"
+            } else if lower.ends_with(".gguf") {
+                "GGUF"
+            } else if lower.ends_with(".safetensors") || category.starts_with("model") {
+                "模型"
+            } else if lower.ends_with(".json") && lower.contains("workflow") {
+                "工作流候选"
+            } else if category == "temporary" {
+                "临时文件候选"
+            } else if lower.ends_with(".part")
+                || lower.ends_with(".crdownload")
+                || lower.ends_with(".incomplete")
+            {
+                "未完成下载"
+            } else {
+                "文件"
+            };
+            result.push((path.to_owned(), row.get(1)?, kind.to_owned()));
+        }
+        Ok(result)
     })
 }
 fn dependency(s: &str) -> bool {

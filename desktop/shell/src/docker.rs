@@ -72,6 +72,66 @@ pub enum Action {
     Protect { index: usize, locked: bool },
 }
 #[tauri::command]
+pub async fn quick_docker(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    generation: u64,
+    images: Vec<usize>,
+    days: Option<u16>,
+) -> Result<Vec<&'static str>, ()> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = &d.docker;
+        let _lock = s.operation.try_lock().map_err(|_| ())?;
+        let valid = || s.valid(&d, &window, generation) && cleanup::check(&window, &d);
+        if !valid()
+            || (images.is_empty() && days.is_none())
+            || images.len() > 20
+            || days.is_some_and(|n| !matches!(n, 3 | 7 | 30 | 90 | 180))
+        {
+            return Err(());
+        }
+        let view = s.loaded.lock().map_err(|_| ())?.take().ok_or(())?;
+        if images
+            .iter()
+            .enumerate()
+            .any(|(i, &n)| !view.quick_image(n) || images[..i].contains(&n))
+        {
+            return Err(());
+        }
+        let mut results = vec![];
+        let confirm = |msg: &str| {
+            valid()
+                && cleanup::confirm_action(&window, msg, windows_sys::w!("确认本机 Docker 操作"))
+                && valid()
+        };
+        if let Some(n) = days {
+            let outcome = view
+                .prune(&d.dir, n, valid, confirm)
+                .unwrap_or("unconfirmed");
+            results.push(outcome);
+            if outcome != "pruned" {
+                return Ok(results);
+            }
+        }
+        for index in images {
+            if !valid() {
+                break;
+            }
+            let outcome = view
+                .apply(&d.dir, Some(index), valid, confirm)
+                .unwrap_or("unconfirmed");
+            results.push(outcome);
+            if outcome != "removed" {
+                break;
+            }
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[tauri::command]
 pub async fn docker_action(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,

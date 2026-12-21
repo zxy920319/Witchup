@@ -463,6 +463,49 @@ pub async fn discover(
     .map_err(|_| "分类中断")?
 }
 #[tauri::command]
+pub async fn agent_usage(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<serde_json::Value>, ()> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let live=||cleanup::check(&window,&d);
+        if !live()||!cleanup::confirm_action(&window,"仅本次统计用户主目录内已知 AI 工具的会话、技能、插件、工作树、日志、缓存和 MCP 配置文件数量与大小？只查看目录项，不读取正文或凭据，不保存明细。",windows_sys::w!("AI 工具目录 · 只读")) || !live(){return Ok(None)}
+        let usage=witchup_core::agent_usage(&d.dir,live).map_err(|_|())?;
+        if !live(){return Err(())}
+        Ok(Some(serde_json::json!(usage)))
+    }).await.map_err(|_|())?
+}
+#[tauri::command]
+pub async fn group_detail(
+    state: State<'_, Arc<Desktop>>,
+    index: State<'_, Arc<Index>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    position: usize,
+    offset: u32,
+    git: bool,
+) -> Result<serde_json::Value, String> {
+    let d = state.inner().clone();
+    let cache = index.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        if !visible(&window){return Err("窗口不可用".to_owned())}
+        let catalog=cache.lock().map_err(|_|"分类不可用")?.as_ref().filter(|(key,_)|*key==id).ok_or("请重新读取目录")?.1.clone();
+        let group=catalog.groups.get(position).ok_or("已失效")?;
+        let value=if git{
+            if group.marker!="Git 仓库" || !cleanup::check(&window,&d){return Err("仓库不可用".into())}
+            if !cleanup::confirm_action(&window,&format!("只读查看该仓库的本地分支与工作树登记？不运行 Git，不读取工作区内容，不联网。\n{}",group.path),windows_sys::w!("查看 Git 登记")){return Err("已取消".into())}
+            let rows=witchup_core::review::registrations(std::path::Path::new(&group.path)).map_err(|_|"无法读取本地 Git 登记")?;
+            serde_json::json!(rows)
+        }else{
+            let rows=witchup_core::discovery::contents(&d.dir,id,group,offset).map_err(|_|"明细不可用，请核对扫描范围")?;
+            serde_json::json!(rows)
+        };
+        if !visible(&window){return Err("窗口不可用".to_owned())}
+        Ok(value)
+    }).await.map_err(|_|"读取中断")?
+}
+#[tauri::command]
 pub async fn use_groups(
     state: State<'_, Arc<Desktop>>,
     index: State<'_, Arc<Index>>,

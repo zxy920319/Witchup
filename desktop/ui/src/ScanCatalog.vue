@@ -34,7 +34,66 @@ type Group = {
   flows: number;
   small: number;
 };
-type Catalog = { groups: Group[]; omitted: number };
+type Catalog = {
+  groups: Group[];
+  omitted: number;
+  problems?: [string, string][];
+};
+type Usage = {
+  name: string;
+  files: number;
+  bytes: number;
+  sessions: number;
+  skills: number;
+  plugins: number;
+  configs: number;
+  incomplete: boolean;
+};
+const usage = ref<Usage[]>();
+const popup = ref<HTMLDialogElement>();
+const info = ref<{
+  index: number;
+  git: boolean;
+  offset: number;
+  items: [string, number | string, string | boolean][];
+}>();
+async function inspect(index: number, git = false, offset = 0) {
+  if (busy.value) return;
+  const token = seq;
+  busy.value = true;
+  msg.value = "";
+  try {
+    const items = await invoke<[string, number | string, string | boolean][]>(
+      "group_detail",
+      { id: props.id, position: index, git, offset },
+    );
+    if (token !== seq) return;
+    info.value = { index, git, offset, items };
+    if (!popup.value?.open) popup.value?.showModal();
+    popup.value?.scrollTo(0, 0);
+  } catch (e) {
+    if (token === seq) {
+      if (popup.value?.open) popup.value.close();
+      msg.value = typeof e === "string" ? e : "读取失败";
+    }
+  } finally {
+    if (token === seq) busy.value = false;
+  }
+}
+async function measure() {
+  if (busy.value) return;
+  const token = seq;
+  busy.value = true;
+  msg.value = "";
+  try {
+    const rows = await invoke<Usage[] | null>("agent_usage");
+    if (rows && token === seq) usage.value = rows;
+  } catch {
+    if (token === seq) msg.value = "无法检查用户目录，请确认没有扫描在运行。";
+  } finally {
+    if (token === seq) busy.value = false;
+  }
+}
 const labels = {
   map: "空间地图",
   projects: "项目与工作树",
@@ -78,6 +137,8 @@ const catalog = ref<Catalog>(),
 let seq = 0;
 function clear() {
   seq++;
+  usage.value = info.value = undefined;
+  if (popup.value?.open) popup.value.close();
   catalog.value = undefined;
   loading.value = busy.value = false;
   msg.value = "";
@@ -229,6 +290,60 @@ async function use(indices: number[], save: boolean) {
 }
 </script>
 <template>
+  <dialog ref="popup" class="inv-dialog drill" @close="info = undefined">
+    <template v-if="info">
+      <div class="inv-bar">
+        <h2>{{ info.git ? "本地 Git 登记" : "文件明细" }}</h2>
+        <button class="outline" @click="popup?.close()">关闭</button>
+      </div>
+      <p>{{ all[info.index]?.path }}</p>
+      <p class="notice">
+        {{
+          info.git
+            ? "直接读取本地登记，最多显示 256 个关联工作树。未检查本地修改、合并状态或是否仍在使用。"
+            : "按扫描时的逻辑大小排列，标记为候选的文件仍需核对。"
+        }}
+      </p>
+      <p v-if="!info.items.length">没有可用明细。</p>
+      <div
+        class="entry"
+        v-for="([path, value, kind], i) in info.items.slice(0, 40)"
+        :key="i"
+      >
+        <b>{{
+          info.git
+            ? (i ? "关联工作树" : "主工作目录") +
+              " · " +
+              value +
+              (kind ? " · 已锁定" : "")
+            : kind + " · " + size(Number(value))
+        }}</b>
+        <small>{{ path }}</small>
+      </div>
+      <footer v-if="!info.git">
+        <button
+          :disabled="!info.offset || busy"
+          @click="inspect(info.index, false, info.offset - 40)"
+        >
+          上一页</button
+        >第 {{ 1 + info.offset / 40 }} 页<button
+          :disabled="info.items.length <= 40 || busy"
+          @click="inspect(info.index, false, info.offset + 40)"
+        >
+          下一页
+        </button>
+      </footer>
+    </template>
+  </dialog>
+  <details v-if="catalog?.problems?.length" class="picked">
+    <summary>查看读取失败的位置与建议（{{ catalog.problems.length }}）</summary>
+    <div v-for="[path, reason] in catalog.problems" :key="path">
+      <b>{{ reason }}</b><small>{{ path }}</small>
+    </div>
+    <button class="outline" v-if="!store.archived" @click="emit('scope')">
+      选择需要重新扫描的文件夹
+    </button>
+  </details>
   <nav class="catalog" aria-label="扫描结果分类">
     <button
       v-for="(label, key) in labels"
@@ -253,6 +368,35 @@ async function use(indices: number[], save: boolean) {
     历史文件快照不包含实时 Docker 状态。请返回最新结果读取。
   </p>
   <template v-else-if="tab !== 'map'">
+    <section
+      class="live-agent"
+      v-if="
+        !store.archived && ['agents', 'skills', 'plugins', 'mcp'].includes(tab)
+      "
+    >
+      <div class="inv-bar">
+        <b>本机 AI 工具 · 用户目录</b
+        ><button class="outline" :disabled="busy" @click="measure">
+          {{ usage ? "刷新统计" : "只读统计使用量" }}
+        </button>
+      </div>
+      <small
+        >另行统计用户主目录内的常见数据位置，跳过链接和受保护路径。会话、技能、插件和
+        MCP 按文件标记计数，不读取内容。</small
+      >
+      <p v-if="usage && !usage.length">未发现可统计的用户目录。</p>
+      <div v-for="u in usage" :key="u.name" class="entry">
+        <b
+          >{{ u.name }} · {{ size(u.bytes) }}
+          {{ u.incomplete ? " · 部分统计" : "" }}</b
+        >
+        <small
+          >{{ u.files.toLocaleString() }} 个文件 · 会话候选 {{ u.sessions }} ·
+          技能说明 {{ u.skills }} · 插件清单 {{ u.plugins }} · MCP 配置
+          {{ u.configs }}</small
+        >
+      </div>
+    </section>
     <CacheInventory
       v-if="tab === 'cache' && !store.archived"
       :rows="all.filter((r) => r.kind === 'cache')"
@@ -371,6 +515,22 @@ async function use(indices: number[], save: boolean) {
         <strong>{{
           r.marker.includes("受保护") ? "未读取" : size(r.bytes)
         }}</strong>
+        <button
+          v-if="r.marker === 'Git 仓库' && !store.archived"
+          :disabled="busy"
+          class="outline"
+          @click="inspect(r.index, true)"
+        >
+          分支与工作树
+        </button>
+        <button
+          v-if="!r.marker.includes('受保护') && r.files"
+          :disabled="busy"
+          class="outline"
+          @click="inspect(r.index)"
+        >
+          文件明细
+        </button>
         <button
           v-if="!r.marker.includes('受保护')"
           :disabled="busy"
@@ -527,5 +687,35 @@ small,
 }
 .picked div {
   padding: 10px 0;
+}
+.drill {
+  width: 700px;
+  max-width: 90vw;
+  max-height: 80vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.drill h2 {
+  margin: 0;
+}
+.drill .inv-bar {
+  position: sticky;
+  top: -26px;
+  background: #fff;
+  padding: 14px 0;
+  z-index: 1;
+}
+.entry {
+  border-top: 1px solid #edeaf4;
+  padding: 13px 4px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.live-agent {
+  padding: 18px 22px;
+  margin-top: 12px;
+}
+.live-agent > small {
+  margin: 10px 0 16px;
 }
 </style>

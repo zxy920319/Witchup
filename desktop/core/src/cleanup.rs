@@ -301,6 +301,7 @@ pub struct Candidate {
 pub struct Preview {
     grant: Grant,
     id: i64,
+    temp_at: Option<std::time::Instant>,
     rs: Vec<Rule>,
     pub rows: Vec<Candidate>,
 }
@@ -327,7 +328,116 @@ fn relative_path(grant: &Grant, name: &str) -> Result<PathBuf> {
 fn scope(dir: &Path, id: i64) -> Result<Vec<u8>> {
     Ok(control(dir)?.query_row("SELECT scope FROM baselines WHERE id=?", [id], |r| r.get(0))?)
 }
+fn temp_root() -> Result<PathBuf> {
+    let path = crate::tools::package::profile()?.join(r"AppData\Local\Temp");
+    if fs::canonicalize(&path)?
+        != fs::canonicalize(
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("profile")?).join("Temp"),
+        )?
+    {
+        return Err("redirected temp".into());
+    }
+    Ok(path)
+}
+
+pub fn cache_permitted(dir: &Path, kind: super::cache::Kind) -> Result<bool> {
+    let root = crate::tools::package::profile()?
+        .join(r"AppData\Local")
+        .join(kind.location());
+    let path = PathBuf::from(fs::canonicalize(root)?.to_string_lossy().to_lowercase());
+    Ok(!exclusions(dir)?
+        .iter()
+        .any(|p| path.starts_with(p) || p.starts_with(&path)))
+}
+
 impl Preview {
+    // Independent, consented, bounded inventory. No path is accepted from web content.
+    pub fn temporary(dir: &Path, image: &Image, live: impl Fn() -> bool) -> Result<(Self, bool)> {
+        let at = std::time::Instant::now();
+        let grant = Grant::local(&temp_root()?, &[dir.to_owned()], true)?;
+        let rs = rules(&database(dir)?)?;
+        let mut rows = Vec::new();
+        let mut partial = false;
+        let mut worker = Worker::spawn(&image.path, image.digest, |_| Ok(()))?;
+        let mut budget = 256u64 * 1024 * 1024;
+        for (i, item) in fs::read_dir(&grant.root)?.enumerate() {
+            if !live() {
+                return Err("cancelled".into());
+            }
+            if i >= 10000 || rows.len() >= 200 || at.elapsed().as_secs() >= 20 {
+                partial = true;
+                break;
+            }
+            let Ok(item) = item else {
+                partial = true;
+                continue;
+            };
+            let Ok(relative) = item.file_name().into_string() else {
+                continue;
+            };
+            let Ok(p) = relative_path(&grant, &relative) else {
+                continue;
+            };
+            if !matches!(
+                p.extension()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "tmp" | "log" | "dmp" | "part" | "pyc" | "crdownload" | "incomplete"
+            ) {
+                continue;
+            }
+            let Ok(f) = open(&p, false) else {
+                partial = true;
+                continue;
+            };
+            let Some(kind) = eligible(dir, &p, &rs, &f) else {
+                continue;
+            };
+            let m = f.metadata()?;
+            if m.len() > budget || m.len() > 64 * 1024 * 1024 {
+                partial = true;
+                continue;
+            }
+            budget -= m.len();
+            let stamp = location_stamp(&f, &relative)?;
+            let info = worker.inspect(
+                Request {
+                    job: 1,
+                    sequence: rows.len() as u64 + 1,
+                    hash: true,
+                },
+                &f,
+                &live,
+            )?;
+            let seconds =
+                |v: io::Result<std::time::SystemTime>| v.ok()?.elapsed().ok().map(|t| t.as_secs());
+            rows.push(Candidate {
+                entry: i as i64 + 1,
+                relative,
+                bytes: m.len(),
+                allocated: None,
+                kind,
+                stamp,
+                digest: info.digest.ok_or("no digest")?,
+                created_seconds: seconds(m.created()),
+                idle_seconds: seconds(m.modified())
+                    .zip(seconds(m.accessed()))
+                    .map(|(a, b)| a.min(b)),
+            });
+        }
+        Ok((
+            Self {
+                grant,
+                id: 0,
+                temp_at: Some(at),
+                rs,
+                rows,
+            },
+            partial,
+        ))
+    }
     pub fn inspect(dir: &Path, root: &Path, id: i64) -> Result<Self> {
         let grant = Grant::local(root, &[dir.to_owned()], true)?;
         if grant.scope()? != scope(dir, id)? {
@@ -379,6 +489,7 @@ impl Preview {
         Ok(Self {
             grant,
             id,
+            temp_at: None,
             rs,
             rows,
         })
@@ -404,7 +515,16 @@ impl Preview {
         if rules(&c)? != self.rs {
             return Err("rules changed".into());
         }
-        crate::store::published(dir, self.id, |_| Ok(()))?;
+        if let Some(at) = self.temp_at {
+            if at.elapsed().as_secs() >= 300
+                || self.grant.root != fs::canonicalize(temp_root()?)?
+                || row.relative.contains('\\')
+            {
+                return Err("expired temp selection".into());
+            }
+        } else {
+            crate::store::published(dir, self.id, |_| Ok(()))?;
+        }
         let f = verified(image, &p, &row.relative, row.stamp, row.digest)?;
         if eligible(dir, &p, &self.rs, &f) != Some(row.kind) {
             return Err("not eligible".into());

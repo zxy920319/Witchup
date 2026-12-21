@@ -260,7 +260,8 @@ watch(
     category.value = "map";
   },
 );
-watch(section, () => {
+watch(section, (next) => {
+  if (next === "cleanup") nextTick(() => window.scrollTo(0, 0));
   category.value = "map";
 });
 watch(

@@ -57,7 +57,14 @@ fn walk(
         match Entries::open(dir) {
             Ok(l) => Some(l),
             Err(e) if depth == 0 => return Err(e.into()),
-            Err(_) => {
+            Err(e) => {
+                if batch.markers.len() < 100
+                    && let (Some(parent), Some(name)) =
+                        (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
+                    && let Some(m) = diagnostic(g, parent, name, &e)
+                {
+                    batch.markers.push(m)
+                }
                 batch.errors += 1;
                 return Ok(());
             }
@@ -117,9 +124,17 @@ fn walk(
         if attr & FILE_ATTRIBUTE_DIRECTORY != 0 {
             let path = dir.join(name);
             // Keep each parent pinned against rename/reparse substitution while enumerating.
-            let Ok(_pin) = open(&path, true) else {
-                batch.errors += 1;
-                continue;
+            let _pin = match open(&path, true) {
+                Ok(f) => f,
+                Err(e) => {
+                    if batch.markers.len() < 100
+                        && let Some(m) = diagnostic(g, dir, name, &e)
+                    {
+                        batch.markers.push(m)
+                    }
+                    batch.errors += 1;
+                    continue;
+                }
             };
             walk(g, &path, &_pin, depth + 1, out, batch)?;
             continue;

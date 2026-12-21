@@ -255,6 +255,19 @@ impl Inventory {
         )?;
         Ok("updated")
     }
+    pub fn quick_image(&self, index: usize) -> bool {
+        self.rows.get(index).is_some_and(|r| {
+            r.kind == "image"
+                && r.eligible
+                && !r.protected
+                && self
+                    .rows
+                    .iter()
+                    .filter(|x| x.kind == "image" && x.id == r.id)
+                    .count()
+                    == 1
+        })
+    }
     pub fn prune(
         &self,
         dir: &Path,

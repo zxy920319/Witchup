@@ -12,6 +12,85 @@ pub struct List {
     number: u64,
     rows: Vec<Candidate>,
 }
+#[derive(Serialize)]
+pub struct QuickReport {
+    files: Option<List>,
+    partial: bool,
+    caches: Vec<(&'static str, Option<witchup_core::cache::Preview>, bool)>,
+}
+#[tauri::command]
+pub async fn quick_inventory(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    files: bool,
+    tools: bool,
+) -> Result<Option<QuickReport>, ()> {
+    use witchup_core::cache::{self, Kind};
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lock = d.candidates.try_lock().map_err(|_| ())?;
+        let mut s = d.cleanup.try_lock().map_err(|_| ())?;
+        let generation = d.app_generation.load(std::sync::atomic::Ordering::Acquire);
+        let live = || {
+            generation == d.app_generation.load(std::sync::atomic::Ordering::Acquire)
+                && check(&window, &d)
+        };
+        if !live() || !(files || tools) {
+            return Err(());
+        }
+        let mut prompt = String::from("只读检查本机，生成清理预览？不会移动或删除文件。");
+        if files {
+            prompt.push_str(
+                "\n检查当前用户 Temp 顶层临时文件，读取候选文件内容以核对摘要，不读取子目录。",
+            )
+        }
+        if tools {
+            prompt.push_str("\n统计 uv、pip、npm 和 pnpm 默认缓存的文件数和大小，不运行工具。")
+        }
+        if !confirm_action(&window, &prompt, windows_sys::w!("生成清理预览")) || !live() {
+            return Ok(None);
+        }
+        let image = image().map_err(|_| ())?;
+        let mut report = QuickReport {
+            files: None,
+            partial: false,
+            caches: vec![],
+        };
+        s.preview = None;
+        if tools {
+            for (name, kind) in [
+                ("uv", Kind::Uv),
+                ("pip", Kind::Pip),
+                ("npm", Kind::Npm),
+                ("pnpm", Kind::Pnpm),
+            ] {
+                if !live() {
+                    return Err(());
+                }
+                let p = cache::preview(kind, &image, live).ok();
+                report
+                    .caches
+                    .push((name, p, api::cache_permitted(&d.dir, kind).unwrap_or(false)));
+            }
+        }
+        if files && let Ok((preview, partial)) = Preview::temporary(&d.dir, &image, live) {
+            s.number += 1;
+            report.partial = partial;
+            report.files = Some(List {
+                number: s.number,
+                rows: preview.rows.clone(),
+            });
+            s.preview = Some(preview);
+        }
+        if !live() {
+            s.preview = None;
+            return Err(());
+        }
+        Ok(Some(report))
+    })
+    .await
+    .map_err(|_| ())?
+}
 pub(super) fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
     if !crate::product_enabled() || w.label() != "main" || !w.is_visible().unwrap_or(false) {
         return false;

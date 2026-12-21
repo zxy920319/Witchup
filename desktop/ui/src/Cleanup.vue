@@ -10,6 +10,17 @@ import {
   Layers,
 } from "@lucide/vue";
 import Docker from "./Docker.vue";
+import QuickPlan from "./QuickPlan.vue";
+const locked = ref(false);
+const quick = ref<InstanceType<typeof QuickPlan>>();
+function resetPlan() {
+  quick.value?.reset();
+}
+function prepareQuick() {
+  discard();
+  detail.value = null;
+}
+
 const detail = ref<
   "files" | "images" | "cache" | "work" | "rules" | "history" | null
 >(null);
@@ -601,7 +612,8 @@ async function load() {
 }
 onMounted(load);
 async function act(action: string, id = 0) {
-  if (busy.value) return;
+  if (busy.value || locked.value) return;
+  resetPlan();
   busy.value = true;
   message.value = "";
   failed.value = [];
@@ -669,7 +681,7 @@ async function act(action: string, id = 0) {
         <Package />工具缓存
       </button>
     </header>
-    <nav class="inv-tabs" aria-label="清理时间依据">
+    <nav class="inv-tabs" aria-label="清理时间依据" :inert="locked">
       <button
         :disabled="busy"
         :aria-pressed="!recent && detail !== 'history'"
@@ -694,16 +706,16 @@ async function act(action: string, id = 0) {
     <section class="quick" v-show="detail !== 'history'">
       <div class="inv-bar time">
         <div>
-          <b>文件时间范围</b>
+          <b>时间范围</b>
           <small>{{
             recent
-              ? "按文件创建时间筛选，保留源码和个人作品。"
-              : "按已知的访问和修改时间筛选，跳过使用情况未知的项目。"
+              ? "临时文件按创建时间筛选。工具缓存和镜像不限时间。"
+              : "临时文件按访问和修改时间筛选，跳过时间未知项。"
           }}</small>
         </div>
         <select
           aria-label="时间范围"
-          :disabled="busy"
+          :disabled="busy || locked"
           v-model.number="days"
           @change="selected = []"
         >
@@ -720,86 +732,105 @@ async function act(action: string, id = 0) {
           </option>
         </select>
       </div>
-      <div class="inv-bar category">
-        <input
-          type="checkbox"
-          aria-label="选择临时文件"
-          :disabled="busy || !filtered.length"
-          :checked="!!selected.length"
-          @change="
-            selected = selected.length
-              ? []
-              : filtered.slice(0, 20).map((r) => r.entry)
-          "
-        />
-        <div>
-          <b>测试副本与临时文件</b
-          ><small>{{
-            preview
-              ? selected.length +
-                " / " +
-                filtered.length +
-                " 项 · " +
-                filtered.reduce((n, r) => n + r.bytes, 0).toLocaleString() +
-                " 字节"
-              : needsScan
-                ? "先选择一个目录，查重后预览可整理的文件"
-                : "先生成预览，逐项核对"
-          }}</small>
-        </div>
-        <button class="inv-link" v-if="needsScan" @click="$emit('prepare')">
-          <ChevronRight />选择文件夹并查重
-        </button>
-        <button
-          v-else
-          class="inv-link"
-          data-preview
-          :disabled="busy || inventory.busy"
-          @click="
-            detail = 'files';
-            act('preview', inventory.last?.id);
-          "
-        >
-          <ChevronRight />{{ preview ? "刷新预览" : "生成预览" }}
-        </button>
-      </div>
-      <div
-        class="inv-bar category"
-        v-for="k in ['cache', 'images'] as const"
-        :key="k"
-      >
-        <Box v-if="k === 'cache'" /><Layers v-else />
-        <div>
-          <b>{{
-            k === "cache" ? "Docker 构建缓存" : "未引用的 Docker 镜像"
-          }}</b><small>{{
-            k === "cache"
-              ? "按未使用时间单独筛选，不按创建时间清理"
-              : "不受时间筛选影响，核对引用后逐项选择"
-          }}</small>
-        </div>
-        <button class="inv-link" @click="togglePanel(k)">
-          <ChevronRight />{{ detail === k ? "收起" : "查看明细" }}
-        </button>
-      </div>
-      <div class="inv-bar category">
-        <FolderGit2 />
-        <div>
-          <b>工作树与依赖</b
-          ><small>高级操作 · 核对本地修改、合并状态与依赖</small>
-        </div>
-        <button class="inv-link" @click="togglePanel('work')">
-          <ChevronRight />{{ detail === "work" ? "收起" : "查看明细" }}
-        </button>
-      </div>
+      <QuickPlan
+        ref="quick"
+        :days="days"
+        :recent="recent"
+        :disabled="busy || inventory.busy"
+        @prepare="prepareQuick"
+        @lock="locked = $event"
+        @finished="load"
+      />
     </section>
-    <Docker
-      v-if="detail === 'cache' || detail === 'images'"
-      :key="detail"
-      :initial-days="recent ? 30 : days"
-      :focus-kind="detail"
-    />
-    <div v-if="detail !== 'history'" class="inv-bar protect">
+    <details
+      class="advanced-clean"
+      v-show="detail !== 'history'"
+      :inert="locked"
+      @toggle="if (($event.target as HTMLDetailsElement).open) resetPlan();"
+    >
+      <summary>更多操作 · 指定目录查重、Docker 管理、工作树与依赖</summary>
+      <section class="quick">
+        <div class="inv-bar category">
+          <input
+            type="checkbox"
+            aria-label="选择临时文件"
+            :disabled="busy || !filtered.length"
+            :checked="!!selected.length"
+            @change="
+              selected = selected.length
+                ? []
+                : filtered.slice(0, 20).map((r) => r.entry)
+            "
+          />
+          <div>
+            <b>测试副本与临时文件</b
+            ><small>{{
+              preview
+                ? selected.length +
+                  " / " +
+                  filtered.length +
+                  " 项 · " +
+                  filtered.reduce((n, r) => n + r.bytes, 0).toLocaleString() +
+                  " 字节"
+                : needsScan
+                  ? "先选择一个目录，查重后预览可整理的文件"
+                  : "先生成预览，逐项核对"
+            }}</small>
+          </div>
+          <button class="inv-link" v-if="needsScan" @click="$emit('prepare')">
+            <ChevronRight />选择文件夹并查重
+          </button>
+          <button
+            v-else
+            class="inv-link"
+            data-preview
+            :disabled="busy || inventory.busy"
+            @click="
+              detail = 'files';
+              act('preview', inventory.last?.id);
+            "
+          >
+            <ChevronRight />{{ preview ? "刷新预览" : "生成预览" }}
+          </button>
+        </div>
+        <div
+          class="inv-bar category"
+          v-for="k in ['cache', 'images'] as const"
+          :key="k"
+        >
+          <Box v-if="k === 'cache'" /><Layers v-else />
+          <div>
+            <b>{{
+              k === "cache" ? "Docker 构建缓存" : "未引用的 Docker 镜像"
+            }}</b><small>{{
+              k === "cache"
+                ? "按未使用时间单独筛选，不按创建时间清理"
+                : "不受时间筛选影响，核对引用后逐项选择"
+            }}</small>
+          </div>
+          <button class="inv-link" @click="togglePanel(k)">
+            <ChevronRight />{{ detail === k ? "收起" : "查看明细" }}
+          </button>
+        </div>
+        <div class="inv-bar category">
+          <FolderGit2 />
+          <div>
+            <b>工作树与依赖</b
+            ><small>高级操作 · 核对本地修改、合并状态与依赖</small>
+          </div>
+          <button class="inv-link" @click="togglePanel('work')">
+            <ChevronRight />{{ detail === "work" ? "收起" : "查看明细" }}
+          </button>
+        </div>
+      </section>
+      <Docker
+        v-if="detail === 'cache' || detail === 'images'"
+        :key="detail"
+        :initial-days="recent ? 30 : days"
+        :focus-kind="detail"
+      />
+    </details>
+    <div v-if="detail !== 'history'" class="inv-bar protect" :inert="locked">
       <i class="inv-symbol"><ShieldCheck /></i>
       <div>
         <b>保护清单</b
@@ -1016,7 +1047,7 @@ async function act(action: string, id = 0) {
         </button>
       </div>
     </section>
-    <section v-show="detail === 'work'">
+    <section v-show="detail === 'work'" :inert="locked">
       <h2>工作树与依赖</h2>
       <p>先检查本地修改，再决定是否暂存。暂存只移动目录，不会释放空间。</p>
       <div class="tools">
@@ -1377,5 +1408,21 @@ p {
 .clean-view .notice {
   margin: 0;
   border-radius: 0;
+}
+.advanced-clean {
+  background: #fff;
+  border: 1px solid #e6e1ef;
+  border-radius: 12px;
+  padding: 14px 22px;
+  margin-bottom: 18px;
+}
+.advanced-clean summary {
+  cursor: pointer;
+  color: #543a93;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.advanced-clean[open] summary {
+  margin-bottom: 14px;
 }
 </style>

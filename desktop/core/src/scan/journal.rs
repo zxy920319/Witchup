@@ -269,7 +269,7 @@ impl Walk<'_> {
             .remove(&rel)
             .filter(|d| !d.retry && d.id == id && !self.dirty.contains(&id));
         let mut d = if let Some(d) = cached {
-            self.tx.prepare_cached("INSERT OR REPLACE INTO discovery_markers SELECT ?,parent,name,kind FROM discovery_markers WHERE run=? AND parent=?")?.execute(params![self.summary.id,self.previous,rel])?;
+            self.tx.prepare_cached("INSERT OR REPLACE INTO discovery_markers SELECT ?,parent,name,kind FROM discovery_markers WHERE run=? AND parent=? AND kind NOT LIKE '!%'")?.execute(params![self.summary.id,self.previous,rel])?;
             if !d.files.is_empty() {
                 // In binary collation ']' immediately follows '\'. Restrict
                 // the index range first and then exclude deeper descendants.

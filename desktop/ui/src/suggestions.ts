@@ -30,7 +30,7 @@ export function suggest(rows: Candidate[], saved: (string | null)[]) {
           !r.marker.includes("受保护") &&
           (kind !== "projects" || r.marker.startsWith("Git ")) &&
           /^[a-z]:\\[^\\]+\\/i.test(r.path) &&
-          !/\\(windows|program files( \(x86\))?|programdata|node_modules|\.git|target|dist|\.venv|\$recycle\.bin|system volume information)(\\|$)/i.test(
+          !/\\(windows|program files( \(x86\))?|programdata|samples|examples|testdata|fixtures|node_modules|\.git|target|dist|\.venv|\$recycle\.bin|system volume information)(\\|$)/i.test(
             r.path,
           ),
       )
