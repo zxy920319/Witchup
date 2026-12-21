@@ -9,6 +9,8 @@ local-rc = []
 native-pair-test = []
 
 [dependencies]
+png = "0.18"
+base64 = "0.23"
 url = "2"
 time = { version = "0.3", features = ["parsing"] }
 regex = "1"
@@ -26,7 +28,7 @@ windows-sys = { version = "0.61", features = [
  "Win32_Networking_WinSock","Win32_System_Environment",
  "Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis",
  "Win32_System_Services",
- "Win32_System_Performance",
+ "Win32_System_Performance","Win32_Graphics_Gdi",
  "Win32_System_Diagnostics_ToolHelp",
  "Win32_System_RestartManager",
  "Win32_Foundation","Win32_Storage_FileSystem","Win32_System_IO","Win32_System_Ioctl","Win32_System_SystemServices",

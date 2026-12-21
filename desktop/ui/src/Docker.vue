@@ -22,6 +22,7 @@ const view = ref<Report>(),
   busy = ref(false),
   info = ref(""),
   page = ref(0);
+const stale = ref(false);
 let turn = 0,
   timer = 0;
 function reset() {
@@ -46,11 +47,12 @@ async function run(action?: Action) {
     if (!action) {
       const next = await invoke<Report | null>("read_docker");
       if (!next || id !== turn) return;
+      stale.value = false;
       view.value = next;
       timer = window.setTimeout(() => {
         if (turn === id) {
-          reset();
-          info.value = "快照已过期";
+          stale.value = true;
+          info.value = "当前为历史数据，请重新读取后再操作。";
         }
       }, 120000);
     } else if (previous) {
@@ -107,7 +109,12 @@ onBeforeUnmount(() => {
           </tr>
         </tbody>
       </table>
-      <button data-prune class="outline" @click="run({ kind: 'prune_cache' })">
+      <button
+        data-prune
+        :disabled="stale"
+        class="outline"
+        @click="run({ kind: 'prune_cache' })"
+      >
         清理超过 720 小时未用的构建缓存
       </button>
       <p>{{ view[1].rows.length }} 项 · 快照保留 2 分钟</p>
@@ -134,7 +141,7 @@ onBeforeUnmount(() => {
               <button
                 class="outline"
                 data-remove
-                :disabled="!row.eligible"
+                :disabled="stale || !row.eligible"
                 @click="run({ kind: 'remove', index: page * 30 + i })"
               >
                 {{ row.eligible ? "移除" : "受保护" }}
