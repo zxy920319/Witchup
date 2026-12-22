@@ -677,6 +677,7 @@ fn local_merged_roundtrip() -> Result<()> {
         &repo,
         &["worktree", "add", "-b", "task", tree.to_str().unwrap()],
     );
+    assert!(crate::review::tree_usage(&tree, &repo, dir, &|| true)?.0 >= 7);
     let plan = || {
         TreeHold::prepare_local(
             Selection::finished(&tree, true)?,
@@ -701,5 +702,28 @@ fn local_merged_roundtrip() -> Result<()> {
     )?
     .apply(&|| true)?;
     assert_eq!(fs::read(tree.join("hello.txt"))?, b"fixture");
+    fs::write(tree.join("hello.txt"), b"next")?;
+    git(&tree, &["add", "."]);
+    git(&tree, &["commit", "-m", "unmerged"]);
+    assert!(plan().is_err());
+    TreeHold::prepare_manual(
+        Selection::finished(&tree, true)?,
+        Selection::finished(&repo, true)?,
+        dir,
+        &image,
+        &|| true,
+        true,
+    )?
+    .apply(&|| true)?;
+    TreeHold::prepare(
+        Selection::finished(&held, true)?,
+        Selection::finished(&repo, true)?,
+        dir,
+        &image,
+        None,
+        &|| true,
+    )?
+    .apply(&|| true)?;
+    assert_eq!(fs::read(tree.join("hello.txt"))?, b"next");
     Ok(())
 }

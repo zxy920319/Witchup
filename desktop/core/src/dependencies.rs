@@ -814,3 +814,71 @@ impl CheckoutPair {
         self.check()
     }
 }
+
+/// Count logical bytes only. Do not follow links or grant removal authority.
+pub fn tree_usage(
+    root: &Path,
+    main: &Path,
+    dir: &Path,
+    live: &dyn Fn() -> bool,
+) -> Result<(u64, bool)> {
+    let _pins = local_directory(root)?;
+    let _repo = local_directory(main)?;
+    let root = root.canonicalize()?;
+    let main = main.canonicalize()?;
+    git_dir(&root, &main)?;
+    let excluded = cleanup::exclusions(dir)?
+        .into_iter()
+        .chain([dir.canonicalize()?])
+        .map(|e| PathBuf::from(e.to_string_lossy().to_lowercase()))
+        .collect::<Vec<_>>();
+    fn visit(
+        path: &Path,
+        excluded: &[PathBuf],
+        live: &dyn Fn() -> bool,
+        depth: u32,
+    ) -> Result<(u64, bool)> {
+        use std::os::windows::fs::MetadataExt;
+        if !live() {
+            return Err("cancelled".into());
+        }
+        if depth > 96 {
+            return Ok((0, true));
+        }
+        let folded = PathBuf::from(path.to_string_lossy().to_lowercase());
+        if excluded.iter().any(|e| folded.starts_with(e)) {
+            return Ok((0, true));
+        }
+        let Ok(_pin) = open(path, true) else {
+            return Ok((0, true));
+        };
+        let Ok(items) = fs::read_dir(path) else {
+            return Ok((0, true));
+        };
+        let mut bytes = 0u64;
+        let mut partial = false;
+        for item in items {
+            let Ok(item) = item else {
+                partial = true;
+                continue;
+            };
+            let Ok(m) = item.metadata() else {
+                partial = true;
+                continue;
+            };
+            if m.file_attributes() & 0x400 != 0 || private(&item.file_name().to_string_lossy()) {
+                partial = true;
+                continue;
+            }
+            if m.is_dir() {
+                let (size, skipped) = visit(&item.path(), excluded, live, depth + 1)?;
+                bytes = bytes.saturating_add(size);
+                partial |= skipped
+            } else {
+                bytes = bytes.saturating_add(m.len())
+            }
+        }
+        Ok((bytes, partial))
+    }
+    visit(&root, &excluded, live, 0)
+}

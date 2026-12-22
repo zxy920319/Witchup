@@ -6,6 +6,8 @@ struct Tree {
     main: String,
     branch: String,
     locked: bool,
+    bytes: Option<u64>,
+    incomplete: bool,
 }
 #[derive(Clone, Serialize)]
 pub(super) struct Batch {
@@ -36,6 +38,7 @@ pub async fn quick_sources(
     custom: bool,
     trees: bool,
     pick: bool,
+    docker: Option<bool>,
 ) -> Result<Option<serde_json::Value>, ()> {
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -60,7 +63,7 @@ pub async fn quick_sources(
                     return Ok(None);
                 };
                 roots.push(root)
-            } else if let Some(id) = id {
+            } else if let Some(id) = id.filter(|_| projects || position.is_some()) {
                 let catalog = witchup_core::discovery::catalog(&d.dir, id).map_err(|_| ())?;
                 for (i, g) in catalog
                     .groups
@@ -82,26 +85,39 @@ pub async fn quick_sources(
                 }
             }
         }
+        let repos = if trees && !pick && position.is_none() {
+            witchup_core::discovery::repository_hints(&d.dir).map_err(|_| ())?
+        } else {
+            roots.clone()
+        };
+        let docker = docker.unwrap_or(false);
+        let mut scopes = vec![];
+        if projects {
+            scopes.push(format!("{} 个项目的构建产物", roots.len()))
+        }
+        if trees {
+            scopes.push(format!(
+                "{} 个仓库的当前 Git 登记和附加工作树文件大小（{}）",
+                repos.len(),
+                if pick || position.is_some() {
+                    "指定项目"
+                } else {
+                    "含历史扫描发现的仓库"
+                }
+            ))
+        }
+        if agents {
+            scopes.push("用户目录下 AI 工具的临时文件与日志".into())
+        }
+        if custom {
+            scopes.push("白名单目录顶层临时文件".into())
+        }
+        if docker {
+            scopes.push("通过已核验的 Docker 工具读取本机容器、镜像、卷与容量，不连接远端".into())
+        }
         let prompt = format!(
-            "只读检查 {} 个项目和以下所选内容？\n{}{}{}{}\n只在本机列出候选，不会清理。\n{}",
-            roots.len(),
-            if projects { "构建产物 " } else { "" },
-            if trees { "Git 工作树登记 " } else { "" },
-            if agents {
-                "及用户目录下 AI 工具的临时文件与日志"
-            } else {
-                ""
-            },
-            if custom {
-                " 白名单目录顶层临时文件"
-            } else {
-                ""
-            },
-            roots
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n")
+            "只读检查以下内容？不会清理或修改文件。\n\n{}",
+            scopes.join("\n")
         );
         if !live()
             || !confirm_action(&window, &prompt, windows_sys::w!("检查项目与 AI 遗留文件"))
@@ -110,14 +126,27 @@ pub async fn quick_sources(
             return Ok(None);
         }
         let mut list = vec![];
+        let mut seen = std::collections::HashSet::new();
         if trees {
-            for root in &roots {
+            for root in &repos {
                 if !live() {
                     return Err(());
                 }
                 if let Ok(rows) = witchup_core::review::registrations(root) {
                     for (path, branch, locked) in rows.into_iter().skip(1) {
+                        if !seen.insert(path.to_lowercase()) {
+                            continue;
+                        }
+                        let usage = witchup_core::review::tree_usage(
+                            std::path::Path::new(&path),
+                            root,
+                            &d.dir,
+                            &live,
+                        )
+                        .ok();
                         list.push(Tree {
+                            bytes: usage.map(|u| u.0),
+                            incomplete: usage.is_none_or(|u| u.1),
                             path,
                             main: root.display().to_string(),
                             branch,
@@ -138,6 +167,7 @@ pub async fn quick_sources(
         if !live() {
             return Err(());
         }
+        list.sort_by_key(|t| std::cmp::Reverse(t.bytes));
         s.revision += 1;
         let b = Batch {
             revision: s.revision,
@@ -147,7 +177,14 @@ pub async fn quick_sources(
             at: std::time::Instant::now(),
             generation,
         };
-        let response = serde_json::json!(&b);
+        let mut response = serde_json::json!(&b);
+        if docker && live() {
+            response["docker"] = serde_json::json!(
+                crate::docker::read_snapshot(&d, &window, false)
+                    .ok()
+                    .flatten()
+            )
+        }
         s.batch = Some(b);
         Ok(Some(response))
     })
@@ -249,4 +286,43 @@ pub async fn quick_tree(
     })
     .await
     .map_err(|_| "interrupted")?
+}
+
+#[tauri::command]
+pub async fn quick_local_trees(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    revision: u64,
+    indices: Vec<usize>,
+    allow_unmerged: bool,
+) -> Result<Option<Vec<bool>>, ()> {
+    use witchup_core::review::{Selection, TreeHold};
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||{
+ let s=d.cleanup.try_lock().map_err(|_|())?;
+ let batch=s.batch.as_ref().ok_or(())?;
+ let live=||check(&window,&d)&&batch.valid(&d,revision);
+ if !live()||indices.is_empty()||indices.len()>20{return Err(())}
+ let mut paths=vec![];
+ for (n,i) in indices.iter().enumerate(){
+ let row=batch.trees.get(*i).filter(|t|!t.locked && t.bytes.is_some()).ok_or(())?;
+ if indices[..n].contains(i){return Err(())}
+ paths.push(row.path.as_str())
+ }
+ let warning=if allow_unmerged{"包括未合入 main 的分支，暂存后原路径不可用。"}else{"只处理已合入 main 的分支。"};
+ let prompt=format!("确认以下工作树已停用，核对内容后批量暂存符合条件的目录？\n{warning}保留分支和文件，可恢复，不释放空间。跳过有改动、受保护或无法核验的目录。\n{}",paths.join("\n"));
+ if !confirm_action(&window,&prompt,windows_sys::w!("确认暂存工作树"))||!live(){return Ok(None)}
+ let image=image().map_err(|_|())?;
+ let mut done=vec![];
+ for i in indices{
+ let t=&batch.trees[i];
+ let run=||->witchup_core::Result<()>{
+ let selected=Selection::finished(std::path::Path::new(&t.path),true)?;
+ let repo=Selection::finished(std::path::Path::new(&t.main),true)?;
+ TreeHold::prepare_manual(selected,repo,&d.dir,&image,&live,allow_unmerged)?.apply(&live)
+ };
+ done.push(live()&&run().is_ok())
+ }
+ Ok(Some(done))
+ }).await.map_err(|_|())?
 }

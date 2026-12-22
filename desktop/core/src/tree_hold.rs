@@ -331,6 +331,16 @@ impl<'a> TreeHold<'a> {
         image: &'a Image,
         live: &dyn Fn() -> bool,
     ) -> Result<Self> {
+        Self::prepare_manual(selected, repo, state, image, live, false)
+    }
+    pub fn prepare_manual(
+        selected: Selection,
+        repo: Selection,
+        state: &'a Path,
+        image: &'a Image,
+        live: &dyn Fn() -> bool,
+        allow_unmerged: bool,
+    ) -> Result<Self> {
         let path = &selected.root;
         let parked = path.with_file_name(format!(
             "{}{SUFFIX}",
@@ -358,7 +368,7 @@ impl<'a> TreeHold<'a> {
         }
         let local = selected.local_delivery(&repo, state, live)?;
         let refs = repo.root.join(".git/refs/heads");
-        if local.included != Some(true)
+        if (local.included != Some(true) && !(allow_unmerged && local.included == Some(false)))
             || branch_path(&repo.root, &repo.root.join(".git"))?.strip_prefix(&refs)?
                 != Path::new("main")
         {

@@ -1793,6 +1793,7 @@ fn main() {
             cleanup::batch::quick_sources,
             cleanup::batch::quick_outputs,
             cleanup::batch::quick_tree,
+            cleanup::batch::quick_local_trees,
             choices::scan_suggestions,
             applications::cache_preview,
             applications::cache_apply,

@@ -37,8 +37,8 @@ mod estimate;
 pub use estimate::Estimate;
 #[path = "dependencies.rs"]
 mod dependencies;
-pub use dependencies::registrations;
 pub(crate) use dependencies::{CheckoutPair, SharedStore};
+pub use dependencies::{registrations, tree_usage};
 pub(crate) fn checkout_file(p: &Path) -> Result<File> {
     let f = dependencies::exclusive(p)?;
     if !f.metadata()?.is_file() {

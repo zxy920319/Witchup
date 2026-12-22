@@ -494,3 +494,26 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
     assert!(catalog(state.path(), summary.id + 1).is_err());
     Ok(())
 }
+
+/// Use retained metadata only as a list of hints. Recheck registrations locally.
+pub fn repository_hints(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut roots = HashSet::new();
+    for scan in store::history(dir)?
+        .into_iter()
+        .filter(|s| s.available && !s.ranges.is_empty())
+    {
+        store::snapshot(dir, scan.id, true, |tx| {
+            let mut stmt =
+                tx.prepare("SELECT parent FROM discovery_markers WHERE run=? AND kind='Git 仓库'")?;
+            for row in stmt.query_map([scan.id], |r| r.get::<_, String>(0))? {
+                if let Some(path) = root_for(&scan.ranges, &row?) {
+                    roots.insert(path);
+                }
+            }
+            Ok(())
+        })?;
+    }
+    let mut paths = roots.into_iter().collect::<Vec<_>>();
+    paths.sort();
+    Ok(paths)
+}

@@ -36,33 +36,9 @@ pub async fn read_docker(
     if window.label() != "main" {
         return Err(());
     }
-    d.docker.clear();
-    let id = d.docker.next.load(Ordering::Acquire);
-    tauri::async_runtime::spawn_blocking(move || {
-        let s = &d.docker;
-        let _lock = s.operation.try_lock().map_err(|_| ())?;
-        let valid = || s.valid(&d, &window, id);
-        if !valid()
-            || !cleanup::confirm_action(
-                &window,
-                "仅本次通过已核验的 Docker 工具读取本机容器、镜像、卷与容量？不连接远端，不读取个人配置，不清理资源。",
-                windows_sys::w!("读取本机 Docker"),
-            )
-            || !valid()
-        {
-            return Ok(None);
-        }
-        let mut snapshot=inventory(valid).map_err(|_|())?; snapshot.load_protection(&d.dir).map_err(|_|())?;let view=Arc::new(snapshot);
-        let rows = view.clone();
-        let mut slot = s.loaded.lock().map_err(|_| ())?;
-        if s.next.load(Ordering::Acquire) != id {
-            return Ok(None);
-        }
-        *slot = Some(view);
-        Ok(Some((id, rows)))
-    })
-    .await
-    .map_err(|_| ())?
+    tauri::async_runtime::spawn_blocking(move || read_snapshot(&d, &window, true))
+        .await
+        .map_err(|_| ())?
 }
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -182,4 +158,38 @@ pub async fn docker_action(
     })
     .await
     .map_err(|_| ())?
+}
+
+pub(super) fn read_snapshot(
+    d: &Arc<Desktop>,
+    window: &tauri::WebviewWindow,
+    prompt: bool,
+) -> Result<Option<(u64, Arc<Inventory>)>, ()> {
+    d.docker.clear();
+    let id = d.docker.next.load(Ordering::Acquire);
+
+    let s = &d.docker;
+    let _lock = s.operation.try_lock().map_err(|_| ())?;
+    let valid = || s.valid(&d, &window, id);
+    if !valid()
+        || (prompt
+            && !cleanup::confirm_action(
+                &window,
+                "仅本次通过已核验的 Docker 工具读取本机容器、镜像、卷与容量？不连接远端，不读取个人配置，不清理资源。",
+                windows_sys::w!("读取本机 Docker"),
+            ))
+        || !valid()
+    {
+        return Ok(None);
+    }
+    let mut snapshot = inventory(valid).map_err(|_| ())?;
+    snapshot.load_protection(&d.dir).map_err(|_| ())?;
+    let view = Arc::new(snapshot);
+    let rows = view.clone();
+    let mut slot = s.loaded.lock().map_err(|_| ())?;
+    if s.next.load(Ordering::Acquire) != id {
+        return Ok(None);
+    }
+    *slot = Some(view);
+    Ok(Some((id, rows)))
 }

@@ -59,15 +59,24 @@ type Resource = {
 };
 type Docker = [number, { rows: Resource[]; totals: string[][] }];
 type Batch = {
+  docker?: Docker;
   revision: number;
   partial: boolean;
   outputs: (Omit<FileRow, "relative" | "entry"> & {
     path: string;
     root: string;
   })[];
-  trees: { path: string; main: string; branch: string; locked: boolean }[];
+  trees: {
+    path: string;
+    main: string;
+    branch: string;
+    bytes?: number | null;
+    incomplete?: boolean;
+    locked: boolean;
+  }[];
 };
 const batch = ref<Batch>();
+const allowUnmerged = ref(false);
 const draft = reactive(
   props.draft ?? {
     wanted: ["files"],
@@ -105,7 +114,7 @@ const groups = [
   {
     id: "trees",
     name: "Git 工作树",
-    help: "已合入 main 的附加工作树 · 核验后暂存，不释放空间。受托工作树另需工单号",
+    help: "汇总已扫描仓库的当前登记 · 按占用排序，暂存不释放空间",
   },
   {
     id: "tools",
@@ -209,14 +218,19 @@ const sections = computed(() =>
             index,
             key: "w:" + t.path,
             label: t.path,
+            bytes: t.bytes ?? 0,
             note:
+              (t.bytes == null
+                ? "未能核实位置"
+                : size(t.bytes) + (t.incomplete ? "（部分统计）" : "")) +
+              " · " +
               t.branch +
               " · " +
               (t.locked
                 ? "Git 已锁定"
                 : "仅限已停用的干净工作树，执行前逐棵核验"),
             tree: true,
-            blocked: t.locked,
+            blocked: t.locked || t.bytes === null,
           }),
         );
       } else if (g.id === "tools") {
@@ -278,7 +292,8 @@ const sections = computed(() =>
           g.id === "build"
             ? items[0]?.label
             : g.id === "trees"
-              ? "逐棵核验"
+              ? "已统计占用 " +
+                size(items.reduce((n, i) => n + (i.bytes ?? 0), 0))
               : g.id === "images"
                 ? items.length + " 个无引用镜像"
                 : (g.id === "tools" ? "缓存占用（非预计释放）" : "可隔离 ") +
@@ -343,6 +358,7 @@ function clear() {
   review.value = false;
   selected.value = [];
   expired.value = false;
+  allowUnmerged.value = false;
   permanent.value = false;
   issues.value = [];
 }
@@ -361,6 +377,7 @@ onBeforeUnmount(() => {
 });
 const whole = (id: string) => ["trees", "tools", "images"].includes(id);
 function restoreSelection() {
+  allowUnmerged.value = false;
   permanent.value = false;
   selected.value = sections.value.flatMap((g) =>
     g.items
@@ -381,6 +398,7 @@ function pick(items: Item[], on: boolean) {
 }
 function toggleItem(i: Item, on: boolean) {
   draft.choices[i.key] = on;
+  allowUnmerged.value = false;
   permanent.value = false;
   selected.value = on
     ? [...selected.value, i.key]
@@ -494,7 +512,13 @@ async function preview(pickRepo = false) {
         issues.value.push("本机检查未完成，请确认没有其他扫描正在运行。");
       }
     }
-    if (has("artifacts") || has("ai") || has("custom") || has("trees")) {
+    const sources =
+      has("artifacts") || has("ai") || has("custom") || has("trees");
+    const includeDocker = !!(
+      has("images") ||
+      (has("build") && !props.recent && props.days)
+    );
+    if (sources) {
       step.value = "正在检查项目与 AI 遗留文件…";
       try {
         const data = await invoke<Batch | null>("quick_sources", {
@@ -505,10 +529,18 @@ async function preview(pickRepo = false) {
           custom: has("custom"),
           trees: has("trees"),
           pick: pickRepo,
+          docker: includeDocker,
         });
         if (n !== epoch) return;
         if (data) {
           batch.value = data;
+          if (includeDocker) {
+            docker.value = data.docker;
+            if (!docker.value)
+              issues.value.push(
+                "Docker 未读取，请检查 Docker Desktop 是否已启动。",
+              );
+          }
           if (data.partial)
             issues.value.push("部分位置不可读或已达检查上限，结果不完整。");
         } else issues.value.push("已取消项目与 AI 检查。");
@@ -517,7 +549,7 @@ async function preview(pickRepo = false) {
         issues.value.push("未能核对项目，请指定主仓库重试。");
       }
     }
-    if (has("images") || (has("build") && !props.recent && props.days)) {
+    if (includeDocker && !sources) {
       try {
         step.value = "正在核对本机 Docker 资源…";
         const d = await invoke<Docker | null>("read_docker");
@@ -605,7 +637,28 @@ async function execute() {
         return;
       }
     }
-    for (const t of trees.value) {
+    const local = trees.value.filter((t) => !draft.tickets[t.key]?.trim());
+    if (local.length && batch.value && live()) {
+      const done = await invoke<boolean[] | null>("quick_local_trees", {
+        revision: batch.value.revision,
+        indices: local.map((t) => t.index),
+        allowUnmerged: allowUnmerged.value,
+      });
+      if (!done) {
+        log("已取消工作树暂存");
+        return;
+      }
+      local.forEach((t, i) =>
+        log(
+          t.label +
+            (done[i]
+              ? " · 已暂存"
+              : " · 未暂存，请核对修改、分支、保护及委托状态"),
+        ),
+      );
+      if (done.length !== local.length || done.some((v) => !v)) return;
+    }
+    for (const t of trees.value.filter((t) => draft.tickets[t.key]?.trim())) {
       if (!live() || !batch.value) return;
       const result = await invoke<number[] | null>("quick_tree", {
         revision: batch.value.revision,
@@ -847,6 +900,13 @@ async function execute() {
         重置选择
       </button>
     </div>
+    <label v-if="trees.some((t) => !draft.tickets[t.key]?.trim())" class="hard"
+      ><input
+        type="checkbox"
+        v-model="allowUnmerged"
+        :disabled="running"
+      />允许暂存未合入 main 的干净工作树（保留分支和文件）</label
+    >
     <label v-if="canDelete" class="hard"
       ><input
         type="checkbox"

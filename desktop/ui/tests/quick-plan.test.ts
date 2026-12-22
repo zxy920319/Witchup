@@ -194,3 +194,35 @@ it("runs selected outputs and trees with snapshot indices only, stops on cancell
   expect(v.text()).toContain("已停止");
   v.unmount();
 });
+
+it("shares one preview across Git and Docker and batches manual holds", async () => {
+  const v = mount(Quick, { props });
+  for (const id of ["files", "trees", "images"])
+    await v.get('[data-want="' + id + '"]').setValue(id !== "files");
+  mock.mockResolvedValueOnce({
+    revision: 7,
+    trees: ["a", "b"].map((path) => ({
+      path,
+      branch: "feature",
+      locked: false,
+      bytes: 1073741824,
+    })),
+    outputs: [],
+    docker,
+  });
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledTimes(1);
+  expect(v.text()).toContain("2.00 GiB");
+  for (const path of ["a", "b"])
+    await v.get('[data-item="w:' + path + '"]').setValue(true);
+  mock.mockResolvedValueOnce([true, true]);
+  await v.get("[data-quick-run]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("quick_local_trees", {
+    revision: 7,
+    indices: [0, 1],
+    allowUnmerged: false,
+  });
+  v.unmount();
+});
