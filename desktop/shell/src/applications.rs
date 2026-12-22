@@ -228,33 +228,43 @@ fn visible(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
 
 mod usage;
 use witchup_core::cache;
+fn cache_error(err: impl std::fmt::Display) -> &'static str {
+    match err.to_string().as_str() {
+        "redirected" => "redirected",
+        "changed" => "changed",
+        "incomplete preview" => "partial",
+        "no pip" | "missing cli" => "missing",
+        _ => "unavailable",
+    }
+}
+
 #[tauri::command]
 pub async fn cache_apply(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     kind: cache::Kind,
-) -> Result<Option<cache::Receipt>, ()> {
+) -> Result<Option<cache::Receipt>, &'static str> {
     let d = Arc::clone(state.inner());
     let generation = d.app_generation.load(std::sync::atomic::Ordering::Acquire);
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = d.candidates.try_lock().map_err(|_| ())?;
+        let _guard = d.candidates.try_lock().map_err(|_| "unavailable")?;
         let live = || {
             generation == d.app_generation.load(std::sync::atomic::Ordering::Acquire)
                 && visible(&window, &d)
                 && d.job.lock().is_ok_and(|j| !j.delegated())
         };
-        let image = worker_image().map_err(|_| ())?;
+        let image = worker_image().map_err(|_| "unavailable")?;
         let permitted = || witchup_core::cleanup::cache_permitted(&d.dir, kind).unwrap_or(false);
         if !permitted() {
-            return Err(());
+            return Err("protected");
         }
         cache::apply(kind, &image, live, |msg| {
             cleanup::confirm_action(&window, msg, windows_sys::w!("确认缓存操作")) && permitted()
         })
-        .map_err(|_| ())
+        .map_err(cache_error)
     })
     .await
-    .map_err(|_| ())?
+    .map_err(|_| "unavailable")?
 }
 
 #[tauri::command]
@@ -262,14 +272,14 @@ pub async fn cache_preview(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     kind: cache::Kind,
-) -> Result<Option<cache::Preview>, ()> {
+) -> Result<Option<cache::Preview>, &'static str> {
     let desktop = Arc::clone(state.inner());
     let generation = desktop
         .app_generation
         .load(std::sync::atomic::Ordering::Acquire);
     tauri::async_runtime::spawn_blocking(move || preview(&desktop, &window, generation, kind))
         .await
-        .map_err(|_| ())?
+        .map_err(|_| "unavailable")?
 }
 
 fn preview(
@@ -277,8 +287,8 @@ fn preview(
     window: &tauri::WebviewWindow,
     generation: u64,
     kind: cache::Kind,
-) -> Result<Option<cache::Preview>, ()> {
-    let _guard = desktop.candidates.try_lock().map_err(|_| ())?;
+) -> Result<Option<cache::Preview>, &'static str> {
+    let _guard = desktop.candidates.try_lock().map_err(|_| "unavailable")?;
     let live = || {
         generation
             == desktop
@@ -296,10 +306,10 @@ fn preview(
     {
         return Ok(None);
     }
-    let image = worker_image().map_err(|_| ())?;
-    let result = cache::preview(kind, &image, live).map_err(|_| ())?;
+    let image = worker_image().map_err(|_| "unavailable")?;
+    let result = cache::preview(kind, &image, live).map_err(cache_error)?;
     if !live() {
-        return Err(());
+        return Err("unavailable");
     }
     Ok(Some(result))
 }

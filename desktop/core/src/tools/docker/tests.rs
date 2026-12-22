@@ -128,7 +128,7 @@ fn guarded_actions() -> Result<()> {
     referenced.set(true);
     assert!(run(Some(1), true).is_err());
     referenced.set(false);
-    assert_eq!(run(Some(1), false)?, "cancelled");
+    assert_eq!(run(Some(1), false)?.status, "cancelled");
     assert!(
         view.perform(&q, dir, Some(1), 30, &|| true, |_| {
             changed.set(true);
@@ -139,12 +139,15 @@ fn guarded_actions() -> Result<()> {
     assert!(!removed.get());
     assert!(run(Some(1), true).is_err());
     changed.set(false);
-    assert_eq!(run(None, false)?, "cancelled");
+    assert_eq!(run(None, false)?.status, "cancelled");
     assert_eq!(caches.replace(vec![719, 721]), [719, 721]);
-    assert_eq!(run(None, true)?, "pruned");
+    let done = run(None, true)?;
+    assert_eq!(done.status, "pruned");
+    assert!(!done.before.is_empty());
+    assert!(done.after.is_some());
     assert_eq!(caches.take(), [719]);
     assert!(!removed.get());
-    assert_eq!(run(Some(1), true)?, "removed");
+    assert_eq!(run(Some(1), true)?.status, "removed");
     assert!(removed.get());
     assert!(run(Some(1), true).is_err());
     assert!(inspect(&|_| Err("offline".into())).is_err());

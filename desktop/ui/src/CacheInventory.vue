@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { cacheError, cacheResult } from "./cacheFeedback";
 import AskIcon from "./AskIcon.vue";
 
 import { ref, computed, onBeforeUnmount } from "vue";
@@ -117,26 +118,22 @@ async function run(kind: string, apply: boolean) {
         after: number | null;
       } | null>("cache_apply", { kind });
       if (token !== epoch) return;
-      messages.value[kind] = !receipt
-        ? "已取消"
-        : receipt.code !== 0 || receipt.after == null
-          ? "维护结果未确认，请重新核对"
-          : "已维护 · 当前 " + props.size(receipt.after);
-      if (receipt?.code === 0 && receipt.after != null) {
-        finished.value = [...new Set([...finished.value, kind])];
+      messages.value[kind] = cacheResult(receipt);
+      if (receipt && receipt.after != null) {
+        if (receipt.code === 0)
+          finished.value = [...new Set([...finished.value, kind])];
         checked.value[kind] = {
           bytes: receipt.after,
           files: 0,
           skipped: 0,
-          tool_found: true,
+          tool_found: receipt.code === 0,
           truncated: false,
           unavailable: false,
         };
       }
     }
-  } catch {
-    if (token === epoch)
-      messages.value[kind] = "未完成，请检查默认位置和工具安装状态。";
+  } catch (e) {
+    if (token === epoch) messages.value[kind] = cacheError(e);
   } finally {
     if (token === epoch) busy.value = "";
   }

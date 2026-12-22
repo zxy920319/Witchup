@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {cacheError,cacheResult} from "./cacheFeedback";
 import CleanupResult, {
   fileReceipt,
   type Outcome,
@@ -942,12 +943,10 @@ async function execute() {
         code: number;
         before: number;
         after: number | null;
-      } | null>("cache_apply", { kind });
-      if (!r || r.code !== 0 || r.after == null) {
-        log(kind + (r ? " · 结果未确认" : " · 已取消"));
-        return;
-      }
-      log(kind + " · " + size(r.before) + " → " + size(r.after));
+      } | null>("cache_apply", { kind }).catch((e)=>{log(kind+" · "+cacheError(e));return undefined});
+      if(r===undefined)return;
+      log(kind+" · "+cacheResult(r));
+      if (!r || r.code !== 0 || r.after == null) return;
     }
     if (live())
       log(

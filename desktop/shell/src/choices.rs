@@ -263,7 +263,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
             if cleanup::confirm_action(
                 w,
                 &format!(
-                    "从常用扫描范围移除这个目录？关联巡检将停用，涉及此目录的扫描将停止，本批模型列表可能失效。磁盘文件、历史记录和项目登记会保留。\n{}",
+                    "从常用扫描范围移除这个目录？关联巡检将停用，项目观察可能需要重新绑定，涉及此目录的扫描将停止，本批模型列表可能失效。磁盘文件、历史记录和项目登记会保留。\n{}",
                     item.label.as_deref().unwrap_or("不可解密的目录记录")
                 ),
                 windows_sys::w!("移除扫描目录"),
