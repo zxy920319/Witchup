@@ -689,6 +689,7 @@ onUnmounted(() => {
     <div class="brand">WuMode</div>
     <p>本机存储</p>
     <button
+      data-files
       :class="{ selected: !settings && section === 'files' }"
       @click="section = 'files'"
     >
@@ -870,31 +871,13 @@ onUnmounted(() => {
     :phase="store.stale ? undefined : store.state.proposal?.phase"
     :native="store.state.proposal?.native"
     :last="store.last"
-  >
-    <template #patrol>
-      <Report
-        v-if="monitoring"
-        compact
-        :size="size"
-        :enabled="store.state.patrol_enabled"
-        :stale="store.stale || store.state.sequence < 0"
-        :paused="store.state.paused"
-        :notice="store.state.capacity_notice"
-        :has-alert="!!patrolAlert"
-        :snoozed="store.state.patrol_snoozed"
-        :message="store.state.patrol_message"
-        :trends="store.state.patrol_trends"
-        @refresh="store.refresh()"
-      >
-        <PatrolGrowth v-for="alert in visibleGrowth" :key="alert.scan" :alert="alert" @cleanup="section = 'cleanup'" :history="store.history" :size="size" />
-      </Report>
-    </template>
-  </LocalMonitor>
+  />
   <Observer v-if="section === 'observe'" /><LocalEdits
     v-else-if="section === 'edits'"
   />
   <Report
     v-else-if="section === 'report'"
+    @manage="section = 'files'; scopePanel()"
     :size="size"
     :stale="store.stale || store.state.sequence < 0"
     :notice="store.state.capacity_notice"
@@ -1034,7 +1017,7 @@ onUnmounted(() => {
       >
         选择磁盘
       </button>
-      <button :aria-pressed="activePane === 'scope'" @click="scopePanel">
+      <button data-folder-scope :aria-pressed="activePane === 'scope'" @click="scopePanel">
         常用目录
       </button>
       <button
@@ -1113,7 +1096,28 @@ onUnmounted(() => {
         @changed="diskPanel?.reconcileChoices($event);projectPanel?.updateChoices($event)"
         :hash="hash"
         :reconcile="reconcile"
-      />
+      >
+        <template #patrol="{ folders, pending }">
+          <Report
+            v-if="activePane === 'scope'"
+            :folders="folders"
+            :pending="pending"
+            compact
+            :size="size"
+            :enabled="store.state.patrol_enabled"
+            :stale="store.stale || store.state.sequence < 0"
+            :paused="store.state.paused"
+            :notice="store.state.capacity_notice"
+            :has-alert="!!patrolAlert"
+            :snoozed="store.state.patrol_snoozed"
+            :message="store.state.patrol_message"
+            :trends="store.state.patrol_trends"
+            @refresh="store.refresh()"
+          >
+            <PatrolGrowth v-for="alert in visibleGrowth" :key="alert.scan" :alert="alert" @cleanup="section = 'cleanup'" :history="store.history" :size="size" />
+          </Report>
+        </template>
+      </ScanChoices>
       <details class="inv-options" v-if="!historyView">
         <summary>排除规则</summary>
         <label v-if="!historyView" v-show="activePane !== 'scope'">

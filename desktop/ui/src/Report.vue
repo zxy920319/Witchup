@@ -6,6 +6,8 @@ const props = defineProps<{
   size: (n: number) => string;
   notice?: string | null;
   compact?: boolean;
+  folders?: { label: string | null }[];
+  pending?: boolean;
   enabled?: boolean;
   snoozed?: boolean;
   hasAlert?: boolean;
@@ -14,7 +16,7 @@ const props = defineProps<{
   stale?: boolean;
   paused?: boolean;
 }>();
-const emit = defineEmits<{ refresh: [] }>();
+const emit = defineEmits<{ refresh: []; manage: [] }>();
 type Row = {
   period: string;
   days: number;
@@ -38,8 +40,17 @@ const data = ref<View>();
 const busy = ref(false);
 const error = ref("");
 const period = ref("day");
-const hasFolders = computed(() => data.value?.choices?.some((c) => !!c.label));
+const hasFolders = computed(() =>
+  (props.compact ? props.folders : data.value?.choices)?.some((c) => !!c.label),
+);
 const running = computed(() => (props.compact ? props.enabled : active.value));
+const blocked = computed(
+  () =>
+    busy.value ||
+    props.pending ||
+    props.stale ||
+    (!running.value && !hasFolders.value),
+);
 const max = computed(() =>
   Math.max(1, ...(data.value?.rows ?? []).map((r) => r.bytes)),
 );
@@ -47,22 +58,11 @@ const active = computed(
   () => !!(data.value?.plan?.roots?.length || data.value?.plan?.alerts),
 );
 async function load(
-  kind:
-    | "read"
-    | "summary"
-    | "enable"
-    | "stop"
-    | "later"
-    | "ignore"
-    | "export" = "read",
+  kind: "read" | "enable" | "stop" | "later" | "ignore" | "export" = "read",
 ) {
   if (busy.value) return;
-  if (
-    kind === "enable" &&
-    (!hasFolders.value || props.stale || running.value || active.value)
-  )
-    return;
-  if (kind === "stop" && props.stale) return;
+  if (kind === "enable" && (blocked.value || running.value)) return;
+  if (kind === "stop" && (blocked.value || !running.value)) return;
   busy.value = true;
   error.value = "";
   const action =
@@ -74,25 +74,17 @@ async function load(
   } catch (e) {
     error.value = String(e);
   } finally {
-    if (!["read", "summary", "export"].includes(kind)) emit("refresh");
+    if (!["read", "export"].includes(kind)) emit("refresh");
     busy.value = false;
   }
 }
-onMounted(() => void load(props.compact ? "summary" : "read"));
+onMounted(() => {
+  if (!props.compact) void load();
+});
 </script>
 <template>
   <component
     :is="compact ? 'div' : 'main'"
-    v-if="
-      !compact ||
-      hasFolders ||
-      running ||
-      error ||
-      hasAlert ||
-      message ||
-      notice ||
-      snoozed
-    "
     :class="{ 'patrol-panel': compact }"
   >
     <header v-if="!compact">
@@ -102,15 +94,17 @@ onMounted(() => void load(props.compact ? "summary" : "read"));
       </div>
       <button :disabled="busy" @click="load()">刷新</button>
     </header>
-    <div
-      v-if="hasFolders"
-      class="patrol-row"
-      :class="{ 'patrol-panel': !compact }"
-    >
+    <div v-if="compact" class="patrol-row">
       <div class="disk-icon"><HardDrive :size="21" aria-hidden="true" /></div>
       <div class="patrol-copy">
         <h2>自动巡检</h2>
-        <p>每天检查常用目录，每小时检查磁盘。空间不足或占用突增时提醒你。</p>
+        <p id="patrol-hint">
+          {{
+            !hasFolders && !running
+              ? "自动巡检只检查常用目录。请先添加一个可用的文件夹。"
+              : "每天巡检常用目录，每小时检查磁盘空间。空间不足或占用突增时提醒你。"
+          }}
+        </p>
       </div>
       <button
         type="button"
@@ -119,7 +113,8 @@ onMounted(() => void load(props.compact ? "summary" : "read"));
         aria-label="自动巡检"
         :aria-checked="!!running"
         :aria-busy="busy"
-        :disabled="busy || stale"
+        aria-describedby="patrol-hint"
+        :disabled="blocked"
         @click="load(running ? 'stop' : 'enable')"
       >
         {{
@@ -138,13 +133,16 @@ onMounted(() => void load(props.compact ? "summary" : "read"));
     </div>
     <button
       data-stop
-      v-else-if="running && !busy"
+      v-else-if="running && !hasFolders && !busy"
       :disabled="busy || stale"
       @click="load('stop')"
     >
       关闭旧版巡检与提醒
     </button>
-    <p v-else-if="!compact && data && !error">
+    <button v-else-if="data && !error" @click="emit('manage')">
+      在常用目录中管理自动巡检
+    </button>
+    <p v-if="!compact && data && !hasFolders && !running && !error">
       在「文件盘点」保存常用目录后，就能开启自动巡检。
     </p>
     <template v-if="!snoozed">
@@ -308,6 +306,15 @@ onMounted(() => void load(props.compact ? "summary" : "read"));
 }
 .patrol-switch[aria-checked="true"] i::after {
   transform: translateX(20px);
+}
+.patrol-row .patrol-switch:disabled {
+  cursor: not-allowed;
+  opacity: 1;
+  color: #70697c;
+  background: transparent;
+}
+.patrol-switch[aria-checked="false"]:disabled i {
+  background: #c9c5d2;
 }
 .patrol-switch[aria-busy="true"] {
   cursor: wait;

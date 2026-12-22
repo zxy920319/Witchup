@@ -246,6 +246,7 @@ async function run(
           message.value = "已导出 " + result.length + " 个常用目录。";
         rows.value = result;
         emit("changed", result);
+        if (kind === "remove" && inventory.state.patrol_enabled) void inventory.refresh();
       }
     }
   } catch (e) {
@@ -357,7 +358,7 @@ onBeforeUnmount(() => {
         >
           <RefreshCw :size="16" />
         </button>
-        <button class="outline" :disabled="busy" @click="run('add')">
+        <button data-add-folder class="outline" :disabled="busy" @click="run('add')">
           <Plus />添加文件夹
         </button>
         <details class="folder-menu">
@@ -379,13 +380,7 @@ onBeforeUnmount(() => {
         </details>
       </div>
     </div>
-    <p v-if="!rows.length" class="scope-note">
-      {{
-        suggested.length
-          ? "勾选推荐目录后，可以直接扫描，也可以加入常用目录。"
-          : "添加常用文件夹，或通过全盘扫描发现更多目录。"
-      }}
-    </p>
+    <slot name="patrol" :folders="rows" :pending="busy" />
     <section class="choice-list" v-show="rows.length">
       <div class="inv-bar">
         <small>已选择 {{ selected.length }} 个常用目录</small>
@@ -645,10 +640,6 @@ details[data-scan-choices] {
 }
 details[data-scan-choices] > summary {
   display: none;
-}
-.scope-note {
-  color: #605674;
-  margin: 5px 0 18px;
 }
 .scope-group,
 .scope-docker {

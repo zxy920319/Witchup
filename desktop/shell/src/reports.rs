@@ -97,7 +97,7 @@ impl Plan {
         self.early.retain(|root| *root != id);
         self.due = None;
         self.message = Some("已移除关联巡检目录。".into());
-        if !self.config.enabled() {
+        if self.config.roots.is_empty() {
             *self = Self::default();
         }
     }
@@ -830,6 +830,7 @@ mod patrol_tests {
             threshold: 30,
         };
         let mut p = Plan::default();
+        p.config.alerts = true;
         p.config.roots = vec![a.clone(), b.clone()];
         let change = |rule: Rule| {
             Outcome(
@@ -847,10 +848,13 @@ mod patrol_tests {
             )
         };
         p.publish(change(a.clone()));
-        p.publish(change(b));
+        p.publish(change(b.clone()));
         assert_eq!(p.growth.len(), 2);
         p.remove(a.id);
         p.publish(change(a));
         assert_eq!(p.growth.len(), 1);
+        assert!(p.config.alerts);
+        p.remove(b.id);
+        assert!(!p.config.enabled());
     }
 }

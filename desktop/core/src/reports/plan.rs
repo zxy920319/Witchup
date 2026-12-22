@@ -99,9 +99,13 @@ pub fn restore(dir: &Path) -> Result<Option<Config>> {
     if !cfg.persistent {
         return Err("not persistent".into());
     }
+    let had_roots = !cfg.roots.is_empty();
     let choices = saved::list(dir)?;
     cfg.roots
         .retain(|rule| choices.iter().any(|c| c.id == rule.id && c.label.is_some()));
+    if had_roots && cfg.roots.is_empty() {
+        return Ok(None);
+    }
     Ok(cfg.enabled().then_some(cfg))
 }
 pub fn acknowledge(dir: &Path, roots: &[Id]) -> Result<()> {
@@ -159,6 +163,7 @@ mod tests {
         let id = saved::remember(p, other.path())?;
         let mut cfg = Config {
             roots: vec![Rule { id, threshold: 30 }],
+            alerts: true,
             limit: 20,
             delta: 50,
             ..Default::default()

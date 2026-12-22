@@ -51,22 +51,32 @@ it("never arms on viewing or changing period, binds the export to the displayed 
 const empty = { rows: [], choices: [], plan: { alerts: false, roots: [] } };
 const saved = { ...empty, choices: [{ label: "D:/Work" }] };
 it.each([{ choices: [] }, { choices: [{ label: null }] }])(
-  "hides the monitor switch without usable folders %j",
+  "disables the visible patrol switch without usable folders %j",
   async ({ choices }) => {
     vi.mocked(invoke)
       .mockReset()
       .mockResolvedValue({ ...empty, choices });
-    const v = mount(Report, { props: { compact: true, size: String } });
+    const v = mount(Report, {
+      props: { compact: true, folders: choices, size: String },
+    });
     await flushPromises();
-    expect(v.find("[role=switch]").exists()).toBe(false);
-    expect(v.find(".patrol-panel").exists()).toBe(false);
+    const toggle = v.get("[role=switch]");
+    expect(toggle.attributes("disabled")).toBeDefined();
+    expect(v.get("#patrol-hint").text()).toContain("请先添加");
+    await toggle.trigger("click");
+    expect(invoke).not.toHaveBeenCalled();
     v.unmount();
   },
 );
 it("offers only a switch and leaves scope and rules to the host", async () => {
   const call = vi.mocked(invoke).mockReset().mockResolvedValue(saved);
   const v = mount(Report, {
-    props: { compact: true, size: String, enabled: false },
+    props: {
+      compact: true,
+      folders: saved.choices,
+      size: String,
+      enabled: false,
+    },
   });
   await flushPromises();
   expect(v.findAll("button")).toHaveLength(1);
@@ -181,12 +191,12 @@ it("offers snooze and ignore only for live alerts", async () => {
 it("blocks stale and duplicate clicks", async () => {
   const call = vi.mocked(invoke).mockReset().mockResolvedValue(saved);
   const v = mount(Report, {
-    props: { compact: true, size: String, stale: true },
+    props: { compact: true, folders: saved.choices, size: String, stale: true },
   });
   await flushPromises();
   const control = v.get("[role=switch]");
   await control.trigger("click");
-  expect(call).toHaveBeenCalledTimes(1);
+  expect(call).toHaveBeenCalledTimes(0);
   await v.setProps({ stale: false });
   let done!: (data: unknown) => void;
   call.mockReturnValueOnce(
@@ -196,7 +206,7 @@ it("blocks stale and duplicate clicks", async () => {
   );
   await control.trigger("click");
   await control.trigger("click");
-  expect(call).toHaveBeenCalledTimes(2);
+  expect(call).toHaveBeenCalledTimes(1);
   done(saved);
   await flushPromises();
   v.unmount();

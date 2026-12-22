@@ -89,7 +89,6 @@ it("keeps the metric, range and file filter through a round trip, with one activ
     .mockResolvedValueOnce(init)
     .mockResolvedValueOnce([summary])
     .mockResolvedValueOnce([row])
-    .mockResolvedValueOnce({ choices: [], plan: { roots: [], alerts: false }, rows: [] })
     .mockResolvedValueOnce(7)
     .mockResolvedValueOnce(readings)
     .mockResolvedValue(undefined);
@@ -2062,16 +2061,15 @@ it("never substitutes a combined or partial scan as a per-drive baseline",async(
  view.unmount();
 });
 
-it("controls patrol in system monitoring without starting CPU monitoring", async () => {
+it("keeps patrol visible in saved folders and only enables it with usable folders", async () => {
   let enabled = false, sequence = 1;
   mock.mockImplementation(async (op, args) => {
     if (op === "snapshot") return { ...init, sequence, patrol_enabled: enabled };
     if (op === "scans") return [];
+    if (op === "scan_choices") return args.action.kind === "add" ? [{ id: Array(16).fill(1), label: "D:/Work" }] : [];
     if (op === "patrol") {
-      if (args.action.kind !== "summary") {
-        enabled = args.action.kind === "enable";
-        sequence++;
-      }
+      enabled = args.action.kind === "enable";
+      sequence++;
       return { rows: [], choices: [{label:"D:/Work"}], plan: { alerts: enabled, root: null } };
     }
   });
@@ -2079,7 +2077,17 @@ it("controls patrol in system monitoring without starting CPU monitoring", async
   try {
     await flushPromises();
     await view.get("[data-monitor]").trigger("click");
-    const toggle = view.get('[role="switch"][aria-label="自动巡检"]');
+    const selector = '[role="switch"][aria-label="自动巡检"]';
+    expect(view.find(selector).exists()).toBe(false);
+    await view.get("[data-files]").trigger("click");
+    await view.get("[data-folder-scope]").trigger("click");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await flushPromises();
+    const toggle = view.get("[data-scan-choices] " + selector);
+    expect(toggle.attributes("disabled")).toBeDefined();
+    await view.get("[data-add-folder]").trigger("click");
+    await flushPromises();
+    expect(toggle.attributes("disabled")).toBeUndefined();
     expect(toggle.attributes("aria-checked")).toBe("false");
     await toggle.trigger("click");
     await flushPromises();
@@ -2088,8 +2096,10 @@ it("controls patrol in system monitoring without starting CPU monitoring", async
     await toggle.trigger("click");
     await flushPromises();
     expect(toggle.attributes("aria-checked")).toBe("false");
-    expect(view.find("[data-monitor-start]").exists()).toBe(true);
-    expect(mock.mock.calls.filter(([op]) => op === "patrol").map(([,args]) => args.action.kind)).toEqual(["summary", "enable", "stop"]);
+    await view.findAll(".choice button").find(b => b.text() === "移除")!.trigger("click");
+    await flushPromises();
+    expect(toggle.attributes("disabled")).toBeDefined();
+    expect(mock.mock.calls.filter(([op]) => op === "patrol").map(([,args]) => args.action.kind)).toEqual(["enable", "stop"]);
   } finally {
     view.unmount();
   }
