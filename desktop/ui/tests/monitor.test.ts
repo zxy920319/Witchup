@@ -39,6 +39,7 @@ it("requests a basic scope without optional service or PDH queries", async () =>
   });
   expect(v.text()).toContain("系统进程数");
   expect(v.text()).not.toContain("服务状态");
+  expect(v.text()).toContain("请先停止监控");
   expect(v.find('option[value="gpu"]').exists()).toBe(false);
   v.unmount();
 });
@@ -295,6 +296,7 @@ it("stops a stalled first read and drops its late reply", async () => {
 it("expires cached counters, capacity and services independently between reads", async () => {
   vi.useFakeTimers();
   const v = mount(LocalMonitor);
+  await v.get("[data-services]").setValue(true);
   const at_ms = Date.now();
   call.mockResolvedValueOnce(9).mockResolvedValueOnce([
     {
@@ -373,7 +375,7 @@ it("clears the whole trend on a mixed local generation and stops only the curren
 it("resumes the same grant and restores hidden samples without duplicate timers", async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-  const v = mount(LocalMonitor);
+  const v = mount(LocalMonitor,{props:{visible:true}});
   try {
     const first = { ...sample(5), at_ms: Date.now() };
     call.mockResolvedValueOnce(5).mockResolvedValueOnce([first]);
@@ -392,7 +394,8 @@ it("resumes the same grant and restores hidden samples without duplicate timers"
     await vi.advanceTimersByTimeAsync(2000);
     expect(v.findAll("tbody tr")).toHaveLength(2);
     expect(v.text()).toContain("77");
-    expect(call).toHaveBeenCalledTimes(4);
+    expect(call.mock.calls.filter(([cmd])=>cmd==="read_local")).toHaveLength(3);
+    expect(call.mock.calls.filter(([cmd])=>cmd==="system_timeline")).toHaveLength(1);
     expect(call).toHaveBeenLastCalledWith("read_local", { generation: 5 });
   } finally {
     hidden.mockRestore();
@@ -427,4 +430,43 @@ it("counts requests once and keeps conflicting evidence unknown", () => {
     waiting: 0,
     uncertain: 1,
   });
+});
+
+it("refreshes only the current grant and shows timeout, recovery and failed requests", async () => {
+  vi.useFakeTimers();
+  const v = mount(LocalMonitor);
+  expect(v.get("[data-services]").element.closest("details")).toBeNull();
+  await v.get("[data-services]").setValue(true);
+  const batch = (service_sequence: number, service_status: string) => [{
+    ...sample(7), service_sequence, service_status,
+    services: {
+      device: "local", generation: 7, source: "Windows SCM",
+      at_ms: Date.now(), ttl_ms: 45000,
+      items: [{name: "EventLog", state: "running"}],
+    },
+  }];
+  call.mockResolvedValueOnce(7).mockResolvedValueOnce(batch(1, "complete"));
+  await v.get("[data-monitor-start]").trigger("click");
+  await vi.advanceTimersByTimeAsync(0);
+  const refresh = v.get("[data-refresh-services]");
+  call.mockResolvedValueOnce(2);
+  await refresh.trigger("click");
+  expect(call).toHaveBeenLastCalledWith("refresh_services", { generation: 7 });
+  expect(refresh.text()).toContain("刷新中");
+  for (const [seq, status, message] of [
+    [1, "complete", "刷新中"],
+    [2, "timeout", "查询超时"],
+    [3, "complete", "核对完成"],
+  ] as const) {
+    call.mockResolvedValueOnce(batch(seq, status));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(v.text()).toContain(message);
+  }
+  call.mockRejectedValueOnce(new Error());
+  await refresh.trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("原因未知");
+  await v.get("[data-monitor-stop]").trigger("click");
+  expect(v.text()).not.toContain("EventLog");
+  v.unmount();
 });

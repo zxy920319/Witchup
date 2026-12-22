@@ -304,6 +304,68 @@ async fn local_residents(
     }).await.map_err(|_|"offline")?
 }
 #[tauri::command]
+async fn system_timeline(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    generation: Option<u64>,
+    local_after: u64,
+    hub_after: u64,
+) -> Option<witchup_core::monitor::timeline::Timeline> {
+    if window.label() != "main" || !window.is_visible().ok()? {
+        return None;
+    }
+    let state = app.state::<Arc<Desktop>>();
+    let desktop = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = {
+            let local = desktop.monitor.lock().ok()?;
+            match generation {
+                Some(id) => local.timeline(id, local_after, hub_after)?,
+                None => local.paused_history()?,
+            }
+        };
+        Some(snapshot.with_saved(local_after == 0, hub_after == 0))
+    })
+    .await
+    .ok()??;
+    if !window.is_visible().ok()? || state.monitor.lock().ok()?.cancellable() != generation {
+        return None;
+    }
+    Some(result)
+}
+#[tauri::command]
+async fn clear_monitor_history(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<(), ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    let desktop = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop
+            .monitor
+            .lock()
+            .map_err(|_| ())?
+            .clear_history()
+            .then_some(())
+            .ok_or(())
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[tauri::command]
+fn refresh_services(app: AppHandle, window: tauri::WebviewWindow, generation: u64) -> Option<u64> {
+    if window.label() != "main" || !window.is_visible().ok()? {
+        return None;
+    }
+    app.state::<Arc<Desktop>>()
+        .monitor
+        .lock()
+        .ok()?
+        .refresh_services(generation)
+}
+#[tauri::command]
 async fn read_local(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -560,9 +622,18 @@ async fn assistant_connection(
     if window.label() != "main" || !window.is_visible().unwrap_or(false) || !product_enabled() {
         return Err(());
     }
-    let dir = state.dir.clone();
+    let desktop = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let result = model_settings::assistant::settings(&dir, start, forget).map_err(|_| ())?;
+        let disconnect = forget.is_some();
+        let mut result =
+            model_settings::assistant::settings(&desktop.dir, start, forget).map_err(|_| ())?;
+        if disconnect {
+            desktop.monitor.lock().map_err(|_| ())?.sync_host(None);
+        }
+        if result["monitor"] == true {
+            result["monitorCheck"] =
+                serde_json::json!(desktop.monitor.lock().map_err(|_| ())?.monitor_check());
+        }
         if open {
             let url = result["link"].as_str().ok_or(())?;
             if !url.starts_with("https://") {
@@ -1310,6 +1381,30 @@ fn startup_guidance(version: Option<&str>) -> &'static str {
     }
 }
 
+fn sync_monitor_binding(state: &Arc<Desktop>) {
+    let enabled = state.job.lock().is_ok_and(|j| !j.paused && !j.quitting);
+    let start = state.monitor.lock().ok().and_then(|mut m| {
+        let lease = enabled
+            .then(model_settings::assistant::monitor_lease)
+            .flatten();
+        m.sync_host(lease)
+    });
+    if let Some((epoch, broker, stop)) = start {
+        let weak = Arc::downgrade(state);
+        tauri::async_runtime::spawn(witchup_core::monitor::mqtt::subscribe(
+            broker,
+            stop,
+            move |sample| {
+                if let Some(d) = weak.upgrade()
+                    && let Ok(mut m) = d.monitor.lock()
+                {
+                    m.host_event(epoch, sample);
+                }
+            },
+        ));
+    }
+}
+
 fn product_enabled() -> bool {
     cfg!(debug_assertions) || cfg!(feature = "local-rc") && WORKER_CERT.is_some() && PIN.is_some()
 }
@@ -1535,7 +1630,7 @@ fn main() {
                 model_query: Mutex::default(),
                 cpu_request: Mutex::default(),
                 rebuilding: Default::default(),
-                monitor: Mutex::default(),
+                monitor: Mutex::new(Local::with_history(&dir)),
                 revoked: Mutex::default(),
                 background: Mutex::default(),
                 observer: Default::default(),
@@ -1562,6 +1657,14 @@ fn main() {
                     drop(state);
                     std::thread::sleep(std::time::Duration::from_secs(8));
                   }
+                });
+                let weak=Arc::downgrade(app.state::<Arc<Desktop>>().inner());
+                std::thread::spawn(move||{
+                    while let Some(state)=weak.upgrade(){
+                        sync_monitor_binding(&state);
+                        drop(state);
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
                 });
                 proposal::finish_timer(app.handle().clone());
                 cleanup::removal::timer(app.handle().clone());
@@ -1647,7 +1750,7 @@ fn main() {
             let pause = item("pause", "暂停新任务")?;
             let stop_turn = item("stop_turn", "停止本次受托任务")?;
             let cancel = item("cancel", "取消当前扫描")?;
-            let stop_monitor = item("stop_monitor", "停止本机监控并清空趋势")?;
+            let stop_monitor = item("stop_monitor", "停止系统监控")?;
             let quit = item("exit", "退出 WuMode / Quit WuMode")?;
             let menu = Menu::with_items(
                 app,
@@ -1849,6 +1952,9 @@ fn main() {
             applications::app_settings,
             start_local,
             read_local,
+            refresh_services,
+            system_timeline,
+            clear_monitor_history,
             local_residents,
             explain_cpu,
             cancel_cpu,

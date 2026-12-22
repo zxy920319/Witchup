@@ -53,17 +53,35 @@ import type { SpaceSelection } from "./space";
 import AccessSettings from "./AccessSettings.vue";
 const settings = ref(false);
 const connected = ref<boolean>();
+const monitorLink = ref("checking");
 const projectScope = ref("正在检查…");
 const pendingDevice = ref("");
 let connectionTimer = 0,
   disposed = false;
 async function checkDevice() {
   try {
-    const link = await invoke<{ projects: number; phase?: string } | null>(
-      "assistant_connection",
-      { start: null, forget: null, open: false },
-    );
+    const link = await invoke<{
+      projects: number;
+      phase?: string;
+      monitor?: boolean;
+      monitorCheck?: string;
+    } | null>("assistant_connection", {
+      start: null,
+      forget: null,
+      open: false,
+    });
     connected.value = !!link?.projects;
+    monitorLink.value = !link
+      ? "unbound"
+      : link.projects
+        ? link.monitor
+          ? link.monitorCheck === "ready"
+            ? "enabled"
+            : link.monitorCheck === "denied" || link.monitorCheck === "offline"
+              ? link.monitorCheck
+              : "probing"
+          : "unsupported"
+        : (link.phase ?? "checking");
     projectScope.value = link?.projects
       ? "已连接 " + link.projects + " 个项目。"
       : !link
@@ -84,6 +102,7 @@ async function checkDevice() {
             : "待确认";
   } catch {
     connected.value = undefined;
+    monitorLink.value = "unavailable";
     projectScope.value = "暂时无法读取项目范围。";
   }
   if (!disposed) connectionTimer = window.setTimeout(checkDevice, 8000);
@@ -630,7 +649,7 @@ onUnmounted(() => {
       :class="{ selected: !settings && section === 'monitor' }"
       @click="openMonitor()"
     >
-      <Activity />本机监控
+      <Activity />系统监控
     </button>
     <button
       data-stop-monitor
@@ -639,7 +658,7 @@ onUnmounted(() => {
       @click="monitor?.stop()"
     >
       <Square />{{
-        retryStop ? "重试停止监控" : stopStatus || "停止监控并清空"
+        retryStop ? "重试停止监控" : stopStatus || "停止系统监控"
       }}
     </button>
     <small v-if="stopStatus && !monitoring" role="alert">{{
@@ -788,6 +807,8 @@ onUnmounted(() => {
     v-if="monitoring || monitorActive"
     v-show="monitoring"
     ref="monitor"
+    :hub="store.state.paused ? 'paused' : monitorLink"
+    @connect="settings = true"
     v-model:metric="metric"
     v-model:limit="historyLimit"
     :visible="monitoring"

@@ -68,16 +68,16 @@ it("keeps service details scoped to the selected device and grant and deduplicat
     },
   });
   await view.get("input").setValue("同名");
-  await view.get("button").trigger("click");
+  await view.get("button.detail").trigger("click");
   expect(view.findAll("ol li")).toHaveLength(2);
   expect(view.get("ol").text()).toContain("已停止");
-  await view.get("button").trigger("click");
+  await view.get("button.detail").trigger("click");
   expect(view.find("ol").exists()).toBe(false);
   expect(view.get("input").element.value).toBe("同名");
-  await view.get("button").trigger("click");
+  await view.get("button.detail").trigger("click");
   await view.setProps({ target: pi, snapshot: snap(pi, 99, "running") });
   expect(view.find("ol").exists()).toBe(false);
-  await view.get("button").trigger("click");
+  await view.get("button.detail").trigger("click");
   expect(view.text()).not.toContain("已停止");
   await view.setProps({ target: null });
   expect(view.find("ol").exists()).toBe(false);
@@ -127,7 +127,7 @@ it("does not revive a cleared service or listener from a delayed same-grant poll
   const v = mount(ServiceList, {
     props: { target: pc, snapshot: first, now: 100 },
   });
-  await v.get("button").trigger("click");
+  await v.get("button.detail").trigger("click");
   await v.setProps({ snapshot: null });
   expect(v.text()).not.toContain("11434");
   for (const at_ms of [90, 95]) {
@@ -138,7 +138,7 @@ it("does not revive a cleared service or listener from a delayed same-grant poll
   await v.setProps({ snapshot: { ...first, at_ms: 96 }, history: [first] });
   expect(v.text()).toContain("有监听");
   expect(v.find("ol").exists()).toBe(false);
-  await v.get("button").trigger("click");
+  await v.get("button.detail").trigger("click");
   expect(v.findAll("ol li")).toHaveLength(1);
   await v.setProps({ offline: true });
   expect(v.text()).not.toContain("同名服务");

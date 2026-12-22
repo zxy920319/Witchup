@@ -22,6 +22,8 @@ fn rows() -> [Reading; 3] {
         receive_bps: None,
         send_bps: None,
         services: None,
+        service_sequence: 0,
+        service_status: "",
         performance: None,
     })
 }

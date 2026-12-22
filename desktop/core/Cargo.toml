@@ -9,6 +9,9 @@ local-rc = []
 native-pair-test = []
 
 [dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi","Win32_Graphics_Dxgi_Common"] }
+rumqttc = {version="0.25.1",default-features=false,features=["use-native-tls"]}
+tokio = {version="1",features=["time","macros","sync"]}
 png = "0.18"
 base64 = "0.23"
 url = "2"
