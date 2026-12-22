@@ -68,34 +68,6 @@ impl Store {
         }
         Ok(())
     }
-    // The dependency parking API below still requires exactly two links.
-    // Migration may materialize one independent destination when all original
-    // names are pinned inside the separately selected, disjoint directories.
-    pub(crate) fn pin_consumers(&self, source: &File, count: u32) -> Result<Vec<File>> {
-        let key = id(source)?;
-        let paths = self.entries.get(&key).ok_or("unselected consumer")?;
-        if count < 2 || paths.len() + 1 != count as usize || count > 64 || links(source)? != count {
-            return Err("unaccounted consumer".into());
-        }
-        let mut names = std::collections::BTreeSet::new();
-        let mut pins = Vec::new();
-        for path in paths {
-            let parent = path.parent().ok_or("missing parent")?;
-            pins.extend(local_directory(parent)?);
-            if !names.insert((
-                id(&open(parent, true)?)?,
-                path.file_name().ok_or("missing name")?,
-            )) {
-                return Err("duplicate consumer".into());
-            }
-            let f = open(path, false)?;
-            if id(&f)? != key || links(&f)? != count {
-                return Err("changed consumer".into());
-            }
-            pins.push(f);
-        }
-        Ok(pins)
-    }
     pub(crate) fn verify(&self, path: &Path, f: File) -> Result<(File, Vec<File>)> {
         let identity = id(&f)?;
         let [other] = self

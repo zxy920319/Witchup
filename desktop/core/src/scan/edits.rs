@@ -145,7 +145,7 @@ fn pinned(path: &Path, write: bool) -> Result<File> {
     {
         return Err("unsafe file".into());
     }
-    crate::transfer::single_stream(path)?;
+    crate::file_checks::single_stream(path)?;
     Ok(f)
 }
 fn read(f: &mut File) -> Result<String> {

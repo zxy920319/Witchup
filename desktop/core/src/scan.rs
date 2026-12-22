@@ -836,20 +836,6 @@ impl Grant {
         }
         Ok((letter.to_ascii_uppercase() as char, total, free))
     }
-    pub(super) fn staging_root(&self) -> Result<&Path> {
-        self.check_root()?;
-        let root = self.root.to_string_lossy().to_lowercase();
-        if !self.hash
-            || self.root.parent().is_none()
-            || self
-                .excludes
-                .iter()
-                .any(|e| Path::new(e).starts_with(&root))
-        {
-            return Err("unavailable staging scope".into());
-        }
-        Ok(&self.root)
-    }
     pub fn revoke(&self) {
         self.live.store(false, Ordering::SeqCst)
     }

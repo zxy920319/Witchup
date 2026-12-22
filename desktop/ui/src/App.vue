@@ -26,7 +26,7 @@ import {
   Activity,
   Cpu,
   Boxes,
-  FolderSync,
+  FileSearch,
   CopyCheck,
   ListChecks,
   HardDrive,
@@ -111,13 +111,13 @@ import TaskHistory from "./TaskHistory.vue";
 
 const saved = ref<InstanceType<typeof SavedAnswer>>();
 import FileReview from "./FileReview.vue";
-import Staging from "./Staging.vue";
+import BackupReview from "./BackupReview.vue";
 import Cleanup from "./Cleanup.vue";
 type Section =
   | "files"
   | "history"
   | "monitor"
-  | "staging"
+  | "backups"
   | "cleanup"
   | "apps"
   | "tasks"
@@ -441,7 +441,7 @@ async function tick() {
       document.hidden
         ? 4000
         : store.busy ||
-            store.state.copy?.phase === "copying" ||
+            store.state.backup_review?.phase === "backup_checking" ||
             store.state.batch?.some((t) =>
               ["checking", "running", "sending", "syncing"].includes(t.status),
             ) ||
@@ -642,11 +642,11 @@ onUnmounted(() => {
     <details>
       <summary>更多本机工具</summary>
       <button
-        data-staging
-        :class="{ selected: !settings && section === 'staging' }"
-        @click="section = 'staging'"
+        data-backups
+        :class="{ selected: !settings && section === 'backups' }"
+        @click="section = 'backups'"
       >
-        <FolderSync />跨卷暂存
+        <FileSearch />旧版备份核对
       </button>
       <button
         data-apps
@@ -802,7 +802,7 @@ onUnmounted(() => {
     @tools="toolsPage"
     @prepare="prepareCleanup"
   />
-  <Staging v-else-if="section === 'staging'" />
+  <BackupReview v-else-if="section === 'backups'" />
   <TaskHistory
     :connected="connected"
     @settings="settings = true"

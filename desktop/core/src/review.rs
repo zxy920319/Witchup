@@ -37,15 +37,7 @@ mod estimate;
 pub use estimate::Estimate;
 #[path = "dependencies.rs"]
 mod dependencies;
-pub(crate) use dependencies::{CheckoutPair, SharedStore};
 pub use dependencies::{registrations, tree_usage};
-pub(crate) fn checkout_file(p: &Path) -> Result<File> {
-    let f = dependencies::exclusive(p)?;
-    if !f.metadata()?.is_file() {
-        return Err("not a file".into());
-    }
-    Ok(f)
-}
 pub use dependencies::{BuildTarget, CheckoutRemoval, DependencyPlan, LocalDelivery, SpaceChange, TreeHold};
 struct Identity(u64, [u8; 16]);
 pub(crate) fn checkout_identity(f: &File) -> Result<[u8; 32]> {
@@ -114,7 +106,7 @@ fn visit(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, [u8; 32]>) -> Resu
             continue;
         }
         let mut file = dependencies::exclusive(&e.path())?;
-        crate::transfer::single_stream(&e.path())?;
+        crate::file_checks::single_stream(&e.path())?;
         if links(&file)? != 1 {
             return Err("shared file".into());
         }

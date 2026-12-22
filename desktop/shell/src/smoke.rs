@@ -390,10 +390,10 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         }) {
             return Ok(94);
         }
-        w.eval("document.querySelector('[data-staging]')?.click()")?;
+        w.eval("if(!document.querySelector('[data-staging]')) document.querySelector('[data-backups]')?.click()")?;
         if !until(|| {
-            let _=w.eval("if(document.querySelector('main')?.textContent.includes('选择源和目标'))location.hash='staging'");
-            w.url().is_ok_and(|s| s.fragment() == Some("staging"))
+            let _=w.eval("if(document.querySelector('[data-backup-check]') && !document.querySelector('[data-stage-cache]'))location.hash='backups'");
+            w.url().is_ok_and(|s| s.fragment() == Some("backups"))
         }) {
             return Ok(98);
         }
@@ -420,25 +420,6 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
             .is_ok()
         {
             return Ok(95);
-        }
-        if std::env::var("WITCHUP_TEST_STAGE").as_deref() == Ok("1") {
-            let source = tmp.path().join("cache");
-            std::fs::create_dir(&source)?;
-            std::fs::write(source.join("test.bin"), b"fixture")?;
-            let target =
-                tempfile::tempdir_in(std::env::current_exe()?.parent().ok_or("exe parent")?)?;
-            if !vault::rehearsal(state.inner().clone(), &source, target.path())
-                || std::fs::read(source.join("test.bin"))? != b"fixture"
-                || std::fs::read(target.path().join("test.bin"))? != b"fixture"
-            {
-                return Ok(99);
-            }
-            if !until(|| {
-                let _=w.eval("if(document.querySelector('main')?.textContent.includes('复核已有 1 个'))location.hash='rechecked'");
-                w.url().is_ok_and(|s| s.fragment() == Some("rechecked"))
-            }) {
-                return Ok(100);
-            }
         }
         use witchup_core::cleanup as holds;
         let folder = tmp.path().join("retention");
@@ -1194,10 +1175,10 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(114);
     }
-    w.eval("document.querySelector('[data-staging]')?.click()")?;
+    w.eval("if(!document.querySelector('[data-staging]')) document.querySelector('[data-backups]')?.click()")?;
     if !until(|| {
-        let _=w.eval("if(document.querySelector('main')?.textContent.includes('选择源和目标'))location.hash='staging'");
-        w.url().is_ok_and(|s| s.fragment() == Some("staging"))
+        let _=w.eval("if(document.querySelector('[data-backup-check]') && !document.querySelector('[data-stage-cache]'))location.hash='backups'");
+        w.url().is_ok_and(|s| s.fragment() == Some("backups"))
     }) {
         return Ok(98);
     }
@@ -1230,24 +1211,6 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         .is_ok()
     {
         return Ok(95);
-    }
-    if std::env::var("WITCHUP_TEST_STAGE").as_deref() == Ok("1") {
-        let source = tmp.path().join("cache");
-        std::fs::create_dir(&source)?;
-        std::fs::write(source.join("test.bin"), b"fixture")?;
-        let target = tempfile::tempdir_in(std::env::current_exe()?.parent().ok_or("exe parent")?)?;
-        if !vault::rehearsal(state.inner().clone(), &source, target.path())
-            || std::fs::read(source.join("test.bin"))? != b"fixture"
-            || std::fs::read(target.path().join("test.bin"))? != b"fixture"
-        {
-            return Ok(99);
-        }
-        if !until(|| {
-            let _=w.eval("if(document.querySelector('main')?.textContent.includes('复核已有 1 个'))location.hash='rechecked'");
-            w.url().is_ok_and(|s| s.fragment() == Some("rechecked"))
-        }) {
-            return Ok(100);
-        }
     }
     use witchup_core::cleanup as holds;
     let folder = tmp.path().join("retention");

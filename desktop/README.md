@@ -88,7 +88,7 @@ For the legacy comparison, build both probes with `cargo build --locked --exampl
 
 For a local throughput sample build `cargo build --locked -p witchup-core --example profile` and run `python -I validation/compare.py <vault-repo> --profile`. The driver reuses 512 files of 64 KiB for three trials. The legacy timer covers collection and optional hashing. The desktop timer includes startup, an isolated Worker, handle validation and SQLite publication. Page time includes the first core query. Working sets are sampled for the core probe and its owned child at progress boundaries. Shared pages can be counted twice. Cancellation is measured from revocation after 32 results to return. These are development observations without webview rendering.
 
-The copy rehearsal requires the system temporary directory and the repository's target directory on separate local NTFS volumes. It uses disposable cache directories only. It checks CopyFile2, source and destination manifests, Junction creation, interruption and recovery from persisted records. There is no live switch command. The post-completion review tests use Git for Windows and generated repositories only. The review library expects trusted local Git and occupancy evidence and grants no removal authority.
+The post-completion review tests use Git for Windows and generated repositories only. The review library expects trusted local Git and occupancy evidence and grants no removal authority.
 
 The Task Coordinator stores local intent, receipt, evidence digests and acknowledgement state in the control database. Startup marks ambiguous interrupted work for reconciliation and reserves its workspace. Run `cargo test --locked -p witchup-core --test round` for the one-shot process fixture. The test uses an isolated child and a disposable effect file. Baseline identities and the successful delivery chain use synthetic evidence. This synthetic test has no live model dispatcher, Hub reporter or proposal writer. Only trusted host code may supply scope, permission and evidence to the library.
 
@@ -239,8 +239,6 @@ The synthetic migration rehearsal writes a fresh temporary SQLite backup, flushe
 
 The scanner omits credential YAML files and SQLite sidecars before delegation. The policy revision starts a fresh comparison scope. For same-size paths the scanner compares existing digests only when both scans have complete hashes. Unknown comparisons are counted separately, including protected files and hard links. Historical scans without comparison evidence keep that field unavailable. This comparison still requires a scoped enumeration.
 
-The two-volume CopyFile2 rehearsal verifies source identity and content before each copy and reads back the destination digest before recording its receipt. A changed source, cancellation or damaged destination prevents the switch. This remains a test-only operation.
-
 The scan transaction writes its checkpoint after the last entry. Later inserts, updates and deletes invalidate the affected checkpoint in the same SQLite transaction. Paging then requires a rebuild and the next scan cannot infer growth from the invalid snapshot. This also covers same-size metadata edits. It does not detect offline database replacement or tampering with the triggers themselves.
 
 ### Browsing the local inventory and task ledger
@@ -257,11 +255,9 @@ For a reproducible Windows comparison, build the debug file worker and the compa
 
 Open 受托任务 to read up to 100 recent local desktop admissions. Filter by tool, state or identifier, expand a ticket to inspect receipt timestamps and delivery status, and use 刷新 to reread. The page shows a local snapshot. It does not poll the provider or verify live process state. 查看结果 explicitly opens one saved text answer through the same checks as 上次文本结果. A delivered receipt alone cannot establish ticket acceptance.
 
-### Local review, selection and staging
+### Local review and selection
 
 Expand 清理建议 on a file row. Review uses the scan-time age, extension, directory rules and link count. It cannot infer an active writer. 未知 and old rows without verification data are never considered safe to delete. 定位文件 asks for the original directory again. The host resolves only a published scan and integer entry, checks the scope and stored file identity, pins the path and asks Windows Shell to select the file. The feature declines unsupported long Shell paths and missing or replaced entries. Re-scan older inventories before locating.
-
-跨卷暂存 requests two independent native selections. It checks both trees and asks for native confirmation of the paths and totals. The queue retains original data and never switches a live path. After interruption, reselect the same directories for a new preview and receipt verification. Changed or unrecognized destinations require review. The development smoke option `WITCHUP_TEST_STAGE=1` requires two local volumes. It uses synthetic directories and a test confirmation callback for cancellation, first copy and rechecking the same destination.
 
 ### Scheduling one native plan
 
@@ -319,12 +315,6 @@ The profile example reports independent scans and a baseline followed by reconci
 
 Paste a URL of the form https://github.com/owner/repository/pull/123 and confirm the native prompt. The debug host uses the installed GitHub CLI at its fixed installation path, checked against a build-time digest, with a restricted environment. An update to the CLI requires a new build. No credentials enter the WebView. This command queries only the selected GitHub pull request and, for a merged pull request, the corresponding branch and comparison. It rechecks the branch and pull before reporting inclusion. Changes, missing access or timeouts leave the result unconfirmed. The comparison with the previous local head is informational and does not establish repository ownership or grant removal authority.
 
-### Linked checkout recovery
-
-The separate checkout action in cross-volume staging requires two explicitly selected, idle linked checkouts of the same selected main repository on different volumes. Use different local branches at the same commit with matching indexes and loose branch refs. Prepare the recovery destination separately. It must already be registered with an initialized matching index, and its directory must contain only the Git marker or files from this exact interrupted queue. A normal populated checkout is unsuitable. The host checks both registrations and holds their metadata open during the operation. Only the two verified root markers are omitted. Generic directory staging still rejects Git metadata.
-
-Review the native summary before writing. Eligible untracked and ignored files are included. Protected files, links, submodules, unknown occupants or different revisions block the operation. After interruption, reselect the same roots for a fresh preview and verification of existing entries. Recovery to another volume uses a separate eligible empty checkout. The source remains available throughout. Branches, Git metadata and active paths are never switched or removed. The staged copy covers working-directory files. Keep separate backups of Git history, the index and local repository settings.
-
 ### Checking a current Hub delivery
 
 In a development build, set the build-time values `WITCHUP_EVIDENCE_PROJECT` and `WITCHUP_EVIDENCE_DEVICE` to the authorized project and device UUIDs. Set `WITCHUP_EVIDENCE_CLIENT_SHA256` to the reviewed lowercase SHA-256 of the installed native Client. Keep all three out of source control. The read-only check uses the current native Agent session and the pinned Client in the user's local bin directory. It cannot pair a device, authorize a delegated run or create a missing session.
@@ -335,12 +325,6 @@ Enter a ticket key alone to discover a single current PR. A second native prompt
 
 The reviewed Codex change path records the physical directory identity after the Hub acknowledges the apply intent and before writing. A different logical worktree ID cannot reserve the same physical checkout concurrently. Task history shows the reservation. Releasing it requires a confirmed withdrawal, the matching verified-change sequence and no outstanding receipts. Unknown writes stay reserved. Releasing a reservation preserves the directory and its Git registration. External checkouts cannot enroll by being scanned.
 
-### Offline package cache rehearsal
-
-Stop all users of the source cache. Select the cache root and an empty directory on another volume. Use cache mode for the empty uv guard and a closed pnpm v11 index. The index must have the expected two tables, pass a read-only SQLite check and have no journal sidecars. Project directory symlinks remain at the source. When packages use hard links, select all matching dependency directories (1–16 disjoint roots). Each shared package file must have at most 64 names including the cache entry. Every consumer must be independently verified and held open during copying. Unknown links and active indexes block the operation. Destination files are independent.
-
-The rehearsal setting is private to the desktop test flow. To reverse it before writing to either copy, select the same roots in the same order and the same set of dependency directories in any order if applicable. This operation does not change global tool settings. Keep the originals and avoid concurrent writes. The offline test uses generated packages and local archives, so it does not measure remote cache hit rates.
-
 ### Reversible delegated checkout hold
 
 Stop writers and select one completed linked checkout and its main repository in the debug desktop. Provide the Hub ticket key and optionally a PR to disambiguate. Approval is local and defaults to No. The host checks a released assignment, the current Hub delivery and GitHub inclusion, checks the local target, compares the full index tree to the commit and uses the isolated worker to compare the actual file bytes. Reconfirming triggers a second delivery check. Unregistered trees, detached or packed refs, unsupported objects (including objects above 256 KiB), converted line endings, extra entries, active locks and uncertain states are retained.
@@ -349,7 +333,7 @@ A hold locks the original Git registration and moves the directory beside it wit
 
 ### Checking inactive legacy backups
 
-In staging, select closed standalone copies from a single installation. Use a separate run for each Assistant variant. The native picker allows up to 16 files totaling 64 MiB. Keep the original file names. Supported inputs include settings.json, known_runtime.json, scopes.json, bench.json, worktree-inventory-v1.json, jobs.json, win32-x64.json, job.json, home.json, timeline.sqlite, actions.db, activity.sqlite, executions.sqlite and reviews.sqlite. SQLite backups must use rollback journal format with no journal, WAL or shared memory companions. User-selected review omits device and model credentials and encrypted edit batches. It checks two repeat imports against independent memory restores and returns only aggregate counts. No pending entry enables an action.
+In 旧版备份核对, select closed standalone copies from a single installation. Use a separate run for each Assistant variant. The native picker allows up to 16 files totaling 64 MiB. Keep the original file names. Supported inputs include settings.json, known_runtime.json, scopes.json, bench.json, worktree-inventory-v1.json, jobs.json, win32-x64.json, job.json, home.json, timeline.sqlite, actions.db, activity.sqlite, executions.sqlite and reviews.sqlite. SQLite backups must use rollback journal format with no journal, WAL or shared memory companions. User-selected review omits device and model credentials and encrypted edit batches. It checks two repeat imports against independent memory restores and returns only aggregate counts. No pending entry enables an action.
 
 ### Reviewing build inputs
 

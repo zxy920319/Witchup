@@ -72,7 +72,7 @@ impl DependencyPlan<'_> {
                 {
                     return Err("unsafe file".into());
                 }
-                crate::transfer::single_stream(&path)?;
+                crate::file_checks::single_stream(&path)?;
                 let mut h = Sha256::new();
                 h.update(id(&file)?);
                 h.update(meta.last_write_time().to_le_bytes());

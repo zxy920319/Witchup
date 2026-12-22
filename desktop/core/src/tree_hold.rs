@@ -113,7 +113,7 @@ fn lock_file(state: &Path, admin: &Path, token: &str) -> Result<File> {
     {
         return Err("foreign lock".into());
     }
-    crate::transfer::single_stream(&path)?;
+    crate::file_checks::single_stream(&path)?;
     let mut text = String::new();
     f.read_to_string(&mut text)?;
     let stored: [u8; 24] = control(state)?.query_row(

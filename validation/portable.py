@@ -56,7 +56,7 @@ def run():
         assert b"witchup-smoke-" in exe.read_bytes(), "use the dedicated smoke build"
         env = {k: os.environ[k] for k in ("SystemRoot","ProgramFiles","ProgramFiles(x86)",
                "TEMP","TMP","USERPROFILE","LOCALAPPDATA","APPDATA","ComSpec","SystemDrive")}
-        env.update(WEBVIEW2_USER_DATA_FOLDER=str(base/"web"),WITCHUP_TEST_STAGE="1",
+        env.update(WEBVIEW2_USER_DATA_FOLDER=str(base/"web"),
                    PATH=str(Path(os.environ["SystemRoot"])/"System32"))
         check = subprocess.run([exe,"doctor"], cwd=install, env=env, capture_output=True, timeout=15)
         assert check.returncode == 0 and b"Worker=true" in check.stdout
