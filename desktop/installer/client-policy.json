@@ -6,6 +6,10 @@
     {
       "sha256": "80656946cf1b6230e70e98d0aae37636a891220edaf6a0ad071ea84ea0104aae",
       "publisher": "75809A309210F8FA716BA6BA331E6A0A873075DD"
+    },
+    {
+      "publisher": "75809A309210F8FA716BA6BA331E6A0A873075DD",
+      "sha256": "6b2102d1837004bdcbaee966f7af0eb1d273e4dfde6df3c39d2bd35ad57259d2"
     }
   ],
   "revoked": []
