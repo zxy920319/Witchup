@@ -43,3 +43,18 @@ it("keeps all sibling repositories after 32 saves and prefers roots over large n
     Array.from({ length: 100 }, (_, i) => i),
   );
 });
+
+it("curates noisy categories independently and keeps every sibling repository", () => {
+  const rows = Array.from({ length: 7000 }, (_, i) => ({
+    ...group("D:\\tools\\plugins\\p" + i, i, "plugins", "候选目录"),
+    bytes: i + 1,
+  }));
+  rows.push(
+    ...Array.from({ length: 50 }, (_, i) => group("D:\\dev\\r" + i, i)),
+  );
+  const picked = suggest(rows, []);
+  expect(picked.filter((r) => r.kind === "projects")).toHaveLength(50);
+  expect(
+    picked.filter((r) => r.kind === "plugins").map((r) => r.index),
+  ).toEqual([6999, 6998, 6997]);
+});

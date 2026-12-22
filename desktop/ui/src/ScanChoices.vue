@@ -551,8 +551,8 @@ onBeforeUnmount(() => {
           }}
         </button>
       </div>
-      <small v-if="scanId && scanId !== inventory.last?.id"
-        >依据各磁盘最近一次扫描推荐，保存前会核对目录是否可用。</small
+      <small
+        >按工作区选择仓库，也可单独勾选。模型、工具和缓存只推荐占用较大的目录。</small
       >
       <div class="recommend-list">
         <details

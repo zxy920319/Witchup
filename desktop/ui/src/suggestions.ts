@@ -17,6 +17,15 @@ const priority = [
   "plugins",
   "cache",
 ];
+// Curate tools separately so thousands of generated plugins cannot bury repositories.
+const highlights = new Map([
+  ["models", 10],
+  ["agents", 5],
+  ["skills", 5],
+  ["plugins", 3],
+  ["mcp", 3],
+  ["cache", 3],
+]);
 const noise =
   /\\(windows|program files( \(x86\))?|programdata|samples|examples|testdata|fixtures|node_modules|\.git|target|dist|\.venv|vendor|\.sites-checkout|\.chrome[^\\]*profile|extensions|chrome|\.worktrees|worktrees|tmp|temp|\.cache|\.cargo|\.npm|\.pnpm-store|\$recycle\.bin|system volume information)(\\|$)/i;
 export function suggest(rows: Candidate[], saved: (string | null)[]) {
@@ -45,9 +54,12 @@ export function suggest(rows: Candidate[], saved: (string | null)[]) {
         a.path.localeCompare(b.path),
     );
   const result: Candidate[] = [];
+  const remaining = new Map(highlights);
   const selected = new Set<string>();
   const ancestors = new Set<string>();
   for (const row of candidates) {
+    const left = remaining.get(row.kind);
+    if (left === 0 || (left !== undefined && !row.bytes)) continue;
     const k = key(row.path);
     // A saved dependency must never suppress its enclosing repository.
     if (
@@ -67,6 +79,7 @@ export function suggest(rows: Candidate[], saved: (string | null)[]) {
     )
       continue;
     result.push(row);
+    if (left !== undefined) remaining.set(row.kind, left - 1);
     selected.add(k);
     parents.forEach((p) => ancestors.add(p));
   }
