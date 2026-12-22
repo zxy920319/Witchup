@@ -41,7 +41,7 @@ impl Config {
     }
     pub fn validate(&self) -> Result<()> {
         if !self.enabled()
-            || self.roots.len() > 32
+            || self.roots.len() > saved::MAX_CHOICES
             || self.volumes.len() > 26
             || self.limit == 0
             || self.delta == 0
@@ -86,7 +86,7 @@ pub fn restore(dir: &Path) -> Result<Option<Config>> {
     let c = store(dir)?;
     let Some(bytes) = c
         .query_row(
-            "SELECT sealed FROM patrol_consent WHERE slot=1 AND length(sealed)<=65536",
+            "SELECT sealed FROM patrol_consent WHERE slot=1 AND length(sealed)<=131072",
             [],
             |r| r.get::<_, Vec<u8>>(0),
         )

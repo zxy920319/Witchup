@@ -551,8 +551,8 @@ fn automatic_plan(choices: &[saved::Choice], since: i64) -> Result<Config, Strin
     if folders.is_empty() {
         return Err("请先在「文件盘点」保存常用目录".into());
     }
-    if folders.len() > 32 {
-        return Err("最多巡检 32 个独立目录，请在「文件盘点」合并或减少常用目录。".into());
+    if folders.len() > saved::MAX_CHOICES {
+        return Err("最多巡检 512 个独立目录，请在「文件盘点」合并或减少常用目录。".into());
     }
     let config = Config {
         roots: folders
@@ -755,10 +755,12 @@ mod patrol_tests {
     #[test]
     fn automatic_plan_requires_folders_and_avoids_duplicate_scans() {
         let choice = |n, path: &str| saved::Choice {
+            category: None,
             id: [n; 16],
             label: Some(path.into()),
         };
         let unavailable = saved::Choice {
+            category: None,
             id: [0; 16],
             label: None,
         };
@@ -785,7 +787,7 @@ mod patrol_tests {
         let many: Vec<_> = (0..33)
             .map(|n| choice(n, &format!(r"D:\folder{n}")))
             .collect();
-        assert!(automatic_plan(&many, 1).is_err());
+        assert_eq!(automatic_plan(&many, 1).unwrap().roots.len(), 33);
     }
     #[test]
     fn idle_missed_manual_retry_and_early_scan() {

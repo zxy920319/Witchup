@@ -16,19 +16,30 @@ it("keeps original scan indices and skips overlaps and system trees", () => {
   ];
   expect(suggest(rows, ["d:\\MODELS"]).map((r) => r.index)).toEqual([1]);
   expect(suggest(rows, ["d:\\DEV\\repo\\x"]).map((r) => r.index)).toEqual([
-    3, 2,
+    1, 3,
   ]);
-  expect(
-    suggest(rows, ["d:\\DEV\\repo\\nested\\x"]).map((r) => r.index),
-  ).toEqual([3]);
+  expect(suggest(rows, ["d:\\DEV\\repo"]).map((r) => r.index)).toEqual([3]);
 });
-it("reserves slots for other categories and honors saved capacity", () => {
+it("keeps all sibling repositories after 32 saves and prefers roots over large nested tools", () => {
   const rows = Array.from({ length: 100 }, (_, i) =>
     group("D:\\projects\\r" + i, i),
   );
-  rows.push(group("D:\\cache\\npm", 100, "cache"));
-  expect(suggest(rows, Array(30).fill(null)).map((r) => r.index)).toEqual([
-    0, 100,
-  ]);
-  expect(suggest(rows, Array(32).fill(null))).toEqual([]);
+  rows.unshift(
+    group("D:\\projects\\r0\\big", -100, "models"),
+    group("D:\\projects\\r1\\nested", -50),
+  );
+  for (const name of [
+    "vendor",
+    "Extensions",
+    "target",
+    "node_modules",
+    ".chrome-preview-profile",
+    "temp",
+  ])
+    rows.push(group("D:\\other\\" + name + "\\dependency", 999));
+  const result = suggest(rows, Array(32).fill("C:\\other"));
+  expect(result).toHaveLength(100);
+  expect(result.map((r) => r.index)).toEqual(
+    Array.from({ length: 100 }, (_, i) => i),
+  );
 });

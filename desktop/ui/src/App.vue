@@ -269,6 +269,14 @@ const pane = ref<"results" | "scope" | "disk">();
 const activePane = computed(
   () => pane.value ?? (store.last ? "results" : "disk"),
 );
+// Keep drive discoveries available after a narrow folder scan.
+const catalogId = computed(() => {
+  if (activePane.value !== "scope" || store.archived || store.combined)
+    return store.last?.id;
+  return store.history.find(scan => scan.available &&
+    ["complete", "partial"].includes(scan.status) &&
+    scan.ranges?.some(range => /(^| · )[a-z]:\\$/i.test(range)))?.id ?? store.last?.id;
+});
 const category = ref("map");
 const duplicatePanel = ref(false);
 function driveSource(range: string) {
@@ -1092,7 +1100,7 @@ onUnmounted(() => {
         :size="size"
         @started="pane='results';category='map';windowToTop()"
         :catalog="catalogPanel"
-        :scan-id="store.last?.id"
+        :scan-id="catalogId"
         @changed="diskPanel?.reconcileChoices($event);projectPanel?.updateChoices($event)"
         :hash="hash"
         :reconcile="reconcile"
@@ -1258,8 +1266,8 @@ onUnmounted(() => {
       <ScanCatalog
         ref="catalogPanel"
         :issue="resultIssue"
-        :key="store.last.id"
-        :id="store.last.id"
+        :key="catalogId"
+        :id="catalogId ?? store.last.id"
         :size="size"
         @settings="
           modelSettings = true;

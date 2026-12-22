@@ -4,7 +4,7 @@ use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 const LIST: i32 = 101;
 
 fn lines(names: &[String]) -> Result<Vec<u16>, String> {
-    if !(1..=32).contains(&names.len())
+    if !(1..=witchup_core::saved::MAX_CHOICES).contains(&names.len())
         || names.iter().any(|name| {
             name.is_empty()
                 || name.encode_utf16().count() > 1400
@@ -155,8 +155,8 @@ pub(super) fn confirm(
 mod tests {
     use super::*;
     #[test]
-    fn native_list_displays_all_32_long_paths() {
-        let names: Vec<_> = (0..32)
+    fn native_list_displays_all_64_long_paths() {
+        let names: Vec<_> = (0..64)
             .map(|i| format!(r"D:\{}\{}", i, "字".repeat(1370)))
             .collect();
         let data = lines(&names).unwrap();
@@ -192,6 +192,6 @@ mod tests {
         for bad in ["", "a\nb", "a\0b", "a\u{202e}b"] {
             assert!(lines(&[bad.into()]).is_err());
         }
-        assert!(lines(&vec!["x".into(); 33]).is_err());
+        assert!(lines(&vec!["x".into(); 513]).is_err());
     }
 }

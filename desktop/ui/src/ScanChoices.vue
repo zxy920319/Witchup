@@ -26,7 +26,7 @@ const props = defineProps<{
   scanId?: number;
   size?: (n: number) => string;
 }>();
-type Choice = { id: number[]; label: string | null };
+type Choice = { id: number[]; label: string | null; category?: string | null };
 const rows = ref<Choice[]>([]),
   busy = ref(false),
   error = ref("");
@@ -35,6 +35,48 @@ const suggested = computed(() =>
   [
     ...(props.catalog?.recommendations(rows.value.map((r) => r.label)) ?? []),
   ].sort((a, b) => b.bytes - a.bytes),
+);
+type Recommendation = (typeof suggested.value)[number];
+const workspaces = computed(() => {
+  const groups = new Map<string, Recommendation[]>();
+  for (const r of suggested.value) {
+    if (r.marker !== "Git 仓库") continue;
+    const parent = r.path.slice(0, r.path.lastIndexOf("\\"));
+    if (parent.length < 3) continue;
+    const k = parent.toLowerCase();
+    const group = groups.get(k) ?? [];
+    group.push(r);
+    groups.set(k, group);
+  }
+  return [...groups.values()]
+    .filter((items) => items.length > 1)
+    .map((items) => ({
+      path: items[0].path.slice(0, items[0].path.lastIndexOf("\\")),
+      items,
+    }))
+    .sort((a, b) => b.items.length - a.items.length);
+});
+const others = computed(() => {
+  const grouped = new Set(workspaces.value.flatMap((g) => g.items));
+  return suggested.value
+    .filter((r) => !grouped.has(r))
+    .sort((a, b) => rank(a) - rank(b));
+});
+function rank(r: Recommendation) {
+  if (r.marker === "Git 仓库") return 0;
+  if (r.marker === "Git 工作树或子模块") return 4;
+  if (r.kind === "cache") return 3;
+  return r.kind === "models" ? 1 : 2;
+}
+function toggleWorkspace(items: Recommendation[], checked: boolean) {
+  const paths = new Set(items.map((r) => r.path));
+  chosen.value = [
+    ...chosen.value.filter((p) => !paths.has(p)),
+    ...(checked ? [...paths] : []),
+  ];
+}
+const previewCount = computed(() =>
+  Math.min(5, others.value.filter((r) => rank(r) < 4).length),
 );
 const expanded = ref(false);
 const chosen = computed({
@@ -74,9 +116,21 @@ const selected = computed({
 const selectedRows = computed(() =>
   rows.value.filter((r) => r.label && selected.value.includes(r.id)),
 );
+const scanRecommendations = computed(() =>
+  suggested.value.filter(
+    (r) =>
+      chosen.value.includes(r.path) &&
+      !selectedRows.value.some((parent) =>
+        pathKey(r.path).startsWith(pathKey(parent.label!)),
+      ),
+  ),
+);
 const outerRows = computed(() =>
   selectedRows.value.filter(
     (r) =>
+      !scanRecommendations.value.some((parent) =>
+        pathKey(r.label!).startsWith(pathKey(parent.path)),
+      ) &&
       !selectedRows.value.some(
         (other) =>
           other !== r &&
@@ -86,7 +140,7 @@ const outerRows = computed(() =>
   ),
 );
 const scanCount = computed(
-  () => outerRows.value.length + accepted.value.length,
+  () => outerRows.value.length + scanRecommendations.value.length,
 );
 const emit = defineEmits<{ changed: [Choice[]]; started: [] }>();
 watch(
@@ -172,10 +226,10 @@ async function run(
   try {
     if (kind === "start") {
       if (
-        additional && accepted.value.length
+        additional && scanRecommendations.value.length
           ? await invoke<boolean>("scan_suggestions", {
               id: props.scanId,
-              indices: accepted.value,
+              indices: scanRecommendations.value.map((r) => r.index),
               ids: id ? [id, ...additional] : [],
               minimum: 0,
               hash: false,
@@ -246,7 +300,8 @@ async function run(
           message.value = "已导出 " + result.length + " 个常用目录。";
         rows.value = result;
         emit("changed", result);
-        if (kind === "remove" && inventory.state.patrol_enabled) void inventory.refresh();
+        if (kind === "remove" && inventory.state.patrol_enabled)
+          void inventory.refresh();
       }
     }
   } catch (e) {
@@ -285,6 +340,7 @@ const groups = computed(() => {
   for (const r of rows.value) {
     const path = r.label?.toLowerCase() ?? "";
     const tag =
+      r.category ??
       inventory.knownGroups[path] ??
       (/comfyui|models|stable-diffusion/.test(path)
         ? "模型与绘画"
@@ -358,7 +414,12 @@ onBeforeUnmount(() => {
         >
           <RefreshCw :size="16" />
         </button>
-        <button data-add-folder class="outline" :disabled="busy" @click="run('add')">
+        <button
+          data-add-folder
+          class="outline"
+          :disabled="busy"
+          @click="run('add')"
+        >
           <Plus />添加文件夹
         </button>
         <details class="folder-menu">
@@ -490,9 +551,53 @@ onBeforeUnmount(() => {
           }}
         </button>
       </div>
+      <small v-if="scanId && scanId !== inventory.last?.id"
+        >依据磁盘扫描 #{{ scanId }} 推荐，保存前会核对目录是否可用。</small
+      >
       <div class="recommend-list">
+        <details
+          v-for="(group, i) in workspaces"
+          :key="group.path"
+          class="workspace"
+          :open="i === 0"
+        >
+          <summary>
+            <input
+              type="checkbox"
+              :aria-label="'选择工作区 ' + group.path"
+              :checked="group.items.every((r) => chosen.includes(r.path))"
+              :indeterminate="
+                group.items.some((r) => chosen.includes(r.path)) &&
+                !group.items.every((r) => chosen.includes(r.path))
+              "
+              :disabled="busy || inventory.busy"
+              @click.stop
+              @change="
+                toggleWorkspace(
+                  group.items,
+                  ($event.target as HTMLInputElement).checked,
+                )
+              "
+            />
+            <span
+              ><b>{{ basename(group.path) }}</b
+              ><small>{{ group.path }}</small></span
+            >
+            <strong>{{ group.items.length }} 个 Git 仓库</strong>
+          </summary>
+          <label v-for="r in group.items" :key="r.path" :title="r.path">
+            <input
+              type="checkbox"
+              v-model="chosen"
+              :value="r.path"
+              :disabled="busy || inventory.busy"
+            />
+            <span>{{ basename(r.path) }}</span>
+            <small>{{ size?.(r.bytes) }}</small>
+          </label>
+        </details>
         <label
-          v-for="r in expanded ? suggested : suggested.slice(0, 5)"
+          v-for="r in expanded ? others : others.slice(0, previewCount)"
           :key="r.path"
         >
           <input
@@ -509,7 +614,7 @@ onBeforeUnmount(() => {
         </label>
       </div>
       <button
-        v-if="suggested.length > 5"
+        v-if="others.length > previewCount"
         class="inv-link show-all"
         @click="expanded = !expanded"
         :aria-expanded="expanded"
@@ -517,7 +622,7 @@ onBeforeUnmount(() => {
         {{
           expanded
             ? "收起推荐"
-            : "查看其余 " + (suggested.length - 5) + " 个目录"
+            : "查看其余 " + (others.length - previewCount) + " 个目录"
         }}
       </button>
     </section>
@@ -555,7 +660,13 @@ onBeforeUnmount(() => {
           </p>
         </details>
         <span v-else>请选择要扫描的目录</span>
-        <small v-if="scanCount > 32">一次最多扫描 32 个位置</small>
+        <small v-if="accepted.length && rows.length + accepted.length > 512"
+          >常用目录还可保存 {{ 512 - rows.length }} 项</small
+        >
+        <small v-if="scanCount > 512">一次最多选择 512 个位置</small>
+        <small v-else-if="scanCount > 32"
+          >分 {{ Math.ceil(scanCount / 32) }} 批扫描，结果合并显示</small
+        >
         <small v-else-if="scanCount < total"
           >子目录随上层一起扫描，共 {{ scanCount }} 个位置</small
         >
@@ -566,7 +677,11 @@ onBeforeUnmount(() => {
           v-if="accepted.length"
           class="outline"
           data-save-selected
-          :disabled="busy || catalog?.loadingSuggestions()"
+          :disabled="
+            busy ||
+            rows.length + accepted.length > 512 ||
+            catalog?.loadingSuggestions()
+          "
           @click="run('save')"
         >
           加入常用目录（{{ accepted.length }}）
@@ -577,7 +692,7 @@ onBeforeUnmount(() => {
           :disabled="
             busy ||
             !scanCount ||
-            scanCount > 32 ||
+            scanCount > 512 ||
             inventory.stale ||
             inventory.busy ||
             inventory.state.paused ||
@@ -716,6 +831,39 @@ details[data-scan-choices] > summary {
 }
 .recommend-list {
   margin: 14px 0;
+}
+.workspace {
+  margin: 8px 0;
+  border: 1px solid #e6e1f1;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.workspace summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  background: #f6f4fb;
+  cursor: pointer;
+}
+.workspace summary span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.workspace summary strong {
+  font-size: 13px;
+  color: #6042a2;
+}
+.workspace summary::after {
+  content: "›";
+  font-size: 20px;
+}
+.workspace[open] summary::after {
+  transform: rotate(90deg);
+}
+.recommend-list .workspace label {
+  padding: 8px 16px 8px 40px;
 }
 .recommend-list label {
   display: flex;

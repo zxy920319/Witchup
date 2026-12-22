@@ -243,3 +243,88 @@ it("deduplicates children and lets users drop unavailable paths without deleting
   );
   v.unmount();
 });
+
+it("selects a workspace, supports exceptions and excludes worktrees from group selection", async () => {
+  const items = ["one", "two", "linked"].map((name, index) => ({
+    path: "D:\\Personal Projects\\" + name,
+    index,
+    bytes: 100,
+    marker: index === 2 ? "Git 工作树或子模块" : "Git 仓库",
+    kind: "projects",
+    title: "项目",
+  }));
+  const catalog = {
+    recommendations: () => items,
+    loadingSuggestions: () => false,
+  };
+  const v = mount(ScanChoices, {
+    props: {
+      hash: false,
+      reconcile: false,
+      catalog: catalog as never,
+      scanId: 8,
+    },
+  });
+  const group = v.get(".workspace summary input");
+  await group.setValue(true);
+  expect(v.get("[data-save-selected]").text()).toContain("2");
+  await v.get(".workspace label input").setValue(false);
+  expect(v.get("[data-save-selected]").text()).toContain("1");
+  expect((group.element as HTMLInputElement).indeterminate).toBe(true);
+  call.mockResolvedValueOnce(undefined).mockResolvedValueOnce([]);
+  await v.get("[data-save-selected]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith("use_groups", {
+    id: 8,
+    indices: [1],
+    save: true,
+  });
+  v.unmount();
+});
+
+it("keeps the saved category and scans a selected ancestor only once", async () => {
+  const catalog = {
+    recommendations: () => [
+      {
+        path: "D:\\dev\\repo",
+        index: 7,
+        bytes: 100,
+        marker: "Git 仓库",
+        kind: "projects",
+        title: "Git 仓库",
+      },
+    ],
+    loadingSuggestions: () => false,
+  };
+  const v = mount(ScanChoices, {
+    props: {
+      hash: false,
+      reconcile: false,
+      catalog: catalog as never,
+      scanId: 8,
+    },
+  });
+  const store = useInventory();
+  store.state.ready = true;
+  store.knownGroups = {};
+  call
+    .mockResolvedValueOnce([
+      {
+        id: Array(16).fill(7),
+        label: "D:\\dev\\repo\\child",
+        category: "开发项目",
+      },
+    ])
+    .mockResolvedValueOnce(false);
+  await v.get("[data-refresh-choices]").trigger("click");
+  await flushPromises();
+  expect(v.get(".scope-group").text()).toContain("开发项目");
+  await v.get(".recommend-list input").setValue(true);
+  await v.get("[data-scan-selected]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith(
+    "scan_suggestions",
+    expect.objectContaining({ indices: [7], ids: [] }),
+  );
+  v.unmount();
+});

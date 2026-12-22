@@ -1243,18 +1243,22 @@ fn run_scan(
                 progress(s, None)
             })?;
         } else {
-            for grant in grant.roots() {
-                Walker {
-                    refresh: refresh.as_deref_mut(),
-                    pending: Vec::with_capacity(32),
-                    grant,
-                    worker: &mut worker,
-                    launch: &launch,
-                    db: &tx,
-                    summary: &mut summary,
-                    progress: &mut progress,
+            let roots: Vec<_> = grant.roots().collect();
+            for batch in roots.chunks(32) {
+                grant.check()?;
+                for &grant in batch {
+                    Walker {
+                        refresh: refresh.as_deref_mut(),
+                        pending: Vec::with_capacity(32),
+                        grant,
+                        worker: &mut worker,
+                        launch: &launch,
+                        db: &tx,
+                        summary: &mut summary,
+                        progress: &mut progress,
+                    }
+                    .walk(&grant.root, 0)?;
                 }
-                .walk(&grant.root, 0)?;
             }
         }
         grant.check()?;

@@ -108,11 +108,11 @@ struct FolderBackup {
 }
 
 fn parse_backup(data: &[u8]) -> Result<Vec<String>, String> {
-    let error = "请使用 WuMode 导出的本地目录备份（最多 32 项）";
+    let error = "请使用 WuMode 导出的本地目录备份（最多 512 项）";
     let backup: FolderBackup = serde_json::from_slice(data).map_err(|_| error)?;
-    if data.len() > 262144
+    if data.len() > 4194304
         || backup.version != 1
-        || !(1..=32).contains(&backup.paths.len())
+        || !(1..=saved::MAX_CHOICES).contains(&backup.paths.len())
         || backup.paths.iter().any(|s| {
             let b = s.as_bytes();
             b.len() < 3
@@ -205,7 +205,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
             let mut data = Vec::new();
             std::fs::File::open(path)
                 .map_err(|_| "无法打开备份")?
-                .take(262145)
+                .take(4194305)
                 .read_to_end(&mut data)
                 .map_err(|_| "读取失败")?;
             let paths = parse_backup(&data)?;
@@ -230,7 +230,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
                     .map(std::path::PathBuf::from)
                     .collect::<Vec<_>>(),
             )
-            .map_err(|_| "未导入。请核对目录是否可访问、身份是否变化及 32 项上限。原范围保留。")?;
+            .map_err(|_| "未导入。请核对目录是否可访问、身份是否变化及 512 项上限。原范围保留。")?;
         }
         Action::Add => {
             let Some(path) = rfd::FileDialog::new()
@@ -252,7 +252,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
             ) && visible(w)
             {
                 saved::remember(&d.dir, &path)
-                    .map_err(|_| "保存失败。请检查目录身份、保护范围和 32 项上限。")?;
+                    .map_err(|_| "保存失败。请检查目录身份、保护范围和 512 项上限。")?;
             }
         }
         Action::Remove { id } => {
@@ -546,7 +546,7 @@ pub async fn use_groups(
     tauri::async_runtime::spawn_blocking(move || {
         if !visible(&window)
             || indices.is_empty()
-            || indices.len() > 32
+            || indices.len() > saved::MAX_CHOICES
             || (!save && indices.len() != 1)
         {
             return Err("选择无效".to_string());
@@ -592,8 +592,15 @@ pub async fn use_groups(
             .map(std::path::PathBuf::from)
             .collect::<Vec<_>>();
         if save {
-            saved::remember_all(&d.dir, &paths)
-                .map_err(|_| "未保存。请检查目录可用性、受保护范围和 32 项上限")?;
+            let categories: Vec<_> = indices.iter().map(|&i| match snapshot.groups[i].kind {
+                "projects" => "开发项目",
+                "models" => "模型与绘画",
+                "agents" | "skills" | "plugins" | "mcp" => "AI 工具目录",
+                "cache" => "开发工具",
+                _ => "",
+            }).collect();
+            saved::remember_typed(&d.dir, &paths, &categories)
+                .map_err(|_| "未保存。请检查目录可用性、受保护范围和 512 项上限")?;
         } else {
             let _grant = Grant::local(&paths[0], std::slice::from_ref(&d.dir), false)
                 .map_err(|_| "目录已变化、受保护或不可访问")?;
@@ -623,8 +630,8 @@ pub async fn scan_suggestions(
     let cache = index.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = d.candidates.try_lock().map_err(|_| "请先完成当前确认")?;
-        if !visible(&window) || indices.len() + ids.len() > 32 || reconcile && !hash {
-            return Err("请核对范围，最多选择 32 个位置".into());
+        if !visible(&window) || indices.len() + ids.len() > saved::MAX_CHOICES || reconcile && !hash {
+            return Err("请核对范围，最多选择 512 个位置".into());
         }
         let catalog = cache
             .lock()

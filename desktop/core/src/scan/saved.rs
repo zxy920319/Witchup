@@ -1,6 +1,9 @@
 //! Remember a selection, never an authorization. No path is touched on list.
 use super::*;
 pub mod disks;
+
+/// Bound local storage and native confirmations independently of worker batches.
+pub const MAX_CHOICES: usize = 512;
 use crate::coordinator::local_data;
 use rusqlite::Connection;
 
@@ -8,11 +11,14 @@ use rusqlite::Connection;
 pub struct Choice {
     pub id: [u8; 16],
     pub label: Option<String>,
+    pub category: Option<String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Record {
     path: PathBuf,
     scope: Vec<u8>,
+    #[serde(default)]
+    category: Option<String>,
 }
 fn db(dir: &Path) -> Result<Connection> {
     let c = control(dir)?;
@@ -49,18 +55,20 @@ fn label(path: &Path) -> Result<String> {
     Ok(s.strip_prefix(r"\\?\").unwrap_or(s).to_owned())
 }
 fn rows(db: &Connection) -> Result<Vec<Choice>> {
-    let mut q = db.prepare("SELECT id,sealed FROM scan_choices ORDER BY rowid LIMIT 33")?;
+    let mut q = db.prepare("SELECT id,sealed FROM scan_choices ORDER BY rowid LIMIT ?")?;
     let choices = q
-        .query_map([], |row| {
+        .query_map([MAX_CHOICES + 1], |row| {
             let id = row.get(0)?;
             let sealed: Vec<u8> = row.get(1)?;
+            let item = decode(id, &sealed).ok();
             Ok(Choice {
                 id,
-                label: decode(id, &sealed).and_then(|r| label(&r.path)).ok(),
+                label: item.as_ref().and_then(|r| label(&r.path).ok()),
+                category: item.and_then(|r| r.category),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if choices.len() > 32 {
+    if choices.len() > MAX_CHOICES {
         return Err("too many choices".into());
     }
     Ok(choices)
@@ -76,26 +84,38 @@ pub fn remember(dir: &Path, chosen: &Path) -> Result<[u8; 16]> {
 
 /// One transaction, no restored grants or patrol permissions.
 pub fn remember_all(dir: &Path, paths: &[PathBuf]) -> Result<Vec<[u8; 16]>> {
-    if paths.is_empty() || paths.len() > 32 {
+    remember_typed(dir, paths, &[])
+}
+
+pub fn remember_typed(dir: &Path, paths: &[PathBuf], categories: &[&str]) -> Result<Vec<[u8; 16]>> {
+    if !categories.is_empty() && categories.len() != paths.len() {
+        return Err("invalid categories".into());
+    }
+    if paths.is_empty() || paths.len() > MAX_CHOICES {
         return Err("selection limit".into());
     }
     let mut conn = db(dir)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut ids = Vec::new();
-    for path in paths {
-        ids.push(insert_choice(dir, path, &tx)?);
+    let mut existing = rows(&tx)?;
+    for (i, path) in paths.iter().enumerate() {
+        ids.push(insert_choice(dir, path, &tx, &mut existing, categories.get(i).copied())?);
     }
     tx.commit()?;
     Ok(ids)
 }
-fn insert_choice(dir: &Path, chosen: &Path, tx: &Connection) -> Result<[u8; 16]> {
+fn insert_choice(dir: &Path, chosen: &Path, tx: &Connection, existing: &mut Vec<Choice>, category: Option<&str>) -> Result<[u8; 16]> {
     let grant = Grant::local(chosen, &[dir.to_owned()], false)?;
     let display = label(&grant.root)?;
     let record = Record {
         path: grant.root.clone(),
         scope: grant.scope()?,
+        category: match std::fs::symlink_metadata(grant.root.join(".git")) {
+            Ok(m) if m.is_dir() => Some("Git 仓库".into()),
+            Ok(m) if m.is_file() => Some("Git 工作树或子模块".into()),
+            _ => category.filter(|s| !s.is_empty()).map(str::to_owned),
+        },
     };
-    let existing = rows(tx)?;
     if let Some(old) = existing.iter().find(|r| {
         r.label
             .as_deref()
@@ -111,7 +131,7 @@ fn insert_choice(dir: &Path, chosen: &Path, tx: &Connection) -> Result<[u8; 16]>
         }
         return Ok(old.id);
     }
-    if existing.len() >= 32 {
+    if existing.len() >= MAX_CHOICES {
         return Err("selection limit".into());
     }
     let id: [u8; 16] = tx.query_row("SELECT randomblob(16)", [], |r| r.get(0))?;
@@ -121,6 +141,7 @@ fn insert_choice(dir: &Path, chosen: &Path, tx: &Connection) -> Result<[u8; 16]>
         "INSERT INTO scan_choices(id,sealed) VALUES(?,?)",
         params![id, sealed],
     )?;
+    existing.push(Choice { id, label: Some(display), category: record.category });
     Ok(id)
 }
 
@@ -176,7 +197,7 @@ pub fn batch(
     hash: bool,
     mut confirm: impl FnMut(&str) -> bool,
 ) -> Result<Vec<Grant>> {
-    if !(1..=32).contains(&ids.len()) || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
+    if !(1..=MAX_CHOICES).contains(&ids.len()) || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
     {
         return Err("invalid selection".into());
     }
@@ -261,6 +282,21 @@ impl ModelList {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_workspace_preserves_types_and_validates_every_root() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let root = tempfile::tempdir()?;
+        let paths: Vec<_> = (0..40).map(|i| root.path().join(i.to_string())).collect();
+        for p in &paths { std::fs::create_dir_all(p.join(".git"))?; }
+        let ids = remember_all(state.path(), &paths)?;
+        assert_eq!(list(state.path())?.len(), 40);
+        assert!(list(state.path())?.iter().all(|c| c.category.as_deref() == Some("Git 仓库")));
+        let mut count = 0;
+        assert!(batch(state.path(), &ids, false, |_| { count += 1; count < 35 }).is_err());
+        assert_eq!(count, 35);
+        assert_eq!(batch(state.path(), &ids, false, |_| true)?.len(), 40);
+        Ok(())
+    }
     #[test]
     fn import_is_atomic_and_deduplicates() -> Result<()> {
         let state = tempfile::tempdir()?;

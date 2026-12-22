@@ -137,7 +137,7 @@ defineExpose({
       ? []
       : suggest(all.value, saved).map((r) => ({
           ...r,
-          title: labels[r.kind as keyof typeof labels],
+          title: r.kind === "projects" ? r.marker : labels[r.kind as keyof typeof labels],
         })),
   folderBytes: (path:string) => all.value.find(r=> r.path.toLowerCase()===path.toLowerCase())?.bytes,
   loadingSuggestions: () => loading.value || busy.value,
@@ -185,10 +185,10 @@ async function load() {
       };
       const groups: Record<string, string> = {};
       for (const r of result.groups)
-        if (r.kind !== "folders" || !groups[r.path.toLowerCase()])
+        if (r.kind === "projects" || !groups[r.path.toLowerCase()])
           groups[r.path.toLowerCase()] =
-            r.marker === "项目标记" ? "开发项目" : names[r.kind];
-      store.knownGroups = groups;
+            r.marker === "项目标记" ? "开发项目" : r.kind === "projects" ? r.marker : names[r.kind];
+      store.knownGroups = { ...store.knownGroups, ...groups };
     }
   } catch (e) {
     if (n === seq)
@@ -652,7 +652,7 @@ async function use(indices: number[], save: boolean) {
             :disabled="
               r.marker.includes('受保护') ||
               busy ||
-              (picked.length >= 32 && !picked.includes(r.index))
+              (picked.length >= 512 && !picked.includes(r.index))
             "
           /><i class="inv-symbol"
             ><FolderGit2 v-if="r.kind === 'projects'" /><FileText v-else /></i

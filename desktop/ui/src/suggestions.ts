@@ -13,39 +13,62 @@ const priority = [
   "models",
   "agents",
   "skills",
-  "cache",
   "mcp",
   "plugins",
+  "cache",
 ];
+const noise =
+  /\\(windows|program files( \(x86\))?|programdata|samples|examples|testdata|fixtures|node_modules|\.git|target|dist|\.venv|vendor|\.sites-checkout|\.chrome[^\\]*profile|extensions|chrome|\.worktrees|worktrees|tmp|temp|\.cache|\.cargo|\.npm|\.pnpm-store|\$recycle\.bin|system volume information)(\\|$)/i;
 export function suggest(rows: Candidate[], saved: (string | null)[]) {
   const known = saved.filter((p): p is string => !!p).map(key);
-  const limit = Math.max(0, 32 - saved.length);
+  const candidates = rows
+    .filter(
+      (r) =>
+        priority.includes(r.kind) &&
+        !r.marker.includes("受保护") &&
+        (r.kind !== "projects" || r.marker.startsWith("Git ")) &&
+        /^[a-z]:\\[^\\]+/i.test(r.path) &&
+        !noise.test(r.path) &&
+        !(
+          r.kind === "projects" &&
+          /\\(appdata|cache|caches|build|\.gradle|\.nuget)(\\|$)/i.test(r.path)
+        ),
+    )
+    .sort(
+      (a, b) =>
+        priority.indexOf(a.kind) - priority.indexOf(b.kind) ||
+        (a.kind === "projects"
+          ? Number(a.marker !== "Git 仓库") - Number(b.marker !== "Git 仓库") ||
+            a.path.split("\\").length - b.path.split("\\").length
+          : 0) ||
+        b.bytes - a.bytes ||
+        a.path.localeCompare(b.path),
+    );
   const result: Candidate[] = [];
-  if (!limit) return result;
-  const buckets = priority.map((kind) =>
-    rows
-      .filter(
-        (r) =>
-          r.kind === kind &&
-          !r.marker.includes("受保护") &&
-          (kind !== "projects" || r.marker.startsWith("Git ")) &&
-          /^[a-z]:\\[^\\]+\\/i.test(r.path) &&
-          !/\\(windows|program files( \(x86\))?|programdata|samples|examples|testdata|fixtures|node_modules|\.git|target|dist|\.venv|\$recycle\.bin|system volume information)(\\|$)/i.test(
-            r.path,
-          ),
+  const selected = new Set<string>();
+  const ancestors = new Set<string>();
+  for (const row of candidates) {
+    const k = key(row.path);
+    // A saved dependency must never suppress its enclosing repository.
+    if (
+      known.some(
+        (p) => contains(p, k) || (row.kind !== "projects" && contains(k, p)),
       )
-      .sort((a, b) => b.bytes - a.bytes || a.path.length - b.path.length),
-  );
-  for (let i = 0; buckets.some((b) => i < b.length); i++) {
-    for (const bucket of buckets) {
-      const row = bucket[i];
-      if (!row) continue;
-      const k = key(row.path);
-      if (known.some((p) => contains(p, k) || contains(k, p))) continue;
-      result.push(row);
-      known.push(k);
-      if (result.length >= limit) return result;
-    }
+    )
+      continue;
+    const parts = k.split("\\");
+    const parents = parts
+      .slice(1)
+      .map((_, i) => parts.slice(0, i + 1).join("\\"));
+    if (
+      selected.has(k) ||
+      ancestors.has(k) ||
+      parents.some((p) => selected.has(p))
+    )
+      continue;
+    result.push(row);
+    selected.add(k);
+    parents.forEach((p) => ancestors.add(p));
   }
   return result;
 }
