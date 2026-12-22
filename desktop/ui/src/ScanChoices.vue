@@ -552,7 +552,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <small v-if="scanId && scanId !== inventory.last?.id"
-        >依据磁盘扫描 #{{ scanId }} 推荐，保存前会核对目录是否可用。</small
+        >依据各磁盘最近一次扫描推荐，保存前会核对目录是否可用。</small
       >
       <div class="recommend-list">
         <details

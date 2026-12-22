@@ -273,9 +273,20 @@ const activePane = computed(
 const catalogId = computed(() => {
   if (activePane.value !== "scope" || store.archived || store.combined)
     return store.last?.id;
-  return store.history.find(scan => scan.available &&
-    ["complete", "partial"].includes(scan.status) &&
-    scan.ranges?.some(range => /(^| · )[a-z]:\\$/i.test(range)))?.id ?? store.last?.id;
+  const drives = new Map<string, number>();
+  for (const scan of store.history) {
+    if (!scan.available || !["complete", "partial"].includes(scan.status)) continue;
+    for (const [i, range] of (scan.ranges ?? []).entries()) {
+      const root = rangePath(range).toUpperCase();
+      if (!/^[A-Z]:\\$/.test(root) || drives.has(root)) continue;
+      if (range.length !== 3 && !range.startsWith(root[0] + "盘-" + (i+1) + " · ")) continue;
+      drives.set(root, scan.id);
+    }
+  }
+  const sources = new Set(drives.values());
+  if (!sources.size) return store.last?.id;
+  const anchor = Math.max(...sources);
+  return sources.size > 1 ? -anchor : anchor;
 });
 const category = ref("map");
 const duplicatePanel = ref(false);
