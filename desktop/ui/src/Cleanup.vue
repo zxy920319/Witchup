@@ -9,6 +9,8 @@ import {
   Box,
   Layers,
 } from "@lucide/vue";
+import type {Preview,Row} from './space'
+const props=defineProps<{mapPreview?:Preview}>()
 import Docker from "./Docker.vue";
 import QuickPlan from "./QuickPlan.vue";
 const locked = ref(false);
@@ -23,7 +25,7 @@ function prepareQuick() {
 
 const detail = ref<
   "files" | "images" | "cache" | "work" | "rules" | "history" | null
->(null);
+>(props.mapPreview?"files":null);
 defineExpose({
   protection: () => {
     detail.value = "rules";
@@ -54,16 +56,6 @@ type Held = {
   phase: string;
   at: number;
 };
-type Row = {
-  created_seconds?: number | null;
-  idle_seconds?: number | null;
-  entry: number;
-  relative: string;
-  bytes: number;
-  allocated: number | null;
-  kind: string;
-};
-type Preview = { number: number; rows: Row[] };
 const names: Record<string, string> = {
   protect: "保护",
   exclude: "排除",
@@ -411,7 +403,7 @@ async function inspectTree() {
     busy.value = false;
   }
 }
-const preview = ref<Preview>(),
+const preview = ref<Preview | undefined>(props.mapPreview),
   selected = ref<number[]>([]),
   busy = ref(false),
   message = ref(""),
@@ -475,6 +467,7 @@ function setMode(value: boolean) {
 const filtered = computed(
   () =>
     preview.value?.rows.filter((r) => {
+      if(props.mapPreview)return true;
       if (recent.value)
         return (
           !days.value ||
@@ -674,7 +667,8 @@ async function act(action: string, id = 0) {
 }
 </script>
 <template>
-  <main class="inventory-view clean-view">
+  <component :is="mapPreview?'section':'main'" class="inventory-view clean-view">
+    <template v-if="!mapPreview">
     <header>
       <div>
         <h1>快速清理</h1>
@@ -850,6 +844,7 @@ async function act(action: string, id = 0) {
       </div>
       <button class="inv-link" @click="togglePanel('rules')">管理保护</button>
     </div>
+    </template>
     <p role="status" v-if="message">{{ message }}</p>
     <p v-for="name in failed" :key="name">未确认 · {{ name }}</p>
     <section v-if="preview" v-show="detail === 'files'">
@@ -881,7 +876,7 @@ async function act(action: string, id = 0) {
           </li>
         </ul>
       </details>
-      <div v-if="low.length" class="tools disposal">
+      <div v-if="low.length && !mapPreview" class="tools disposal">
         <button
           data-all-low
           :disabled="busy"
@@ -923,10 +918,10 @@ async function act(action: string, id = 0) {
       <div>
         <b
           >已选 {{ selected.length }} 项 · 预计释放
-          {{ onlyLow ? bytes.toLocaleString() : 0 }} 字节</b
+          {{ onlyLow && !mapPreview ? bytes.toLocaleString() : 0 }} 字节</b
         >
         <small>{{
-          onlyLow
+          onlyLow && !mapPreview
             ? "永久清除无法撤销。也可在明细中选择隔离。"
             : "隔离后可恢复，暂不释放空间。"
         }}</small>
@@ -940,7 +935,7 @@ async function act(action: string, id = 0) {
         <Brush />确认隔离
       </button>
       <button
-        v-if="onlyLow"
+        v-if="onlyLow && !mapPreview"
         class="danger"
         :disabled="busy"
         @click="act('low')"
@@ -948,6 +943,7 @@ async function act(action: string, id = 0) {
         永久清除所选内容
       </button>
     </div>
+    <template v-if="!mapPreview">
     <section v-show="detail === 'history'">
       <div class="tools">
         <h2>隔离区 · {{ records.holds.length }}</h2>
@@ -1302,7 +1298,8 @@ async function act(action: string, id = 0) {
         <time>{{ new Date(a.at * 1000).toLocaleString("zh-CN") }}</time>
       </div>
     </section>
-  </main>
+    </template>
+  </component>
 </template>
 <style scoped>
 .quick {

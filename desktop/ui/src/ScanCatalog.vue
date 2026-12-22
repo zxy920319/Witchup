@@ -10,7 +10,7 @@ import {
   FolderGit2,
   Layers,
 } from "@lucide/vue";
-import ScanTreemap from "./ScanTreemap.vue";
+
 import CacheInventory from "./CacheInventory.vue";
 import Docker from "./Docker.vue";
 import { useInventory } from "./inventory";
@@ -663,12 +663,6 @@ async function use(indices: number[], save: boolean) {
       </footer>
     </section>
   </template>
-  <ScanTreemap
-    v-model:dirs="store.mapDirs"
-    v-else-if="!store.archived"
-    :id="id"
-    :size="size"
-  />
   <p
     v-if="tab === 'map' && catalog && all.some((r) => r.kind !== 'folders')"
     class="notice"

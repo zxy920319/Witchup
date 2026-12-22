@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 const props = defineProps<{
+  models?: boolean;
   projectLabel?: string;
   paused?: boolean;
   offline?: boolean;
@@ -12,7 +13,7 @@ import LoginEntry from "./LoginEntry.vue";
 import ServiceStatus from "./ServiceStatus.vue";
 import AiPage from "./AiPage.vue";
 const tabs = ["通用", "AI 与模型", "设备连接", "高级"];
-const tab = ref(2);
+const tab = ref(props.models ? 1 : 2);
 const trayError = ref(false);
 async function tray() {
   trayError.value = false;
@@ -28,7 +29,10 @@ import AssistantLink from "./AssistantLink.vue";
 import UpdateCheck from "./UpdateCheck.vue";
 type Status = {
   version?: string;
-  receiver_check?: "distribution" | "verified" | keyof typeof import("./receiver").receiverFailures;
+  receiver_check?:
+    | "distribution"
+    | "verified"
+    | keyof typeof import("./receiver").receiverFailures;
   sequence: number;
   check: "checking" | "matched" | "expired" | "mismatch" | "unavailable" | null;
   can_recheck: boolean;

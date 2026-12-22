@@ -893,3 +893,30 @@ pub async fn weight_action(
     .await
     .map_err(|_| ())?
 }
+
+/// The map can only hand off candidates from this exact selection.
+/// Disposal still goes through cleanup_hold and its native confirmation.
+#[tauri::command]
+pub async fn space_preview(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    path: String,
+    folder: bool,
+) -> Result<Option<List>, &'static str> {
+    let d = state.inner().clone();
+    if !check(&window, &d) || path.is_empty() { return Err("busy"); }
+    let Some(root) = rfd::AsyncFileDialog::new()
+        .set_title("选择原内容扫描的根目录，核对所选项目")
+        .pick_folder().await else { return Ok(None); };
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut session = d.cleanup.try_lock().map_err(|_| "busy")?;
+        if !check(&window, &d) { return Err("busy"); }
+        let preview = Preview::inspect_scope(&d.dir, root.path(), id, Some((&path, folder)))
+            .map_err(|_| "scope")?;
+        session.number += 1;
+        let list = List { number: session.number, rows: preview.rows.clone() };
+        session.preview = Some(preview);
+        Ok(Some(list))
+    }).await.map_err(|_| "scope")?
+}

@@ -61,16 +61,7 @@ fn summary(rows: &[Reading], generation: u64) -> Option<Facts> {
     })
 }
 const QUESTION: &str = "解释本机 CPU 使用率变化与风险。仅返回中文 JSON，decision、evidence、limits、next 各为不超过 500 字的字符串。";
-fn payload(p: &Preference, facts: Facts) -> Option<(url::Url, String)> {
-    let Facts::Cpu {
-        samples,
-        latest,
-        median,
-        peak,
-    } = facts
-    else {
-        return None;
-    };
+fn payload(p: &Preference, prompt: String) -> Option<(url::Url, String)> {
     let mut url = url::Url::parse(&p.endpoint).ok()?;
     if url.scheme() == "http" {
         if matches!(p.credential, Credential::ProtectedSlot) {
@@ -90,9 +81,6 @@ fn payload(p: &Preference, facts: Facts) -> Option<(url::Url, String)> {
         _ => return None,
     };
     url.set_path(path);
-    let prompt = format!(
-        "{QUESTION} 样本数 {samples}，最新 {latest:.1}%，中位数 {median:.1}%，峰值 {peak:.1}%。"
-    );
     if p.protocol == Protocol::Codex {
         return Some((url, prompt));
     }
@@ -121,17 +109,74 @@ pub fn explain(
     review: impl FnOnce(&str) -> bool,
 ) -> Result<Assessment, &'static str> {
     let facts = summary(rows, generation).ok_or("samples")?;
+    let Facts::Cpu {
+        samples,
+        latest,
+        median,
+        peak,
+    } = facts
+    else {
+        return Err("samples");
+    };
+    let prompt = format!(
+        "{QUESTION} 样本数 {samples}，最新 {latest:.1}%，中位数 {median:.1}%，峰值 {peak:.1}%。"
+    );
+    reviewed(
+        dir,
+        generation,
+        Subject {
+            source: Source::Home,
+            target: id("local/Win32/cpu"),
+            facts,
+            label: "本机 CPU",
+            question: QUESTION,
+            prompt,
+        },
+        active,
+        review,
+    )
+}
+pub(super) struct Subject {
+    pub source: Source,
+    pub target: [u8; 16],
+    pub facts: Facts,
+    pub label: &'static str,
+    pub question: &'static str,
+    pub prompt: String,
+}
+pub(super) fn reviewed(
+    dir: &Path,
+    generation: u64,
+    subject: Subject,
+    active: impl Fn() -> bool,
+    review: impl FnOnce(&str) -> bool,
+) -> Result<Assessment, &'static str> {
+    let Subject {
+        source,
+        target,
+        facts,
+        label,
+        question,
+        prompt,
+    } = subject;
     let (override_revision, saved) = effective(dir, Use::Explain).map_err(|_| "settings")?;
+    if saved.invalid {
+        return Err("route");
+    }
     let p = saved.preference.ok_or("settings")?;
-    let (url, body) = payload(&p, facts).ok_or("route")?;
+    let (url, body) = payload(&p, prompt).ok_or("route")?;
     let endpoint = id(url.as_str());
     let scope = id(dir.as_os_str().as_encoded_bytes());
     let stamp = serde_json::to_vec(&p).map_err(|_| "settings")?;
     let key = Selection {
-        source: Source::Home,
+        source,
         device: scope,
-        project: id("desktop-local-monitor"),
-        target: id("local/Win32/cpu"),
+        project: id(if source == Source::Home {
+            "desktop-local-monitor"
+        } else {
+            "desktop-inventory"
+        }),
+        target,
         repository: None,
         provider: id(&stamp),
         grant: id(generation.to_le_bytes()),
@@ -171,17 +216,17 @@ pub fn explain(
     };
     let mode = saved.slot.as_deref().unwrap_or("匿名");
     let preview = if p.protocol == Protocol::Codex {
-        format!("使用本机 Codex 登录，将以下 CPU 摘要发送至 OpenAI。仅本次有效。\n\n{body}")
+        format!("使用本机 Codex 登录，将以下{label}摘要发送至 OpenAI。仅本次有效。\n\n{body}")
     } else {
         format!(
-            "本机 CPU · 订阅 {generation} · 配置版本 {} · 本次有效 60 秒\nPOST {url}\n凭据：{mode}\n\n{body}\n\n请核实此服务是最终处理方。若存在代理转发或去向不明，请取消。确定仅允许本次发送。",
+            "{label} · 记录 {generation} · 配置版本 {} · 本次有效 60 秒\nPOST {url}\n凭据：{mode}\n\n{body}\n\n请核实此服务是最终处理方。若存在代理转发或去向不明，请取消。确定仅允许本次发送。",
             saved.revision
         )
     };
     let failure = Cell::new("changed");
     session
         .ask_reviewed(
-            QUESTION,
+            question,
             || valid().then_some(key),
             |_, _, _| {
                 let yes = review(&preview);

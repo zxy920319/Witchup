@@ -318,3 +318,38 @@ fn refresh_and_review_cannot_share_a_generation() {
     p.clear();
     assert!(!ids.contains(&p.generation.load(Ordering::Acquire)));
 }
+
+#[tauri::command]
+pub async fn explain_space(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    path: String,
+    folder: bool,
+) -> Result<Assessment, &'static str> {
+    let d = state.inner().clone();
+    if window.label() != "main" {
+        return Err("changed");
+    }
+    let generation = d.explain.rotate();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _one = d.model_query.try_lock().map_err(|_| "busy")?;
+        let active = || {
+            d.explain.valid(&d, &window, generation)
+                && d.job.lock().is_ok_and(|j| j.grant.is_none())
+        };
+        if !active() {
+            return Err("changed");
+        }
+        model_settings::space::explain(&d.dir, id, &path, folder, active, |preview| {
+            rfd::MessageDialog::new()
+                .set_title("核对本次空间地图分析与发送内容")
+                .set_description(preview)
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+                == rfd::MessageDialogResult::Ok
+        })
+    })
+    .await
+    .map_err(|_| "provider")?
+}

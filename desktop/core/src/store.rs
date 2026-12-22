@@ -509,6 +509,7 @@ const MODEL_CATEGORIES: &str = "('model','model_partial','model_disabled','model
 // individual files can make the first page (the index is ordered by size/name).
 #[derive(Default)]
 struct Layer {
+    direct: u64,
     total: u64,
     files: Vec<SpaceEntry>,
     children: std::collections::HashMap<String, (u64, u64)>,
@@ -524,17 +525,23 @@ impl Layer {
             };
             value.0 += n;
             value.1 += 1;
-        } else if self.files.len() < 51 {
+        } else {
+            self.direct += 1;
+            if self.files.len() >= 51 {
+                return;
+            }
             self.files.push(SpaceEntry {
                 name: tail.into(),
                 folder: false,
                 files: 1,
                 bytes: n,
+                items: 0,
                 total: 0,
             })
         }
     }
     fn page(mut self) -> Vec<SpaceEntry> {
+        let count = self.direct + self.children.len() as u64;
         self.files.extend(
             self.children
                 .into_iter()
@@ -543,6 +550,7 @@ impl Layer {
                     folder: true,
                     bytes,
                     files,
+                    items: 0,
                     total: 0,
                 }),
         );
@@ -554,7 +562,8 @@ impl Layer {
         });
         self.files.truncate(51);
         for e in &mut self.files {
-            e.total = self.total
+            e.total = self.total;
+            e.items = count;
         }
         self.files
     }
@@ -568,7 +577,10 @@ fn map_layer(tx: &rusqlite::Transaction<'_>, id: i64, key: &str) -> Result<Vec<S
         )
         .optional()?
     {
-        return Ok(serde_json::from_str(&json)?);
+        let rows: Vec<SpaceEntry> = serde_json::from_str(&json)?;
+        if rows.first().is_none_or(|r| r.items > 0) {
+            return Ok(rows);
+        }
     }
     let mut layers = std::collections::HashMap::<String, Layer>::new();
     let mut top = Layer::default();
@@ -617,6 +629,8 @@ fn map_layer(tx: &rusqlite::Transaction<'_>, id: i64, key: &str) -> Result<Vec<S
 
 #[derive(Serialize, serde::Deserialize, Debug)]
 pub struct SpaceEntry {
+    #[serde(default)]
+    pub items: u64,
     pub name: String,
     pub folder: bool,
     pub files: u64,
@@ -624,6 +638,22 @@ pub struct SpaceEntry {
     pub total: u64,
 }
 
+pub fn map_file(dir: &Path, id: i64, path: &str) -> Result<Item> {
+    published(dir, id, |tx| {
+        Ok(tx.query_row(
+            "SELECT e.rowid,e.bytes,e.allocated,e.category,l.advice,
+             EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path)
+             FROM entries e LEFT JOIN locations l ON l.run=e.run AND l.entry=e.rowid
+             WHERE e.run=? AND e.path=?",
+            params![id,path],
+            |r| Ok(Item {
+                entry:r.get(0)?, path:path.into(), bytes:r.get(1)?, allocated:r.get(2)?,
+                category:r.get(3)?, advice:r.get(4)?, duplicate:r.get(5)?,
+                precision:None, group_id:None,
+            }),
+        )?)
+    })
+}
 // Prefix is an exact index key, never a filesystem location or a LIKE pattern.
 pub fn space_page(
     dir: &Path,
@@ -632,6 +662,19 @@ pub fn space_page(
     filter: &str,
     models_only: bool,
     offset: u32,
+) -> Result<Vec<SpaceEntry>> {
+    space_query(dir, id, prefix, filter, models_only, offset, None, false)
+}
+#[allow(clippy::too_many_arguments)]
+pub fn space_query(
+    dir: &Path,
+    id: i64,
+    prefix: &str,
+    filter: &str,
+    models_only: bool,
+    offset: u32,
+    duplicate_min: Option<u64>,
+    archive: bool,
 ) -> Result<Vec<SpaceEntry>> {
     if prefix.len() > 131072
         || prefix.contains(['\0', '/', ':'])
@@ -647,32 +690,37 @@ pub fn space_page(
     if filter.len() > 512 || filter.contains('\0') {
         return Err("invalid filter".into());
     }
-    if filter.is_empty() && !models_only && offset == 0 {
-        return snapshot_read(dir, id, false, true, |tx| map_layer(tx, id, &key));
+    if duplicate_min.is_none() && filter.is_empty() && !models_only && offset == 0 {
+        return snapshot_read(dir, id, archive, true, |tx| map_layer(tx, id, &key));
     }
-    published(dir, id, |tx| {
+    snapshot(dir, id, archive, |tx| {
         let mut stmt = tx.prepare(&format!(
             "WITH paths AS (
-                SELECT substr(path,length(?2)+1) AS tail,bytes FROM entries
+                SELECT substr(path,length(?2)+1) AS tail,bytes FROM entries e
                 WHERE run=?1 AND instr(path,?2)=1 AND instr(lower(path),lower(?3))>0
                 AND (?4=0 OR category IN {MODEL_CATEGORIES})
+                AND (?6 IS NULL OR (e.bytes>=?6 AND EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path)))
             ), children AS (
                 SELECT CASE WHEN instr(tail,'\\')>0 THEN substr(tail,1,instr(tail,'\\')-1)
                        ELSE tail END AS child, instr(tail,'\\')>0 AS folder,bytes FROM paths
             )
-            SELECT child,folder,count(*),sum(bytes) AS amount,sum(sum(bytes)) OVER ()
+            SELECT child,folder,count(*),sum(bytes) AS amount,sum(sum(bytes)) OVER (),count(*) OVER ()
             FROM children GROUP BY child,folder ORDER BY amount DESC,child,folder LIMIT 51 OFFSET ?5"
         ))?;
         Ok(stmt
-            .query_map(params![id, key, filter, models_only, offset], |r| {
-                Ok(SpaceEntry {
-                    name: r.get(0)?,
-                    folder: r.get(1)?,
-                    files: r.get(2)?,
-                    bytes: r.get(3)?,
-                    total: r.get(4)?,
-                })
-            })?
+            .query_map(
+                params![id, key, filter, models_only, offset, duplicate_min],
+                |r| {
+                    Ok(SpaceEntry {
+                        items: r.get(5)?,
+                        name: r.get(0)?,
+                        folder: r.get(1)?,
+                        files: r.get(2)?,
+                        bytes: r.get(3)?,
+                        total: r.get(4)?,
+                    })
+                },
+            )?
             .collect::<rusqlite::Result<_>>()?)
     })
 }
@@ -693,6 +741,15 @@ INSERT INTO checkpoint VALUES(1,5,26);")?;
         let map = space_page(dir.path(), 1, "", "", false, 0)?;
         assert_eq!(map[0].name, "a%");
         assert_eq!(map[0].total, 26);
+        assert_eq!(map[0].items, 4);
+        let dup = space_query(dir.path(), 1, "", "", false, 0, Some(0), false)?;
+        assert_eq!((dup.len(), dup[0].items, dup[0].total), (1, 1, 10));
+        assert_eq!(
+            space_query(dir.path(), 1, "a%", "one", true, 0, Some(0), false)?[0].total,
+            5
+        );
+        assert!(space_query(dir.path(), 1, "", "", false, 0, Some(6), false)?.is_empty());
+        assert_eq!(map_file(dir.path(), 1, r"a%\two")?.bytes, 5);
         assert_eq!(space_page(dir.path(), 1, "a%", "", false, 0)?[0].files, 1);
         assert_eq!(
             space_page(dir.path(), 1, "a%\\内", "", false, 0)?[0].name,

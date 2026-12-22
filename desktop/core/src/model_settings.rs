@@ -1,6 +1,7 @@
 //! Local preferences. Only an explicit, individually reviewed CPU question can send data.
 pub mod assistant;
 pub mod cpu;
+pub mod space;
 use crate::{Result, explanation::Protocol, store};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};

@@ -375,15 +375,15 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     }
     if vault_mode {
         if !until(|| {
-            let _=w.eval(r#"if(!location.hash && document.querySelectorAll('tbody tr').length===2){
+            let _=w.eval(r#"if(!location.hash && document.querySelectorAll('.space-files tbody tr').length===2){
         document.querySelector('[data-duplicates]')?.click();location.hash='filter'
-        }else if(location.hash==='#filter' && document.querySelectorAll('tbody tr').length===2 && document.querySelector('tbody')?.innerText.includes('内容重复')){
+        }else if(location.hash==='#filter' && document.querySelectorAll('.space-files tbody tr').length===2 && document.querySelector('.space-files tbody')?.textContent.includes('内容重复')){
         document.querySelector('[data-folders]')?.click();location.hash='root'
         }else if(location.hash==='#root' && document.querySelector('[data-child]')?.textContent.includes('parent')){
         document.querySelector('[data-child]').click();location.hash='parent'
         }else if(location.hash==='#parent' && document.querySelector('[data-child]')?.textContent.includes('child')){
         document.querySelector('[data-child]').click();location.hash='child'
-        }else if(location.hash==='#child' && !document.querySelector('[data-child]') && document.querySelector('tbody')?.innerText.includes('100.0%')){
+        }else if(location.hash==='#child' && !document.querySelector('[data-child]') && document.querySelector('.space tbody')?.innerText.includes('100.0%')){
         location.hash='drilled'
         }"#);
             w.url().is_ok_and(|s| s.fragment() == Some("drilled"))
@@ -681,10 +681,10 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
           if (document.querySelector('[data-return]')) {
             if (document.querySelector('[data-model-filter]')?.getAttribute('aria-pressed') === 'true'
                 && document.querySelector('td[title$="fixture.gguf"]')) {
-              document.querySelector('[data-space][aria-expanded=false]')?.click();
+              document.querySelector('[data-folders][aria-pressed=false]')?.click();
               const folder = document.querySelector('.space [data-index]');
               if (document.querySelector('.space .file')?.textContent.includes('fixture.gguf')
-                  && document.querySelector('.space li')?.textContent.includes('100.0%')) {
+                  && document.querySelector('.space tbody tr')?.textContent.includes('100.0%')) {
                 document.body.dataset.checkedLeaf = 'yes';
                 document.querySelector('[data-up]')?.click();
               } else if (folder && !document.body.dataset.checkedLeaf) {
@@ -851,6 +851,51 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let Some(w) = app.get_webview_window("main") else {
         return Ok(73);
     };
+    let reveal=std::env::args_os().skip(1).eq(["--space-reveal"]);
+    if reveal || std::env::args_os().skip(1).eq(["--space-smoke"]) {
+        let desktop=app.state::<Arc<Desktop>>();
+        if !desktop.dir.starts_with(tmp.path()){return Ok(139)}
+        let root=tmp.path().join("space");
+        std::fs::create_dir_all(root.join("B/sub"))?;
+        std::fs::create_dir(root.join("A"))?;
+        for (path,mib) in [("root.bin",10),("A/big.bin",60),("B/sub/mid.bin",30)]{
+            std::fs::File::create(root.join(path))?.set_len(mib<<20)?;
+        }
+        let grant=Grant::local(&root,std::slice::from_ref(&desktop.dir),false)?;
+        let run=scan(&desktop.dir,&worker_image()?,&grant,|_|{})?;
+        desktop.job.lock().unwrap().sequence+=1;
+        let script=r#"(()=>{
+        const get=s=>document.querySelector(s),row=()=>get('.space [data-index]');
+        if(!location.hash&&get('.measures')?.innerText.includes('60.0%')&&row()?.textContent.trim()==='A'){
+          location.hash='enter';row().click()
+        }else if(location.hash==='#enter'&&row()?.textContent.trim()==='big.bin'){
+          location.hash='selected';row().click()
+        }else if(location.hash==='#selected'&&get('dialog[open] [data-locate]')){
+          location.hash='detail';get('dialog[open] header button').click()
+        }else if(location.hash==='#detail'&&!get('dialog[open]')){
+          location.hash='up';get('[data-up]').click()
+        }else if(location.hash==='#up'&&row()?.textContent.trim()==='A'&&document.activeElement===row()){
+          location.hash='returned'
+        }
+        })()"#;
+        if !until(||{
+            let _=w.eval(script);
+            w.url().is_ok_and(|s|s.fragment()==Some("returned"))
+        }){return Ok(151)}
+        let item=witchup_core::map_file(&desktop.dir,run.id,r"A\big.bin")?;
+        let expected=std::fs::canonicalize(root.join("A/big.bin"))?;
+        grant.locate(&desktop.dir,run.id,item.entry,|path|{
+            assert_eq!(path,expected);
+            if reveal { vault::reveal(path)?; }
+            Ok(())
+        })?;
+        if reveal { thread::sleep(Duration::from_secs(60)); }
+        std::fs::rename(root.join("A/big.bin"),root.join("moved"))?;
+        if grant.locate(&desktop.dir,run.id,item.entry,|_|Ok(())).is_ok(){return Ok(152)}
+        std::fs::File::create(root.join("A/big.bin"))?.set_len(60<<20)?;
+        if grant.locate(&desktop.dir,run.id,item.entry,|_|Ok(())).is_ok(){return Ok(153)}
+        return Ok(0)
+    }
     if std::env::args_os().skip(1).eq(["--codex-settings-smoke"]) {
         // Exercise real IPC against disposable preferences. No model invocation.
         let desktop = app.state::<Arc<Desktop>>();
@@ -1085,17 +1130,17 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(78);
     }
     if !until(|| {
-        let _=w.eval(r#"if(!location.hash && document.querySelectorAll('tbody tr').length===2){
+        let _=w.eval(r#"if(!location.hash && document.querySelectorAll('.space-files tbody tr').length===2){
         document.querySelector('[data-duplicates]')?.click();location.hash='filter'
         }else if(location.hash==='#filter'){
-        const groups=Array.from(document.querySelectorAll('tbody tr td:nth-child(2)'),cell=>cell.textContent.trim());
+        const groups=Array.from(document.querySelectorAll('.space-files tbody tr td:nth-child(2)'),cell=>cell.textContent.trim());
         if(groups.length===2 && /^重复组 [1-9]\d*$/.test(groups[0]) && groups[0]===groups[1]){
         document.querySelector('[data-folders]')?.click();location.hash='root'}
         }else if(location.hash==='#root' && document.querySelector('[data-child]')?.textContent.includes('parent')){
         document.querySelector('[data-child]').click();location.hash='parent'
         }else if(location.hash==='#parent' && document.querySelector('[data-child]')?.textContent.includes('child')){
         document.querySelector('[data-child]').click();location.hash='child'
-        }else if(location.hash==='#child' && !document.querySelector('[data-child]') && document.querySelector('tbody')?.innerText.includes('100.0%')){
+        }else if(location.hash==='#child' && !document.querySelector('[data-child]') && document.querySelector('.space tbody')?.innerText.includes('100.0%')){
         location.hash='drilled'
         }"#);
         w.url().is_ok_and(|s| s.fragment() == Some("drilled"))
@@ -1188,6 +1233,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         u64::MAX,
         vec![p.rows[0].entry],
         Some(true),
+        None,
     ))
     .is_ok()
     {

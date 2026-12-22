@@ -69,6 +69,7 @@ async function locate() {
 }
 </script>
 <template>
+  <button data-locate class="outline" :disabled="pending" @click="locate">定位文件</button>
   <details>
     <summary>清理建议</summary>
     <p>依据为本机扫描 #{{ id }} · {{ file.path }}</p>
@@ -81,9 +82,6 @@ async function locate() {
       />重新选择原扫描排除的私密目录</label
     >
     <p>尚未确认创建程序或文件用途。清理前请核对是否仍在使用。</p>
-    <button class="outline" :disabled="pending" @click="locate">
-      定位文件
-    </button>
     <div
       v-if="
         file.advice &&
@@ -107,8 +105,8 @@ async function locate() {
       </button>
       <p>生效期间不列入清理预览。提醒到期后可在清理规则中查看。</p>
     </div>
-    <p role="status" v-if="message">{{ message }}</p>
   </details>
+  <p role="status" v-if="message">{{ message }}</p>
 </template>
 <style scoped>
 summary {

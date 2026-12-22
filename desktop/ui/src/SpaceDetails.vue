@@ -1,0 +1,248 @@
+<script setup lang="ts">
+import { ref, onMounted, onBeforeUnmount, computed } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { useInventory } from "./inventory";
+import Cleanup from "./Cleanup.vue";
+import type { Preview } from "./space";
+import FileReview from "./FileReview.vue";
+const props = defineProps<{
+  id: number;
+  path: string;
+  folder: boolean;
+  bytes: number;
+  size: (n: number | null) => string;
+  ask: boolean;
+}>();
+const emit = defineEmits<{ close: []; settings: []; scope: [] }>();
+const store = useInventory();
+const dialog = ref<HTMLDialogElement>();
+const item = ref<(typeof store.files)[number]>();
+const pending = ref(false),
+  previewing = ref(false),
+  note = ref(""),
+  failure = ref(""),
+  fileError = ref("");
+const answer = ref<Record<string, string>>();
+const list = ref<Preview>();
+const candidates = computed(() => list.value?.rows);
+const reviewing = ref(false);
+function discard(value = list.value) {
+  if (value)
+    void invoke("cleanup_discard", { number: value.number }).catch(() => {});
+  list.value = undefined;
+}
+const args = { id: props.id, path: props.path, folder: props.folder };
+const restricted = computed(() =>
+  store.archived
+    ? "历史快照"
+    : store.last?.quick
+      ? "快速盘点"
+      : (store.last?.ranges?.length ?? 0) > 1
+        ? "多目录盘点"
+        : "",
+);
+const labels = {
+  decision: "这是什么，有什么作用",
+  evidence: "判断依据",
+  limits: "清理影响与不确定性",
+  next: "建议怎么做",
+};
+const errors: Record<string, string> = {
+  settings: "尚未配置可用的分析模型。",
+  route: "请检查模型地址、协议及连接方式。",
+  busy: "模型正在处理其他请求，请稍后重试。",
+  denied: "已取消，未发送数据。",
+  changed: "扫描、授权或模型配置已变化，请重新选择。",
+  invalid: "模型回复格式不完整，请重试。",
+  credential: "无法读取已保存的模型凭据。",
+  provider: "模型未响应，请检查连接和超时设置。",
+};
+let live = true;
+onMounted(async () => {
+  dialog.value?.showModal();
+  if (props.ask && !store.archived) void ask();
+  if (!props.folder && !restricted.value) {
+    try {
+      item.value = await invoke("map_file", { id: props.id, path: props.path });
+    } catch {
+      fileError.value = "文件索引不可用，请返回最新扫描。";
+    }
+  }
+});
+onBeforeUnmount(() => {
+  live = false;
+  if (!reviewing.value) discard();
+  if (pending.value) void invoke("close_explanation").catch(() => {});
+  dialog.value?.close();
+});
+async function ask() {
+  if (pending.value) return;
+  pending.value = true;
+  failure.value = "";
+  answer.value = undefined;
+  try {
+    const a = await invoke<Record<string, string>>("explain_space", args);
+    if (live) answer.value = a;
+  } catch (e) {
+    failure.value = String(e);
+  } finally {
+    pending.value = false;
+  }
+}
+async function preview() {
+  if (previewing.value) return;
+  previewing.value = true;
+  note.value = "";
+  discard();
+  try {
+    const result = await invoke<Preview | null>("space_preview", args);
+    if (result && !live) discard(result);
+    else if (result) list.value = result;
+    else note.value = "已取消预览。";
+  } catch (e) {
+    note.value =
+      e === "busy"
+        ? "正在处理其他操作，请稍后重试。"
+        : "无法核对原范围，请选择原扫描根目录并确认已启用内容查重。";
+  } finally {
+    previewing.value = false;
+  }
+}
+</script>
+<template>
+  <dialog
+    ref="dialog"
+    aria-labelledby="space-title"
+    @cancel.prevent="emit('close')"
+  >
+    <header>
+      <h2 id="space-title">{{ folder ? "目录" : "文件" }}详情</h2>
+      <button class="outline" @click="emit('close')">关闭</button>
+    </header>
+    <b>{{ path }}</b>
+    <Cleanup v-if="reviewing && list" :map-preview="list" />
+    <template v-else>
+      <p>
+        扫描 #{{ id }} ·
+        {{
+          folder && (store.filter || store.modelsOnly || store.duplicates)
+            ? "筛选后"
+            : ""
+        }}逻辑大小 {{ size(bytes)
+        }}<span v-if="item"> · 分配空间 {{ size(item.allocated) }}</span>
+      </p>
+      <p v-if="store.last?.status === 'partial'">
+        仅统计已读取的文件，可能不完整。
+      </p>
+      <div class="tools">
+        <button v-if="!store.archived" :disabled="pending" @click="ask">
+          {{
+            pending
+              ? "等待确认或回复…"
+              : answer
+                ? "重新分析"
+                : failure
+                  ? "重试分析"
+                  : "这是什么？"
+          }}
+        </button>
+        <button
+          v-if="!restricted"
+          class="outline"
+          :disabled="previewing"
+          @click="preview"
+        >
+          {{ previewing ? "正在核对…" : "清理预览" }}
+        </button>
+      </div>
+      <small v-if="!store.archived"
+        >仅在确认后发送所选项名称、索引统计和常见子目录标记。分析整个所选项，不含正文。关闭无法撤回已发送的内容。</small
+      >
+      <p role="status" v-if="failure">
+        {{ errors[failure] ?? errors.provider }}
+        <button v-if="failure !== 'denied'" @click="emit('settings')">
+          AI 与模型设置
+        </button>
+      </p>
+      <dl v-if="answer">
+        <template v-for="(label, key) in labels" :key="key"
+          ><dt>{{ label }}</dt>
+          <dd>{{ answer[key] }}</dd></template
+        >
+      </dl>
+      <p v-if="restricted">
+        {{
+          restricted
+        }}仅供查看。定位需要单目录常规扫描，清理预览还需开启内容查重。<button
+          @click="emit('scope')"
+        >
+          选择扫描范围
+        </button>
+      </p>
+      <FileReview v-if="item" :id="id" :file="item" />
+      <p v-if="fileError">{{ fileError }}</p>
+      <p v-if="!restricted" class="meta">
+        预览只核对{{
+          folder ? "该目录及其子目录（不受列表筛选限制）" : "该文件"
+        }}，不会删除文件。
+      </p>
+      <p role="status" v-if="note">{{ note }}</p>
+      <section v-if="candidates">
+        <h3>只读预览 · {{ candidates.length }} 个候选</h3>
+        <p v-if="!candidates.length">
+          无符合条件的文件。未核对内容、受保护或已变化的项目会跳过。
+        </p>
+        <template v-else
+          ><p>
+            候选逻辑大小
+            {{
+              size(candidates.reduce((n, r) => n + r.bytes, 0))
+            }}，实际可释放空间未核实。最多核对 200 项，进入清理后逐项勾选。
+          </p>
+          <button data-review :disabled="pending" @click="reviewing = true">
+            在清理中复核
+          </button>
+          <p v-for="c in candidates.slice(0, 50)" :key="c.relative">
+            {{ c.relative }} · {{ size(c.bytes) }}
+          </p>
+          <small v-if="candidates.length > 50">仅列出前 50 项</small></template
+        >
+      </section>
+    </template>
+  </dialog>
+</template>
+<style scoped>
+dialog {
+  width: min(720px, 90vw);
+  max-height: 82vh;
+  border: none;
+  border-radius: 16px;
+  padding: 24px;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+dialog::backdrop {
+  background: #21183e66;
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+dt {
+  font-weight: 650;
+  margin-top: 12px;
+}
+dd {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+small {
+  display: block;
+  color: #685f77;
+  line-height: 1.6;
+  margin-top: 10px;
+}
+</style>

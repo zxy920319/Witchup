@@ -97,6 +97,7 @@ pub struct Selection {
 }
 #[derive(Clone, Copy, serde::Serialize, PartialEq)]
 pub enum Facts {
+    SpaceItem {files:u64,bytes:u64,folder:bool},
     Inventory {
         files: u64,
         bytes: u64,
@@ -180,7 +181,7 @@ impl Facts {
                     && (1..=16).contains(&authorized)
                     && (1..=authorized).contains(&recent.saturating_add(historical))
             }
-            Self::Inventory { files, .. } => {
+            Self::SpaceItem{files,..} | Self::Inventory { files, .. } => {
                 key.source == Source::Vault && key.repository.is_none() && files > 0
             }
             Self::Repository { .. } => key.source == Source::Vault && key.repository.is_some(),
