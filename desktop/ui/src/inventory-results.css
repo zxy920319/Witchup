@@ -1,0 +1,214 @@
+.inventory-results {
+  container: results / inline-size;
+  padding: 16px;
+  overflow-x: auto;
+}
+.inventory-results .result-toolbar,
+.result-controls,
+.result-path,
+.result-status,
+.result-status > span,
+.result-actions {
+  display: flex;
+  align-items: center;
+}
+.inventory-results .result-toolbar {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.inventory-results .result-toolbar button,
+.inventory-results .result-tabs button {
+  min-height: 32px;
+  padding: 5px 8px;
+  font-size: 13px;
+  gap: 6px;
+  color: #5f5671;
+  border-radius: 6px;
+}
+.inventory-results .result-toolbar button:disabled {
+  opacity: 1;
+  color: #272139;
+}
+.inventory-results .result-toolbar [data-up] {
+  background: #f4f1fa;
+  color: #623cb6;
+}
+.inventory-results .result-toolbar [data-up]:disabled {
+  color: #948da3;
+}
+.inventory-results .result-toolbar [data-up]:enabled:hover {
+  background: #e8e1fa;
+}
+.inventory-results .result-path {
+  margin: 0;
+  gap: 1px;
+  flex: 1 1 155px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.result-path svg {
+  width: 14px;
+  color: #887f98;
+}
+.inventory-results .result-path button {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  color: #6742b7;
+}
+.result-controls {
+  gap: 12px;
+  margin-left: auto;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.inventory-results .result-controls .model-filter {
+  color: #574e69;
+  white-space: nowrap;
+}
+.inventory-results .result-controls .model-filter[aria-pressed="true"] {
+  background: #eee8fa;
+  color: #5733a6;
+}
+.inventory-results .result-controls .search {
+  width: clamp(196px, 32cqi, 320px);
+  height: 36px;
+  padding: 0 10px;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.inventory-results .result-controls .search input {
+  min-height: 0;
+  height: 30px;
+  background: transparent;
+  min-width: 0;
+  flex: 1;
+  width: 100%;
+  padding: 0;
+  outline: none;
+}
+.result-controls .search input::-webkit-search-cancel-button {
+  display: none;
+}
+.result-controls .search input::placeholder {
+  color: #726a80;
+}
+.inventory-results .search:focus-within {
+  outline: 2px solid #865fc8;
+  outline-offset: 1px;
+}
+.result-controls .search .inv-link {
+  padding: 0;
+  min-height: 26px;
+}
+.result-status {
+  margin: 10px 0 0;
+  gap: 10px;
+  align-items: flex-start;
+  color: #635b74;
+  font-size: 13px;
+}
+.result-status > span {
+  gap: 7px;
+  line-height: 22px;
+}
+.result-status svg {
+  color: #976017;
+  width: 16px;
+}
+.scan-counts {
+  margin-left: auto;
+  flex: none;
+  text-align: right;
+}
+.scan-counts summary {
+  cursor: pointer;
+  color: #665780;
+  line-height: 22px;
+}
+.result-status:has(details[open]) {
+  flex-wrap: wrap;
+}
+.scan-counts[open] {
+  flex-basis: 100%;
+  text-align: left;
+}
+.scan-counts p {
+  margin: 4px 0;
+  line-height: 1.55;
+}
+.inventory-results .result-tabs {
+  gap: 2px;
+  margin: 12px 0;
+  border-radius: 8px;
+  background: #f3f1f8;
+  padding: 3px;
+  width: fit-content;
+}
+.inventory-results .result-tabs button {
+  padding-inline: 14px;
+}
+.inventory-results .result-tabs button[aria-pressed="true"] {
+  color: #5532a0;
+  background: white;
+  box-shadow: 0 1px 3px #20123e20;
+}
+.result-actions {
+  gap: 2px;
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+.inventory-view .result-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  border: 0;
+  padding: 0;
+  gap: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #625973;
+}
+.inventory-view .result-actions .ask-icon {
+  color: #6741b6;
+}
+.inventory-view .result-actions button:enabled:hover {
+  color: #5630a7;
+  background: #eee8fb;
+}
+.inventory-view .result-actions svg {
+  height: 17px;
+  width: 17px;
+}
+.inventory-view .result-actions .folder-caption {
+  display: none;
+}
+.result-actions:has([role="status"]) {
+  white-space: normal;
+  flex-wrap: wrap;
+}
+.result-actions [role="status"] {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: #983b34;
+}
+.space-files td:last-child details {
+  margin-left: auto;
+  font-size: 12px;
+}
+@container results (max-width:570px) {
+  .result-controls {
+    width: 100%;
+    margin-left: 0;
+  }
+  .result-status {
+    flex-wrap: wrap;
+  }
+}

@@ -6,6 +6,9 @@ import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
   FolderOpen,
+  GitBranch,
+  List,
+  Brush,
   Search,
   FileText,
   Boxes,
@@ -628,7 +631,7 @@ async function use(indices: number[], save: boolean) {
     <p v-if="catalog && !shown.length">
       当前范围没有匹配项。请核对搜索词或扫描范围。
     </p>
-    <section v-if="shown.length">
+    <section v-if="shown.length" class="catalog-list">
       <div
         class="group"
         v-for="r in shown.slice(page * 40, page * 40 + 40)"
@@ -645,12 +648,13 @@ async function use(indices: number[], save: boolean) {
               busy ||
               (picked.length >= 32 && !picked.includes(r.index))
             "
-          /><i class="inv-symbol"><FileText /></i
-          ><span
+          /><i class="inv-symbol"
+            ><FolderGit2 v-if="r.kind === 'projects'" /><FileText v-else /></i
+          ><span class="catalog-identity" :title="r.path"
             ><b>{{
               r.path.split("\\").filter(Boolean).pop() || "扫描根目录"
             }}</b>
-            <small>{{ r.path || "扫描根目录" }}</small>
+            <small class="catalog-path">{{ r.path || "扫描根目录" }}</small>
             <small
               >{{ r.marker }}
               {{
@@ -661,48 +665,57 @@ async function use(indices: number[], save: boolean) {
             ></span
           ></label
         >
-        <button
-          class="inv-link"
-          v-if="!store.archived && r.kind === 'projects'"
-          @click="
-            store.quickProject = { id, index: r.index, path: r.path };
-            store.cleanDraft.wanted =
-              r.marker === 'Git 仓库' ? ['trees', 'artifacts'] : ['artifacts'];
-            emit('quick');
-          "
-        >
-          检查项目遗留
-        </button>
-        <AskIcon
-          v-if="!store.archived"
-          @click="analyze(':group:' + r.index, r.path || r.marker)"
-        />
         <strong>{{
           r.marker.includes("受保护") ? "未读取" : size(r.bytes)
         }}</strong>
-        <button
-          v-if="r.marker === 'Git 仓库'"
-          :disabled="busy"
-          class="outline"
-          @click="inspect(r.index, true)"
-        >
-          {{ store.archived ? "查看当前登记" : "分支与工作树" }}
-        </button>
-        <button
-          v-if="!r.marker.includes('受保护') && r.files"
-          :disabled="busy"
-          class="outline"
-          @click="inspect(r.index)"
-        >
-          文件明细
-        </button>
-        <button
-          v-if="!r.marker.includes('受保护')"
-          :disabled="busy"
-          @click="use([r.index], false)"
-        >
-          <FolderOpen />打开文件夹
-        </button>
+        <div class="result-actions">
+          <button
+            title="检查项目遗留"
+            aria-label="检查项目遗留"
+            v-if="!store.archived && r.kind === 'projects'"
+            @click="
+              store.quickProject = { id, index: r.index, path: r.path };
+              store.cleanDraft.wanted =
+                r.marker === 'Git 仓库'
+                  ? ['trees', 'artifacts']
+                  : ['artifacts'];
+              emit('quick');
+            "
+          >
+            <Brush />
+          </button>
+          <button
+            v-if="r.marker === 'Git 仓库'"
+            :disabled="busy"
+            :title="store.archived ? '查看当前登记' : '分支与工作树'"
+            :aria-label="store.archived ? '查看当前登记' : '分支与工作树'"
+            @click="inspect(r.index, true)"
+          >
+            <GitBranch />
+          </button>
+          <button
+            v-if="!r.marker.includes('受保护') && r.files"
+            :disabled="busy"
+            title="文件明细"
+            aria-label="文件明细"
+            @click="inspect(r.index)"
+          >
+            <List />
+          </button>
+          <button
+            v-if="!r.marker.includes('受保护')"
+            :disabled="busy"
+            title="打开文件夹"
+            aria-label="打开文件夹"
+            @click="use([r.index], false)"
+          >
+            <FolderOpen />
+          </button>
+          <AskIcon
+            v-if="!store.archived"
+            @click="analyze(':group:' + r.index, r.path || r.marker)"
+          />
+        </div>
       </div>
       <footer v-if="shown.length > 40">
         <button :disabled="!page" @click="page--">上一页</button
@@ -748,8 +761,9 @@ section.summary {
   padding: 18px 22px;
   margin-bottom: 16px;
 }
-section:has(.group) {
-  padding: 0 20px;
+section.catalog-list {
+  padding: 0;
+  container: catalog / inline-size;
 }
 .group {
   padding: 12px 0;
@@ -818,9 +832,7 @@ small,
 .group strong {
   font-size: 14px;
 }
-.group button {
-  color: #6642ba;
-}
+
 .group small {
   font-size: 12px;
 }
@@ -881,5 +893,90 @@ small,
 }
 .live-agent > small {
   margin: 10px 0 16px;
+}
+
+.catalog-list .group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content max-content;
+  gap: 20px;
+  align-items: center;
+  margin: 0;
+  padding: 14px 16px;
+}
+.catalog-list .group:hover {
+  background: #faf9fe;
+}
+.catalog-list .group:last-child {
+  border-bottom: 0;
+}
+.catalog-list .group label {
+  min-width: 0;
+  gap: 10px;
+}
+.catalog-list .catalog-identity {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+}
+.catalog-identity :is(b, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: 0;
+}
+.catalog-identity b {
+  font-size: 14px;
+}
+.catalog-list .catalog-identity small {
+  padding: 0;
+  margin: 0;
+  color: #655e76;
+}
+.catalog-identity .catalog-path {
+  font-size: 13px;
+  color: #514961;
+  user-select: text;
+}
+.catalog-list .group strong {
+  white-space: nowrap;
+  text-align: right;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.catalog-list .result-actions {
+  min-width: 168px;
+}
+.catalog-list .inv-symbol {
+  width: 32px;
+  height: 32px;
+}
+@container catalog (max-width:620px) {
+  .catalog-list .group {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    gap: 2px 10px;
+    padding: 12px;
+  }
+  .catalog-list .group label {
+    grid-row: 1/3;
+  }
+  .catalog-list .group strong {
+    grid-column: 2;
+    align-self: end;
+    padding-right: 6px;
+  }
+  .catalog-list .group .result-actions {
+    grid-column: 2;
+    align-self: start;
+  }
+}
+@container catalog (max-width:420px) {
+  .catalog-list .group label {
+    grid-row: auto;
+  }
+  .catalog-list .group .result-actions {
+    grid-column: 1/-1;
+    justify-self: end;
+  }
 }
 </style>

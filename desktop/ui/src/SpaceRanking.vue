@@ -2,7 +2,7 @@
 import AskIcon from "./AskIcon.vue";
 import FolderButton from "./FolderButton.vue";
 
-import { Folder, File } from "@lucide/vue";
+import { Folder, File, Info } from "@lucide/vue";
 import type { SpaceEntry } from "./space";
 defineProps<{
   rows: SpaceEntry[];
@@ -21,7 +21,7 @@ defineEmits<{
 </script>
 <template>
   <section class="space" aria-label="本层排名">
-    <table>
+    <table class="ranking-table">
       <thead>
         <tr>
           <th>名称</th>
@@ -36,29 +36,44 @@ defineEmits<{
           <td>
             <button
               class="name-button"
+              :title="r.name"
               :class="{ file: !r.folder }"
               :data-index="i"
               :data-child="r.folder ? '' : undefined"
               @click="$emit('open', r)"
             >
-              <Folder v-if="r.folder" /><File v-else />{{ r.name }}
+              <Folder v-if="r.folder" /><File v-else /><span>{{ r.name }}</span>
             </button>
           </td>
           <td>{{ r.files.toLocaleString() }}</td>
           <td>{{ size(r.bytes) }}</td>
           <td>
-            <progress :max="r.total || 1" :value="r.bytes" />{{
-              r.total ? ((100 * r.bytes) / r.total).toFixed(1) + "%" : "—"
-            }}
+            <div class="usage-share">
+              <progress
+                aria-label="本层占比"
+                :max="r.total || 1"
+                :value="r.bytes"
+              />{{
+                r.total ? ((100 * r.bytes) / r.total).toFixed(1) + "%" : "—"
+              }}
+            </div>
           </td>
           <td>
-            <button class="outline" @click="$emit('inspect', r)">详情</button>
-            <AskIcon v-if="!archived" @click="$emit('ask', r)" />
-            <FolderButton
-              :id="id"
-              :path="[...dirs, r.name].join('\\')"
-              :folder="r.folder"
-            />
+            <div class="result-actions">
+              <button
+                title="详情"
+                aria-label="详情"
+                @click="$emit('inspect', r)"
+              >
+                <Info />
+              </button>
+              <AskIcon v-if="!archived" @click="$emit('ask', r)" />
+              <FolderButton
+                :id="id"
+                :path="[...dirs, r.name].join('\\')"
+                :folder="r.folder"
+              />
+            </div>
           </td>
         </tr>
       </tbody>
@@ -76,23 +91,112 @@ defineEmits<{
 </template>
 <style scoped>
 .space {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
   overflow: auto;
 }
-.name-button {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: left;
-  background: transparent;
-  color: #5736a4;
-  padding: 6px;
-  max-width: 38vw;
+.ranking-table {
+  table-layout: fixed;
+  min-width: 500px;
+}
+.ranking-table :is(td, th) {
+  padding: 8px 10px;
+  font-size: 13px;
+}
+.ranking-table th {
+  color: #615b72;
+  font-weight: 600;
+  background: #f8f7fb;
+  padding-block: 10px;
+}
+.ranking-table :is(td, th):first-child {
+  padding-left: 16px;
+}
+.ranking-table th:nth-child(2) {
+  width: 15%;
+}
+.ranking-table th:nth-child(3) {
+  width: 16%;
+}
+.ranking-table th:nth-child(4) {
+  width: 22%;
+}
+.ranking-table th:last-child {
+  width: 128px;
+  text-align: center;
+}
+.ranking-table tr:last-child td {
+  border-bottom: 0;
+}
+.ranking-table tr:hover td {
+  background: #faf9fe;
+}
+.ranking-table .name-button {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 0;
+  gap: 8px;
+  min-height: 32px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #29233d;
+}
+.name-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .name-button svg {
-  flex-shrink: 0;
+  color: #7453be;
+  fill: #f1edfc;
 }
-progress {
-  width: 6vw;
-  margin-right: 8px;
-  accent-color: #7952cb;
+.name-button:hover {
+  color: #55329d;
+  background: transparent;
+  text-decoration: underline;
+}
+.usage-share {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.usage-share progress {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  height: 6px;
+  border: 0;
+}
+progress::-webkit-progress-bar {
+  background: #edeaf5;
+  border-radius: 6px;
+}
+progress::-webkit-progress-value {
+  background: #7854c6;
+  border-radius: 6px;
+}
+@container results (max-width:610px) {
+  .ranking-table :is(td, th) {
+    padding-inline: 6px;
+  }
+  .ranking-table :is(td, th):first-child {
+    padding-left: 8px;
+  }
+  .ranking-table th:last-child {
+    width: 112px;
+  }
+
+  .ranking-table th:nth-child(3) {
+    width: 18%;
+  }
+  .ranking-table th:nth-child(4) {
+    width: 16%;
+  }
+  .usage-share progress {
+    display: none;
+  }
 }
 </style>

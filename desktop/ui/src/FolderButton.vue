@@ -25,11 +25,13 @@ async function open() {
 <template>
   <button
     data-locate
-    class="outline"
+    class="folder-action"
+    title="打开文件夹"
+    aria-label="打开文件夹"
     type="button"
     :disabled="busy"
     @click="open"
   >
-    <FolderOpen />打开文件夹</button
+    <FolderOpen /><span class="folder-caption">打开文件夹</span></button
   ><small v-if="error" role="status">{{ error }}</small>
 </template>

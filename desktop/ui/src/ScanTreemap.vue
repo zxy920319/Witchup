@@ -3,7 +3,15 @@ import AskIcon from "./AskIcon.vue";
 
 import { ref, computed, watch, nextTick } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { HardDrive, Layers, Folder, ScanLine, CornerLeftUp } from "@lucide/vue";
+import {
+  HardDrive,
+  Layers,
+  Folder,
+  ScanLine,
+  ArrowUp,
+  ChevronRight,
+  CircleAlert,
+} from "@lucide/vue";
 
 import { useInventory } from "./inventory";
 import type { SpaceEntry as Entry, SpaceSelection } from "./space";
@@ -272,34 +280,40 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
 </script>
 <template>
   <div ref="root" @keydown="navigate">
-    <div class="inv-bar">
-      <nav aria-label="空间地图路径">
-        <button class="outline" :disabled="!dirs.length" @click="up(0)">
-          本次扫描
+    <div class="result-toolbar">
+      <button
+        data-up
+        title="返回上级"
+        aria-label="返回上级"
+        :disabled="!dirs.length"
+        @click="up(dirs.length - 1)"
+      >
+        <ArrowUp />
+      </button>
+      <nav class="result-path" aria-label="空间地图路径">
+        <button :disabled="!dirs.length" @click="up(0)">
+          {{ id < 0 ? "所有磁盘" : "本次扫描" }}
         </button>
         <template v-for="(part, i) in dirs" :key="i">
-          /
+          <ChevronRight aria-hidden="true" />
           <button
-            class="outline"
+            :title="part"
             :disabled="i === dirs.length - 1"
             @click="up(i + 1)"
           >
             {{ display(part) }}
-          </button></template
-        >
+          </button>
+        </template>
       </nav>
-      <button
-        data-up
-        class="outline"
-        :disabled="!dirs.length"
-        @click="up(dirs.length - 1)"
-      >
-        <CornerLeftUp />返回上级
-      </button>
+      <slot name="controls" />
     </div>
-    <p v-if="store.last?.status === 'partial'" class="notice">
-      部分完成 · 仅按已读取文件排名，未读取的项目可能更大。
-    </p>
+    <div class="result-status">
+      <span v-if="store.last?.status === 'partial'"
+        ><CircleAlert />部分完成 ·
+        排名仅包含已读取的文件，未读取的项目可能更大。</span
+      >
+      <slot name="counts" />
+    </div>
     <p v-if="filtered" class="meta">
       按当前筛选重新计算本层占比。
       <button
@@ -402,7 +416,7 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
         "
       />
     </section>
-    <nav aria-label="盘点视图">
+    <nav class="result-tabs" aria-label="盘点视图">
       <button :aria-pressed="!ranking" @click="ranking = false">
         全部文件
       </button>

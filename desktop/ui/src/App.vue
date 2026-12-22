@@ -4,6 +4,8 @@ import FolderButton from "./FolderButton.vue";
 
 import { Brush, Package, FileText, ScanLine } from "@lucide/vue";
 import "./inventory-view.css";
+import "./inventory-results.css";
+import { Info, ListFilter, X } from "@lucide/vue";
 
 import { invoke } from "@tauri-apps/api/core";
 import Report from "./Report.vue";
@@ -1285,41 +1287,7 @@ onUnmounted(() => {
             {{ store.last.change.same_size.unverified }} 项未核对内容。
           </template>
         </p>
-        <p class="meta">
-          排除 {{ store.last.excluded }} · 链接 {{ store.last.links }} · 离线
-          {{ store.last.offline }} · 无法读取 {{ store.last.errors }}。<span
-            v-if="store.last.id < 0"
-            >跳过和错误数按来源扫描统计。</span
-          >逻辑大小按路径累计，硬链接可能重复计入。
-        </p>
-        <section style="overflow-x: auto">
-          <div class="tools">
-            <button
-              class="outline"
-              data-model-filter
-              :aria-pressed="store.modelsOnly"
-              @click="store.showModels(!store.modelsOnly)"
-            >
-              {{ store.modelsOnly ? "显示全部文件" : "只看模型候选" }}
-            </button>
-            <div class="search">
-              <Search /><input
-                data-filter
-                v-model="store.filter"
-                type="search"
-                placeholder="在当前目录搜索相对路径"
-                aria-label="搜索文件"
-              /><button
-                v-if="store.filter"
-                type="button"
-                class="inv-link"
-                aria-label="清除搜索"
-                @click="store.filter = ''"
-              >
-                清除
-              </button>
-            </div>
-          </div>
+        <section class="inventory-results">
           <p v-if="store.modelsOnly" class="meta">
             按相对路径、扩展名和大小筛选，包含下载片段、停用文件和缓存候选。精度来自文件名，未解析模型张量。模型驻留和推理活动未知。
           </p>
@@ -1329,7 +1297,53 @@ onUnmounted(() => {
             :size="size"
             v-model:ranking="ranking"
             @select="selection = $event"
-          />
+          >
+            <template #controls>
+              <div class="result-controls">
+                <button
+                  class="model-filter"
+                  data-model-filter
+                  :aria-pressed="store.modelsOnly"
+                  @click="store.showModels(!store.modelsOnly)"
+                >
+                  <ListFilter />只看模型候选
+                </button>
+                <div class="search">
+                  <Search /><input
+                    data-filter
+                    v-model="store.filter"
+                    type="search"
+                    placeholder="搜索当前目录"
+                    aria-label="搜索文件"
+                  /><button
+                    v-if="store.filter"
+                    type="button"
+                    class="inv-link"
+                    aria-label="清除搜索"
+                    @click="store.filter = ''"
+                  >
+                    <X />
+                  </button>
+                </div>
+              </div>
+            </template>
+            <template #counts>
+              <details class="scan-counts">
+                <summary>扫描统计</summary>
+                <p>
+                  排除 {{ store.last.excluded.toLocaleString() }} · 跳过链接
+                  {{ store.last.links.toLocaleString() }} · 离线
+                  {{ store.last.offline.toLocaleString() }} · 无法读取
+                  {{ store.last.errors.toLocaleString() }}
+                </p>
+                <p>
+                  <span v-if="store.last.id < 0"
+                    >跳过和错误数按来源扫描统计。</span
+                  >逻辑大小按路径累计，硬链接可能重复计入。
+                </p>
+              </details>
+            </template>
+          </ScanTreemap>
           <SpaceDetails
             :key="selection?.path"
             v-if="selection"
@@ -1388,35 +1402,38 @@ onUnmounted(() => {
                   <td>{{ size(file.bytes) }}</td>
                   <td v-if="!store.last.quick">{{ size(file.allocated) }}</td>
                   <td>
-                    <button
-                      class="outline"
-                      @click="
-                        selection = {
-                          path: file.path,
-                          bytes: file.bytes,
-                          folder: false,
-                          ask: false,
-                        }
-                      "
-                    >
-                      详情
-                    </button>
-                    <AskIcon
-                      v-if="!store.archived"
-                      @click="
-                        selection = {
-                          path: file.path,
-                          bytes: file.bytes,
-                          folder: false,
-                          ask: true,
-                        }
-                      "
-                    />
-                    <FolderButton
-                      :id="store.last.id"
-                      :path="file.path"
-                      :folder="false"
-                    />
+                    <div class="result-actions">
+                      <button
+                        title="详情"
+                        aria-label="详情"
+                        @click="
+                          selection = {
+                            path: file.path,
+                            bytes: file.bytes,
+                            folder: false,
+                            ask: false,
+                          }
+                        "
+                      >
+                        <Info />
+                      </button>
+                      <AskIcon
+                        v-if="!store.archived"
+                        @click="
+                          selection = {
+                            path: file.path,
+                            bytes: file.bytes,
+                            folder: false,
+                            ask: true,
+                          }
+                        "
+                      />
+                      <FolderButton
+                        :id="store.last.id"
+                        :path="file.path"
+                        :folder="false"
+                      />
+                    </div>
                     <FileReview
                       :id="store.last.id"
                       :file="file"
