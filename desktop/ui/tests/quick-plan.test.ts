@@ -3,7 +3,8 @@ import { it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
 import Quick from "../src/QuickPlan.vue";
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
 const mock = vi.mocked(invoke);
 const props = { recent: false, days: 3, disabled: false };
 const report = {
@@ -306,7 +307,7 @@ it("streams temp batches without losing selections or mixing skipped files with 
   expect(
     (v.get('[data-item="f:50.tmp"]').element as HTMLInputElement).checked,
   ).toBe(true);
-  expect(v.text()).toContain("已选 20 项");
+  expect(v.text()).toContain("已选 1 项");
   v.unmount();
 });
 it("discards a cancelled cursor and ignores a late page", async () => {
@@ -329,5 +330,43 @@ it("discards a cancelled cursor and ignores a late page", async () => {
   expect(mock).toHaveBeenCalledWith("cleanup_discard", { number: 77 });
   expect(v.find("[data-quick-run]").exists()).toBe(false);
   expect(v.text()).toContain("已取消预览");
+  v.unmount();
+});
+
+it("selects 355 matching files across eight pages and confirms once", async () => {
+  const v = mount(Quick, { props });
+  const rows = Array.from({ length: 355 }, (_, i) => ({
+    ...report.files.rows[0],
+    entry: i + 1,
+    relative: i + ".tmp",
+    bytes: i,
+    kind: "low",
+  }));
+  mock.mockResolvedValueOnce({
+    files: { number: 88, rows: [...rows, report.files.rows[1]] },
+    caches: [],
+  });
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("全选 355 项（跨页）");
+  await v.get("[data-all-files]").trigger("click");
+  expect(v.text()).toContain("已选 355 项");
+  for (let i = 0; i < 7; i++) await v.get("[data-next-files]").trigger("click");
+  await v.get('[data-item="f:354.tmp"]').setValue(false);
+  expect(v.text()).toContain("已选 354 项");
+  await v.get("[data-all-files]").trigger("click");
+  expect(v.text()).toContain("已选 355 项");
+  await v.get("[data-quick-run]").trigger("click");
+  await flushPromises();
+  expect(mock.mock.calls.filter(([name]) => name === "cleanup_hold")).toEqual([
+    [
+      "cleanup_hold",
+      {
+        number: 88,
+        progress: expect.anything(),
+        entries: rows.map((r) => r.entry),
+      },
+    ],
+  ]);
   v.unmount();
 });

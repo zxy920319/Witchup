@@ -338,6 +338,40 @@ pub async fn file_preference(
  Ok(changed)
  }).await.map_err(|_|())?
 }
+fn file_summary(preview: &Preview, rows: &[&Candidate]) -> String {
+    let bytes = rows.iter().map(|r| r.bytes as u128).sum::<u128>();
+    let mut msg = format!(
+        "已选 {} 个文件，共 {:.2} MiB（{} 字节）\n目录：{}",
+        rows.len(),
+        bytes as f64 / 1048576.0,
+        bytes,
+        preview.root().display()
+    );
+    let mut shown = 0;
+    for row in rows.iter().take(5) {
+        if row.relative.encode_utf16().count() > 120 {
+            break;
+        }
+        msg.push('\n');
+        msg.push_str(&row.relative);
+        shown += 1;
+    }
+    if rows.len() > shown {
+        msg.push_str(&format!(
+            "\n另有 {} 个已选文件，完整清单见清理预览。",
+            rows.len() - shown
+        ))
+    }
+    msg
+}
+type FileProgress = Option<tauri::ipc::Channel<(usize, usize)>>;
+fn file_progress(progress: &FileProgress, done: usize, total: usize) {
+    if let Some(channel) = progress
+        && (done % 10 == 0 || done == total)
+    {
+        let _ = channel.send((done, total));
+    }
+}
 #[tauri::command]
 pub async fn cleanup_hold(
     state: State<'_, Arc<Desktop>>,
@@ -345,52 +379,39 @@ pub async fn cleanup_hold(
     number: u64,
     entries: Vec<i64>,
     permanent: Option<bool>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Option<Vec<i64>>, String> {
+    let progress: FileProgress = progress.map(|id| id.channel_on(window.as_ref().clone()));
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut s = d.cleanup.try_lock().map_err(|_| "busy")?;
-        if !check(&window, &d) || number != s.number || entries.is_empty() || entries.len() > 20 {
+        if !check(&window, &d) || number != s.number || entries.is_empty() {
             return Err("invalid preview".to_owned());
         }
         let preview = s.preview.take().ok_or("expired")?;
-        let rows: Vec<_> = preview
-            .rows
-            .iter()
-            .filter(|r| entries.contains(&r.entry))
-            .collect();
         let permanent=permanent==Some(true);
-        if rows.len() != entries.len() || (permanent && rows.iter().any(|r|r.kind!="low")) {
-            return Err("changed".into());
-        }
-        let files = rows
-            .iter()
-            .map(|r| r.relative.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let msg = format!(
-            "核对文件摘要后，将 {} 个文件移至同卷隔离区，可按原路径恢复。\n根目录：{}\n共 {} 字节。\n{}",
-            rows.len(),preview.root().display(),
-            rows.iter().map(|r| r.bytes).sum::<u64>(),
-            files
-        );
+        let rows=preview.selected_files(&entries,permanent).ok_or("changed")?;
+        let summary=file_summary(&preview,&rows);
         let confirmed=if permanent {
-            let warning=format!("永久清除选中的 {} 个低风险文件？\n根目录：{}\n{}\n\n共 {} 字节。不进入回收站。请确认所选内容可以安全删除，删除后将无法恢复。",rows.len(),preview.root().display(),files,rows.iter().map(|r|r.bytes).sum::<u64>());
-            confirm_deletion(&window,&warning)
-        }else{confirm(msg)};
+            confirm_deletion(&window,&format!("{summary}\n\n永久清除所选低风险文件，不进入回收站。请确认所选内容可以安全删除，删除后将无法恢复。"))
+        }else{confirm(format!("{summary}\n\n核对后将所选文件移至同卷隔离区，可恢复，不释放空间。"))};
         if !confirmed {
             for r in rows {
                 preview.cancel(&d.dir, r).map_err(|_| "audit")?;
             }
             return Ok(None);
         }
+        let confirmed_at=std::time::Instant::now();
         let worker = image()?;
         let mut failed = Vec::new();
-        for r in rows {
+        let total=rows.len();
+        for (index,r) in rows.into_iter().enumerate() {
+            file_progress(&progress,index,total);
             if !check(&window, &d) {
                 preview.cancel(&d.dir, r).map_err(|_| "audit")?;
                 failed.push(r.entry)
             } else {
-                let result=preview.apply(&d.dir,&worker,r).and_then(|id|{
+                let result=preview.apply_batch(&d.dir,&worker,r,confirmed_at).and_then(|id|{
                     if permanent {
                         api::Disposal::review(&d.dir,preview.root(),id,api::Mode::LowRisk)?
                             .confirmed(&worker,||check(&window,&d))?;
@@ -400,6 +421,7 @@ pub async fn cleanup_hold(
                 if result.is_err(){failed.push(r.entry)}
             }
         }
+        file_progress(&progress,total,total);
         Ok(Some(failed))
     })
     .await

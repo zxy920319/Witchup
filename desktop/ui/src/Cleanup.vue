@@ -762,11 +762,12 @@ async function act(action: string, id = 0) {
             type="checkbox"
             aria-label="选择临时文件"
             :disabled="busy || !filtered.length"
-            :checked="!!selected.length"
+            :checked="!!selected.length && selected.length === filtered.length"
             @change="
-              selected = selected.length
-                ? []
-                : filtered.slice(0, 20).map((r) => r.entry)
+              selected =
+                selected.length === filtered.length
+                  ? []
+                  : filtered.map((r) => r.entry)
             "
           />
           <div>
@@ -860,9 +861,9 @@ async function act(action: string, id = 0) {
         >
         <button
           :disabled="busy || !filtered.length"
-          @click="selected = filtered.slice(0, 20).map((r) => r.entry)"
+          @click="selected = filtered.map((r) => r.entry)"
         >
-          {{ filtered.length > 20 ? "选择前 20 项" : "选择全部" }}
+          选择全部
         </button>
       </div>
       <details v-if="chosen.length" data-picked>
@@ -883,7 +884,7 @@ async function act(action: string, id = 0) {
       <div v-if="low.length" class="tools disposal">
         <button
           data-all-low
-          :disabled="busy || low.length > 20"
+          :disabled="busy"
           @click="selected = low.map((r) => r.entry)"
         >
           仅选全部低风险项（{{ low.length }}）
@@ -906,16 +907,14 @@ async function act(action: string, id = 0) {
       <p v-else-if="!filtered.length">
         这个时间范围内没有符合条件的项目。可以更换时间范围。
       </p>
-      <p v-else>最多显示 200 项，每批最多选择 20 项。清单不自动勾选。</p>
+      <p v-else>最多显示 200 项。清单不自动勾选。</p>
       <label v-for="row in filtered" :key="row.entry"
         ><input
           type="checkbox"
           data-cleanup-entry
           v-model="selected"
           :value="row.entry"
-          :disabled="
-            busy || (selected.length >= 20 && !selected.includes(row.entry))
-          "
+          :disabled="busy"
         />{{ row.relative }} · {{ row.bytes.toLocaleString() }} 字节 ·
         {{ row.kind === "low" ? "低风险" : "人工复核" }}</label
       >

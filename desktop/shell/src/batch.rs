@@ -1,6 +1,6 @@
 use super::*;
-use witchup_core::review::{Selection, TreeHold};
 use api::leftovers::{self, Output};
+use witchup_core::review::{Selection, TreeHold};
 #[derive(Clone, Serialize)]
 struct Tree {
     path: String,
@@ -320,8 +320,9 @@ pub async fn quick_local_trees(
     permanent: Option<bool>,
     targets: Option<Vec<usize>>,
     low_files: Option<(u64, Vec<i64>)>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Option<Vec<bool>>, ()> {
-
+    let progress: FileProgress = progress.map(|id| id.channel_on(window.as_ref().clone()));
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         apply_local(
@@ -333,6 +334,7 @@ pub async fn quick_local_trees(
             permanent,
             targets,
             low_files,
+            progress,
         )
     })
     .await
@@ -348,6 +350,7 @@ fn apply_local(
     permanent: Option<bool>,
     targets: Option<Vec<usize>>,
     low_files: Option<(u64, Vec<i64>)>,
+    progress: FileProgress,
 ) -> Result<Option<Vec<bool>>, ()> {
     let s = d.cleanup.try_lock().map_err(|_| ())?;
     let batch = s.batch.as_ref().ok_or(())?;
@@ -378,22 +381,15 @@ fn apply_local(
         paths.push(&row.path);
     }
     let mut files = vec![];
+    let preview = s.preview.as_ref();
     if let Some((number, entries)) = low_files {
-        if s.number != number || entries.is_empty() || entries.len() > 20 {
+        if s.number != number {
             return Err(());
         }
-        let preview = s.preview.as_ref().ok_or(())?;
-        for (n, id) in entries.iter().enumerate() {
-            if entries[..n].contains(id) {
-                return Err(());
-            }
-            let row = preview
-                .rows
-                .iter()
-                .find(|r| r.entry == *id && r.kind == "low")
-                .ok_or(())?;
-            files.push((preview, row));
-        }
+        files = preview
+            .ok_or(())?
+            .selected_files(&entries, true)
+            .ok_or(())?;
     }
     let deleting = erase || !targets.is_empty() || !files.is_empty();
     let mut prompt = String::new();
@@ -421,12 +417,8 @@ fn apply_local(
     }
     if !files.is_empty() {
         prompt.push_str(&format!(
-            "永久清除以下临时文件，不进入回收站。\n{}\n\n",
-            files
-                .iter()
-                .map(|(p, r)| p.root().join(&r.relative).display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n")
+            "永久清除所选临时文件，不进入回收站。\n{}\n\n",
+            file_summary(preview.ok_or(())?, &files)
         ));
     }
     if prompt.encode_utf16().count() > 1750 {
@@ -442,6 +434,7 @@ fn apply_local(
         return Ok(None);
     }
     let image = image().map_err(|_| ())?;
+    let confirmed_at = std::time::Instant::now();
     let mut done = vec![];
     for i in indices {
         let t = &batch.trees[i];
@@ -467,18 +460,26 @@ fn apply_local(
     for i in targets {
         done.push(live() && batch.targets[i].remove(&d.dir, &live).is_ok())
     }
-    for (preview, row) in files {
+    let total = files.len();
+    let file_live = || {
+        check(&window, &d)
+            && batch.generation == d.app_generation.load(std::sync::atomic::Ordering::Acquire)
+    };
+    for (index, row) in files.into_iter().enumerate() {
+        let preview = preview.ok_or(())?;
+        file_progress(&progress, index, total);
         done.push(
-            live()
+            file_live()
                 && preview
-                    .apply(&d.dir, &image, row)
+                    .apply_batch(&d.dir, &image, row, confirmed_at)
                     .and_then(|id| {
                         api::Disposal::review(&d.dir, preview.root(), id, api::Mode::LowRisk)?
-                            .confirmed(&image, &live)?;
+                            .confirmed(&image, &file_live)?;
                         Ok(())
                     })
                     .is_ok(),
         );
     }
+    file_progress(&progress, total, total);
     Ok(Some(done))
 }

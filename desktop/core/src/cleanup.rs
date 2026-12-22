@@ -531,15 +531,45 @@ impl Preview {
     pub fn root(&self) -> &Path {
         &self.grant.root
     }
+    pub fn selected_files(&self, ids: &[i64], permanent: bool) -> Option<Vec<&Candidate>> {
+        if self.cursor.is_some() || ids.is_empty() || ids.len() > self.rows.len() {
+            return None;
+        }
+        let mut by_id = self
+            .rows
+            .iter()
+            .map(|r| (r.entry, r))
+            .collect::<std::collections::HashMap<_, _>>();
+        ids.iter()
+            .map(|id| by_id.remove(id).filter(|r| !permanent || r.kind == "low"))
+            .collect()
+    }
     pub fn cancel(&self, dir: &Path, row: &Candidate) -> Result<()> {
         cancelled(dir, format!("{}-{}", self.id, row.entry), "hold")
     }
     pub fn apply(&self, dir: &Path, image: &Image, row: &Candidate) -> Result<i64> {
+        self.apply_batch(dir, image, row, std::time::Instant::now())
+    }
+    // Expiry applies to the confirmation, not the time spent processing earlier rows.
+    pub fn apply_batch(
+        &self,
+        dir: &Path,
+        image: &Image,
+        row: &Candidate,
+        confirmed: std::time::Instant,
+    ) -> Result<i64> {
         tracked(dir, format!("{}-{}", self.id, row.entry), "hold", |op| {
-            self.move_one(dir, image, row, op)
+            self.move_one(dir, image, row, op, confirmed)
         })
     }
-    fn move_one(&self, dir: &Path, image: &Image, row: &Candidate, op: i64) -> Result<i64> {
+    fn move_one(
+        &self,
+        dir: &Path,
+        image: &Image,
+        row: &Candidate,
+        op: i64,
+        confirmed: std::time::Instant,
+    ) -> Result<i64> {
         if self.cursor.is_some() {
             return Err("scan in progress".into());
         }
@@ -553,7 +583,9 @@ impl Preview {
             return Err("rules changed".into());
         }
         if let Some(at) = self.temp_at {
-            if at.elapsed().as_secs() >= 300
+            if confirmed
+                .checked_duration_since(at)
+                .is_none_or(|age| age.as_secs() >= 300)
                 || self.grant.root != fs::canonicalize(temp_root()?)?
                 || row.relative.contains('\\')
             {
@@ -900,6 +932,16 @@ fn temporary_cursor_ignores_old_limits() -> Result<()> {
     assert!(pages > 20);
     assert_eq!(p.visited, 10528);
     assert_eq!(p.rows.len(), 526);
+    let ids = p
+        .rows
+        .iter()
+        .take(355)
+        .map(|row| row.entry)
+        .collect::<Vec<_>>();
+    assert_eq!(p.selected_files(&ids, false).unwrap().len(), 355);
+    assert!(p.selected_files(&ids, true).is_none());
+    assert!(p.selected_files(&[ids[0], ids[0]], false).is_none());
+    assert!(p.selected_files(&[-1], false).is_none());
     assert_eq!(
         p.rows.iter().map(|r| r.bytes).sum::<u64>(),
         300 * 1024 * 1024

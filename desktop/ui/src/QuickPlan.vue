@@ -7,7 +7,7 @@ import {
   onMounted,
   reactive,
 } from "vue";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, Channel } from "@tauri-apps/api/core";
 import { ChevronRight, ShieldCheck, CheckCircle, RefreshCw } from "@lucide/vue";
 const props = defineProps<{
   recent: boolean;
@@ -346,13 +346,14 @@ const sections = computed(() =>
                       .filter((i) => !i.blocked)
                       .reduce((n, i) => n + (i.bytes ?? 0), 0),
                   ),
-        available: items.filter((i) => !i.blocked).slice(0, 20),
+        available: items.filter((i) => !i.blocked),
       };
     }),
 );
+const selectedKeys = computed(() => new Set(selected.value));
 const chosen = computed(() =>
   sections.value.flatMap((g) =>
-    g.items.filter((i) => !i.blocked && selected.value.includes(i.key)),
+    g.items.filter((i) => !i.blocked && selectedKeys.value.has(i.key)),
   ),
 );
 const targets = computed(() => batch.value?.targets ?? []);
@@ -420,6 +421,7 @@ const amount = computed(() =>
   size(files.value.reduce((n, i) => n + (i.bytes ?? 0), 0)),
 );
 const step = ref("");
+const progress = ref("");
 let touchedFiles = false;
 let epoch = 0,
   timer = 0;
@@ -471,7 +473,7 @@ onBeforeUnmount(() => {
   clear();
 });
 const whole = (id: string) => ["trees", "tools", "images"].includes(id);
-function restoreSelection() {
+function restoreSelection(complete = false) {
   eraseTrees.value = false;
   allowUnmerged.value = false;
   permanent.value = false;
@@ -481,9 +483,13 @@ function restoreSelection() {
         (i) =>
           !i.blocked &&
           (draft.choices[i.key] ??
-            (g.id === "files" && !touchedFiles && !!i.bytes)),
+            (g.id === "files" &&
+              g.items.length <= pageSize &&
+              (complete || !pending.value) &&
+              !touchedFiles &&
+              !!i.bytes)),
       )
-      .slice(0, 20)
+      .slice(0, g.id === "files" ? undefined : 20)
       .map((i) => i.key),
   );
 }
@@ -493,7 +499,9 @@ function pick(items: Item[], on: boolean) {
   for (const i of items)
     if (!i.blocked)
       draft.choices[i.key] =
-        on && count++ < 20 - (i.tree ? targetIds.value.length : 0);
+        on &&
+        (i.key.startsWith("f:") ||
+          count++ < 20 - (i.tree ? targetIds.value.length : 0));
   restoreSelection();
 }
 function toggleItem(i: Item, on: boolean) {
@@ -703,7 +711,7 @@ async function preview(pickRepo = false) {
     }
     if (!report.value && !docker.value && !batch.value) return;
     review.value = true;
-    restoreSelection();
+    restoreSelection(true);
     timer = window.setTimeout(
       () => (expired.value = true),
       docker.value ? 115000 : 270000,
@@ -735,8 +743,20 @@ async function execute() {
   const log = (s: string) => {
     if (n === epoch) results.value.push(s);
   };
+  clearTimeout(timer);
   const live = () => n === epoch && !document.hidden && !expired.value;
+  progress.value = "";
   try {
+    const channel =
+      files.value.length > pageSize
+        ? new Channel<[number, number]>()
+        : undefined;
+    if (channel)
+      channel.onmessage = ([done, total]) => {
+        if (n === epoch)
+          progress.value =
+            done === total ? "" : "正在处理临时文件 " + done + " / " + total;
+      };
     const local = trees.value.filter((t) => !draft.tickets[t.key]?.trim());
     const combined =
       permanent.value && (local.length > 0 || targetIds.value.length > 0);
@@ -745,6 +765,7 @@ async function execute() {
       const blocked = await invoke<number[] | null>("cleanup_hold", {
         number: report.value!.files!.number,
         entries,
+        ...(channel ? { progress: channel } : {}),
         ...(permanent.value ? { permanent: true } : {}),
       });
       if (!blocked) {
@@ -788,6 +809,7 @@ async function execute() {
         allowUnmerged: allowUnmerged.value,
         ...(combined
           ? {
+              ...(channel ? { progress: channel } : {}),
               lowFiles: [
                 report.value!.files!.number,
                 files.value.map((i) => i.index),
@@ -899,6 +921,7 @@ async function execute() {
   } catch {
     log("操作未确认。请先核对清理记录和本机状态。");
   } finally {
+    progress.value = "";
     if (n === epoch) {
       if (!results.value.at(-1)?.startsWith("已处理选中"))
         log("已停止，后续操作未继续。");
@@ -1081,10 +1104,8 @@ async function execute() {
             <template v-else>
               <div class="summary">
                 <span
-                  >{{
-                    g.items.filter((i) => selected.includes(i.key)).length
-                  }}
-                  / {{ g.items.length }} 项 ·
+                  >{{ g.items.filter((i) => selectedKeys.has(i.key)).length }} /
+                  {{ g.items.length }} 项 ·
                   {{
                     g.id === "files" && g.items.every((i) => i.bytes === 0)
                       ? "均为空文件，默认不选"
@@ -1093,16 +1114,35 @@ async function execute() {
                 >
                 <button
                   class="inv-link"
-                  :disabled="running || !g.available.length"
+                  v-if="g.id === 'files'"
+                  data-all-files
+                  :disabled="running || pending || !g.available.length"
                   @click="
                     pick(
-                      g.items,
-                      !g.items.some((i) => selected.includes(i.key)),
+                      g.available,
+                      !g.available.every((i) => selectedKeys.has(i.key)),
                     )
                   "
                 >
                   {{
-                    g.items.some((i) => selected.includes(i.key))
+                    g.available.every((i) => selectedKeys.has(i.key))
+                      ? "取消全选"
+                      : "全选 " +
+                        g.available.length +
+                        " 项" +
+                        (g.available.length > pageSize ? "（跨页）" : "")
+                  }}
+                </button>
+                <button
+                  v-else
+                  class="inv-link"
+                  :disabled="running || !g.available.length"
+                  @click="
+                    pick(g.items, !g.items.some((i) => selectedKeys.has(i.key)))
+                  "
+                >
+                  {{
+                    g.items.some((i) => selectedKeys.has(i.key))
                       ? "取消本类"
                       : g.items.length > 20
                         ? "选择前 20 项"
@@ -1122,7 +1162,13 @@ async function execute() {
               >
                 <summary>
                   <ChevronRight />查看明细{{
-                    g.items.length > 20 ? " · 每次清理最多 20 项" : ""
+                    g.id === "files"
+                      ? g.items.length > pageSize
+                        ? " · 每页 50 项"
+                        : ""
+                      : g.items.length > 20
+                        ? " · 每次清理最多 20 项"
+                        : ""
                   }}
                 </summary>
                 <div
@@ -1160,13 +1206,14 @@ async function execute() {
                     <label
                       ><input
                         type="checkbox"
-                        :checked="selected.includes(i.key)"
+                        :checked="selectedKeys.has(i.key)"
                         :data-item="i.key"
                         :disabled="
                           running ||
                           i.blocked ||
-                          (!selected.includes(i.key) &&
-                            g.items.filter((x) => selected.includes(x.key))
+                          (g.id !== 'files' &&
+                            !selectedKeys.has(i.key) &&
+                            g.items.filter((x) => selectedKeys.has(x.key))
                               .length +
                               (i.tree ? targetIds.length : 0) >=
                               20)
@@ -1183,7 +1230,7 @@ async function execute() {
                       ></label
                     >
                     <input
-                      v-if="i.tree && selected.includes(i.key)"
+                      v-if="i.tree && selectedKeys.has(i.key)"
                       class="ticket"
                       :disabled="running"
                       v-model="draft.tickets[i.key]"
@@ -1297,7 +1344,7 @@ async function execute() {
         :disabled="overlap || running || disabled || !countSelected"
         @click="execute"
       >
-        {{ running ? "处理中…" : "继续确认" }}
+        {{ running ? progress || "处理中…" : "继续确认" }}
       </button>
     </div>
   </div>
