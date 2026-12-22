@@ -1,11 +1,14 @@
 //! Opt-in Windows aggregate counters. Desktop descendants require a separate
 //! one-shot request. Observation gives no permission to manage an object.
 use serde::Serialize;
+mod archive;
 mod counters;
 mod listeners;
+pub mod mqtt;
 pub mod ollama;
 mod performance;
 mod services;
+pub mod timeline;
 pub mod tree;
 use counters::{Network, Volume};
 use services::Services;
@@ -36,6 +39,8 @@ pub struct Reading {
     pub receive_bps: Option<f64>,
     pub send_bps: Option<f64>,
     pub services: Option<Services>,
+    pub service_status: &'static str,
+    pub service_sequence: u64,
     pub performance: Option<performance::Sample>,
 }
 #[derive(Clone, Copy)]
@@ -83,6 +88,14 @@ pub struct Local {
     previous: Option<Cpu>,
     cached: Option<(Instant, Reading)>,
     history: VecDeque<Reading>,
+    timeline: timeline::Timeline,
+    archive: Option<archive::Archive>,
+    host_source: Option<archive::Source>,
+    host_lease: Option<(String, mqtt::Broker)>,
+    host_epoch: u64,
+    host_checked: bool,
+    host_session: Option<u64>,
+    stop_host: Option<tokio::sync::oneshot::Sender<()>>,
     network: Option<Network>,
     services: services::Poll,
     performance: Option<performance::Sampler>,
@@ -137,10 +150,21 @@ impl Local {
         self.previous = None;
         self.cached = None;
         self.history.clear();
+        self.timeline = Default::default();
+        self.host_source = None;
+        self.host_epoch += 1;
+        self.host_session = None;
+        self.stop_host = None;
         self.network = None;
         self.services = services::Poll::default();
         self.performance = None;
         self.volume = None;
+    }
+    pub fn refresh_services(&mut self, id: u64) -> Option<u64> {
+        if self.active() != Some(id) || !self.scope.services {
+            return None;
+        }
+        Some(self.services.refresh(Instant::now(), id))
     }
     pub fn active(&self) -> Option<u64> {
         self.enabled.then_some(self.generation)
@@ -328,6 +352,8 @@ impl Local {
             generation,
             performance,
             services,
+            service_status: self.services.status,
+            service_sequence: self.services.sequence,
             volume: self.volume.and_then(|(_, v)| v),
             receive_bps: rates.map(|r| r.0),
             send_bps: rates.map(|r| r.1),
@@ -341,6 +367,7 @@ impl Local {
             process_count: raw.process_count,
         };
         self.cached = Some((now, reading));
+        self.timeline.record(reading, self.archive.as_ref());
         self.history.push_front(reading);
         self.history.truncate(30);
         Some(reading)
@@ -425,6 +452,7 @@ mod tests {
         assert!(row.process_count.is_some());
         assert!(row.performance.is_none() && row.services.is_none());
         assert!(local.performance.is_none());
+        assert!(local.refresh_services(row.generation).is_none());
         assert!(!local.services.requested());
         assert!(
             serde_json::from_str::<Scope>(r#"{"services":true,"performance":false,"remote":true}"#)

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
 import { subscriptionGuard } from "./subscription";
 type Target = { device: string; source: string; generation: number };
 const states = {
@@ -10,7 +11,7 @@ const states = {
   paused: "已暂停",
   unknown: "未知",
 };
-type Item = { name: string; state: keyof typeof states };
+type Item = { name: string; error?: number | null; state: keyof typeof states };
 export type ServiceSnapshot = Target & {
   at_ms: number;
   ttl_ms: number;
@@ -18,6 +19,8 @@ export type ServiceSnapshot = Target & {
   listeners?: { port: number; listening: boolean | null }[];
 };
 const props = defineProps<{
+  status?: string;
+  sequence?: number;
   target: Target | null;
   snapshot?: ServiceSnapshot | null;
   history?: (ServiceSnapshot | null | undefined)[];
@@ -130,11 +133,78 @@ const entries = computed(
           names.get(s.name)?.includes(filter.value)),
     ) ?? [],
 );
+const sending = ref(false);
+const requested = ref(0);
+const failed = ref(false);
+watch(
+  () => props.sequence,
+  () => {
+    failed.value = false;
+  },
+);
+const refreshing = computed(
+  () =>
+    sending.value ||
+    (props.sequence ?? 0) < requested.value ||
+    props.status === "pending",
+);
+async function refresh() {
+  if (!props.target || refreshing.value) return;
+  sending.value = true;
+  failed.value = false;
+  try {
+    const id = await invoke<number | null>("refresh_services", {
+      generation: props.target.generation,
+    });
+    if (!id) throw Error();
+    requested.value = id;
+  } catch {
+    failed.value = true;
+  } finally {
+    sending.value = false;
+  }
+}
+const feedback = computed(() => {
+  if (refreshing.value) return "正在核对本机服务与端口…";
+  if (failed.value) return "刷新请求失败，原因未知。请点击刷新重试。";
+  switch (props.status) {
+    case "timeout":
+      return "查询超时，将自动重试。也可点击刷新。";
+    case "busy":
+      return "之前的查询仍未返回，将自动重试。也可稍后点击刷新。";
+    case "spawn_failed":
+      return "无法启动查询线程，将自动重试。也可点击刷新。";
+    case "failed":
+      return "未收到查询结果，原因未知。请点击刷新重试。";
+    case "complete":
+      if (latest.value?.items.some((s) => s.error))
+        return "部分服务读取失败，请核对下方原因后点击刷新。";
+
+      if (
+        latest.value?.items.some((s) => s.state === "unknown") ||
+        latest.value?.listeners?.some((l) => l.listening == null)
+      )
+        return "部分状态未知，无法确认原因。请点击刷新重试。";
+      return unavailable.value ? "" : "核对完成";
+    default:
+      return "";
+  }
+});
 </script>
 <template>
   <section class="services">
     <div class="tools">
       <h2>服务状态</h2>
+      <button
+        v-if="target?.device === 'local' && target.source === 'Windows SCM'"
+        type="button"
+        class="outline"
+        data-refresh-services
+        :disabled="refreshing || disconnected"
+        @click="refresh"
+      >
+        {{ refreshing ? "刷新中…" : "刷新服务与端口" }}
+      </button>
       <input
         type="search"
         v-model.trim="filter"
@@ -142,11 +212,13 @@ const entries = computed(
         placeholder="筛选服务"
       />
     </div>
+    <p v-if="feedback" role="status" class="meta">{{ feedback }}</p>
     <p class="meta">
       {{ target?.source ?? "无数据源" }} ·
       {{
         latest
-          ? new Date(latest.at_ms).toLocaleTimeString("zh-CN", {
+          ? "上次核对 " +
+            new Date(latest.at_ms).toLocaleTimeString("zh-CN", {
               hour12: false,
             })
           : "暂无读数"
@@ -172,9 +244,19 @@ const entries = computed(
           }}</span>
           <span>{{ selected === s.name ? "收起" : "查看历史" }}</span>
         </button>
-        <span :class="{ running: !unavailable && s.state === 'running' }">{{
-          unavailable || states[s.state] || "未知"
-        }}</span>
+        <span :class="{ running: !unavailable && s.state === 'running' }"
+          >{{ unavailable || states[s.state] || "未知"
+          }}<template v-if="!unavailable && s.error">
+            ·
+            {{
+              s.error === 5
+                ? "访问被拒绝"
+                : s.error === 1060
+                  ? "未安装该服务"
+                  : "原因未知，Windows 错误 " + s.error
+            }}</template
+          ></span
+        >
         <div v-if="selected === s.name" class="timeline">
           <strong
             >{{ target?.device === "local" ? "本机" : target?.device }} ·

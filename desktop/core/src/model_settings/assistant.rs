@@ -15,7 +15,9 @@ struct Link {
     device: String,
     token: String,
 }
+use crate::monitor::mqtt::{self, Broker};
 struct Heartbeat {
+    monitor: Option<Broker>,
     device: String,
     projects: usize,
     model: String,
@@ -23,6 +25,14 @@ struct Heartbeat {
     at: std::time::Instant,
 }
 static STATUS: Mutex<Option<Heartbeat>> = Mutex::new(None);
+pub fn monitor_lease() -> Option<(String, Broker)> {
+    let status = STATUS.lock().ok()?;
+    let h = status.as_ref()?;
+    if h.at.elapsed() >= Duration::from_secs(30) || h.projects == 0 || h.failure.is_some() {
+        return None;
+    }
+    Some((h.device.clone(), h.monitor.clone()?))
+}
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut b = [0; N];
     if unsafe {
@@ -104,6 +114,7 @@ pub fn settings(dir: &Path, start: Option<String>, forget: Option<String>) -> Re
         }
         tx.execute("DELETE FROM assistant_link WHERE id=1 AND sealed=?", [raw])?;
         tx.commit()?;
+        *STATUS.lock().unwrap() = None;
     }
     if let Some(input) = start {
         let (origin, root) = target(&input)?;
@@ -140,7 +151,7 @@ pub fn settings(dir: &Path, start: Option<String>, forget: Option<String>) -> Re
         Some(_) => "online",
     };
     Ok(
-        json!({"device":l.device,"origin":l.origin,"projects":count,"model":model,"phase":phase,
+        json!({"monitor":recent.is_some_and(|v|v.monitor.is_some() && v.failure.is_none()),"device":l.device,"origin":l.origin,"projects":count,"model":model,"phase":phase,
  "code":format!("{} {} {}",&check[..4],&check[4..8],&check[8..12]),
  "link":format!("{}/app/#board?project={}&assistant={}.{}.workspace",l.origin,l.root,l.device,fp)}),
     )
@@ -190,6 +201,7 @@ pub struct Receiver {
     instance: String,
     device: String,
     leases: HashMap<String, Value>,
+    monitor: Option<Broker>,
     job: Option<std::thread::JoinHandle<()>>,
 }
 impl Receiver {
@@ -200,14 +212,21 @@ impl Receiver {
             self.device = l.device.clone();
             self.leases.clear()
         }
+        let at = std::time::Instant::now();
+        self.monitor = None;
         let result = self.refresh(dir, &l, active);
         let (n, m) = result.as_ref().cloned().unwrap_or_default();
-        *STATUS.lock().unwrap() = Some(Heartbeat {
+        let mut status = STATUS.lock().unwrap();
+        if !load(dir)?.is_some_and(|current| current.device == l.device) {
+            return Ok(());
+        }
+        *status = Some(Heartbeat {
+            monitor: self.monitor.take(),
             device: l.device,
             projects: n,
             model: m,
             failure: result.as_ref().err().map(connection_failure),
-            at: std::time::Instant::now(),
+            at,
         });
         result.map(|_| ())
     }
@@ -249,6 +268,9 @@ impl Receiver {
             data["model"] = json!(name);
             data["capabilities"] = json!(["ticket.review"]);
             if let Ok(v) = call(op, data) {
+                if self.monitor.is_none() {
+                    self.monitor = mqtt::from_lease(&l.origin, &v);
+                }
                 count += 1;
                 let lease = json!({"leaseId":v["leaseId"],"generation":v["generation"]});
                 self.leases.insert(p.clone(), lease.clone());

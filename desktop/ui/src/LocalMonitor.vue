@@ -8,7 +8,9 @@ import ProcessTree from "./ProcessTree.vue";
 import LocalModels from "./LocalModels.vue";
 import CpuExplanation from "./CpuExplanation.vue";
 import ServiceList, { type ServiceSnapshot } from "./ServiceList.vue";
-defineProps<{
+import SystemOverview from "./SystemOverview.vue";
+const props = defineProps<{
+  hub?: string;
   visible?: boolean;
   busy?: boolean;
   files?: number;
@@ -17,6 +19,7 @@ defineProps<{
   last?: Scan;
 }>();
 const emit = defineEmits<{
+  connect: [];
   active: [boolean];
   stopping: [string, boolean];
   inventory: [boolean, boolean?];
@@ -37,12 +40,15 @@ type Reading = {
   volume?: { at_ms: number; total: number; free: number } | null;
   receive_bps?: number | null;
   send_bps?: number | null;
+  service_status?: string;
+  service_sequence?: number;
   services?: ServiceSnapshot | null;
   performance?: {
     at_ms: number;
     read_bps: number | null;
     write_bps: number | null;
     dedicated_bytes: number | null;
+    dedicated_total?: number | null;
     busiest_gpu_percent?: number | null;
   } | null;
 };
@@ -67,7 +73,7 @@ watch(
 import { activeRequests, sampleValue } from "./monitor";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
-const range = defineModel<number>("limit",{default:30});
+const range = defineModel<number>("limit", { default: 30 });
 const showTasks = ref(false);
 const progress = computed(() => {
   if (
@@ -86,7 +92,53 @@ const progress = computed(() => {
   return activeRequests(cards);
 });
 
-const services = ref(true),
+const hasMonitor = computed(() =>
+  ["enabled", "probing", "denied", "offline"].includes(props.hub ?? ""),
+);
+const hubText = computed(() => {
+  switch (props.hub) {
+    case "enabled":
+      return "已连接 Hub，开始监控后会自动显示服务器资源。";
+    case "probing":
+      return "已连接 Hub，正在核对服务器监控权限…";
+    case "denied":
+      return "已连接 Hub，当前设备没有服务器监控权限。";
+    case "offline":
+      return "已连接 Hub，服务器监控暂时无法连接。";
+    case "unsupported":
+      return "已连接 Hub，服务器暂未提供资源监控。";
+    case "paused":
+      return "设备连接已暂停，本机监控可继续使用。";
+    case "checking":
+    case "recovering":
+      return "正在核对 Hub 连接…";
+    case "unconfirmed":
+      return "等待 Hub 确认设备连接。";
+    case "unavailable":
+      return "暂时无法连接 Hub，本机监控可继续使用。";
+    default:
+      return "连接 Hub 后可查看服务器资源。";
+  }
+});
+const expanded = ref(false);
+const reviewing = ref(false);
+const confirming = ref(false);
+const clearing = ref(false);
+async function clearHistory() {
+  if (enabled.value || stopStatus.value || clearing.value) return;
+  clearing.value = true;
+  try {
+    await invoke("clear_monitor_history");
+    reviewing.value = false;
+    message.value = "已清除本机和服务器的资源历史。";
+  } catch {
+    message.value = "清除失败，请确认监控已停止后重试。";
+  } finally {
+    clearing.value = false;
+    confirming.value = false;
+  }
+}
+const services = ref(false),
   performanceCounters = ref(true);
 const threshold = ref(10);
 const observedAt = ref(0);
@@ -134,7 +186,7 @@ const remaining = computed(() => {
 });
 const metric = defineModel<
   "cpu" | "memory" | "receive" | "send" | "read" | "write" | "gpu" | "processes"
->("metric",{default:"cpu"});
+>("metric", { default: "cpu" });
 const perf = computed(() => latest.value?.performance);
 const expired = computed(
   () =>
@@ -149,7 +201,9 @@ const points = computed(() => {
   for (const row of [...visibleRows.value].reverse()) {
     let value: number | null;
     switch (metric.value) {
-      case "processes": value = sampleValue(row,"processes"); break;
+      case "processes":
+        value = sampleValue(row, "processes");
+        break;
       case "gpu":
       case "read":
       case "write": {
@@ -241,6 +295,7 @@ async function release(g: number) {
   }
 }
 function stop() {
+  expanded.value = false;
   showTasks.value = false;
   if (releasing.value !== undefined) {
     if (stopFailed.value) void release(releasing.value);
@@ -304,6 +359,8 @@ async function read(token: number, g: number) {
 }
 async function start() {
   if (enabled.value || stopStatus.value) return;
+  if (clearing.value) return;
+  reviewing.value = confirming.value = false;
   starting.value = true;
   message.value = "";
   enabled.value = true;
@@ -319,7 +376,7 @@ async function start() {
       } else if (generation === id) {
         generation = undefined;
         stop();
-        message.value = "本机监控已停止，趋势已清空。";
+        message.value = "本机监控已停止，已断开订阅。";
       } else early = id;
     };
     if (
@@ -345,7 +402,7 @@ async function start() {
     }
     if (g == null) {
       stop();
-      message.value = "窗口不可见，未开始采样。";
+      message.value = "暂时无法开始监控，请在窗口中重试。";
       return;
     }
     generation = g;
@@ -392,14 +449,18 @@ const time = (n: number) =>
   new Date(n).toLocaleTimeString("zh-CN", { hour12: false });
 </script>
 <template>
-  <main>
+  <main :class="{ live: !!latest }">
     <header>
       <div>
-        <h1>本机监控</h1>
-        <span>Windows · 只读系统计数 · 前台每 2 秒，关窗后每 10 秒</span>
+        <h1>系统监控</h1>
+        <span>{{
+          enabled
+            ? "本机每 2 秒更新，隐藏到托盘后每 10 秒更新"
+            : "运行模型时，查看整台电脑的显存和内存用量"
+        }}</span>
       </div>
       <button data-monitor-stop class="outline" v-if="enabled" @click="stop">
-        <Square />停止并清空
+        <Square />停止监控
       </button>
       <button
         v-else-if="stopStatus"
@@ -410,8 +471,14 @@ const time = (n: number) =>
       >
         {{ stopFailed ? "重试停止" : stopStatus }}
       </button>
-      <button data-monitor-start class="primary" v-else @click="start">
-        <Activity />开启本次监控
+      <button
+        data-monitor-start
+        :disabled="clearing"
+        class="primary"
+        v-else
+        @click="start"
+      >
+        <Activity />开始监控
       </button>
     </header>
     <slot name="patrol" />
@@ -419,142 +486,31 @@ const time = (n: number) =>
       {{ stopStatus || message }}
     </div>
     <template v-if="latest">
-      <div class="stats">
-        <div>
-          <span>CPU 使用率</span
-          ><strong>{{ stale ? "已过期" : percent(latest.cpu_percent) }}</strong>
-        </div>
-        <div>
-          <span>已用物理内存</span
-          ><strong>{{ stale ? "已过期" : memory(latest) }}</strong>
-        </div>
-        <div>
-          <span>系统进程数</span
-          ><strong>{{
-            stale ? "已过期" : (latest.process_count ?? "未知")
-          }}</strong>
-        </div>
-      </div>
-      <p class="meta">
-        来源 {{ latest.source }} · 最近采样 {{ time(latest.at_ms) }}
-      </p>
-      <p class="meta">
-        <template v-if="phase"
-          >Desktop ·
-          {{
-            phase === "running"
-              ? "1 项受托任务 · 进程运行中，进度未知"
-              : taskMessage(phase, native)
-          }}
-          <a href="#current-task">查看本次受托任务与活动</a>
-          ·
-        </template>
-        外部工具任务活动未知
-      </p>
-      <div class="reserve">
-        <span
-          v-for="r in remaining"
-          :key="r.name"
-          :class="{ low: r.value != null && r.value < threshold }"
-        >
-          {{ r.name }}可用
-          {{ stale || r.expired ? "已过期" : percent(r.value) }}
-          <strong v-if="r.value != null && r.value < threshold">
-            · 低于 {{ threshold }}%</strong
-          >
-        </span>
-        <label
-          >本次提醒阈值
-          <input
-            type="range"
-            min="0"
-            max="30"
-            step="5"
-            v-model.number="threshold"
-            aria-label="余量提醒阈值"
-          />
-          {{ threshold ? threshold + "%" : "关闭" }}
-        </label>
-      </div>
-      <section class="trend">
-        <button data-metric="processes" :aria-pressed="metric === 'processes'" @click="metric = 'processes'">系统进程数</button>
-        <label><input data-active-requests type="checkbox" v-model="showTasks" />查看本桌面已报告的任务进度</label>
-        <p v-if="progress">本机受托请求 · 执行中 {{ progress.running }} · 等待 {{ progress.waiting }} · 待核对 {{ progress.uncertain }}。按请求去重，与系统进程数分开统计。</p>
-        <button data-monitor-vault @click="stop(); emit('inventory',false)">停止监控并查看文件</button>
-        <div class="tools">
-          <h2>资源趋势</h2>
-          <div class="filters">
-            <select aria-label="监控指标" v-model="metric">
-              <option value="cpu">CPU 使用率</option>
-              <option value="processes">系统进程数</option>
-              <option value="memory">内存使用率</option>
-              <option v-if="performanceCounters" value="gpu">
-                GPU 最忙引擎
-              </option>
-              <option value="receive">网络接收</option>
-              <option value="send">网络发送</option>
-              <option v-if="performanceCounters" value="read">磁盘读取</option>
-              <option v-if="performanceCounters" value="write">磁盘写入</option>
-            </select>
-            <select data-sample-limit aria-label="采样范围" v-model="range">
-              <option :value="10">最近 10 条</option>
-              <option :value="30">最近 30 条</option>
-            </select>
-          </div>
-        </div>
-        <Trend
-          v-if="points.length"
-          :points="points"
-          :percent="metric === 'cpu' || metric === 'memory' || metric === 'gpu'"
-        />
-        <p v-else class="meta">暂无可用读数</p>
-        <CpuExplanation
-          v-if="
-            metric === 'cpu' &&
-            visible !== false &&
-            generation != null &&
-            !stale
-          "
-          :key="generation"
-          :generation="generation"
-        />
-        <div class="tools net">
-          <span>物理网卡合计</span
-          ><span>接收 {{ stale ? "已过期" : rate(latest.receive_bps) }}</span
-          ><span>发送 {{ stale ? "已过期" : rate(latest.send_bps) }}</span>
-        </div>
-        <div v-if="performanceCounters" class="tools net">
-          <span>物理磁盘合计</span>
-          <span>读取 {{ expired ? "已过期" : rate(perf?.read_bps) }}</span>
-          <span>写入 {{ expired ? "已过期" : rate(perf?.write_bps) }}</span>
-        </div>
-        <div v-if="performanceCounters" class="tools net">
-          <span
-            >GPU 最忙引擎
-            {{
-              expired ? "已过期" : percent(perf?.busiest_gpu_percent ?? null)
-            }}</span
-          >
-          <span>专用显存合计</span>
-          <span>{{
-            expired
-              ? "已过期"
-              : perf?.dedicated_bytes == null
-                ? "未知"
-                : (perf.dedicated_bytes / 1073741824).toFixed(2) + " GiB"
-          }}</span>
-          <span>Windows PDH · {{ perf ? time(perf.at_ms) : "暂无数据" }}</span>
-        </div>
-      </section>
-      <ProcessTree
-        v-if="visible !== false && !stale && generation != null"
-        :key="generation"
-        :generation="generation"
+      <SystemOverview
+        :latest="latest"
+        :stale="stale"
+        :visible="visible"
+        :host="hasMonitor"
+        :gpu="performanceCounters"
       />
+      <p v-if="!hasMonitor" class="meta">
+        {{ hubText }}
+        <button
+          v-if="!hub || hub === 'unbound' || hub === 'unconfirmed'"
+          class="wu-link"
+          data-connect-hub
+          @click="emit('connect')"
+        >
+          连接 Hub
+        </button>
+      </p>
       <ServiceList
         v-if="services"
         :history="rows.map((row) => row.services)"
         :snapshot="latest.services"
+        :key="generation"
+        :status="latest.service_status"
+        :sequence="latest.service_sequence"
         :target="{
           device: 'local',
           source: 'Windows SCM',
@@ -563,124 +519,425 @@ const time = (n: number) =>
         :now="observedAt"
         :stale="stale"
       />
-      <section class="tools storage">
-        <div>
-          <h2>本机模型</h2>
-          <LocalModels
-            v-if="visible !== false && !stale && generation != null"
-            :key="generation"
-            :generation="generation"
-            :now="observedAt"
-          />
-          <p v-else>模型状态未知</p>
-          <p v-if="!last">尚无可查的目录盘点。</p>
-          <p v-else-if="last.status === 'partial'">
-            部分文件离线，仅可查本次已读取的模型文件。
-          </p>
-        </div>
-        <button
-          data-model-files
-          v-if="last"
-          @click="emit('inventory', false, true)"
-        >
-          查看已盘点的模型文件
-        </button>
-      </section>
-      <section class="tools storage">
-        <div>
-          <h2>Windows 系统盘</h2>
-          <span v-if="volume">
-            可用 {{ (volume.free / 1073741824).toFixed(1) }} /
-            {{ (volume.total / 1073741824).toFixed(1) }} GiB ·
-            {{ time(volume.at_ms) }} </span
-          ><span v-else>{{ stale ? "已过期" : "容量未知" }}</span>
-          <div v-if="busy">盘点中 · {{ files ?? 0 }} 个文件</div>
-          <div v-else-if="last">
-            {{
-              last.status === "partial"
-                ? "部分离线 · 已读取"
-                : "最近一次目录盘点 ·"
-            }}
-            {{ last.files }} 个文件
+      <p v-else class="meta">
+        本机服务与端口未开启。请先停止监控，勾选「查看本机服务与端口」，再开始监控。
+      </p>
+      <details @toggle="expanded = ($event.target as HTMLDetailsElement).open">
+        <summary>本机采样详情</summary>
+        <div class="stats">
+          <div>
+            <span>CPU 使用率</span
+            ><strong>{{
+              stale ? "已过期" : percent(latest.cpu_percent)
+            }}</strong>
+          </div>
+          <div>
+            <span>已用物理内存</span
+            ><strong>{{ stale ? "已过期" : memory(latest) }}</strong>
+          </div>
+          <div>
+            <span>系统进程数</span
+            ><strong>{{
+              stale ? "已过期" : (latest.process_count ?? "未知")
+            }}</strong>
           </div>
         </div>
-        <div class="filters">
-          <button
-            data-inventory
-            class="outline"
-            @click="emit('inventory', false)"
+        <p class="meta">
+          来源 {{ latest.source }} · 最近采样 {{ time(latest.at_ms) }}
+        </p>
+        <p class="meta">
+          <template v-if="phase"
+            >Desktop ·
+            {{
+              phase === "running"
+                ? "1 项受托任务 · 进程运行中，进度未知"
+                : taskMessage(phase, native)
+            }}
+            <a href="#current-task">查看本次受托任务与活动</a>
+            ·
+          </template>
+          外部工具任务活动未知
+        </p>
+        <div class="reserve">
+          <span
+            v-for="r in remaining"
+            :key="r.name"
+            :class="{ low: r.value != null && r.value < threshold }"
           >
-            文件盘点
+            {{ r.name }}可用
+            {{ stale || r.expired ? "已过期" : percent(r.value) }}
+            <strong v-if="r.value != null && r.value < threshold">
+              · 低于 {{ threshold }}%</strong
+            >
+          </span>
+          <label
+            >本次提醒阈值
+            <input
+              type="range"
+              min="0"
+              max="30"
+              step="5"
+              v-model.number="threshold"
+              aria-label="余量提醒阈值"
+            />
+            {{ threshold ? threshold + "%" : "关闭" }}
+          </label>
+        </div>
+        <section class="trend">
+          <button
+            data-metric="processes"
+            :aria-pressed="metric === 'processes'"
+            @click="metric = 'processes'"
+          >
+            系统进程数
           </button>
-        </div>
-      </section>
-      <section>
-        <div class="tools">
-          <h2>本次采样</h2>
-          <span>显示 {{ visibleRows.length }} 条 · 停止后清空</span>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>本机时间</th>
-              <th>CPU</th>
-              <th>已用内存</th>
-              <th>进程数</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r of visibleRows" :key="r.at_ms">
-              <td>{{ time(r.at_ms) }}</td>
-              <td>{{ percent(r.cpu_percent) }}</td>
-              <td>{{ memory(r) }}</td>
-              <td>{{ r.process_count ?? "未知" }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
+          <label
+            ><input
+              data-active-requests
+              type="checkbox"
+              v-model="showTasks"
+            />查看本桌面已报告的任务进度</label
+          >
+          <p v-if="progress">
+            本机受托请求 · 执行中 {{ progress.running }} · 等待
+            {{ progress.waiting }} · 待核对
+            {{ progress.uncertain }}。按请求去重，与系统进程数分开统计。
+          </p>
+          <button
+            data-monitor-vault
+            @click="
+              stop();
+              emit('inventory', false);
+            "
+          >
+            停止监控并查看文件
+          </button>
+          <div class="tools">
+            <h2>资源趋势</h2>
+            <div class="filters">
+              <select aria-label="监控指标" v-model="metric">
+                <option value="cpu">CPU 使用率</option>
+                <option value="processes">系统进程数</option>
+                <option value="memory">内存使用率</option>
+                <option v-if="performanceCounters" value="gpu">
+                  GPU 最忙引擎
+                </option>
+                <option value="receive">网络接收</option>
+                <option value="send">网络发送</option>
+                <option v-if="performanceCounters" value="read">
+                  磁盘读取
+                </option>
+                <option v-if="performanceCounters" value="write">
+                  磁盘写入
+                </option>
+              </select>
+              <select data-sample-limit aria-label="采样范围" v-model="range">
+                <option :value="10">最近 10 条</option>
+                <option :value="30">最近 30 条</option>
+              </select>
+            </div>
+          </div>
+          <Trend
+            v-if="points.length"
+            :points="points"
+            :percent="
+              metric === 'cpu' || metric === 'memory' || metric === 'gpu'
+            "
+          />
+          <p v-else class="meta">暂无可用读数</p>
+          <CpuExplanation
+            v-if="
+              metric === 'cpu' &&
+              visible !== false &&
+              generation != null &&
+              !stale
+            "
+            :key="generation"
+            :generation="generation"
+          />
+          <div class="tools net">
+            <span>物理网卡合计</span
+            ><span>接收 {{ stale ? "已过期" : rate(latest.receive_bps) }}</span
+            ><span>发送 {{ stale ? "已过期" : rate(latest.send_bps) }}</span>
+          </div>
+          <div v-if="performanceCounters" class="tools net">
+            <span>物理磁盘合计</span>
+            <span>读取 {{ expired ? "已过期" : rate(perf?.read_bps) }}</span>
+            <span>写入 {{ expired ? "已过期" : rate(perf?.write_bps) }}</span>
+          </div>
+          <div v-if="performanceCounters" class="tools net">
+            <span
+              >GPU 最忙引擎
+              {{
+                expired ? "已过期" : percent(perf?.busiest_gpu_percent ?? null)
+              }}</span
+            >
+            <span>专用显存合计</span>
+            <span>{{
+              expired
+                ? "已过期"
+                : perf?.dedicated_bytes == null
+                  ? "未知"
+                  : (perf.dedicated_bytes / 1073741824).toFixed(2) + " GiB"
+            }}</span>
+            <span
+              >Windows PDH · {{ perf ? time(perf.at_ms) : "暂无数据" }}</span
+            >
+          </div>
+        </section>
+        <ProcessTree
+          v-if="expanded && visible !== false && !stale && generation != null"
+          :key="generation"
+          :generation="generation"
+        />
+        <section class="tools storage">
+          <div>
+            <h2>本机模型</h2>
+            <LocalModels
+              v-if="
+                expanded && visible !== false && !stale && generation != null
+              "
+              :key="generation"
+              :generation="generation"
+              :now="observedAt"
+            />
+            <p v-else>模型状态未知</p>
+            <p v-if="!last">尚无可查的目录盘点。</p>
+            <p v-else-if="last.status === 'partial'">
+              部分文件离线，仅可查本次已读取的模型文件。
+            </p>
+          </div>
+          <button
+            data-model-files
+            v-if="last"
+            @click="emit('inventory', false, true)"
+          >
+            查看已盘点的模型文件
+          </button>
+        </section>
+        <section class="tools storage">
+          <div>
+            <h2>Windows 系统盘</h2>
+            <span v-if="volume">
+              可用 {{ (volume.free / 1073741824).toFixed(1) }} /
+              {{ (volume.total / 1073741824).toFixed(1) }} GiB ·
+              {{ time(volume.at_ms) }} </span
+            ><span v-else>{{ stale ? "已过期" : "容量未知" }}</span>
+            <div v-if="busy">盘点中 · {{ files ?? 0 }} 个文件</div>
+            <div v-else-if="last">
+              {{
+                last.status === "partial"
+                  ? "部分离线 · 已读取"
+                  : "最近一次目录盘点 ·"
+              }}
+              {{ last.files }} 个文件
+            </div>
+          </div>
+          <div class="filters">
+            <button
+              data-inventory
+              class="outline"
+              @click="emit('inventory', false)"
+            >
+              文件盘点
+            </button>
+          </div>
+        </section>
+        <section>
+          <div class="tools">
+            <h2>本次采样</h2>
+            <span>显示 {{ visibleRows.length }} 条 · 停止后清空</span>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>本机时间</th>
+                <th>CPU</th>
+                <th>已用内存</th>
+                <th>进程数</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r of visibleRows" :key="r.at_ms">
+                <td>{{ time(r.at_ms) }}</td>
+                <td>{{ percent(r.cpu_percent) }}</td>
+                <td>{{ memory(r) }}</td>
+                <td>{{ r.process_count ?? "未知" }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+      </details>
     </template>
-    <section v-else class="empty">
-      <Activity />
-      <h2>
-        {{
-          enabled
-            ? "正在读取本机计数"
-            : stopStatus
-              ? "本机趋势已清空"
-              : "尚未开启监控"
-        }}
-      </h2>
-      <span>基础监控读取 CPU、内存、进程总数、系统盘容量和物理网卡流量。</span>
-      <fieldset :disabled="enabled">
-        <legend>本次附加读数</legend>
-        <label
-          ><input
-            type="checkbox"
-            v-model="performanceCounters"
-            data-performance
-          />磁盘读写速率、GPU 最忙引擎和专用显存</label
-        >
-        <label
-          ><input
-            type="checkbox"
-            v-model="services"
-            data-services
-          />事件日志、搜索、系统更新服务和 TCP 11434、8188 监听状态</label
-        >
-      </fieldset>
-      <span
-        >GPU
-        计数按引擎汇总，不保存进程标识。不连接应用，不读取会话或网络内容。</span
-      >
-      <span>树莓派未配置，不采集远端数据。</span>
-      <span
-        >切换页面后继续采样，关窗后每 10 秒采样。仅在内存保留最近 30
-        条，停止后清空。</span
-      >
-    </section>
+    <template v-else>
+      <section class="intro">
+        <h2 v-if="enabled || stopStatus">
+          {{ enabled ? "正在读取本机数据…" : "正在停止监控…" }}
+        </h2>
+        <template v-else>
+          <h2>运行本地 AI，先看这三项</h2>
+          <div class="guide">
+            <div>
+              <b>GPU · 正在计算吗？</b>
+              <p>生成文字或图片时，显卡使用率通常会上升。</p>
+            </div>
+            <div>
+              <b>显存 · 模型装得下吗？</b>
+              <p>模型和上下文会占用显存。可用空间越少，越容易加载失败。</p>
+            </div>
+            <div>
+              <b>内存 · 电脑会卡吗？</b>
+              <p>模型、编辑器和浏览器共用内存。快用满时，切换应用可能变慢。</p>
+            </div>
+          </div>
+          <p>
+            点击「开始监控」即可查看本机。使用云端模型时，这里只显示你电脑上的开销。
+          </p>
+        </template>
+        <p v-if="!enabled" class="meta">
+          {{ hubText }}
+          <button
+            v-if="!hub || hub === 'unbound' || hub === 'unconfirmed'"
+            class="wu-link"
+            data-connect-hub
+            @click="emit('connect')"
+          >
+            连接 Hub
+          </button>
+        </p>
+        <fieldset :disabled="enabled" class="broker">
+          <label
+            ><input
+              type="checkbox"
+              v-model="services"
+              data-services
+            />查看本机服务与端口</label
+          >
+          <p>
+            只读查看 Windows 事件日志、搜索、更新服务和 TCP
+            11434、8188。开始后需停止监控才能更改。
+          </p>
+        </fieldset>
+        <details>
+          <summary>本机采样范围</summary>
+          <span
+            >基础监控读取 CPU、内存、进程总数、系统盘容量和物理网卡流量。</span
+          >
+          <fieldset :disabled="enabled">
+            <legend>本次附加读数</legend>
+            <label
+              ><input
+                type="checkbox"
+                v-model="performanceCounters"
+                data-performance
+              />磁盘读写速率、GPU 最忙引擎和专用显存</label
+            >
+          </fieldset>
+          <span
+            >GPU
+            计数按引擎汇总，不保存进程标识。不连接应用，不读取会话或网络内容。</span
+          >
+        </details>
+      </section>
+      <div v-if="!enabled && !stopStatus" class="archive">
+        <div>
+          <b>最近 24 小时</b>
+          <p>资源读数保存在本机。停止后保留历史，未采样时段留空。</p>
+        </div>
+        <template v-if="confirming">
+          <span>清除本机和所有服务器的历史？</span>
+          <button
+            class="outline"
+            :disabled="clearing"
+            @click="confirming = false"
+          >
+            取消
+          </button>
+          <button class="primary" :disabled="clearing" @click="clearHistory">
+            确认清除
+          </button>
+        </template>
+        <template v-else>
+          <button class="outline" data-review @click="reviewing = !reviewing">
+            {{ reviewing ? "收起历史" : "查看本机历史" }}
+          </button>
+          <button @click="confirming = true">清除历史</button>
+        </template>
+      </div>
+      <SystemOverview
+        v-if="reviewing"
+        :visible="visible"
+        :host="false"
+        :gpu="true"
+        :stale="true"
+      />
+    </template>
   </main>
 </template>
 <style scoped>
+.live {
+  padding-top: 18px;
+}
+.live header {
+  margin-bottom: 14px;
+}
+.live h1 {
+  font-size: 24px;
+  margin: 0;
+}
+.live header span {
+  font-size: 13px;
+  color: #625b72;
+}
+
+.intro {
+  padding: 24px;
+}
+.intro h2 {
+  margin: 0 0 18px;
+  font-size: 19px;
+}
+.guide {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
+  gap: 22px;
+}
+.guide b {
+  color: #573499;
+}
+.intro p,
+.archive p {
+  font-size: 14px;
+  color: #625b72;
+  margin: 6px 0;
+  line-height: 1.75;
+}
+.broker {
+  margin: 18px 0 0;
+  min-width: 0;
+  border: 0;
+  border-top: 1px solid #e8e4ef;
+  padding: 18px 0 4px;
+  border-radius: 0;
+}
+.archive {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 20px 0;
+}
+.archive div {
+  margin-right: auto;
+}
+.archive button {
+  font-size: 14px;
+}
+summary {
+  cursor: pointer;
+  color: #6142b8;
+  padding: 12px 0;
+}
 fieldset {
   border: 1px solid #ded9e9;
   border-radius: 10px;
