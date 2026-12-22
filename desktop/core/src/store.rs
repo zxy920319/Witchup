@@ -267,8 +267,66 @@ pub fn recover(dir: &Path) -> Result<()> {
       tx.execute("INSERT INTO keep VALUES(?)",[id?])?;
     }
     tx.execute("INSERT OR IGNORE INTO keep VALUES(?),(?)", [last, partial])?;
-    tx.execute_batch("DELETE FROM entries WHERE run NOT IN (SELECT id FROM keep);DELETE FROM checkpoint WHERE run NOT IN (SELECT id FROM keep)")?;
+    prune_runs(&tx)?;
     tx.commit()?;
+    Ok(())
+}
+// A NOT IN on entries visits every file on the UI thread, even on a clean
+// restart. Seek directly to each next run using the (run, path) index.
+// Include unpublished runs: an interrupted scan may have no checkpoint.
+fn prune_runs(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let mut runs = tx.prepare(
+        "WITH RECURSIVE runs(id) AS (
+           SELECT min(run) FROM entries
+           UNION ALL
+           SELECT (SELECT min(run) FROM entries WHERE run > runs.id)
+           FROM runs WHERE id IS NOT NULL
+         ) SELECT id FROM runs WHERE id IS NOT NULL AND id NOT IN (SELECT id FROM keep)",
+    )?;
+    let stale = runs
+        .query_map([], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in stale {
+        tx.execute("DELETE FROM entries WHERE run=?", [id])?;
+    }
+    tx.execute(
+        "DELETE FROM checkpoint WHERE run NOT IN (SELECT id FROM keep)",
+        [],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn startup_prunes_only_stale_runs() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut db = inventory(tmp.path())?;
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "CREATE TEMP TABLE keep(id INTEGER PRIMARY KEY);
+        INSERT INTO keep VALUES(2),(9);
+        INSERT INTO entries(run,path) VALUES(1,'old'),(2,'a'),(2,'b'),(5,'unfinished'),(9,'new');
+        INSERT INTO checkpoint(run) VALUES(1),(2),(7),(9);",
+    )?;
+    for _ in 0..2 {
+        prune_runs(&tx)?;
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM entries", [], |r| r.get::<_, i64>(0))?,
+            3
+        );
+        assert_eq!(
+            tx.query_row(
+                "SELECT count(*) FROM checkpoint WHERE run IN (2,9)",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM checkpoint", [], |r| r
+                .get::<_, i64>(0))?,
+            2
+        );
+    }
     Ok(())
 }
 pub fn page(dir: &Path, id: i64, filter: &str, offset: u32) -> Result<Vec<Item>> {
