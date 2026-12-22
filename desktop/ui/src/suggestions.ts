@@ -8,20 +8,11 @@ type Candidate = {
 const key = (p: string) =>
   p.toLowerCase().replaceAll("/", "\\").replace(/\\+$/, "");
 const contains = (a: string, b: string) => a === b || b.startsWith(a + "\\");
-const priority = [
-  "projects",
-  "models",
-  "agents",
-  "skills",
-  "mcp",
-  "plugins",
-  "cache",
-];
+const priority = ["projects", "models", "agents", "mcp", "plugins", "cache"];
 // Curate tools separately so thousands of generated plugins cannot bury repositories.
 const highlights = new Map([
   ["models", 10],
   ["agents", 5],
-  ["skills", 5],
   ["plugins", 3],
   ["mcp", 3],
   ["cache", 3],
@@ -40,12 +31,12 @@ export function suggest(rows: Candidate[], saved: (string | null)[]) {
         !noise.test(r.path) &&
         !(
           r.kind !== "projects" &&
-          /\\(steamapps|marketplaces|\.workbuddy|\.codebuddy|\.pytest_cache|\.ruff_cache)(\\|$)/i.test(
+          /\\(skills|steamapps|marketplaces|\.workbuddy|\.codebuddy|\.pytest_cache|\.ruff_cache)(\\|$)/i.test(
             r.path,
           )
         ) &&
         !(
-          ["skills", "plugins", "mcp"].includes(r.kind) &&
+          ["plugins", "mcp"].includes(r.kind) &&
           /\\(appdata|cache|caches)(\\|$)/i.test(r.path)
         ) &&
         !(

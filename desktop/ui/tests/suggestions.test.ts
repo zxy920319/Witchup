@@ -77,5 +77,8 @@ it("leaves tool-installed copies and per-package caches out of recommendations",
     ),
     group("D:\\personal\\skills\\mine", 5, "skills", "技能说明"),
   ];
-  expect(suggest(rows, []).map((r) => r.index)).toEqual([5]);
+  rows.push(group("D:\\personal\\skills\\mine\\config", 6, "mcp", "配置文件"));
+  expect(suggest(rows, [])).toEqual([]);
+  rows.push(group("D:\\projects\\my-skills", 7));
+  expect(suggest(rows, []).map((r) => r.index)).toEqual([7]);
 });
