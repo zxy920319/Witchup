@@ -2057,3 +2057,54 @@ it("never substitutes a combined or partial scan as a per-drive baseline",async(
  expect(view.get(".change-body").text()).toContain("已过期");
  view.unmount();
 });
+
+it("controls patrol in system monitoring without starting CPU monitoring", async () => {
+  let enabled = false, sequence = 1;
+  mock.mockImplementation(async (op, args) => {
+    if (op === "snapshot") return { ...init, sequence, patrol_enabled: enabled };
+    if (op === "scans") return [];
+    if (op === "patrol") {
+      if (args.action.kind !== "read") {
+        enabled = args.action.kind === "enable";
+        sequence++;
+      }
+      return { rows: [], choices: [], plan: { alerts: enabled, root: null } };
+    }
+  });
+  const view = mount(App);
+  try {
+    await flushPromises();
+    await view.get("[data-monitor]").trigger("click");
+    const toggle = view.get('[role="switch"][aria-label="自动巡检"]');
+    expect(toggle.attributes("aria-checked")).toBe("false");
+    await toggle.trigger("click");
+    await flushPromises();
+    await view.get("[data-arm]").trigger("click");
+    await flushPromises();
+    expect(toggle.attributes("aria-checked")).toBe("true");
+    await toggle.trigger("click");
+    await flushPromises();
+    expect(toggle.attributes("aria-checked")).toBe("false");
+    expect(view.find("[data-monitor-start]").exists()).toBe(true);
+    expect(mock.mock.calls.filter(([op]) => op === "patrol").map(([,args]) => args.action.kind)).toEqual(["read", "enable", "stop"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+it("routes a tray or notification activation to the patrol report without enabling it", async () => {
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") return {...init,patrol_enabled:true,capacity_notice:"D 盘容量紧张"};
+    if (op === "scans") return [];
+    if (op === "patrol") return {choices:[],rows:[],plan:{roots:[],alerts:true,volumes:[]}};
+  });
+  const view=mount(App);
+  try {
+    await flushPromises();
+    window.dispatchEvent(new Event("witchup-patrol"));
+    await flushPromises();
+    expect(view.get("[data-patrol-title]").text()).toContain("自动巡检");
+    expect(view.text()).toContain("D 盘容量紧张");
+    expect(mock.mock.calls.filter(([op])=>op==="patrol").map(([,args])=>args.action.kind)).toEqual(["read"]);
+  } finally {view.unmount();}
+});

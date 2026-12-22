@@ -1,88 +1,529 @@
 use super::*;
+use std::collections::BTreeMap;
 use witchup_core::{
-    reports::{self, Period},
+    reports::{
+        self, Period,
+        plan::{self, Config, DAY, Id, Rule, Volume},
+    },
     saved,
 };
+mod native;
+pub(super) fn open(app: &AppHandle) {
+    native::show_report(app)
+}
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
 #[derive(Default, Clone, Serialize)]
 pub(super) struct Plan {
-    pub root: Option<[u8; 16]>,
-    hour: u8,
-    alerts: bool,
-    limit: u32,
-    delta: u32,
+    #[serde(flatten)]
+    pub(super) config: Config,
     pub(super) notice: Option<String>,
-    message: Option<&'static str>,
+    pub(super) message: Option<String>,
     #[serde(skip)]
-    next: u64,
+    pub(super) growth: BTreeMap<Id, reports::Growth>,
     #[serde(skip)]
     pub(super) running: bool,
+    next: i64,
+    #[serde(skip)]
+    due: Option<i64>,
+    #[serde(skip)]
+    retry: BTreeMap<Id, i64>,
+    #[serde(skip)]
+    early: Vec<Id>,
+    #[serde(skip)]
+    pending: u8,
+    #[serde(skip)]
+    last: Option<(i64, u8)>,
+    #[serde(skip)]
+    snooze: i64,
+    #[serde(skip)]
+    trend: BTreeMap<Id, String>,
+    #[serde(skip)]
+    check_at: i64,
+    #[serde(skip)]
+    activated: bool,
 }
-pub fn timer(d: Arc<Desktop>) {
+pub(super) struct Outcome(
+    Rule,
+    witchup_core::Result<(Option<reports::Growth>, Option<String>)>,
+);
+pub(super) fn evaluate(dir: &std::path::Path, rule: Rule, scan: i64) -> Outcome {
+    let result = (|| {
+        if rule.threshold == 0 {
+            return Ok((None, None));
+        }
+        let growth = reports::growth_with_threshold(dir, scan, rule.threshold)?;
+        Ok((growth, plan::trend(dir, rule.id, scan)?))
+    })();
+    Outcome(rule, result)
+}
+struct Decision {
+    due: i64,
+    start: bool,
+    delayed: bool,
+}
+impl Plan {
+    fn schedule(&self, t: i64, hour: u8, last: Option<i64>, idle: bool, urgent: bool) -> Decision {
+        let baseline = last.unwrap_or(self.config.since.min(t));
+        let due = if urgent {
+            t
+        } else if last.is_none() {
+            baseline
+        } else {
+            baseline + DAY
+        };
+        let start = idle && t >= due && (urgent || hour >= self.config.hour);
+        Decision {
+            due,
+            start,
+            delayed: !start && t - baseline >= 2 * DAY,
+        }
+    }
+}
+impl Plan {
+    pub(super) fn rule(&self, id: Option<Id>) -> Option<Rule> {
+        self.config.roots.iter().find(|r| Some(r.id) == id).cloned()
+    }
+    pub(super) fn remove(&mut self, id: Id) {
+        self.config.roots.retain(|r| r.id != id);
+        self.growth.remove(&id);
+        self.trend.remove(&id);
+        self.retry.remove(&id);
+        self.early.retain(|root| *root != id);
+        self.due = None;
+        self.message = Some("已移除关联巡检目录。".into());
+        if !self.config.enabled() {
+            *self = Self::default();
+        }
+    }
+    pub(super) fn publish(&mut self, Outcome(rule, result): Outcome) {
+        if self.rule(Some(rule.id)).as_ref() != Some(&rule) {
+            return;
+        }
+        let Ok((alert, trend)) = result else {
+            self.message = Some("无法核对目录增长，请查看扫描历史。".into());
+            return;
+        };
+        self.retry.remove(&rule.id);
+        self.early.retain(|id| *id != rule.id);
+        self.due = None;
+        self.check_at = 0;
+        self.growth.remove(&rule.id);
+        if let Some(g) = alert {
+            self.pending = self.pending.max(g.level);
+            self.growth.insert(rule.id, g);
+        }
+        self.trend.remove(&rule.id);
+        if let Some(note) = trend {
+            self.trend.insert(rule.id, note);
+        }
+        self.message = Some("已完成目录检查，结果见扫描历史。".into());
+    }
+    pub(super) fn summary(&self) -> Option<String> {
+        let mut lines: Vec<_> = self.message.clone().into_iter().collect();
+        if let Some(t) = self.due {
+            let hours = (t - now() + 3599) / 3600;
+            lines.push(if hours <= 0 {
+                "目录已到期，等待空闲".into()
+            } else {
+                format!("下次目录检查约在 {hours} 小时后")
+            });
+        }
+        (!lines.is_empty()).then(|| lines.join(" · "))
+    }
+    pub(super) fn trends(&self) -> Vec<String> {
+        self.config
+            .roots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                self.trend
+                    .get(&r.id)
+                    .map(|note| format!("巡检目录 {} · {}", i + 1, note))
+            })
+            .collect()
+    }
+    pub(super) fn snoozed(&self) -> bool {
+        self.snooze > now()
+    }
+    fn has_alert(&self) -> bool {
+        self.notice.is_some() || !self.growth.is_empty() || !self.trend.is_empty()
+    }
+    fn dismiss(&mut self) {
+        self.notice = None;
+        self.growth.clear();
+        self.trend.clear();
+        self.pending = 0;
+        self.snooze = 0;
+        self.early.clear();
+    }
+    #[cfg(feature = "smoke")]
+    pub(super) fn fixture(&mut self, id: Id) {
+        self.check_at = 0;
+        if self.rule(Some(id)).is_none() {
+            self.config.roots.push(Rule { id, threshold: 30 });
+        }
+        self.activated = true;
+    }
+}
+
+pub fn timer(app: AppHandle, d: Arc<Desktop>) {
+    {
+        let mut j = d.job.lock().unwrap();
+        match plan::restore(&d.dir) {
+            Ok(Some(cfg)) => {
+                j.patrol.config = cfg;
+                j.patrol.message = Some("已恢复持续授权，等待空闲。".into());
+            }
+            Ok(None) => {}
+            Err(_) => j.patrol.message = Some("已暂停巡检，无法核对上次授权。请重新设置。".into()),
+        }
+        j.sequence += 1;
+    }
     std::thread::spawn(move || {
+        use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+        let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+        let mut idle = native::Idle::default();
+        let mut displayed = None;
+        let mut badge = false;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(15));
-            if d.job.lock().unwrap().quitting {
-                break;
+            let (on, directories) = {
+                let j = d.job.lock().unwrap();
+                if j.quitting {
+                    break;
+                }
+                (
+                    !j.paused && j.patrol.config.enabled(),
+                    !j.patrol.config.roots.is_empty(),
+                )
+            };
+            if !on || !directories {
+                idle = native::Idle::default();
             }
-            tick(&d)
+            if on {
+                tick_ready(&d, directories && idle.ready())
+            }
+            let (active, level, summary) = {
+                let mut j = d.job.lock().unwrap();
+                let active = j.patrol.has_alert();
+                let paused = j.paused;
+                let level = if active && !paused && !native::quiet() {
+                    j.patrol.take_notification(now())
+                } else {
+                    0
+                };
+                if level > 0 {
+                    j.sequence += 1
+                }
+                let summary = if level >= 2 {
+                    let p = &j.patrol;
+                    if let Some(g) = p.growth.values().max_by_key(|g| g.bytes) {
+                        format!(
+                            "{} 个目录异常，最大增量 {:.1} GiB。点击查看变化。",
+                            p.growth.len(),
+                            g.bytes as f64 / 1073741824.
+                        )
+                    } else {
+                        p.notice
+                            .clone()
+                            .unwrap_or_else(|| "点击查看巡检结果和空间变化".into())
+                    }
+                } else {
+                    String::new()
+                };
+                (active && !j.patrol.snoozed(), level, summary)
+            };
+            if badge != active
+                && let Some(tray) = app.tray_by_id("witchup")
+            {
+                let _ = tray.set_tooltip(Some(if active {
+                    "WuMode · 有空间提醒"
+                } else {
+                    "WuMode"
+                }));
+                badge = active;
+            }
+            if !active {
+                displayed = None;
+            }
+            if level >= 2 {
+                match native::toast(&app, level, &summary) {
+                    Ok(t) => displayed = Some(t),
+                    Err(_) => {
+                        let mut j = d.job.lock().unwrap();
+                        j.patrol.message = Some("系统通知不可用，请在应用内查看空间提醒。".into());
+                        j.sequence += 1;
+                    }
+                }
+            }
+        }
+        drop(displayed);
+        if initialized {
+            unsafe { RoUninitialize() }
         }
     });
 }
+impl Plan {
+    fn take_notification(&mut self, t: i64) -> u8 {
+        if !self.has_alert() {
+            self.pending = 0;
+            self.snooze = 0;
+            return 0;
+        }
+        let repeat = self.snooze != 0 && t >= self.snooze;
+        if self.snooze > t && self.pending < 3 {
+            return 0;
+        }
+        let level = if repeat {
+            self.pending.max(2)
+        } else {
+            self.pending
+        };
+        if level < 2 || self.running {
+            return 0;
+        }
+        self.pending = 0;
+        self.snooze = 0;
+        if !repeat
+            && self
+                .last
+                .is_some_and(|(at, l)| t >= at && t - at < DAY && level <= l)
+        {
+            return 0;
+        }
+        self.last = Some((t, level));
+        level
+    }
+}
+#[cfg(feature = "smoke")]
 pub(super) fn tick(d: &Arc<Desktop>) {
+    tick_ready(d, true)
+}
+fn tick_ready(d: &Arc<Desktop>, idle: bool) {
     let Ok(_guard) = d.candidates.try_lock() else {
         return;
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let plan = {
+    let t = now();
+    let mut plan = {
         let j = d.job.lock().unwrap();
-        if j.quitting || j.paused || j.grant.is_some() || j.backup_review_stop.is_some() {
+        if j.quitting || j.paused || !j.patrol.config.enabled() {
             return;
         }
         j.patrol.clone()
     };
-    if plan.alerts && now >= plan.next {
-        let alert = reports::capacity(&d.dir, now as i64, plan.limit, plan.delta);
+    if plan.config.alerts && (t >= plan.next || plan.next > t + 3600) {
+        let res = reports::capacity(
+            &d.dir,
+            t,
+            plan.config.limit,
+            plan.config.delta,
+            &plan.config.volumes,
+        );
+        let mut targets = Vec::new();
+        if let Ok((reports::Capacity::Notice(_, _, drives), _)) = &res
+            && let Ok(choices) = saved::list(&d.dir)
+        {
+            targets = choices
+                .into_iter()
+                .filter(|c| {
+                    plan.rule(Some(c.id)).is_some()
+                        && c.label
+                            .as_ref()
+                            .and_then(|s| s.chars().next())
+                            .is_some_and(|l| drives.contains(&l.to_ascii_uppercase()))
+                })
+                .map(|c| c.id)
+                .collect();
+        }
         let mut j = d.job.lock().unwrap();
-        j.patrol.next = now + 600;
-        j.sequence += 1;
-        match alert {
-            Ok(reports::Capacity::Notice(s)) => j.patrol.notice = Some(s),
-            Ok(reports::Capacity::Clear) => j.patrol.notice = None,
-            Err(_) => j.patrol.notice = Some("无法读取 C 盘容量".into()),
+        let p = &mut j.patrol;
+        p.next = res.as_ref().map(|(_, n)| *n as i64).unwrap_or(t + 3600);
+        match res {
+            Ok((reports::Capacity::Notice(s, level, _), _)) => {
+                p.notice = Some(s);
+                p.pending = p.pending.max(level);
+                if level >= 2 {
+                    p.early = targets;
+                    p.check_at = 0;
+                }
+            }
+            Ok((reports::Capacity::Clear, _)) => p.notice = None,
+            Err(_) => p.notice = Some("无法读取本地磁盘容量".into()),
             _ => {}
         }
+        plan = p.clone();
+        j.sequence += 1;
     }
-    let Some(id) = plan.root else { return };
-    let result = reports::due(&d.dir, id, plan.hour, now as i64, || {
-        let image = worker_image()?;
-        let grant = saved::authorize(&d.dir, id, false, |_| true)?;
-        begin_scan(d.clone(), image, grant, false, Some(id))?;
-        Ok(())
-    });
+    if !plan.activated
+        && plan.early.is_empty()
+        && plan
+            .due
+            .is_some_and(|target| target > t && target <= t + DAY)
+        && plan.retry.is_empty()
+    {
+        return;
+    }
+    if plan.config.roots.is_empty() || (plan.check_at > t && plan.check_at <= t + 300) {
+        return;
+    }
+    {
+        let mut j = d.job.lock().unwrap();
+        if j.grant.is_some() || j.backup_review_stop.is_some() || j.quitting || j.paused {
+            return;
+        }
+        j.patrol.check_at = t + 60;
+    }
+    let Ok(choices) = saved::list(&d.dir) else {
+        let mut j = d.job.lock().unwrap();
+        j.patrol.message = Some("暂时无法读取常用目录，稍后重试。".into());
+        j.sequence += 1;
+        return;
+    };
+    let mut delayed = false;
+    let local_hour = unsafe {
+        let mut clock = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut clock);
+        clock.wHour as u8
+    };
+    let mut due = None::<i64>;
+    for rule in &plan.config.roots {
+        let id = rule.id;
+        let Some(_label) = choices
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.label.as_ref())
+        else {
+            continue;
+        };
+        let urgent = plan.early.contains(&id);
+        if !plan.activated
+            && !urgent
+            && plan
+                .retry
+                .get(&id)
+                .is_some_and(|n| *n > t && *n <= t + 3600)
+        {
+            continue;
+        }
+        let Ok(last) = plan::last_success(&d.dir, id, t) else {
+            continue;
+        };
+        let decision = plan.schedule(t, local_hour, last, idle, urgent);
+        due = Some(due.map_or(decision.due, |other| other.min(decision.due)));
+        if !decision.start && !plan.activated {
+            delayed |= decision.delayed;
+            continue;
+        }
+        let start = || -> witchup_core::Result<()> {
+            let image = worker_image()?;
+            let grant = saved::authorize(&d.dir, id, false, |_| true)?.background();
+            run_selected(
+                d.clone(),
+                image,
+                grant,
+                false,
+                Some(id),
+                Vec::new(),
+                true,
+                |_| {},
+            )?;
+            Ok(())
+        };
+        let success = start().is_ok();
+        let mut j = d.job.lock().unwrap();
+        j.patrol.activated = false;
+        j.patrol.check_at = 0;
+        j.patrol.early.retain(|x| *x != id);
+        j.patrol.due = None;
+        if success && !j.patrol.running {
+            return;
+        }
+        j.patrol.retry.insert(id, t + 3600);
+        j.patrol.message = Some(
+            if success {
+                "正在巡检，结果见扫描历史。"
+            } else {
+                "目录不可用或组件忙，一小时后重试。请核对常用目录。"
+            }
+            .into(),
+        );
+        j.sequence += 1;
+        return;
+    }
     let mut j = d.job.lock().unwrap();
-    match result {
-        Ok(true) => {
-            j.patrol.message = Some("今日巡检已启动，结果见扫描历史");
-            j.patrol.running = j.saved_root == Some(id)
-        }
-        Ok(false) => {}
-        Err(_) => {
-            j.patrol.root = None;
-            j.patrol.message = Some("无法启动，定时授权已停止。请重新核对目录和组件。")
-        }
+    if j.patrol.due != due {
+        j.patrol.due = due;
+        j.sequence += 1;
     }
+    if delayed
+        && !j
+            .patrol
+            .message
+            .as_deref()
+            .is_some_and(|s| s.contains("48 小时"))
+    {
+        j.patrol.message = Some("巡检已延迟超过 48 小时，等待空闲或手动扫描。".into());
+        j.sequence += 1;
+    }
+
+    j.patrol.activated = false;
+}
+
+fn matched(d: &Desktop, scan: i64) -> Result<Id, String> {
+    d.job
+        .lock()
+        .unwrap()
+        .patrol
+        .growth
+        .iter()
+        .find(|(_, g)| g.scan == scan)
+        .map(|(id, _)| *id)
+        .ok_or("提醒已失效".into())
+}
+#[tauri::command]
+pub async fn patrol_files(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    scan: i64,
+) -> Result<Vec<(String, i64)>, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !product_enabled() || window.label() != "main" || !window.is_visible().unwrap_or(false) {
+            return Err("窗口不可用".into());
+        }
+        matched(&d, scan)?;
+        let rows = witchup_core::growing_files(&d.dir, scan).map_err(|_| "扫描明细已过期")?;
+        matched(&d, scan)?;
+        Ok(rows)
+    })
+    .await
+    .map_err(|_| "读取中断")?
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase", tag = "kind", deny_unknown_fields)]
 pub enum Action {
     Read,
     Stop,
+    Ignore,
+    Later,
+    Folder {
+        scan: i64,
+    },
     Enable {
         root: Option<[u8; 16]>,
         hour: u8,
+        #[serde(default)]
+        roots: Vec<Rule>,
+        #[serde(default)]
+        volumes: Vec<Volume>,
+        #[serde(default)]
+        persistent: bool,
         alerts: bool,
         limit: u32,
         delta: u32,
@@ -131,11 +572,47 @@ fn run(
                 && let Some(g) = &j.grant
             {
                 g.revoke();
-                j.sequence += 1
+            }
+            // Do not show "off" until a persistent authorization really has been revoked.
+            if plan::persist(&d.dir, None).is_err() {
+                j.patrol.message = Some("持续授权未能清除，请重试关闭。".into());
+                j.sequence += 1;
+                return Err("保存失败，巡检仍处于授权状态，请重试关闭。".into());
             }
             j.patrol = Plan::default();
             j.sequence += 1;
-            result = Some("已停止巡检和提醒")
+            result = Some("已停止巡检和提醒，保留扫描历史");
+        }
+        Action::Ignore | Action::Later => {
+            let mut j = d.job.lock().unwrap();
+            if !j.patrol.has_alert() {
+                return Err("提醒已失效".into());
+            }
+            if matches!(action, Action::Later) {
+                j.patrol.pending = 0;
+                j.patrol.snooze = now() + 3600;
+                result = Some("一小时后再次提醒");
+            } else {
+                let ids: Vec<_> = j.patrol.config.roots.iter().map(|r| r.id).collect();
+                plan::acknowledge(&d.dir, &ids).map_err(|_| "无法更新比较基线")?;
+                j.patrol.dismiss();
+                result = Some("已忽略本次异常，以最新完整扫描为基线");
+            }
+            j.sequence += 1;
+        }
+        Action::Folder { scan } => {
+            let id = matched(d, scan)?;
+            let mut path = String::new();
+            let _grant = saved::authorize(&d.dir, id, false, |s| {
+                path = s.into();
+                true
+            })
+            .map_err(|_| "目录已变化，请重新选择")?;
+            if !visible() {
+                return Err("窗口已隐藏".into());
+            }
+            vault::open_directory(std::path::Path::new(&path)).map_err(|_| "无法打开该目录")?;
+            result = Some("已打开目录");
         }
         Action::Enable {
             root,
@@ -143,47 +620,120 @@ fn run(
             alerts,
             limit,
             delta,
+            mut roots,
+            volumes,
+            persistent,
         } => {
-            if limit == 0
-                || delta == 0
-                || hour > 23
-                || (!alerts && root.is_none())
-                || std::env::args_os().len() != 1
-            {
+            if let Some(id) = root {
+                roots.push(Rule { id, threshold: 30 });
+            }
+            let config = Config {
+                roots,
+                volumes,
+                alerts,
+                limit,
+                delta,
+                persistent,
+                since: now(),
+                hour,
+            };
+            config.validate().map_err(|_| "巡检范围或阈值无效")?;
+            if std::env::args_os().len() != 1 && !std::env::args_os().skip(1).eq(["--settings"]) {
                 return Err("请从普通桌面入口设置有效巡检".into());
             }
-            let mut j = d.job.lock().unwrap();
-            if j.patrol.root.is_some() || j.patrol.alerts {
+            if d.job.lock().unwrap().patrol.config.enabled() {
                 return Err("请先停止原计划".into());
             }
-            drop(j);
-            let mut note = String::from("授权仅持续到本次退出，托盘运行期间仍生效。\n");
-            if let Some(id) = root {
-                let path = saved::list(&d.dir)
-                    .map_err(|_| "无法读取目录")?
-                    .into_iter()
-                    .find(|c| c.id == id)
-                    .and_then(|c| c.label)
+            let mut note = String::from(if persistent {
+                "持续授权：以后正常启动 WuMode 时自动恢复，关闭开关即可撤销。\n"
+            } else {
+                "仅本次运行有效，退出即停止。\n"
+            });
+            let choices = saved::list(&d.dir).map_err(|_| "无法读取目录")?;
+            let mut paths = Vec::<String>::new();
+            if !config.roots.is_empty() {
+                if hour > 0 {
+                    note.push_str(&format!("常规扫描最早从本机时间 {hour} 点开始。\n"));
+                }
+                note.push_str(
+                    "每日空闲时仅扫描下列目录元数据，不查重、不删除。磁盘异常时可提前检查。\n",
+                );
+            }
+            for rule in &config.roots {
+                let label = choices
+                    .iter()
+                    .find(|c| c.id == rule.id)
+                    .and_then(|c| c.label.as_ref())
                     .ok_or("目录失效")?;
+                let lower = label.to_lowercase();
+                let path = std::path::Path::new(&lower);
+                if paths
+                    .iter()
+                    .any(|old| path.starts_with(old) || std::path::Path::new(old).starts_with(path))
+                {
+                    return Err("已选目录存在包含关系，请仅保留父目录或子目录，避免重复统计".into());
+                }
+                paths.push(lower);
                 note.push_str(&format!(
-                    "每日 {hour} 点后首次空闲时，仅扫描以下目录的元数据，不查重。\n{path}\n"
+                    "{label} · {}\n",
+                    if rule.threshold == 0 {
+                        "仅记录".into()
+                    } else {
+                        format!("增长 {} GiB 提醒", rule.threshold)
+                    }
                 ));
             }
             if alerts {
-                note.push_str(&format!("每十分钟读取 C 盘可用空间，保留一天样本。低于 {limit} GiB 或一天减少至少 {delta} GiB 时在应用内提醒。"))
+                note.push_str(&format!("每小时检查所有本地固定磁盘，保留一天容量样本。默认剩余不足 {limit} GiB、约一小时减少 30 GiB 或一天减少 {delta} GiB 提醒。\n"));
+                for v in &config.volumes {
+                    note.push_str(&format!(
+                        "{} 盘：剩余不足 {}，一小时减少 {}，一天减少 {} GiB。\n",
+                        v.letter, v.limit, v.rapid, v.delta
+                    ));
+                }
             }
-            if cleanup::confirm_action(w, &note, windows_sys::w!("确认本次巡检授权")) && visible()
+            note.push_str("异常时显示应用内或 Windows 通知。");
+            let mut page = String::new();
+            for line in note.lines() {
+                if page.encode_utf16().count() + line.encode_utf16().count() > 1750 {
+                    if !visible()
+                        || !cleanup::confirm_action(
+                            w,
+                            &page,
+                            windows_sys::w!("核对巡检范围 · 继续确认"),
+                        )
+                    {
+                        return Err("已取消，未保存巡检授权".into());
+                    }
+                    page.clear();
+                }
+                page.push_str(line);
+                page.push('\n');
+            }
+            if visible()
+                && cleanup::confirm_action(w, &page, windows_sys::w!("确认自动巡检授权"))
+                && visible()
             {
-                j = d.job.lock().unwrap();
+                for r in &config.roots {
+                    saved::authorize(&d.dir, r.id, false, |_| true)
+                        .map_err(|_| "目录身份已变化，未启用巡检")?;
+                }
+                if !visible() {
+                    return Err("窗口已隐藏".into());
+                }
+                plan::persist(&d.dir, Some(&config)).map_err(|_| "无法保存授权，巡检未启用")?;
+                let mut j = d.job.lock().unwrap();
                 j.patrol = Plan {
-                    root,
-                    hour,
-                    alerts,
-                    limit,
-                    delta,
-                    ..Plan::default()
+                    config,
+                    message: Some("已启用，将在空闲 5 分钟后检查到期目录。".into()),
+                    ..Default::default()
                 };
-                result = Some("本次运行已授权")
+                j.sequence += 1;
+                result = Some(if persistent {
+                    "已启用持续巡检"
+                } else {
+                    "本次运行已授权"
+                });
             }
         }
         Action::Export { scan } => {
@@ -234,4 +784,74 @@ fn interactive_report_selection() -> witchup_core::Result<()> {
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert_eq!(std::fs::read(path)?, b"# fixture");
     Ok(())
+}
+#[cfg(test)]
+mod patrol_tests {
+    use super::*;
+    #[test]
+    fn idle_missed_manual_retry_and_early_scan() {
+        let mut p = Plan::default();
+        p.config.hour = 8;
+        assert!(p.schedule(0, 8, None, true, false).start);
+        assert!(!p.schedule(DAY - 1, 12, Some(0), true, false).start);
+        assert!(p.schedule(DAY, 8, Some(0), true, false).start);
+        assert!(!p.schedule(DAY, 7, Some(0), true, false).start);
+        assert!(!p.schedule(DAY, 10, Some(DAY - 5), true, false).start);
+        assert!(p.schedule(2 * DAY, 10, Some(0), false, false).delayed);
+        assert!(p.schedule(3 * DAY, 10, Some(0), true, false).start);
+        assert!(p.schedule(3600, 2, Some(0), true, true).start);
+        assert!(!p.schedule(3600, 2, Some(0), false, true).start);
+    }
+    #[test]
+    fn one_notification_until_escalation_or_snooze_expiry() {
+        let mut p = Plan {
+            notice: Some("capacity".into()),
+            pending: 2,
+            ..Default::default()
+        };
+        assert_eq!(p.take_notification(100), 2);
+        p.pending = 2;
+        assert_eq!(p.take_notification(200), 0);
+        p.pending = 3;
+        assert_eq!(p.take_notification(201), 3);
+        p.snooze = 4000;
+        assert_eq!(p.take_notification(3999), 0);
+        assert_eq!(p.take_notification(4000), 2);
+        p.dismiss();
+        assert_eq!(p.take_notification(5000), 0);
+    }
+    #[test]
+    fn removed_scope_cannot_publish_and_multiple_roots_coexist() {
+        let a = Rule {
+            id: [1; 16],
+            threshold: 30,
+        };
+        let b = Rule {
+            id: [2; 16],
+            threshold: 30,
+        };
+        let mut p = Plan::default();
+        p.config.roots = vec![a.clone(), b.clone()];
+        let change = |rule: Rule| {
+            Outcome(
+                rule,
+                Ok((
+                    Some(reports::Growth {
+                        scan: 2,
+                        previous: 1,
+                        elapsed: DAY,
+                        bytes: 31 << 30,
+                        level: 2,
+                    }),
+                    None,
+                )),
+            )
+        };
+        p.publish(change(a.clone()));
+        p.publish(change(b));
+        assert_eq!(p.growth.len(), 2);
+        p.remove(a.id);
+        p.publish(change(a));
+        assert_eq!(p.growth.len(), 1);
+    }
 }

@@ -3,6 +3,12 @@ use super::*;
 /// Compare only the pair used for the published delta. Never fall back to a
 /// different retained index if the original baseline has expired.
 pub fn directory_changes(dir: &Path, id: i64, root: &str) -> Result<Vec<(String, i64)>> {
+    compare(dir, id, root, false)
+}
+pub fn growing_files(dir: &Path, id: i64) -> Result<Vec<(String, i64)>> {
+    compare(dir, id, "", true)
+}
+fn compare(dir: &Path, id: i64, root: &str, files_only: bool) -> Result<Vec<(String, i64)>> {
     if id <= 0 || root.len() > 256 || root.contains(['\\', '/', ':', '\0']) {
         return Err("invalid range".into());
     }
@@ -32,6 +38,15 @@ pub fn directory_changes(dir: &Path, id: i64, root: &str) -> Result<Vec<(String,
             params![old,id,files,bytes,delta],|r|r.get(0))?;
         if !intact {
             return Err("baseline unavailable".into());
+        }
+        if files_only {
+            let mut query = tx.prepare(
+                "SELECT path,sum(CASE run WHEN ?1 THEN -bytes ELSE bytes END) AS net FROM entries
+                WHERE run IN (?1,?2) GROUP BY path HAVING net>0 ORDER BY net DESC,path LIMIT 50",
+            )?;
+            return Ok(query
+                .query_map(params![old, id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?);
         }
         let mut stmt=tx.prepare(
             r"WITH paths AS (
@@ -67,6 +82,10 @@ fn compares_matching_complete_indexes_only() -> Result<()> {
     assert_eq!(
         directory_changes(dir, 4, "C")?,
         vec![("gone".into(), -6), ("new".into(), 5)]
+    );
+    assert_eq!(
+        growing_files(dir, 4)?,
+        vec![(r"C\new\b".into(), 5), (r"D\a".into(), 2)]
     );
     assert!(directory_changes(dir, 2, "").is_err());
     idx.execute("DELETE FROM entries WHERE run=1", [])?;

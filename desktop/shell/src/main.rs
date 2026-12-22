@@ -829,6 +829,12 @@ fn end_subscription(state: &Desktop, expected: Option<u64>, notify: bool) -> Res
 struct View {
     scan_generation: Option<u64>,
     capacity_notice: Option<String>,
+    patrol_enabled: bool,
+    patrol_growth: Vec<witchup_core::reports::Growth>,
+    patrol_message: Option<String>,
+    patrol_trends: Vec<String>,
+    patrol_persistent: bool,
+    patrol_snoozed: bool,
     remaining_roots: usize,
     model_batch: Option<u64>,
     batch: Vec<proposal::batch::Row>,
@@ -866,6 +872,12 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         remaining_roots: job.pending_roots.len(),
         model_batch: (job.grant.is_none() && job.model_lists.len() > 1).then_some(job.scan_job.id),
         capacity_notice: job.patrol.notice.clone(),
+        patrol_enabled: job.patrol.config.enabled(),
+        patrol_persistent: job.patrol.config.persistent,
+        patrol_message: job.patrol.summary(),
+        patrol_trends:job.patrol.trends(),
+        patrol_snoozed: job.patrol.snoozed(),
+        patrol_growth: job.patrol.growth.values().cloned().collect(),
         batch,
         proposal: job.card.as_ref().map(proposal::Card::for_view),
         handoff_check: job.handoff_check,
@@ -1046,7 +1058,7 @@ fn begin_selected(
     choice: Option<[u8; 16]>,
     remaining: Vec<([u8; 16], Grant)>,
 ) -> Result<bool, String> {
-    run_selected(state, image, grant, reconcile, choice, remaining, |_| {})
+    run_selected(state, image, grant, reconcile, choice, remaining, false, |_| {})
 }
 #[cfg(feature = "smoke")]
 fn monitor_begin_scan(
@@ -1056,7 +1068,7 @@ fn monitor_begin_scan(
     reconcile: bool,
     observed: impl FnMut(&Summary) + Send + 'static,
 ) -> Result<bool, String> {
-    run_selected(state, image, grant, reconcile, None, Vec::new(), observed)
+    run_selected(state, image, grant, reconcile, None, Vec::new(), false, observed)
 }
 fn run_selected(
     state: Arc<Desktop>,
@@ -1065,6 +1077,7 @@ fn run_selected(
     reconcile: bool,
     choice: Option<[u8; 16]>,
     mut remaining: Vec<([u8; 16], Grant)>,
+    patrolling: bool,
     mut observed: impl FnMut(&Summary) + Send + 'static,
 ) -> Result<bool, String> {
     remaining.reverse();
@@ -1074,6 +1087,7 @@ fn run_selected(
         j.scan_job.begin();
         j.model_lists.clear();
         j.saved_root = choice;
+        j.patrol.running = patrolling;
         j.pending_roots = remaining.iter().map(|(id, _)| *id).collect();
     }
     let desktop = state;
@@ -1095,6 +1109,14 @@ fn run_selected(
             } else {
                 scan(&desktop.dir, &image, &grant, progress)
             };
+            // Query outside the job lock. Recheck authorization before publishing.
+            let rule = {
+                let j=desktop.job.lock().unwrap();
+                j.patrol.rule(j.saved_root)
+            };
+            let growth = res.as_ref().ok()
+                .filter(|s| s.status=="complete" && !s.quick && s.errors==0 && s.offline==0 && s.links==0 && grant.active())
+                .and_then(|s| rule.map(|rule| reports::evaluate(&desktop.dir,rule,s.id)));
             let model_list = if collecting {
                 res.as_ref().ok().and_then(|s| {
                     witchup_core::saved::ModelList::capture(&desktop.dir, &grant, s).ok()
@@ -1103,6 +1125,10 @@ fn run_selected(
                 None
             };
             let mut j = desktop.job.lock().unwrap();
+            if grant.active() && !j.quitting {
+                if let Some(result) = growth {j.patrol.publish(result);}
+                else if j.patrol.running {j.patrol.message=Some("巡检未完成，稍后重试，仍保留上次有效记录。".into());}
+            }
             if let (Some(id), Some(list)) = (j.saved_root, model_list) {
                 j.model_lists.push((id, list))
             } else {
@@ -1270,6 +1296,7 @@ fn tray_action(app: &AppHandle, action: &str) {
     let d = app.state::<Arc<Desktop>>();
     match action {
         "open" => show(app),
+        "patrol" => reports::open(app),
         "scan" => {
             show(app);
             if let Some(window) = app.get_webview_window("main") {
@@ -1673,7 +1700,7 @@ fn main() {
                 });
                 proposal::finish_timer(app.handle().clone());
                 cleanup::removal::timer(app.handle().clone());
-                reports::timer(app.state::<Arc<Desktop>>().inner().clone());
+                reports::timer(app.handle().clone(),app.state::<Arc<Desktop>>().inner().clone());
             }
             if crate::product_enabled() && std::env::args_os().skip(1).eq(["--local-service"]) {
                 service::listen(app.state::<Arc<Desktop>>().inner().clone());
@@ -1751,6 +1778,7 @@ fn main() {
             }
             let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
             let open = item("open", "打开 WuMode / Open WuMode")?;
+            let patrol = item("patrol", "自动巡检与空间提醒")?;
             let scan_folder = item("scan", "选择目录盘点（仅文件属性）…")?;
             let pause = item("pause", "暂停新任务")?;
             let stop_turn = item("stop_turn", "停止本次受托任务")?;
@@ -1762,6 +1790,7 @@ fn main() {
                 &[
                     &open,
                     &scan_folder,
+                    &patrol,
                     &stop_monitor,
                     &pause,
                     &cancel,
@@ -1902,7 +1931,7 @@ fn main() {
             duplicates::duplicate_progress,
             duplicates::duplicate_result,
             space_map,
-            directory_changes,
+            directory_changes, reports::patrol_files,
             cleanup::cleanup_discard,
             cleanup::cleanup_operation,
             cleanup::cleanup_records,

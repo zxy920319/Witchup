@@ -17,7 +17,8 @@ sha2 = "0.10"
 [dependencies]
 sha2 = "0.10"
 winreg = { version = "0.56", features = ["transactions"] }
-windows-sys = {version="0.61",features=["Win32_UI_WindowsAndMessaging","Win32_System_Registry","Win32_System_ProcessStatus","Win32_System_Threading","Win32_UI_Shell"]}
+windows = { version = "0.62", features = ["Data_Xml_Dom","UI_Notifications","Foundation","Win32_System_WinRT"] }
+windows-sys = {version="0.61",features=["Win32_System_SystemInformation","Win32_System_Power","Win32_System_Performance","Win32_UI_Input_KeyboardAndMouse","Win32_UI_WindowsAndMessaging","Win32_System_Registry","Win32_System_ProcessStatus","Win32_System_Threading","Win32_UI_Shell"]}
 tempfile = {version="3", optional=true}
 witchup-core = {path="../core"}
 tauri = { version="2", features=["tray-icon"] }

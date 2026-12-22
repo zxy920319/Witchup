@@ -77,6 +77,12 @@ interface Snapshot {
   startup_check?:
     "checking" | "matched" | "expired" | "mismatch" | "unavailable" | null;
   capacity_notice?: string | null;
+  patrol_enabled?: boolean;
+  patrol_growth?: {scan:number; previous:number; elapsed:number; bytes:number; level:number}[];
+  patrol_trends?:string[];
+  patrol_persistent?: boolean;
+  patrol_message?: string | null;
+  patrol_snoozed?: boolean;
   sequence: number;
   paused: boolean;
   start_settings?: boolean;

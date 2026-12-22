@@ -1,12 +1,12 @@
-//! Session permission is held by the native host. Persist only last-run guards and aggregate counts.
+//! Only explicitly confirmed recurring plans survive exit. Live scan grants never do.
 use crate::{Result, store::control};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::{io::Write, path::Path};
 fn db(dir: &Path) -> Result<Connection> {
     let c = Connection::open(dir.join("patrol.db"))?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS patrol(id BLOB PRIMARY KEY,day TEXT NOT NULL,hour INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS disk_samples(t INTEGER PRIMARY KEY,free INTEGER NOT NULL,notice INTEGER NOT NULL);")?;
+ CREATE TABLE IF NOT EXISTS volume_samples(volume TEXT NOT NULL,t INTEGER NOT NULL,free INTEGER NOT NULL,level INTEGER NOT NULL,PRIMARY KEY(volume,t));")?;
     Ok(c)
 }
 pub fn due(
@@ -30,71 +30,11 @@ pub fn due(
     tx.commit()?;
     Ok(true)
 }
-const G: u64 = 1 << 30;
-#[derive(Debug, PartialEq)]
-pub enum Capacity {
-    Clear,
-    Suppressed,
-    Notice(String),
-}
-pub fn capacity(dir: &Path, now: i64, limit: u32, delta: u32) -> Result<Capacity> {
-    let mut free = 0;
-    if unsafe {
-        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-            windows_sys::w!("C:\\"),
-            &mut free,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    sample(dir, now, free, limit, delta)
-}
-fn sample(dir: &Path, now: i64, free: u64, limit: u32, delta: u32) -> Result<Capacity> {
-    if limit == 0 || delta == 0 {
-        return Err("invalid threshold".into());
-    }
-    let mut c = db(dir)?;
-    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    tx.execute("DELETE FROM disk_samples WHERE t<=?1-86400 OR t>?1", [now])?;
-    let (last, alert): (Option<i64>, Option<i64>) = tx.query_row(
-        "SELECT max(t),max(CASE WHEN notice=1 THEN t END) FROM disk_samples",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if last.is_some_and(|t| now - t < 600) {
-        return Ok(Capacity::Suppressed);
-    }
-    let old: Option<u64> = tx
-        .query_row(
-            "SELECT free FROM disk_samples ORDER BY t LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let mut notes = Vec::new();
-    if free < u64::from(limit) * G {
-        notes.push(format!("C 盘可用空间低于 {limit} GiB"))
-    }
-    if old.is_some_and(|x| x.saturating_sub(free) >= u64::from(delta) * G) {
-        notes.push(format!("24 小时内可用空间减少至少 {delta} GiB"))
-    }
-    let send = !notes.is_empty() && alert.is_none_or(|t| now - t > 3600);
-    tx.execute(
-        "INSERT INTO disk_samples VALUES(?,?,?)",
-        params![now, free, send],
-    )?;
-    tx.commit()?;
-    Ok(if send {
-        Capacity::Notice(notes.join(" · "))
-    } else if notes.is_empty() {
-        Capacity::Clear
-    } else {
-        Capacity::Suppressed
-    })
-}
+mod capacity;
+mod growth;
+pub mod plan;
+pub use capacity::{CAPACITY_INTERVAL, Capacity, capacity};
+pub use growth::{Growth, growth, growth_with_threshold};
 #[derive(Serialize, serde::Deserialize, Copy, Clone)]
 #[serde(rename_all = "lowercase")]
 pub enum Period {
@@ -245,28 +185,6 @@ mod tests {
         assert!(!due(dir, [1; 16], 10, t + 9000, || panic!())?);
         assert!(due(dir, [1; 16], 10, t + 86400 + 4000, || Ok(()))?);
         assert!(!due(dir, [1; 16], 10, t + 4000, || panic!())?);
-        Ok(())
-    }
-    #[test]
-    fn alerts_window() -> Result<()> {
-        let d = tempfile::tempdir()?;
-        let p = d.path();
-        use Capacity::*;
-        assert_eq!(sample(p, 0, 120 * G, 100, 20)?, Clear);
-        assert!(matches!(sample(p,600,100*G,100,20)?,Notice(s) if s.starts_with("24")));
-        assert_eq!(sample(p, 4200, 99 * G, 100, 20)?, Suppressed);
-        assert!(matches!(sample(p,4800,99*G,100,20)?,Notice(s) if s.contains('·')));
-        assert_eq!(sample(p, 86400, 100 * G, 100, 20)?, Clear);
-        assert!(matches!(sample(p,87000,99*G,100,20)?,Notice(s) if s.starts_with("C 盘")));
-        let other = tempfile::tempdir()?;
-        let p = other.path();
-        assert!(sample(p, 0, 120 * G, 0, 3).is_err());
-        assert_eq!(sample(p, 0, 120 * G, 110, 3)?, Clear);
-        assert!(matches!(sample(p,600,117*G,110,3)?,Notice(s) if s.contains("3 GiB")));
-        assert_eq!(sample(p, 1200, 120 * G, 110, 3)?, Clear);
-        assert!(
-            matches!(sample(p,4800,109*G,110,3)?,Notice(s) if s.contains("110 GiB")&&s.contains("3 GiB"))
-        );
         Ok(())
     }
     #[test]

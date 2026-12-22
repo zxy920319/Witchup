@@ -459,6 +459,7 @@ pub struct Grant {
     extra: Vec<Grant>,
     prefix: String,
     quick: bool,
+    background: bool,
     journal: bool,
     mft: Option<mft::Request>,
     layout: Option<Arc<mft::Table>>,
@@ -562,6 +563,11 @@ fn location_stamp(file: &File, relative: &str) -> Result<[u8; 32]> {
     Ok(h.finalize().into())
 }
 impl Grant {
+    pub fn background(mut self) -> Self {
+        self.background = true;
+        self
+    }
+
     /// User exclusions must be actual subdirectories of this selection.
     /// Validate pinned canonical identities before the worker can start.
     pub fn inventory(
@@ -797,6 +803,7 @@ impl Grant {
             prefix: String::new(),
             minimum: 0,
             quick: false,
+            background: false,
             journal: false,
             mft: None,
             layout: None,
@@ -1189,14 +1196,18 @@ fn run_scan(
             )
             .optional()?;
         let launch = || {
-            Worker::spawn(&image.path, image.digest, |l| {
+            let worker = Worker::spawn(&image.path, image.digest, |l| {
                 c.execute(
                     "UPDATE scans SET pid=?,birth=?,status='running' WHERE id=?",
                     params![l.pid, l.created, id],
                 )
                 .map_err(io::Error::other)?;
                 grant.check()
-            })
+            })?;
+            if grant.background {
+                worker.background()?;
+            }
+            Ok::<_, io::Error>(worker)
         };
         let mut worker = if grant.quick || refresh.as_deref().is_some_and(Refresh::reviewing) {
             None

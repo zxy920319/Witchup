@@ -28,6 +28,6 @@ pub use scan::{agent_usage, Grant, Image, scan, scan_measured, scan_reconciled};
 pub use scan::{duplicates, cache, cleanup, edits, mft, observer, projects, saved};
 pub use store::{
     combined, Folder, Item, SpaceEntry, Summary, folders, history, history_page, scoped_page, model_page, page, recover,
-    selected_page, space_page, space_query, map_file, directory_changes,
+    selected_page, space_page, space_query, map_file, directory_changes, growing_files,
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

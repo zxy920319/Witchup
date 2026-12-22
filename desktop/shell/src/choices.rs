@@ -279,8 +279,9 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
                         }
                         j.sequence += 1;
                     }
-                    if j.patrol.root == Some(id) {
-                        j.patrol = Default::default();
+                    if j.patrol.rule(Some(id)).is_some() {
+                        j.patrol.remove(id);
+                        j.sequence += 1;
                     }
                     if (j.saved_root == Some(id) || j.pending_roots.contains(&id))
                         && let Some(grant) = &j.grant

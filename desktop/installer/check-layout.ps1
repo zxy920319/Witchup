@@ -73,6 +73,10 @@ $links = @(Read-MsiRows 'SELECT `Shortcut`, `Directory_`, `Component_`, `Target`
 if ($links.Count -ne 1 -or $links[0] -cne 'OpenDesktop|ProgramMenuFolder|Desktop|[#Host]|INSTALLFOLDER|') {
     throw 'Unexpected shortcut target, working directory or arguments'
 }
+$identities = @(Read-MsiRows 'SELECT * FROM `MsiShortcutProperty`' 4)
+if ($identities.Count -ne 1 -or $identities[0] -cnotlike '*|OpenDesktop|System.AppUserModel.ID|app.witchup.desktop.preview') {
+    throw 'Unexpected shortcut notification identity'
+}
 $tables = Read-MsiRows 'SELECT `Name` FROM `_Tables`' 1
 foreach ($table in 'Environment','ServiceInstall','ServiceControl') {
     if ($tables -contains $table) { throw "Unexpected installer table $table" }

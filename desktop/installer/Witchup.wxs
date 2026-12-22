@@ -32,7 +32,9 @@
           <Directory Id="INSTALLFOLDER" Name="WuMode Preview">
             <Component Id="Desktop" Guid="03BBAADF-D288-4816-A9E8-EFF217DFFB11" Win64="yes">
               <File Id="Host" Source="$(var.Payload)\WuMode.exe" />
-              <Shortcut Directory="ProgramMenuFolder" Id="OpenDesktop" Name="WuMode Preview" Target="[#Host]" WorkingDirectory="INSTALLFOLDER" />
+              <Shortcut Directory="ProgramMenuFolder" Id="OpenDesktop" Name="WuMode Preview" Target="[#Host]" WorkingDirectory="INSTALLFOLDER">
+                <ShortcutProperty Key="System.AppUserModel.ID" Value="app.witchup.desktop.preview" />
+              </Shortcut>
               <RegistryValue Root="HKCU" Key="Software\Witchup\DesktopPreview" Name="InstallLocation"
                              Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
             </Component>

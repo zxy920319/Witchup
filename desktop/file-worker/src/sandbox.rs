@@ -536,6 +536,10 @@ impl Worker {
             Ok(child)
         }
     }
+    /// Lower priority only for the already-owned patrol worker.
+    pub fn background(&self) -> io::Result<()> {
+        unsafe { check(SetPriorityClass(self.process.as_raw_handle(), BELOW_NORMAL_PRIORITY_CLASS)) }
+    }
     /// Simultaneous working set sample for the host and the one owned child.
     /// No system process enumeration, PID lookup or command-line collection.
     pub fn working_sets(&self) -> io::Result<(usize, usize)> {

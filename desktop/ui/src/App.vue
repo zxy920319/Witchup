@@ -2,6 +2,7 @@
 import AskIcon from "./AskIcon.vue";
 import ScanHistory from "./ScanHistory.vue";
 import ScanChanges from "./ScanChanges.vue";
+import PatrolGrowth from "./PatrolGrowth.vue";
 import FolderButton from "./FolderButton.vue";
 
 import { Brush, Package, FileText, ScanLine } from "@lucide/vue";
@@ -609,6 +610,15 @@ function visibilityChanged() {
   store.invalidateSnapshot();
   if (!document.hidden) void store.refresh(true);
 }
+const visibleGrowth = computed(() => store.stale ? [] : store.state.patrol_growth ?? []);
+const patrolAlert = computed(() => !store.stale && !store.state.patrol_snoozed &&
+  (store.state.capacity_notice || visibleGrowth.value.length || store.state.patrol_trends?.length));
+function openPatrol() {
+  settings.value=false;
+  section.value="report";
+  void store.refresh();
+  nextTick(()=>document.querySelector<HTMLElement>(".patrol-growth, [data-patrol-title]")?.scrollIntoView?.({block:"start"}));
+}
 function trayScan() {
   if (!document.querySelector("dialog[open]")) void store.start(false, false);
 }
@@ -618,6 +628,7 @@ onMounted(() => {
   if (offline.value) void connectionChanged();
   document.addEventListener("visibilitychange", visibilityChanged);
   window.addEventListener("witchup-tray-scan", trayScan);
+  window.addEventListener("witchup-patrol", openPatrol);
   void tick();
   window.addEventListener("keydown", keys);
 });
@@ -630,6 +641,7 @@ onUnmounted(() => {
   clearTimeout(debounce);
   window.removeEventListener("keydown", keys);
   window.removeEventListener("witchup-tray-scan", trayScan);
+  window.removeEventListener("witchup-patrol", openPatrol);
 });
 </script>
 <template>
@@ -716,11 +728,11 @@ onUnmounted(() => {
         :class="{ selected: !settings && section === 'report' }"
         @click="section = 'report'"
       >
-        <Clock3 />巡检与报告<span
-          v-if="store.state.capacity_notice"
+        <Clock3 />自动巡检与空间异常提醒<span
+          v-if="patrolAlert"
           role="alert"
         >
-          · 容量提醒</span
+          · 空间提醒</span
         >
       </button>
       <button
@@ -822,7 +834,28 @@ onUnmounted(() => {
     :phase="store.stale ? undefined : store.state.proposal?.phase"
     :native="store.state.proposal?.native"
     :last="store.last"
-  />
+  >
+    <template #patrol>
+      <Report
+        v-if="monitoring"
+        compact
+        :size="size"
+        :enabled="store.state.patrol_enabled"
+        :stale="store.stale || store.state.sequence < 0"
+        :paused="store.state.paused"
+        :notice="store.state.capacity_notice"
+        :has-alert="!!patrolAlert"
+        :snoozed="store.state.patrol_snoozed"
+        :persistent-active="store.state.patrol_persistent"
+        :message="store.state.patrol_message"
+        :trends="store.state.patrol_trends"
+        @refresh="store.refresh()"
+        @details="section = 'report'"
+      >
+        <PatrolGrowth v-for="alert in visibleGrowth" :key="alert.scan" :alert="alert" @cleanup="section = 'cleanup'" :history="store.history" :size="size" />
+      </Report>
+    </template>
+  </LocalMonitor>
   <Observer v-if="section === 'observe'" /><LocalEdits
     v-else-if="section === 'edits'"
   />
@@ -830,7 +863,15 @@ onUnmounted(() => {
     v-else-if="section === 'report'"
     :size="size"
     :notice="store.state.capacity_notice"
-  />
+    :has-alert="!!patrolAlert"
+    :snoozed="store.state.patrol_snoozed"
+    :persistent-active="store.state.patrol_persistent"
+    :message="store.state.patrol_message"
+    :trends="store.state.patrol_trends"
+    @refresh="store.refresh()"
+  >
+    <PatrolGrowth v-for="alert in visibleGrowth" :key="alert.scan" :alert="alert" @cleanup="section = 'cleanup'" :history="store.history" :size="size" />
+  </Report>
   <Environment
     v-else-if="section === 'environment'"
     :reason="store.state.failure ? '最近扫描中断，请重新扫描' : scanReason"
@@ -945,6 +986,10 @@ onUnmounted(() => {
     <div class="notice" v-else-if="store.state.busy" role="status">
       <progress />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
       {{ size(store.state.progress?.bytes || 0) }}
+    </div>
+    <div v-if="patrolAlert" class="notice" role="status">
+      {{ store.state.capacity_notice || "巡检发现目录增长" }}
+      <button class="inv-link" @click="openPatrol">查看变化和处理选项</button>
     </div>
     <nav class="inv-tabs" v-if="!historyView" aria-label="文件盘点">
       <button
