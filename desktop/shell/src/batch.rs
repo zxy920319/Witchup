@@ -321,7 +321,7 @@ pub async fn quick_local_trees(
     targets: Option<Vec<usize>>,
     low_files: Option<(u64, Vec<i64>)>,
     progress: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<Option<Vec<bool>>, ()> {
+) -> Result<Option<Outcome<bool>>, ()> {
     let progress: FileProgress = progress.map(|id| id.channel_on(window.as_ref().clone()));
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -351,7 +351,7 @@ fn apply_local(
     targets: Option<Vec<usize>>,
     low_files: Option<(u64, Vec<i64>)>,
     progress: FileProgress,
-) -> Result<Option<Vec<bool>>, ()> {
+) -> Result<Option<Outcome<bool>>, ()> {
     let s = d.cleanup.try_lock().map_err(|_| ())?;
     let batch = s.batch.as_ref().ok_or(())?;
     let live = || check(&window, &d) && batch.valid(&d, revision);
@@ -435,6 +435,12 @@ fn apply_local(
     }
     let image = image().map_err(|_| ())?;
     let confirmed_at = std::time::Instant::now();
+    let mut skipped = 0;
+    let roots = paths
+        .iter()
+        .skip(if erase { 0 } else { tree_count })
+        .map(std::path::Path::new);
+    let space = Space::start(roots.chain(preview.filter(|_| !files.is_empty()).map(|p| p.root())));
     let mut done = vec![];
     for i in indices {
         let t = &batch.trees[i];
@@ -455,10 +461,20 @@ fn apply_local(
                 .apply(&live)
             }
         };
-        done.push(live() && run().is_ok())
+        if live() {
+            done.push(run().is_ok())
+        } else {
+            skipped += 1;
+            done.push(false)
+        }
     }
     for i in targets {
-        done.push(live() && batch.targets[i].remove(&d.dir, &live).is_ok())
+        if live() {
+            done.push(batch.targets[i].remove(&d.dir, &live).is_ok())
+        } else {
+            skipped += 1;
+            done.push(false)
+        }
     }
     let total = files.len();
     let file_live = || {
@@ -468,18 +484,26 @@ fn apply_local(
     for (index, row) in files.into_iter().enumerate() {
         let preview = preview.ok_or(())?;
         file_progress(&progress, index, total);
+        if !file_live() {
+            skipped += 1;
+            done.push(false);
+            continue;
+        }
         done.push(
-            file_live()
-                && preview
-                    .apply_batch(&d.dir, &image, row, confirmed_at)
-                    .and_then(|id| {
-                        api::Disposal::review(&d.dir, preview.root(), id, api::Mode::LowRisk)?
-                            .confirmed(&image, &file_live)?;
-                        Ok(())
-                    })
-                    .is_ok(),
+            preview
+                .apply_batch(&d.dir, &image, row, confirmed_at)
+                .and_then(|id| {
+                    api::Disposal::review(&d.dir, preview.root(), id, api::Mode::LowRisk)?
+                        .confirmed(&image, &file_live)?;
+                    Ok(())
+                })
+                .is_ok(),
         );
     }
     file_progress(&progress, total, total);
-    Ok(Some(done))
+    Ok(Some(Outcome {
+        items: done,
+        skipped,
+        free_delta: space.and_then(Space::delta),
+    }))
 }

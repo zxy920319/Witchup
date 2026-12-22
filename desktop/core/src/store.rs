@@ -1,3 +1,5 @@
+mod changes;
+pub use changes::directory_changes;
 use crate::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;

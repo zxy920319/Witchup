@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import CleanupResult,{fileReceipt,type Outcome,type Receipt} from "./CleanupResult.vue";
+const receipt=ref<Receipt>();
 import {
   Brush,
   Package,
@@ -19,6 +21,7 @@ function resetPlan() {
   quick.value?.reset();
 }
 function prepareQuick() {
+  receipt.value=undefined;
   discard();
   detail.value = null;
 }
@@ -613,22 +616,25 @@ async function act(action: string, id = 0) {
   busy.value = true;
   message.value = "";
   failed.value = [];
+  receipt.value=undefined;
   try {
     if (action === "hold" || action === "low") {
       if (action === "low" && !onlyLow.value) return;
       const p = preview.value!;
       const ids = [...selected.value];
-      const blocked = await invoke<number[] | null>("cleanup_hold", {
+      const outcome = await invoke<Outcome<number> | null>("cleanup_hold", {
         number: p.number,
         entries: ids,
         ...(action === "low" ? { permanent: true } : {}),
       });
-      if (blocked) {
+      if (outcome) {
+        const blocked=outcome.items;
+        if(action==="low") receipt.value=fileReceipt(ids.length,outcome);
         failed.value = p.rows
           .filter((r) => blocked.includes(r.entry))
           .map((r) => r.relative);
-        message.value =
-          (action === "low" ? "已永久清除 " : "已隔离 ") +
+        if(action==="hold") message.value =
+          "已隔离 " +
           (ids.length - blocked.length) +
           " 项，未确认 " +
           blocked.length +
@@ -637,7 +643,7 @@ async function act(action: string, id = 0) {
       discard();
     } else {
       discard();
-      const result = await invoke<Preview | null>("cleanup_pick", {
+      const result = await invoke<(Preview & {free_delta:number|null}) | null>("cleanup_pick", {
         action,
         id,
       });
@@ -648,8 +654,10 @@ async function act(action: string, id = 0) {
         message.value = result
           ? "已下载并核对完整摘要，请重新扫描。"
           : "已取消下载。";
-      else if (action === "purge" || action === "expire")
-        message.value = result ? "已永久清除所选隔离文件。" : "已取消清除。";
+      else if (action === "purge" || action === "expire"){
+        if(result) receipt.value=fileReceipt(1,{items:[],skipped:0,free_delta:result.free_delta});
+        else message.value="已取消清除。";
+      }
       else if (result)
         message.value =
           action === "restore"
@@ -839,6 +847,7 @@ async function act(action: string, id = 0) {
       <button class="inv-link" @click="togglePanel('rules')">管理保护</button>
     </div>
     </template>
+    <CleanupResult v-if="receipt" :value="receipt"/>
     <p role="status" v-if="message">{{ message }}</p>
     <p v-for="name in failed" :key="name">未确认 · {{ name }}</p>
     <section v-if="preview" v-show="detail === 'files'">

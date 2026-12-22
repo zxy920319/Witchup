@@ -545,7 +545,11 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
             !document.querySelector('.proposal').textContent.includes('fixture') &&
             !document.querySelector('.proposal button')) {
             activity.querySelector('summary')?.click();
-            if (activity.open) document.querySelector('aside button:nth-of-type(2)')?.click();
+            if (activity.open) {
+                const historyButton = document.querySelector('aside [data-history]');
+                historyButton.closest('details').open = true;
+                historyButton.click();
+            }
         }
     "#,
     )?;

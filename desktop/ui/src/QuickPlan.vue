@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import CleanupResult, {
+  fileReceipt,
+  type Outcome,
+  type Receipt,
+} from "./CleanupResult.vue";
+const receipt = ref<Receipt>();
 import {
   computed,
   ref,
@@ -594,6 +600,7 @@ async function preview(pickRepo = false) {
     return;
   clear();
   results.value = [];
+  receipt.value = undefined;
   emit("prepare");
   emit("lock", true);
   pending.value = true;
@@ -740,6 +747,7 @@ async function execute() {
   running.value = true;
   emit("lock", true);
   results.value = [];
+  receipt.value = undefined;
   const log = (s: string) => {
     if (n === epoch) results.value.push(s);
   };
@@ -762,25 +770,33 @@ async function execute() {
       permanent.value && (local.length > 0 || targetIds.value.length > 0);
     if (!combined && files.value.length && live()) {
       const entries = files.value.map((i) => i.index);
-      const blocked = await invoke<number[] | null>("cleanup_hold", {
+      const outcome = await invoke<Outcome<number> | null>("cleanup_hold", {
         number: report.value!.files!.number,
         entries,
         ...(channel ? { progress: channel } : {}),
         ...(permanent.value ? { permanent: true } : {}),
       });
-      if (!blocked) {
+      if (!outcome) {
         log("临时文件操作已取消。");
         return;
       }
-      log(
-        (permanent.value ? "永久清除" : "已隔离") +
-          " " +
-          (entries.length - blocked.length) +
-          " 项 · 未确认 " +
-          blocked.length +
-          " 项",
-      );
-      if (blocked.length) return;
+      const blocked = outcome.items;
+      if (permanent.value) receipt.value = fileReceipt(entries.length, outcome);
+      else
+        log(
+          "已隔离" +
+            " " +
+            (entries.length - blocked.length) +
+            " 项 · 未确认 " +
+            blocked.length +
+            " 项",
+        );
+      if (blocked.length) {
+        const failed = new Set(blocked);
+        for (const file of files.value)
+          if (failed.has(file.index!)) log("未确认 · " + file.label);
+        return;
+      }
     }
     if (outputs.value.length && live() && batch.value) {
       const failed = await invoke<number[] | null>("quick_outputs", {
@@ -803,25 +819,41 @@ async function execute() {
     }
 
     if ((local.length || targetIds.value.length) && batch.value && live()) {
-      const done = await invoke<boolean[] | null>("quick_local_trees", {
-        revision: batch.value.revision,
-        indices: local.map((t) => t.index),
-        allowUnmerged: allowUnmerged.value,
-        ...(combined
-          ? {
-              ...(channel ? { progress: channel } : {}),
-              lowFiles: [
-                report.value!.files!.number,
-                files.value.map((i) => i.index),
-              ],
-            }
-          : {}),
-        ...(eraseTrees.value ? { permanent: true } : {}),
-        ...(targetIds.value.length ? { targets: targetIds.value } : {}),
-      });
-      if (!done) {
+      const outcome = await invoke<Outcome<boolean> | null>(
+        "quick_local_trees",
+        {
+          revision: batch.value.revision,
+          indices: local.map((t) => t.index),
+          allowUnmerged: allowUnmerged.value,
+          ...(combined
+            ? {
+                ...(channel ? { progress: channel } : {}),
+                lowFiles: [
+                  report.value!.files!.number,
+                  files.value.map((i) => i.index),
+                ],
+              }
+            : {}),
+          ...(eraseTrees.value ? { permanent: true } : {}),
+          ...(targetIds.value.length ? { targets: targetIds.value } : {}),
+        },
+      );
+      if (!outcome) {
         log("已取消目录操作");
         return;
+      }
+      const done = outcome.items;
+      const end = local.length + targetIds.value.length;
+      if (eraseTrees.value || targetIds.value.length || combined) {
+        receipt.value = {
+          files: done.slice(end).filter(Boolean).length,
+          folders: done
+            .slice(eraseTrees.value ? 0 : local.length, end)
+            .filter(Boolean).length,
+          skipped: outcome.skipped,
+          failed: done.filter((v) => !v).length - outcome.skipped,
+          delta: outcome.free_delta,
+        };
       }
       local.forEach((t, i) =>
         log(
@@ -917,7 +949,12 @@ async function execute() {
       }
       log(kind + " · " + size(r.before) + " → " + size(r.after));
     }
-    if (live()) log("已处理选中内容。隔离文件可在清理记录中恢复。");
+    if (live())
+      log(
+        receipt.value
+          ? "已处理选中内容。"
+          : "已处理选中内容。隔离文件可在清理记录中恢复。",
+      );
   } catch {
     log("操作未确认。请先核对清理记录和本机状态。");
   } finally {
@@ -1281,9 +1318,16 @@ async function execute() {
       />永久清除所选低风险临时文件，无法恢复</label
     >
     <p v-for="s in issues" :key="s" role="status">{{ s }}</p>
-    <p v-for="(s, i) in results" :key="i" role="status">
-      <CheckCircle v-if="s.startsWith('已处理选中')" />{{ s }}
-    </p>
+    <CleanupResult v-if="receipt" :value="receipt" />
+    <component
+      :is="receipt && !running ? 'details' : 'div'"
+      v-if="results.length"
+    >
+      <summary v-if="receipt && !running">查看操作明细</summary>
+      <p v-for="(s, i) in results" :key="i" role="status">
+        <CheckCircle v-if="s.startsWith('已处理选中')" />{{ s }}
+      </p>
+    </component>
     <p v-if="overlap" class="hard">
       已选整个目录，请取消其中重复勾选的零散文件。
     </p>

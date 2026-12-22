@@ -842,6 +842,13 @@ async fn map_file(
     .map_err(|_| "无法读取文件".to_string())?
 }
 #[tauri::command]
+async fn directory_changes(state: State<'_, Arc<Desktop>>, id: i64, root: String) -> Result<Vec<(String, i64)>, ()> {
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::directory_changes(&dir, id, &root).map_err(|_| ())
+    }).await.map_err(|_| ())?
+}
+#[tauri::command]
 async fn space_map(
     state: State<'_, Arc<Desktop>>,
     id: i64,
@@ -1787,6 +1794,7 @@ fn main() {
             duplicates::duplicate_progress,
             duplicates::duplicate_result,
             space_map,
+            directory_changes,
             cleanup::cleanup_discard,
             cleanup::cleanup_operation,
             cleanup::cleanup_records,

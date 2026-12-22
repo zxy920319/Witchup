@@ -62,7 +62,7 @@ beforeEach(() => {
       ({
         quick_inventory: report,
         read_docker: docker,
-        cleanup_hold: [],
+        cleanup_hold: { items: [], skipped: 0, free_delta: null },
         quick_docker: ["pruned", "removed"],
         cache_apply: { code: 0, before: 500, after: 0 },
       })[n as string],
@@ -180,7 +180,9 @@ it("runs selected outputs and trees with snapshot indices only, stops on cancell
     await v.get('[data-item="' + key + '"]').setValue(true);
   expect(v.get("[data-quick-run]").attributes("disabled")).toBeUndefined();
   await v.get(".ticket").setValue("WI-040");
-  mock.mockResolvedValueOnce([]).mockResolvedValueOnce(null);
+  mock
+    .mockResolvedValueOnce({ items: [], skipped: 0, free_delta: null })
+    .mockResolvedValueOnce(null);
   await v.get("[data-quick-run]").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("quick_outputs", {
@@ -217,7 +219,11 @@ it("shares one preview across Git and Docker and batches manual holds", async ()
   expect(v.text()).toContain("2.00 GiB");
   for (const path of ["a", "b"])
     await v.get('[data-item="w:' + path + '"]').setValue(true);
-  mock.mockResolvedValueOnce([true, true]);
+  mock.mockResolvedValueOnce({
+    items: [true, true],
+    skipped: 0,
+    free_delta: null,
+  });
   await v.get("[data-quick-run]").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("quick_local_trees", {
@@ -368,5 +374,30 @@ it("selects 355 matching files across eight pages and confirms once", async () =
       },
     ],
   ]);
+  v.unmount();
+});
+
+it("counts confirmed files separately from skips, failures and free space", async () => {
+  const v = mount(Quick, { props });
+  const rows = [1, 2, 3].map((entry) => ({
+    ...report.files.rows[0],
+    entry,
+    relative: entry + ".tmp",
+    kind: "low",
+  }));
+  mock.mockResolvedValueOnce({ files: { number: 91, rows }, caches: [] });
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  const permanent = v
+    .findAll("label")
+    .find((l) => l.text().includes("永久清除所选低风险临时文件"))!;
+  await permanent.get("input").setValue(true);
+  mock.mockResolvedValueOnce({ items: [2, 3], skipped: 1, free_delta: -1024 });
+  await v.get("[data-quick-run]").trigger("click");
+  await flushPromises();
+  const text = v.get(".cleanup-result").text();
+  expect(text).toContain("已删除 1 个文件");
+  expect(text).toContain("跳过 1 · 失败或未确认 1");
+  expect(text).toContain("可用空间减少 1 KiB");
   v.unmount();
 });

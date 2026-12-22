@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import AskIcon from "./AskIcon.vue";
+import ScanHistory from "./ScanHistory.vue";
+import ScanChanges from "./ScanChanges.vue";
 import FolderButton from "./FolderButton.vue";
 
 import { Brush, Package, FileText, ScanLine } from "@lucide/vue";
@@ -181,7 +183,12 @@ function updateStop(status: string, retry: boolean) {
 const monitor = ref<InstanceType<typeof LocalMonitor>>();
 const historyPoint = ref<{ id: number; top: number }>();
 function openResult(id: number) {
-  if (store.last?.id !== id) return;
+  if (store.last?.id !== id) {
+    if (!store.history.some((r) => r.id === id && r.available)) return;
+    ranking.value = false;
+    category.value = "map";
+    void store.reopen(id);
+  }
   pane.value = "results";
   historyPoint.value = { id, top: window.scrollY };
   section.value = "files";
@@ -195,9 +202,10 @@ function backToHistory() {
   section.value = "history";
   nextTick(() => {
     if (!saved) return;
-    document
-      .querySelector<HTMLElement>("[data-scan-row='" + saved.id + "']")
-      ?.focus({ preventScroll: true });
+    const anchor = document.querySelector<HTMLElement>(`[data-scan-row="${saved.id}"]`);
+    const group = anchor?.closest("details");
+    if (group) group.open = true;
+    anchor?.focus({ preventScroll: true });
     window.scrollTo(0, saved.top);
   });
 }
@@ -253,6 +261,16 @@ function driveSource(range: string) {
       ),
   );
 }
+const combinedSources = computed(() => {
+  const sources = new Map<number, { scan: (typeof store.history)[number]; roots: string[] }>();
+  for (const range of store.combined?.ranges ?? []) {
+    const scan = driveSource(range);
+    if (!scan) continue;
+    if (!sources.has(scan.id)) sources.set(scan.id, { scan, roots: [] });
+    sources.get(scan.id)!.roots.push(range);
+  }
+  return [...sources.values()];
+});
 async function browseDrive(range: string) {
   if (store.last?.id !== store.combined?.id) await store.reopen(null);
   store.mapDirs = [range.split(" · ")[0]];
@@ -608,12 +626,6 @@ onUnmounted(() => {
       <HardDrive />文件盘点
     </button>
     <button
-      :class="{ selected: !settings && section === 'history' }"
-      @click="section = 'history'"
-    >
-      <History />扫描历史
-    </button>
-    <button
       data-monitor
       :class="{ selected: !settings && section === 'monitor' }"
       @click="openMonitor()"
@@ -621,6 +633,7 @@ onUnmounted(() => {
       <Activity />本机监控
     </button>
     <button
+      data-stop-monitor
       v-if="monitorActive && !monitoring"
       :disabled="!!stopStatus && !retryStop"
       @click="monitor?.stop()"
@@ -641,6 +654,14 @@ onUnmounted(() => {
     </button>
     <details>
       <summary>更多本机工具</summary>
+      <button
+        data-history
+        :class="{ selected: !settings && section === 'history' }"
+        @click="section = 'history'"
+      >
+        <History />扫描历史
+      </button>
+
       <button
         data-backups
         :class="{ selected: !settings && section === 'backups' }"
@@ -828,7 +849,7 @@ onUnmounted(() => {
         <h1>{{ historyView ? "扫描历史" : "文件盘点" }}</h1>
         <span>{{
           historyView
-            ? "最近 50 次扫描记录"
+            ? "按磁盘查看最近结果，展开可查看早期记录"
             : store.last
               ? "上次扫描 · " + date(store.last.started)
               : "选择要检查的范围，自动发现以后需要关注的位置。"
@@ -858,9 +879,6 @@ onUnmounted(() => {
           <Brush />快速清理
         </button>
       </div>
-      <button v-else class="outline" @click="section = 'history'">
-        <History />扫描历史
-      </button>
     </header>
     <div
       v-if="store.state.startup_check"
@@ -1044,68 +1062,16 @@ onUnmounted(() => {
       卷离线，本次未更新盘点。恢复后请重新选择目录。
     </p>
     <template v-if="historyView">
-      <section v-if="store.history.length">
-        <table>
-          <thead>
-            <tr>
-              <th>开始时间</th>
-              <th>扫描范围 · 保留最近 10 次及各盘最新明细</th>
-              <th>状态</th>
-              <th>文件数</th>
-              <th>逻辑大小</th>
-              <th>跳过 / 错误</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in store.history" :key="row.id">
-              <td>
-                <span v-if="row.id === store.last?.id"
-                  >{{ date(row.started) }} · </span
-                ><button
-                  v-if="row.id === store.last?.id"
-                  :data-scan-row="row.id"
-                  @click="openResult(row.id)"
-                >
-                  查看明细
-                </button>
-                <span v-else tabindex="-1" :data-scan-row="row.id">{{
-                  date(row.started)
-                }}</span>
-              </td>
-              <td style="white-space: normal; overflow-wrap: anywhere">
-                {{ rangeSummary(row.ranges) }}
-                <details v-if="row.ranges?.length">
-                  <summary>查看范围</summary>
-                  <p v-for="r in row.ranges" :key="r">{{ rangePath(r) }}</p>
-                </details>
-                <button
-                  v-if="row.available && row.id !== store.last?.id"
-                  @click="
-                    ranking = false;
-                    section = 'files';
-                    pane = 'results';
-                    category = 'map';
-                    store.reopen(row.id);
-                  "
-                >
-                  查看明细</button
-                ><small v-else-if="!row.available">仅摘要</small>
-              </td>
-              <td>{{ labels[row.status] }}</td>
-              <template
-                v-if="row.status === 'complete' || row.status === 'partial'"
-                ><td>{{ row.files }}</td>
-                <td>{{ size(row.bytes) }}</td>
-                <td>
-                  {{ row.excluded + row.offline + row.links }} /
-                  {{ row.errors }}
-                </td></template
-              >
-              <td v-else colspan="3">—</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
+      <ScanHistory
+        v-if="store.history.length"
+        :rows="store.history"
+        :current="store.last?.id"
+        :date="date"
+        :size="size"
+        :labels="labels"
+        :scope="rangeSummary"
+        @open="openResult"
+      />
       <section v-else class="empty">
         <Clock3 />
         <h2>暂无扫描记录</h2>
@@ -1168,7 +1134,7 @@ onUnmounted(() => {
         <button
           v-if="store.archived"
           class="outline"
-          @click="store.reopen(null)"
+          @click="historyPoint = undefined; store.reopen(null)"
         >
           返回最新结果
         </button>
@@ -1177,6 +1143,23 @@ onUnmounted(() => {
           ><img src="./scan-folder.svg" alt="" />
         </button>
       </div>
+      <ScanChanges
+        v-if="store.last.id > 0"
+        :key="store.last.id"
+        :scan="store.last"
+        :size="size"
+        :label="rangeSummary(store.last.ranges) || '扫描范围'"
+      />
+      <template v-else>
+        <ScanChanges
+          v-for="{ scan, roots } in combinedSources"
+          :key="scan.id"
+          :scan="scan"
+          :size="size"
+          :label="rangeSummary(scan.ranges) || '扫描范围'"
+          :roots="roots"
+        />
+      </template>
       <dialog
         ref="rangeDialog"
         class="inv-dialog range-detail"
@@ -1278,18 +1261,6 @@ onUnmounted(() => {
         <p class="meta" v-if="store.last.usn_checked">
           已核对 {{ store.last.usn_checked }} 个文件的 USN，复用
           {{ store.last.reused }} 个哈希
-        </p>
-        <p class="meta" v-if="store.last.change">
-          相比同范围上次完整扫描，新增 {{ store.last.change.added }} 项，减少
-          {{ store.last.change.removed }} 项，大小变化
-          {{ store.last.change.resized }} 项，净变化
-          {{ store.last.change.delta >= 0 ? "+" : "−"
-          }}{{ size(Math.abs(store.last.change.delta)) }}。
-          <template v-if="store.last.change.same_size">
-            大小相同的文件中，{{ store.last.change.same_size.changed }}
-            项内容变化，
-            {{ store.last.change.same_size.unverified }} 项未核对内容。
-          </template>
         </p>
         <section class="inventory-results">
           <p v-if="store.modelsOnly" class="meta">

@@ -147,6 +147,9 @@ fn candidate_thresholds_and_tamper() -> Result<()> {
     recent.sort_unstable();
     assert_eq!(recent, ["13.log", "13.pyc", "13.tmp"]);
     assert_eq!(preview.rows.len() - recent.len(), 28);
+    for row in preview.rows.iter().filter(|row| row.kind == "recent") {
+        assert!(preview.selected_files(&[row.entry], true).is_none());
+    }
     assert_eq!(preview.rows.iter().filter(|r| r.kind == "low").count(), 2);
     let row = &preview.rows[0];
     let path = root.join(&row.relative);
