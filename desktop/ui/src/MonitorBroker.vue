@@ -76,7 +76,7 @@ defineExpose({ config });
         v-model="enabled"
         @change="toggle"
         :disabled="busy"
-      />同时查看 Hub 所在主机（MQTT）</label
+      />连接 Hub 服务器或树莓派 4（MQTT，可选）</label
     >
     <template v-if="enabled">
       <p>

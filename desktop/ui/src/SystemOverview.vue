@@ -2,14 +2,15 @@
 import { computed, ref, shallowRef, onMounted, onUnmounted, watch } from "vue";
 import { Monitor, Server } from "@lucide/vue";
 import { invoke } from "@tauri-apps/api/core";
-type Metric = "cpu" | "memory" | "disk" | "gpu";
-type Point = { at: number; uptime?: number | null } & Record<
+type Metric = "cpu" | "memory" | "disk" | "gpu" | "vram" | "temperature";
+type Point = { at: number; gap?: boolean; uptime?: number | null } & Record<
   Metric,
   number | null
 >;
 type Timeline = {
   local: Point[];
   hub: Point[];
+  save_error?: boolean;
   state: string;
   latest: Point | null;
 };
@@ -20,10 +21,15 @@ type Reading = {
   available_bytes: number | null;
   total_bytes: number | null;
   volume?: { at_ms: number; total: number; free: number } | null;
-  performance?: { at_ms: number; busiest_gpu_percent?: number | null } | null;
+  performance?: {
+    at_ms: number;
+    dedicated_total?: number | null;
+    dedicated_bytes?: number | null;
+    busiest_gpu_percent?: number | null;
+  } | null;
 };
 const props = defineProps<{
-  latest: Reading;
+  latest?: Reading;
   stale: boolean;
   visible?: boolean;
   host: boolean;
@@ -32,15 +38,44 @@ const props = defineProps<{
 const history = shallowRef<Timeline>(),
   now = ref(Date.now()),
   error = ref(false);
-const metric = ref<Metric>("cpu"),
-  hours = ref(1);
+const metric = ref<Metric>(props.gpu ? "gpu" : "memory"),
+  hours = ref(props.latest ? 1 : 24);
 const labels: Record<Metric, string> = {
   cpu: "CPU",
   memory: "内存",
   disk: "系统盘",
   gpu: "GPU",
+  vram: "显存",
+  temperature: "温度",
 };
-const keys = Object.keys(labels) as Metric[];
+const help: Record<Metric, string> = {
+  gpu: "生成内容时 GPU 占用高很常见。这里显示全机最忙的显卡引擎。",
+  vram: "模型权重和上下文会占用显存。显存快满时，可以尝试更小的模型或缩短上下文。",
+  memory:
+    "模型、编辑器和浏览器共用内存。内存持续接近满载时，系统可能频繁读写磁盘。",
+  cpu: "CPU 负责准备数据、编译代码，也能运行模型。编译时短暂升高很常见。",
+  disk: "下载模型前，先核对系统盘剩余空间。模型保存在其他盘时，请查看对应磁盘。",
+  temperature: "长时间运行任务时，留意服务器温度是否持续升高。",
+};
+const localKeys = computed<Metric[]>(() =>
+  props.gpu ? ["gpu", "vram", "memory", "cpu"] : ["memory", "cpu"],
+);
+const hubKeys: Metric[] = ["cpu", "memory", "disk", "temperature"];
+const keys = computed<Metric[]>(() => [
+  ...localKeys.value,
+  "disk",
+  ...(props.host ? ["temperature" as const] : []),
+]);
+const gib = (n: number) => n / 1073741824;
+const format = (v?: number | null) =>
+  v == null
+    ? "—"
+    : metric.value === "vram"
+      ? v.toFixed(1) + " GiB"
+      : metric.value === "temperature"
+        ? Math.round(v) + " °C"
+        : percent(v);
+
 const clock = (at: number) =>
   new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
 const percent = (n?: number | null) =>
@@ -52,12 +87,21 @@ const used = (total?: number | null, free?: number | null) =>
   total && total > 0 && free != null && free >= 0 && free <= total
     ? 100 * (1 - free / total)
     : null;
-const pc = computed<Point>(() => {
+const pc = computed<Point | null>(() => {
+  if (!props.latest) return null;
   const r = props.latest,
     v = r.volume,
     p = r.performance;
   return {
     at: r.at_ms,
+    temperature: null,
+    vram:
+      p &&
+      p.at_ms <= r.at_ms &&
+      age(p.at_ms) < 15000 &&
+      p.dedicated_bytes != null
+        ? gib(p.dedicated_bytes)
+        : null,
     cpu: r.cpu_percent,
     memory: used(r.total_bytes, r.available_bytes),
     disk:
@@ -129,26 +173,47 @@ function uptime(sec?: number | null) {
       ? Math.floor(sec / 3600) + " 小时"
       : Math.floor(sec / 60) + " 分钟";
 }
-const rows = computed(() => [
-  {
-    name: "Hub 主机",
-    icon: Server,
-    status: status.value,
-    ok: status.value === "资源正常",
-    at: remote.value?.at,
-    data: healthySample.value ? remote.value : null,
-    hub: true,
-  },
-  {
-    name: "本机",
-    icon: Monitor,
-    status: props.stale ? "已过期" : "正在采样",
-    ok: !props.stale,
-    at: pc.value.at,
-    data: props.stale ? null : pc.value,
-    hub: false,
-  },
-]);
+const capacity = computed(() => props.latest?.performance?.dedicated_total);
+function usage(k: Metric) {
+  if (props.stale || !pc.value) return null;
+  if (k === "vram")
+    return capacity.value && pc.value.vram != null
+      ? (100 * pc.value.vram) / gib(capacity.value)
+      : null;
+  return pc.value[k];
+}
+function value(k: Metric) {
+  if (props.stale || !pc.value) return "—";
+  const v = pc.value[k];
+  if (k === "vram" && v != null && !capacity.value)
+    return v.toFixed(1) + " GiB";
+  return percent(usage(k));
+}
+function detail(k: Metric) {
+  if (props.stale || !pc.value) return "等待更新";
+  const v = pc.value[k];
+  if (v == null)
+    return k === "gpu" || k === "vram" ? "暂未获取读数" : "等待采样";
+  if (k === "memory" && props.latest?.total_bytes)
+    return (
+      gib((props.latest.total_bytes * v) / 100).toFixed(1) +
+      " / " +
+      gib(props.latest.total_bytes).toFixed(1) +
+      " GiB"
+    );
+  if (k === "vram" && capacity.value)
+    return v.toFixed(1) + " / " + gib(capacity.value).toFixed(1) + " GiB";
+  return k === "gpu"
+    ? "最忙显卡引擎"
+    : k === "vram"
+      ? "已用专用显存"
+      : "处理器负载";
+}
+const availableDisk = computed(() =>
+  !props.stale && pc.value?.disk != null && props.latest?.volume
+    ? gib(props.latest.volume.free).toFixed(1) + " GiB"
+    : null,
+);
 let alive = true,
   busy = false,
   timer = 0,
@@ -156,12 +221,17 @@ let alive = true,
 async function sync() {
   if (document.hidden || props.visible === false) return;
   now.value = Date.now();
-  if (busy || now.value - lastSync < 4000) return;
+  if (
+    busy ||
+    (now.value >= lastSync &&
+      now.value - lastSync < (props.latest ? 4000 : 60000))
+  )
+    return;
   busy = true;
   lastSync = now.value;
   try {
     const h = await invoke<Timeline | null>("system_timeline", {
-      generation: props.latest.generation,
+      generation: props.latest?.generation ?? null,
       localAfter: history.value?.local.at(-1)?.at ?? 0,
       hubAfter: history.value?.hub.at(-1)?.at ?? 0,
     });
@@ -198,6 +268,7 @@ function refresh() {
 }
 watch(() => props.visible, refresh);
 onMounted(() => {
+  if (!props.latest) refresh();
   timer = window.setInterval(sync, 1000);
   document.addEventListener("visibilitychange", refresh);
 });
@@ -218,10 +289,17 @@ const series = computed(() => {
       items.push(last);
     return items;
   }
-  const sets = [
-    { label: "本机", color: "#008177", items: list(h?.local ?? [], pc.value) },
-  ];
-  if (props.host && metric.value !== "gpu")
+  const sets =
+    metric.value === "temperature"
+      ? []
+      : [
+          {
+            label: "本机",
+            color: "#008177",
+            items: list(h?.local ?? [], pc.value),
+          },
+        ];
+  if (props.host && !["gpu", "vram"].includes(metric.value))
     sets.unshift({
       label: "Hub 主机",
       color: "#7047d2",
@@ -240,25 +318,49 @@ const span = computed(() =>
 );
 const x = (at: number) =>
   Math.min(1000, 1000 * (1 - (now.value - at) / span.value));
+const ceiling = computed(() => {
+  if (metric.value !== "vram") return 100;
+  let max = capacity.value ? gib(capacity.value) : 1;
+  for (const s of series.value)
+    for (const p of s.items) max = Math.max(max, p.vram ?? 0);
+  return Math.ceil(max);
+});
+function tick(n: number) {
+  return metric.value === "temperature"
+    ? n + "°C"
+    : metric.value === "vram"
+      ? +((ceiling.value * n) / 100).toFixed(2) + " GiB"
+      : n + "%";
+}
 const plots = computed(() =>
   series.value.map((s) => {
     let path = "",
+      area = "",
+      lastX = 0,
       prior = 0;
     const dots: { x: number; y: number }[] = [];
     for (const p of s.items) {
       const v = p[metric.value];
       if (v == null) {
+        if (prior) area += "L" + lastX + " 100 Z ";
         prior = 0;
         continue;
       }
-      const y = 100 - v;
+      const y = Math.max(0, Math.min(100, 100 - (100 * v) / ceiling.value));
       const px = x(p.at);
-      const gap = !prior || p.at - prior > 45000;
+      const gap = !prior || p.gap || p.at - prior > 45000;
+      if (gap) {
+        if (prior) area += "L" + lastX + " 100 Z ";
+        area += "M" + px + " 100 ";
+      }
+      area += "L" + px.toFixed(2) + " " + y.toFixed(2) + " ";
+      lastX = px;
       if (gap || p === s.items.at(-1)) dots.push({ x: px, y });
       path += (gap ? "M" : "L") + px.toFixed(2) + " " + y.toFixed(2) + " ";
       prior = p.at;
     }
-    return { ...s, path, dots };
+    if (prior) area += "L" + lastX + " 100 Z ";
+    return { ...s, path, dots, area };
   }),
 );
 const atCursor = computed(
@@ -274,7 +376,7 @@ function nearest(items: Point[]) {
       value = p[metric.value];
     }
   }
-  return percent(value);
+  return format(value);
 }
 function move(e: PointerEvent) {
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -289,36 +391,66 @@ function step(dir: number) {
 </script>
 <template>
   <div class="overview">
-    <section>
-      <div class="host" v-for="r in rows" :key="r.name">
-        <div class="nameplate">
-          <component :is="r.icon" :size="27" />
-          <div>
-            <strong>{{ r.name }}</strong>
-            <div :class="['status', { ok: r.ok }]" role="status">
-              {{ r.status }}
-            </div>
-            <small v-if="r.at">采样 {{ clock(r.at) }}</small>
-          </div>
-        </div>
-        <div class="cell" v-for="key in keys" :key="key">
-          <small>{{
-            key === "gpu" && r.hub ? "连续运行" : labels[key]
-          }}</small><b>{{
-            key === "gpu" && r.hub
-              ? uptime(r.data?.uptime)
-              : percent(r.data?.[key])
-          }}</b>
-        </div>
+    <section v-if="latest" class="computer">
+      <div class="line">
+        <strong><Monitor :size="19" />我的电脑</strong
+        ><small>{{
+          stale ? "采样已过期" : "更新于 " + clock(latest.at_ms)
+        }}</small>
       </div>
-      <p>{{ hint }}</p>
+      <div class="meters">
+        <button
+          v-for="k in localKeys"
+          :key="k"
+          :aria-pressed="metric === k"
+          @click="metric = k"
+        >
+          <span>{{ labels[k] }}</span><b>{{ value(k) }}</b>
+          <div class="track">
+            <div :style="{ width: Math.min(100, usage(k) ?? 0) + '%' }" />
+          </div>
+          <small>{{ detail(k) }}</small>
+        </button>
+      </div>
+      <div class="server">
+        <div class="line">
+          <strong><Server :size="18" />Hub 服务器</strong>
+          <span v-if="!host" class="quiet"
+            >未连接 · 停止后可设置树莓派或其他服务器</span
+          >
+          <span v-else :class="['status', { ok: status === '资源正常' }]"
+            >{{ status }} {{ remote ? " · " + clock(remote.at) : "" }}</span
+          >
+        </div>
+        <template v-if="host">
+          <div class="remote" v-if="healthySample && remote">
+            <button
+              v-for="k in hubKeys"
+              :key="k"
+              @click="metric = k"
+              :aria-pressed="metric === k"
+            >
+              {{ labels[k] }}
+              <b>{{
+                k === "temperature"
+                  ? remote.temperature == null
+                    ? "—"
+                    : Math.round(remote.temperature) + "°C"
+                  : percent(remote[k])
+              }}</b>
+            </button>
+            <small>已运行 {{ uptime(remote.uptime) }}</small>
+          </div>
+          <p v-else>{{ hint }}</p>
+        </template>
+      </div>
     </section>
     <section class="chart">
       <div class="line">
-        <h2>历史趋势</h2>
+        <h2>{{ latest ? "历史趋势" : "本机历史" }}</h2>
         <div class="group" aria-label="指标">
           <button
-            v-for="k in keys.filter((k) => k !== 'gpu' || gpu)"
+            v-for="k in keys"
             :key="k"
             :aria-pressed="metric === k"
             @click="metric = k"
@@ -326,29 +458,39 @@ function step(dir: number) {
             {{ labels[k] }}
           </button>
         </div>
+        <div class="filters">
+          <div class="group">
+            <button
+              v-for="n in [1, 6, 24]"
+              :key="n"
+              :aria-pressed="n === hours"
+              @click="hours = n"
+            >
+              {{ n }} 小时
+            </button>
+          </div>
+        </div>
       </div>
-      <div class="line">
+      <div class="legend">
         <div class="group">
           <span class="key" v-for="s in plots" :key="s.label"
             ><i :style="{ background: s.color }" />{{ s.label }}</span
           >
         </div>
-        <div class="group">
-          <button
-            v-for="n in [1, 6, 24]"
-            :key="n"
-            :aria-pressed="n === hours"
-            @click="hours = n"
-          >
-            {{ n }} 小时
-          </button>
-        </div>
+        <p class="tip">
+          {{ help[metric] }}
+          {{
+            metric === "disk" && availableDisk
+              ? "本机剩余 " + availableDisk
+              : ""
+          }}
+        </p>
       </div>
       <div
         class="plot"
         tabindex="0"
         role="img"
-        :aria-label="labels[metric] + ' 使用率历史，左右方向键查看数值'"
+        :aria-label="labels[metric] + ' 历史读数，左右方向键查看数值'"
         @keydown.left.prevent="step(-1)"
         @keydown.right.prevent="step(1)"
         @keydown.esc="cursor = undefined"
@@ -362,9 +504,16 @@ function step(dir: number) {
           :key="n"
           :style="{ bottom: n + '%' }"
         >
-          <span>{{ n }}%</span>
+          <span>{{ tick(n) }}</span>
         </div>
         <svg viewBox="0 0 1000 100" preserveAspectRatio="none">
+          <path
+            v-for="s in plots"
+            :key="'fill' + s.label"
+            :d="s.area"
+            :fill="s.color"
+            opacity="0.08"
+          />
           <path
             v-for="s in plots"
             :key="s.label"
@@ -388,7 +537,11 @@ function step(dir: number) {
             }"
         /></template>
         <span class="emptyPlot" v-if="!plots.some((s) => s.path)">{{
-          metric === "gpu" ? "暂无 GPU 读数" : "等待有效采样"
+          !latest
+            ? "这段时间没有记录，开始监控后会自动保存"
+            : metric === "gpu"
+              ? "暂未获得 GPU 读数，可先查看内存"
+              : "等待有效采样"
         }}</span>
         <div
           class="marker"
@@ -408,16 +561,15 @@ function step(dir: number) {
           clock(now - span * (1 - t)).slice(0, span <= 240000 ? 8 : 5)
         }}</span>
       </div>
-      <p>
+      <p v-if="error || history?.save_error" role="alert">
         {{
           error
-            ? "趋势暂时无法刷新。"
-            : metric === "gpu"
-              ? "本机 GPU 最忙引擎。"
-              : metric === "disk"
-                ? "系统盘已用空间占比。"
-                : ""
-        }}仅显示本次监控已有的采样，缺失处留空。
+            ? "历史暂时无法刷新。"
+            : "部分历史未能保存，请检查本机可用空间。"
+        }}
+      </p>
+      <p v-else>
+        仅在本机保留最近 24 小时的读数。曲线断开表示监控暂停或缺少采样。
       </p>
     </section>
   </div>
@@ -428,20 +580,98 @@ function step(dir: number) {
 }
 section {
   padding: 0 26px;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
   border-color: #e4e0ea;
 }
-.host {
+.computer {
+  padding-block: 12px 0;
+}
+.meters {
   display: grid;
-  grid-template-columns: 1.55fr repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.meters button {
+  display: grid;
+  text-align: left;
+  gap: 2px;
+  padding: 8px 12px;
+  background: #f8f8fb;
+  min-width: 0;
+}
+.meters button[aria-pressed="true"] {
+  background: #f3efff;
+  box-shadow: inset 0 0 0 1px #cab8f5;
+}
+.meters b {
+  font:
+    600 26px/1.3 "Segoe UI",
+    sans-serif;
+  color: #211a30;
+}
+.meters small {
+  font-weight: 400;
+  padding: 0;
+}
+.track {
+  background: #e5e1ed;
+  border-radius: 4px;
+  overflow: hidden;
+  height: 5px;
+  margin: 4px 0;
+}
+.track div {
+  height: 100%;
+  background: #008177;
+}
+.server {
+  padding-top: 10px;
+  border-top: 1px solid #e8e4ef;
+}
+strong,
+.remote {
+  display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 17px 0;
+  gap: 8px;
+  flex-wrap: wrap;
 }
-.host + .host {
-  border-top: 1px solid #ece9f1;
+.remote {
+  margin: -4px 0 10px;
 }
-.nameplate,
+.remote button {
+  font-size: 13px;
+  padding: 5px 8px;
+}
+.remote small {
+  margin-left: auto;
+}
+.quiet {
+  color: #665e75;
+  font-size: 13px;
+}
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.legend p {
+  margin: 0;
+}
+.legend .group {
+  flex-shrink: 0;
+}
+.chart button {
+  padding: 5px 8px;
+}
+.chart h2 {
+  white-space: nowrap;
+}
+.tip {
+  font-size: 14px;
+  line-height: 1.6;
+}
 .line,
 .group,
 .key {
@@ -449,13 +679,6 @@ section {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-}
-.nameplate {
-  flex-wrap: nowrap;
-}
-.nameplate svg {
-  color: #665398;
-  flex: none;
 }
 strong {
   font-size: 17px;
@@ -475,24 +698,15 @@ p,
   font-size: 13px;
   color: #665e75;
 }
-.cell b {
-  font:
-    600 24px/1.35 "Segoe UI",
-    "Microsoft YaHei",
-    sans-serif;
-}
-.cell small {
-  display: block;
-}
 p {
-  margin: 0 0 16px;
+  margin: 0 0 10px;
 }
 .chart {
-  padding-top: 20px;
+  padding-top: 12px;
 }
 .line {
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 h2 {
   font-size: 19px;
@@ -522,8 +736,8 @@ i {
 }
 .plot {
   position: relative;
-  height: clamp(155px, 24vh, 240px);
-  margin: 24px 12px 0 48px;
+  height: clamp(128px, calc(100vh - 596px), 250px);
+  margin: 16px 12px 0 64px;
   cursor: crosshair;
 }
 .plot svg,
@@ -555,7 +769,7 @@ i {
   transform: translate(-50%, -50%);
 }
 .axis {
-  margin: 12px 0 14px 28px;
+  margin: 8px 0 10px 44px;
   display: flex;
   justify-content: space-between;
 }
@@ -585,20 +799,11 @@ i {
   section {
     padding-inline: 16px;
   }
-  .host {
-    grid-template-columns: repeat(4, 1fr);
+  .meters {
+    grid-template-columns: repeat(2, 1fr);
   }
-  .nameplate {
-    grid-column: 1/-1;
-  }
-  .nameplate div {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  .cell b {
-    font-size: 19px;
+  .meters b {
+    font-size: 22px;
   }
   .axis span:nth-child(even) {
     display: none;

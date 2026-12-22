@@ -293,7 +293,7 @@ onUnmounted(() => {
                   }}{{
                     status.monitor[1].performance ? " · GPU 和磁盘性能" : ""
                   }}
-                  · 停止后清空本次趋势
+                  · 历史仅在本机保留 24 小时
                 </p>
               </div>
               <button

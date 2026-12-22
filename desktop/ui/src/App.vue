@@ -639,7 +639,7 @@ onUnmounted(() => {
       @click="monitor?.stop()"
     >
       <Square />{{
-        retryStop ? "重试停止监控" : stopStatus || "停止监控并清空"
+        retryStop ? "重试停止监控" : stopStatus || "停止系统监控"
       }}
     </button>
     <small v-if="stopStatus && !monitoring" role="alert">{{

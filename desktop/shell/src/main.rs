@@ -317,21 +317,55 @@ async fn local_residents(
     }).await.map_err(|_|"offline")?
 }
 #[tauri::command]
-fn system_timeline(
-    state: State<Arc<Desktop>>,
+async fn system_timeline(
+    app: AppHandle,
     window: tauri::WebviewWindow,
-    generation: u64,
+    generation: Option<u64>,
     local_after: u64,
     hub_after: u64,
 ) -> Option<witchup_core::monitor::timeline::Timeline> {
     if window.label() != "main" || !window.is_visible().ok()? {
         return None;
     }
-    state
-        .monitor
-        .lock()
-        .ok()?
-        .timeline(generation, local_after, hub_after)
+    let state = app.state::<Arc<Desktop>>();
+    let desktop = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = {
+            let local = desktop.monitor.lock().ok()?;
+            match generation {
+                Some(id) => local.timeline(id, local_after, hub_after)?,
+                None => local.paused_history()?,
+            }
+        };
+        Some(snapshot.with_saved(local_after == 0, hub_after == 0))
+    })
+    .await
+    .ok()??;
+    if !window.is_visible().ok()? || state.monitor.lock().ok()?.cancellable() != generation {
+        return None;
+    }
+    Some(result)
+}
+#[tauri::command]
+async fn clear_monitor_history(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<(), ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    let desktop = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop
+            .monitor
+            .lock()
+            .map_err(|_| ())?
+            .clear_history()
+            .then_some(())
+            .ok_or(())
+    })
+    .await
+    .map_err(|_| ())?
 }
 #[tauri::command]
 fn monitor_broker(
@@ -1592,7 +1626,7 @@ fn main() {
                 model_query: Mutex::default(),
                 cpu_request: Mutex::default(),
                 rebuilding: Default::default(),
-                monitor: Mutex::default(),
+                monitor: Mutex::new(Local::with_history(&dir)),
                 revoked: Mutex::default(),
                 background: Mutex::default(),
                 observer: Default::default(),
@@ -1704,7 +1738,7 @@ fn main() {
             let pause = item("pause", "暂停新任务")?;
             let stop_turn = item("stop_turn", "停止本次受托任务")?;
             let cancel = item("cancel", "取消当前扫描")?;
-            let stop_monitor = item("stop_monitor", "停止本机监控并清空趋势")?;
+            let stop_monitor = item("stop_monitor", "停止系统监控")?;
             let quit = item("exit", "退出 WuMode / Quit WuMode")?;
             let menu = Menu::with_items(
                 app,
@@ -1907,6 +1941,7 @@ fn main() {
             start_local,
             read_local,
             system_timeline,
+            clear_monitor_history,
             monitor_broker,
             local_residents,
             explain_cpu,

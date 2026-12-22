@@ -147,6 +147,7 @@ struct Sample {
     memory_percent: Option<f64>,
     disk_percent: Option<f64>,
     uptime: Option<f64>,
+    cpu_temperature: Option<f64>,
 }
 fn parse(bytes: &[u8], now: i64) -> Option<Point> {
     let s: Sample = serde_json::from_slice(bytes).ok()?;
@@ -164,6 +165,9 @@ fn parse(bytes: &[u8], now: i64) -> Option<Point> {
         memory: pct(s.memory_percent),
         disk: pct(s.disk_percent),
         gpu: None,
+        vram: None,
+        temperature: s.cpu_temperature.filter(|n| (-40.0..=150.0).contains(n)),
+        gap: false,
         uptime: s
             .uptime
             .filter(|h| (0.0..1e6).contains(h))

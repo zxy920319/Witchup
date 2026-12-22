@@ -4569,6 +4569,7 @@ dependencies = [
  "time",
  "tokio",
  "url",
+ "windows",
  "windows-sys 0.61.2",
  "witchup-file-worker",
 ]

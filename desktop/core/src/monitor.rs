@@ -1,6 +1,7 @@
 //! Opt-in Windows aggregate counters. Desktop descendants require a separate
 //! one-shot request. Observation gives no permission to manage an object.
 use serde::Serialize;
+mod archive;
 mod counters;
 mod listeners;
 pub mod mqtt;
@@ -86,6 +87,8 @@ pub struct Local {
     cached: Option<(Instant, Reading)>,
     history: VecDeque<Reading>,
     timeline: timeline::Timeline,
+    archive: Option<archive::Archive>,
+    host_source: Option<archive::Source>,
     broker: Option<mqtt::Broker>,
     stop_host: Option<tokio::sync::oneshot::Sender<()>>,
     network: Option<Network>,
@@ -143,6 +146,7 @@ impl Local {
         self.cached = None;
         self.history.clear();
         self.timeline = Default::default();
+        self.host_source = None;
         self.broker = None;
         self.stop_host = None;
         self.network = None;
@@ -349,7 +353,7 @@ impl Local {
             process_count: raw.process_count,
         };
         self.cached = Some((now, reading));
-        self.timeline.record(reading);
+        self.timeline.record(reading, self.archive.as_ref());
         self.history.push_front(reading);
         self.history.truncate(30);
         Some(reading)

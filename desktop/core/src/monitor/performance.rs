@@ -9,7 +9,8 @@ pub struct Sample {
     pub(super) at_ms: u64,
     read_bps: Option<f64>,
     write_bps: Option<f64>,
-    dedicated_bytes: Option<f64>,
+    pub(super) dedicated_bytes: Option<f64>,
+    dedicated_total: Option<u64>,
     pub(super) busiest_gpu_percent: Option<f64>,
 }
 
@@ -64,6 +65,7 @@ struct Query {
     write: PDH_HCOUNTER,
     gpu: PDH_HCOUNTER,
     engines: PDH_HCOUNTER,
+    dedicated_total: Option<u64>,
     prior: Option<Instant>,
 }
 impl Drop for Query {
@@ -206,6 +208,24 @@ fn busiest(handle: PDH_HCOUNTER) -> Option<f64> {
         totals.busiest()
     })
 }
+// Use the total across hardware adapters to match the aggregate PDH counter.
+fn dedicated_total() -> Option<u64> {
+    use windows::Win32::Graphics::Dxgi::*;
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+    let mut total = 0u64;
+    for i in 0..32 {
+        let adapter = match unsafe { factory.EnumAdapters1(i) } {
+            Ok(a) => a,
+            Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => return (total > 0).then_some(total),
+            Err(_) => return None,
+        };
+        let info = unsafe { adapter.GetDesc1() }.ok()?;
+        if info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 {
+            total = total.checked_add(info.DedicatedVideoMemory as u64)?;
+        }
+    }
+    None
+}
 impl Query {
     fn open() -> Option<Self> {
         let mut query = null_mut();
@@ -218,6 +238,7 @@ impl Query {
             write: counter(query, r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"),
             gpu: counter(query, r"\GPU Adapter Memory(*)\Dedicated Usage"),
             engines: counter(query, r"\GPU Engine(*)\Utilization Percentage"),
+            dedicated_total: dedicated_total(),
             prior: None,
         })
     }
@@ -238,6 +259,7 @@ impl Query {
                 .ok()?,
             read_bps: continuous.then(|| rate(self.read)).flatten(),
             write_bps: continuous.then(|| rate(self.write)).flatten(),
+            dedicated_total: self.dedicated_total,
             dedicated_bytes: ok.then(|| dedicated(self.gpu)).flatten(),
             busiest_gpu_percent: continuous.then(|| busiest(self.engines)).flatten(),
         })
