@@ -176,11 +176,19 @@ pub fn query(dir: &Path, q: Query, confirm: impl FnOnce(&str, &str) -> bool) -> 
     let c = db(dir)?;
     let records = all(&c)?;
     let item = existing(&records, q.rev)?;
-    let grant = saved::authorize(dir, item.root, false, |path| confirm(&item.label(), path))?;
+    let mut grant = saved::authorize(dir, item.root, false, |path| confirm(&item.label(), path))?;
+    let policy: i64 = c.query_row("SELECT policy FROM scan_policy WHERE id=?", [q.scan], |r| {
+        r.get(0)
+    })?;
+    match policy {
+        3 => {}
+        4 => grant = grant.quick()?,
+        _ => return Err("unsupported scan".into()),
+    }
     let check = || -> Result<()> {
         grant.check_root()?;
         existing(&all(&c)?, q.rev)?;
-        let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM baselines JOIN scan_policy USING(id) WHERE id=? AND scope=? AND policy=3) AND EXISTS(SELECT 1 FROM scan_choices WHERE id=?)",params![q.scan,grant.scope()?,item.root],|r|r.get(0))?;
+        let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM baselines JOIN scan_policy USING(id) WHERE id=? AND scope=? AND policy=?) AND EXISTS(SELECT 1 FROM scan_choices WHERE id=?)",params![q.scan,grant.index_scope()?,policy,item.root],|r|r.get(0))?;
         if !valid {
             return Err("scope mismatch".into());
         }
@@ -278,6 +286,14 @@ mod tests {
             }
         }
         assert_eq!(names.len(), 101);
+        c.execute("UPDATE scan_policy SET policy=4", [])?;
+        assert!(query(dir, request(rev, 0), |_, _| true).is_err());
+        let quick = saved::authorize(dir, first, false, |_| true)?.quick()?;
+        c.execute("UPDATE baselines SET scope=?", [quick.index_scope()?])?;
+        assert_eq!(query(dir, request(rev, 0), |_, _| true)?.files.len(), 50);
+        let mut duplicates = request(rev, 0);
+        duplicates.duplicates = true;
+        assert!(query(dir, duplicates, |_, _| true)?.files[0].duplicate);
         assert!(query(dir, request(rev, 10_000_050), |_, _| panic!()).is_err());
         assert!(query(dir, request(rev, 1), |_, _| panic!()).is_err());
         let mut tree = request(rev, 0);

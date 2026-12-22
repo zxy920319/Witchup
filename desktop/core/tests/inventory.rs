@@ -519,3 +519,79 @@ fn duplicate_pages(dir: &std::path::Path, a: &std::path::Path, b: &std::path::Pa
     assert!(!history(dir)?[0].content_check);
     Ok(())
 }
+
+#[test]
+fn registered_project_scans_queries_reopens_and_rejects_replaced_root() -> Result<()> {
+    use witchup_core::{duplicates::Filter, projects::*, saved, tools::environment};
+    let db = tempfile::tempdir()?;
+    let dir = db.path();
+    recover(dir)?;
+    let parent = tempfile::tempdir()?;
+    let root = parent.path().join("sample");
+    fs::create_dir_all(root.join("child"))?;
+    fs::write(root.join("SKILL.md"), b"root")?;
+    fs::write(root.join("child/SKILL.md"), b"root")?;
+    let id = saved::remember(dir, &root)?;
+    let p = update(dir, None, Some(("sample".into(), id)), |_, _| true)?;
+    let rev = Revision {
+        id: p.id,
+        version: p.version,
+    };
+    let quick = Grant::combine(saved::batch(dir, &[id], false, |_| true)?, 0)?.quick()?;
+    let first = scan(dir, &image(), &quick, |_| {})?;
+    drop(quick);
+    let request = |scan, rev, folders| Query {
+        rev,
+        scan,
+        folders,
+        filter: String::new(),
+        offset: 0,
+        duplicates: false,
+    };
+    assert_eq!(
+        query(dir, request(first.id, rev, false), |_, _| true)?
+            .files
+            .len(),
+        2
+    );
+    assert!(
+        !query(dir, request(first.id, rev, true), |_, _| true)?
+            .folders
+            .is_empty()
+    );
+    let report = duplicate_check(
+        dir,
+        &Filter {
+            id: first.id,
+            models: false,
+            minimum: 0,
+            folder: String::new(),
+        },
+    )?;
+    assert_eq!(report.page(dir, 0)?.stats.matched, 2);
+    drop(report);
+    assert!(environment::save(dir, first.id, |n| n == 2)?);
+    let p = update(dir, Some(rev), Some(("renamed".into(), id)), |_, _| true)?;
+    let current = Revision {
+        id: p.id,
+        version: p.version,
+    };
+    recover(dir)?;
+    assert_eq!(list(dir)?[0].name, "renamed");
+    assert!(query(dir, request(first.id, rev, false), |_, _| true).is_err());
+    let regular = Grant::inventory(&root, dir, &[], false)?;
+    let second = scan(dir, &image(), &regular, |_| {})?;
+    drop(regular);
+    assert_eq!(
+        query(dir, request(second.id, current, false), |_, _| true)?
+            .files
+            .len(),
+        2
+    );
+    assert!(environment::save(dir, second.id, |n| n == 2)?);
+    fs::rename(&root, parent.path().join("original"))?;
+    fs::create_dir(&root)?;
+    assert!(query(dir, request(second.id, current, false), |_, _| true).is_err());
+    assert!(update(dir, Some(current), None, |_, _| true)?.archived);
+    Ok(())
+}

@@ -107,8 +107,11 @@ pub struct Preview {
 }
 
 pub fn preview(kind: Kind, image: &Image, live: impl Fn() -> bool) -> Result<Preview> {
-    if !live() || std::env::var_os(kind.override_key()).is_some() {
-        return Err("redirected or cancelled".into());
+    if !live() {
+        return Err("cancelled".into());
+    }
+    if std::env::var_os(kind.override_key()).is_some() {
+        return Err("redirected".into());
     }
     let home = crate::tools::package::profile()?;
     let root = home.join(r"AppData\Local").join(kind.location());
@@ -130,8 +133,11 @@ pub fn preview(kind: Kind, image: &Image, live: impl Fn() -> bool) -> Result<Pre
 /// Directory metadata only. This estimate never replaces the two full worker
 /// checks performed by apply before executing a package manager.
 pub fn estimate(kind: Kind, live: impl Fn() -> bool) -> Result<Preview> {
-    if !live() || std::env::var_os(kind.override_key()).is_some() {
-        return Err("redirected or cancelled".into());
+    if !live() {
+        return Err("cancelled".into());
+    }
+    if std::env::var_os(kind.override_key()).is_some() {
+        return Err("redirected".into());
     }
     let home = crate::tools::package::profile()?;
     let root = home.join(r"AppData\Local").join(kind.location());

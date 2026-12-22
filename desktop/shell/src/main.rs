@@ -999,6 +999,7 @@ async fn folders(
 }
 #[tauri::command]
 async fn pick_scan(
+    regular: Option<bool>,
     minimum: Option<u64>,
     state: State<'_, Arc<Desktop>>,
     hash: bool,
@@ -1022,7 +1023,11 @@ async fn pick_scan(
     if hash || reconcile || minimum.unwrap_or_default()!=0{return Err("扫描仅支持文件元数据".into())}
     let grant = Grant::inventory(folder.path(), &state.dir, &private, false)
         .map_err(|_| "目录不可用或受保护。排除项必须是所选目录内的子目录。")?;
-    let grant=grant.quick().map_err(|_|"扫描范围不可用")?;
+    let grant = if regular.unwrap_or(false) {
+        grant
+    } else {
+        grant.quick().map_err(|_| "扫描范围不可用")?
+    };
     begin_scan(state.inner().clone(), image, grant, reconcile, None)
 }
 async fn private_roots(root: &std::path::Path, enabled: bool) -> Option<Vec<PathBuf>> {

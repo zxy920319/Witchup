@@ -1,8 +1,42 @@
 <script setup lang="ts">
 import { ref, computed, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-const props = defineProps<{ id: number | null; reason?: string }>();
-defineEmits<{ rescan: [] }>();
+const props = defineProps<{
+  id: number | null;
+  reason?: string;
+  quick?: boolean;
+  ranges?: string[];
+  scanning?: boolean;
+}>();
+const emit = defineEmits<{ rescan: []; refresh: [] }>();
+const errors: Record<string, string> = {
+  skill_limit: "超过 512 个 Skill 或路径超过 512 字节，请缩小扫描范围。",
+  config_limit: "配置超过 256 KiB、512 个条目或嵌套过深，请精简后重试。",
+  config_invalid: "请修正 JSON 格式，检查重复键和各配置段的对象结构。",
+};
+async function scan() {
+  if (busy.value || props.scanning) return;
+  const token = ++turn;
+  busy.value = true;
+  info.value = "";
+  try {
+    const started = await invoke<boolean>("pick_scan", {
+      regular: true,
+      hash: false,
+      reconcile: false,
+      excludePrivate: false,
+    });
+    if (token !== turn) return;
+    if (started) {
+      emit("refresh");
+      info.value = "已开始常规扫描，完成后请核对新范围。";
+    } else info.value = "已取消扫描";
+  } catch {
+    if (token === turn) info.value = "无法开始扫描，请检查目录权限和文件组件。";
+  } finally {
+    busy.value = false;
+  }
+}
 type Item = {
   kind: "agent" | "mcp" | "plugin" | "skill";
   name: string;
@@ -68,7 +102,6 @@ async function run(kind: string) {
         ? { kind, id: props.id }
         : { kind };
   if (kind === "review") {
-    raw.value = "";
     report.value = undefined;
   }
   busy.value = true;
@@ -80,6 +113,7 @@ async function run(kind: string) {
       const received = next as Report;
       if (received.run !== props.id || document.hidden)
         throw new Error("scope changed");
+      raw.value = "";
       report.value = received;
       filter.value = "";
     } else if (kind === "history") runs.value = next as [number, string][];
@@ -91,11 +125,12 @@ async function run(kind: string) {
         if (id === turn) runs.value = history as [number, string][];
       }
     }
-  } catch {
+  } catch (e) {
     if (id === turn)
       info.value =
         kind === "review"
-          ? "无法完成核对。请先清空附加配置重试，若仍失败，请检查当前扫描明细是否可用。"
+          ? (errors[String(e)] ??
+            "无法完成核对。请检查扫描明细和附加 JSON，可在本页修正后重试。")
           : outcomes.unconfirmed;
   } finally {
     busy.value = false;
@@ -127,13 +162,21 @@ onBeforeUnmount(() => {
       </div>
       <button
         data-env-review
-        :disabled="busy || !id || !!reason"
+        :disabled="busy || scanning || !id || !!reason"
         @click="run('review')"
       >
         核对当前范围
       </button>
     </header>
-    <p v-if="!id">请先在文件盘点页完成一次项目目录扫描。</p>
+    <p v-if="id">
+      扫描 #{{ id }} ·
+      {{ quick === undefined ? "模式未知" : quick ? "快速扫描" : "常规扫描" }} ·
+      {{ ranges?.join("、") || "范围未提供" }}
+    </p>
+    <p v-else>请先选择项目目录完成扫描。</p>
+    <button class="outline" :disabled="busy || scanning" @click="scan">
+      {{ scanning ? "正在扫描…" : "选择项目目录并常规扫描" }}
+    </button>
     <p v-if="reason" class="notice">
       扫描 #{{ id }} · {{ reason }}。工具环境需要最新且完整的目录扫描。<button
         @click="$emit('rescan')"
@@ -182,6 +225,7 @@ onBeforeUnmount(() => {
       </p>
     </section>
     <section v-else-if="report">
+      <p v-if="!report.items.length">当前范围未发现 Skill 或附加配置。</p>
       <template v-if="selected === '项目'">
         <h2>当前扫描范围 · #{{ report.run }}</h2>
         <p v-if="!report.baseline">尚无本机基线，未计算差异。</p>

@@ -123,13 +123,19 @@ pub async fn quick_docker(
     .await
     .map_err(|_| ())?
 }
+#[derive(serde::Serialize)]
+pub struct ActionResult {
+    status: &'static str,
+    before: Vec<[String; 4]>,
+    report: Option<(u64, Arc<Inventory>)>,
+}
 #[tauri::command]
 pub async fn docker_action(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     generation: u64,
     action: Action,
-) -> Result<&'static str, ()> {
+) -> Result<ActionResult, ()> {
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let s = &d.docker;
@@ -140,21 +146,11 @@ pub async fn docker_action(
             return Err(());
         }
         let view = s.loaded.lock().map_err(|_| ())?.take().ok_or(())?;
-        let index = match action {
-            Action::Remove { index } => Some(index),
-            Action::PruneCache { days } => {
-                return view
-                    .prune(&d.dir, days.unwrap_or(30), valid, |message| {
-                        cleanup::confirm_action(
-                            &window,
-                            message,
-                            windows_sys::w!("确认清理构建缓存"),
-                        )
-                    })
-                    .map_err(|_| ());
-            }
+        let (index, days) = match action {
+            Action::Remove { index } => (Some(index), 30),
+            Action::PruneCache { days } => (None, days.unwrap_or(30)),
             Action::Protect { index, locked } => {
-                return view
+                let status = view
                     .protect(&d.dir, index, locked, |message| {
                         valid()
                             && cleanup::confirm_action(
@@ -164,13 +160,40 @@ pub async fn docker_action(
                             )
                             && valid()
                     })
-                    .map_err(|_| ());
+                    .map_err(|_| ())?;
+                return Ok(ActionResult {
+                    status,
+                    before: vec![],
+                    report: None,
+                });
             }
         };
-        view.apply(&d.dir, index, valid, |message| {
-            cleanup::confirm_action(&window, message, windows_sys::w!("确认本机 Docker 操作"))
+        let outcome = view
+            .maintain(&d.dir, index, days, valid, |message| {
+                cleanup::confirm_action(&window, message, windows_sys::w!("确认本机 Docker 操作"))
+            })
+            .map_err(|_| ())?;
+        let report = if let Some(mut after) = outcome.after {
+            after.load_protection(&d.dir).map_err(|_| ())?;
+            if !valid() {
+                return Err(());
+            }
+            let mut slot = s.loaded.lock().map_err(|_| ())?;
+            let next = generation.wrapping_add(1);
+            s.next
+                .compare_exchange(generation, next, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| ())?;
+            let snapshot = Arc::new(after);
+            *slot = Some(snapshot.clone());
+            Some((next, snapshot))
+        } else {
+            None
+        };
+        Ok(ActionResult {
+            status: outcome.status,
+            before: outcome.before,
+            report,
         })
-        .map_err(|_| ())
     })
     .await
     .map_err(|_| ())?
