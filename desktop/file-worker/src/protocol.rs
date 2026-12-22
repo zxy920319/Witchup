@@ -89,6 +89,28 @@ impl Worker {
         items: &[(Request, &File)],
         live: impl Fn() -> bool,
     ) -> io::Result<Vec<Response>> {
+        self.inspect_with_timeout(items, live, Duration::from_secs(60))
+    }
+
+    /// Allow large models time to stream while keeping cancellation responsive.
+    pub fn inspect_candidate(
+        &mut self,
+        req: Request,
+        file: &File,
+        live: impl Fn() -> bool,
+    ) -> io::Result<Response> {
+        let seconds = (60 + file.metadata()?.len() / (16 << 20)).min(3600);
+        self.inspect_with_timeout(&[(req, file)], live, Duration::from_secs(seconds))?
+            .pop()
+            .ok_or_else(invalid)
+    }
+
+    fn inspect_with_timeout(
+        &mut self,
+        items: &[(Request, &File)],
+        live: impl Fn() -> bool,
+        timeout: Duration,
+    ) -> io::Result<Vec<Response>> {
         if items.is_empty()
             || items.len() > 32
             || items
@@ -117,11 +139,17 @@ impl Worker {
         self.input.write_all(&wire)?;
         let mut replies = Vec::with_capacity(items.len());
         for &(req, file) in items {
-            replies.push(self.receive(req, file, &live)?);
+            replies.push(self.receive(req, file, &live, timeout)?);
         }
         Ok(replies)
     }
-    fn receive(&self, req: Request, file: &File, live: &impl Fn() -> bool) -> io::Result<Response> {
+    fn receive(
+        &self,
+        req: Request,
+        file: &File,
+        live: &impl Fn() -> bool,
+        timeout: Duration,
+    ) -> io::Result<Response> {
         let msg = req.frame();
         let start = Instant::now();
         let rx = &self.replies.as_ref().ok_or_else(invalid)?.rx;
@@ -130,7 +158,7 @@ impl Worker {
                 self.stop()?;
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            if start.elapsed() > Duration::from_secs(60) {
+            if start.elapsed() > timeout {
                 self.stop()?;
                 return Err(io::ErrorKind::TimedOut.into());
             }

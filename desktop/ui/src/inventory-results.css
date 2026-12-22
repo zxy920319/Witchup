@@ -68,6 +68,7 @@
   color: #574e69;
   white-space: nowrap;
 }
+.inventory-results .result-controls .model-filter[aria-expanded="true"],
 .inventory-results .result-controls .model-filter[aria-pressed="true"] {
   background: #eee8fa;
   color: #5733a6;

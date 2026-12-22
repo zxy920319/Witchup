@@ -97,7 +97,7 @@ function up(depth: number) {
   store.mapDirs = dirs.value.slice(0, depth);
 }
 function navigate(e: KeyboardEvent) {
-  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.altKey || e.ctrlKey || e.metaKey || (e.target as HTMLElement).closest("input,select,.duplicates")) return;
   if (e.key === "Backspace") {
     e.preventDefault();
     up(dirs.value.length - 1);
@@ -307,6 +307,7 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
       </nav>
       <slot name="controls" />
     </div>
+    <slot name="duplicates" />
     <div class="result-status">
       <span v-if="store.last?.status === 'partial'"
         ><CircleAlert />部分完成 ·
