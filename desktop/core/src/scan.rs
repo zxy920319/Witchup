@@ -593,7 +593,7 @@ impl Grant {
         self
     }
     pub fn quick(mut self) -> Result<Self> {
-        if self.roots().any(|g| g.hash || g.collection.is_some()) {
+        if self.roots().any(|g| g.hash) {
             return Err("quick scan is metadata only".into());
         }
         self.quick = true;
@@ -1291,6 +1291,7 @@ fn run_scan(
         // Obtain the writer slot before the last grant check: a revoke may have
         // arrived while the control DB was busy. Roll back instead of publishing.
         let publication = c.unchecked_transaction()?;
+        if grant.collection.is_none(){crate::store::remember_drives(&publication,id,&grant.ranges())?;}
         publication.execute(
             "INSERT INTO scan_policy(id,policy) VALUES(?,?)",
             [id, if grant.quick { 4 } else { 3 }],

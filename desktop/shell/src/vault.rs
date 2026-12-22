@@ -507,3 +507,40 @@ fn review_selected(
     });
     result
 }
+
+pub(super) fn open_directory(path: &std::path::Path) -> witchup_core::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let explorer = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .ok_or("Windows unavailable")?
+        .join("explorer.exe");
+    std::process::Command::new(explorer)
+        .arg(path)
+        .creation_flags(0x08000000)
+        .spawn()?;
+    Ok(())
+}
+#[tauri::command]
+pub async fn open_index_folder(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    path: String,
+    folder: bool,
+) -> Result<(), String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !visible(&window) {
+            return Err("窗口不可用".to_owned());
+        }
+        witchup_core::discovery::with_folder(&d.dir, id, &path, folder, |p| {
+            if !visible(&window) {
+                return Err("hidden".into());
+            }
+            open_directory(p)
+        })
+        .map_err(|_| "无法打开文件夹，请检查磁盘连接或重新扫描。".to_owned())
+    })
+    .await
+    .map_err(|_| "操作中断".to_owned())?
+}

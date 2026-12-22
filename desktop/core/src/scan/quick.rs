@@ -147,6 +147,18 @@ fn walk(
         let label = format!("{prefix}{name}");
         let relative = Path::new(&label[g.prefix.len()..]);
         let kind = crate::models::category(relative, bytes, category(relative));
+        if let Some(models) = g.collection {
+            let include = if models {
+                kind.starts_with("model")
+            } else {
+                relative
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+            };
+            if !include {
+                continue;
+            }
+        }
         batch.rows.push((label, bytes, kind));
         if batch.rows.len() == BATCH {
             out.send(std::mem::take(batch))
@@ -535,4 +547,41 @@ pub(super) fn measure(g: &Grant) -> Result<Measurement> {
         g.check_root()?;
         Ok(result)
     })
+}
+
+#[test]
+fn metadata_preset_and_open_parent() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let sub = root.path().join("flows");
+    fs::create_dir(&sub)?;
+    fs::write(sub.join("one.JSON"), b"{}")?;
+    fs::write(sub.join("other.txt"), b"ignored")?;
+    let image = Image {
+        digest: [0; 32],
+        path: PathBuf::new(),
+    };
+    let g = Grant::local(root.path(), &[], false)?
+        .collection(false)
+        .quick()?;
+    let result = scan(dir, &image, &g, |_| {})?;
+    assert_eq!((result.quick, result.files, result.bytes), (true, 1, 2));
+    for (path, folder) in [(r"flows\one.JSON", false), ("flows", true)] {
+        crate::discovery::with_folder(dir, result.id, path, folder, |p| {
+            assert_eq!(p.canonicalize()?, sub.canonicalize()?);
+            Ok(())
+        })?;
+    }
+    assert!(
+        crate::discovery::with_folder(
+            dir,
+            result.id,
+            r"flows\other.txt",
+            false,
+            |_| -> Result<()> { panic!() }
+        )
+        .is_err()
+    );
+    Ok(())
 }

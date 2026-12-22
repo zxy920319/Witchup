@@ -69,8 +69,8 @@ it("submits only ordered selected identities and preserves selection after a ref
   expect(call).toHaveBeenLastCalledWith("scan_choice", {
     id: rows[2].id,
     additional: [rows[0].id],
-    hash: true,
-    reconcile: true,
+    hash: false,
+    reconcile: false,
   });
   await v.get("[data-refresh-choices]").trigger("click");
   await flushPromises();

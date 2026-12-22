@@ -8,6 +8,7 @@ use std::{
 
 #[derive(Default, Serialize, Debug)]
 pub struct Group {
+    pub relative: String,
     pub kind: &'static str,
     pub path: String,
     pub files: u64,
@@ -44,12 +45,8 @@ fn root_for(ranges: &[String], relative: &str) -> Option<PathBuf> {
 }
 
 pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
-    let ranges = store::history(dir)?
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or("missing scan")?
-        .ranges;
-    store::snapshot(dir, id, true, |tx| {
+    let ranges = store::ranges(dir, id)?;
+    store::browse(dir, id, true, |tx| {
         let mut problems = Vec::new();
         let mut errors=tx.prepare("SELECT parent,name,kind FROM discovery_markers WHERE run=? AND kind LIKE '!%' LIMIT 100")?;
         let mut failed = errors.query([id])?;
@@ -293,6 +290,7 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
         }
         let mut groups = groups.into_values().collect::<Vec<_>>();
         for item in &mut groups {
+            item.relative = item.path.clone();
             if let Some(p) = root_for(&ranges, &item.path) {
                 item.path = p.to_string_lossy().to_string()
             }
@@ -316,11 +314,7 @@ pub fn contents(
     group: &Group,
     offset: u32,
 ) -> Result<Vec<(String, u64, String)>> {
-    let ranges = store::history(dir)?
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or("missing scan")?
-        .ranges;
+    let ranges = store::ranges(dir, id)?;
     let mut prefix = None;
     for range in &ranges {
         let (key, root) = if ranges.len() == 1 {
@@ -338,7 +332,7 @@ pub fn contents(
         }
     }
     let prefix = prefix.ok_or("outside scan")?;
-    store::snapshot(dir, id, true, |tx| {
+    store::browse(dir, id, true, |tx| {
         let mut q=tx.prepare("SELECT path,bytes,category FROM entries WHERE run=? AND substr(path,1,length(?2))=?2 ORDER BY bytes DESC,path LIMIT 41 OFFSET ?3")?;
         let mut rows = q.query(rusqlite::params![id, prefix, offset])?;
         let mut result = vec![];
@@ -516,4 +510,54 @@ pub fn repository_hints(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = roots.into_iter().collect::<Vec<_>>();
     paths.sort();
     Ok(paths)
+}
+
+/// Resolve only a published index entry. Pin local ancestors through Explorer handoff.
+pub fn with_folder<T>(
+    dir: &Path,
+    id: i64,
+    path: &str,
+    folder: bool,
+    show: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    if path.is_empty()
+        || path.contains(['/', ':', '\0'])
+        || path.split('\\').any(|p| matches!(p, "" | "." | ".."))
+    {
+        return Err("invalid entry".into());
+    }
+    let ranges = store::ranges(dir, id)?;
+    let (source, key) = store::original(dir, id, path)?;
+    store::snapshot(dir, source, true, |tx| {
+        if folder && key.is_empty() {
+            tx.query_row(
+                "SELECT 1 FROM entries WHERE run=? LIMIT 1",
+                [source],
+                |_| Ok(()),
+            )?;
+        } else if folder {
+            tx.query_row(
+                "SELECT 1 FROM entries WHERE run=? AND path>=? AND path<? LIMIT 1",
+                rusqlite::params![source, format!("{key}\\"), format!("{key}]")],
+                |_| Ok(()),
+            )?;
+        } else {
+            tx.query_row(
+                "SELECT 1 FROM entries WHERE run=? AND path=?",
+                rusqlite::params![source, key],
+                |_| Ok(()),
+            )?;
+        }
+        let resolved = root_for(&ranges, path).ok_or("unknown range")?;
+        let target = if folder {
+            resolved.as_path()
+        } else {
+            resolved.parent().ok_or("missing parent")?
+        };
+        open_local_folder(target, show)
+    })
+}
+pub fn open_local_folder<T>(target: &Path, show: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let _pins = crate::scan::local_directory(target)?;
+    show(target)
 }

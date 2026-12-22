@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AskIcon from "./AskIcon.vue";
+
 import { ref, computed, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -13,7 +15,7 @@ const props = defineProps<{
   rows: { index: number; path: string; bytes: number }[];
   size: (n: number | null) => string;
 }>();
-defineEmits<{ locate: [number] }>();
+defineEmits<{ locate: [number]; analyze: [string, string] }>();
 const tools = [
   {
     key: "uv",
@@ -166,7 +168,16 @@ async function run(kind: string, apply: boolean) {
   </p>
   <section class="tools-list">
     <div class="inv-bar" v-for="t in list" :key="t.key">
-      <i class="inv-symbol"><Package /></i>
+      <i class="inv-symbol"><Package /></i
+      ><AskIcon
+        @click="
+          $emit(
+            'analyze',
+            t.match && !t.p ? ':group:' + t.match.index : ':cache:' + t.key,
+            t.key + ' 缓存',
+          )
+        "
+      />
       <div>
         <b>{{ t.key }} · {{ t.bytes == null ? "待核对" : size(t.bytes) }}</b>
         <small
@@ -183,7 +194,7 @@ async function run(kind: string, apply: boolean) {
         v-if="t.match && !t.p"
         @click="$emit('locate', t.match.index)"
       >
-        <FolderOpen />定位目录
+        <FolderOpen />打开文件夹
       </button>
       <button
         class="outline"

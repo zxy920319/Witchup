@@ -1,8 +1,12 @@
 <script setup lang="ts">
+import AskIcon from "./AskIcon.vue";
+
 import { onMounted, ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+defineEmits<{ analyze: [string, string] }>();
 const props = defineProps<{
   auto?: boolean;
+  explain?: boolean;
   initialDays?: number;
   focusKind?: string;
 }>();
@@ -135,8 +139,21 @@ onBeforeUnmount(() => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="group in view[1].totals" :key="group[0]">
-            <td v-for="(value, i) in group" :key="i">{{ value }}</td>
+          <tr v-for="(group, n) in view[1].totals" :key="group[0]">
+            <td v-for="(value, i) in group" :key="i">
+              {{ value
+              }}<AskIcon
+                v-if="explain && !i"
+                :disabled="stale"
+                @click="
+                  $emit(
+                    'analyze',
+                    ':docker-total:' + view[0] + ':' + n,
+                    'Docker · ' + group[0],
+                  )
+                "
+              />
+            </td>
           </tr>
         </tbody>
       </table>
@@ -177,7 +194,19 @@ onBeforeUnmount(() => {
             :key="i"
           >
             <td>{{ kinds[row.kind] }}</td>
-            <td>{{ row.name }}<br />{{ row.id.slice(0, 20) }}</td>
+            <td>
+              <AskIcon
+                v-if="explain"
+                :disabled="stale"
+                @click="
+                  $emit(
+                    'analyze',
+                    ':docker:' + view[0] + ':' + (page * 30 + i),
+                    kinds[row.kind] + ' · ' + row.name,
+                  )
+                "
+              />{{ row.name }}<br />{{ row.id.slice(0, 20) }}
+            </td>
             <td>{{ row.size }}</td>
             <td>{{ row.state }}</td>
             <td>

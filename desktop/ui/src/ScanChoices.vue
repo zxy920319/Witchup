@@ -130,18 +130,15 @@ async function run(
               id: props.scanId,
               indices: accepted.value,
               ids: selected.value,
-              minimum: props.hash ? inventory.scanMinimum || 0 : 0,
-              hash: props.hash,
-              reconcile: props.hash && props.reconcile,
+              minimum: 0,
+              hash: false,
+              reconcile: false,
             })
           : await invoke<boolean>("scan_choice", {
               id,
               ...(additional ? { additional } : {}),
-              hash: props.hash,
-              ...(props.hash && inventory.scanMinimum
-                ? { minimum: inventory.scanMinimum }
-                : {}),
-              reconcile: props.hash && props.reconcile,
+              hash: false,
+              reconcile: false,
             })
       ) {
         inventory.dockerPending = inventory.withDocker;

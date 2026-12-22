@@ -23,6 +23,7 @@ async function prefer() {
 }
 const props = defineProps<{
   id: number;
+  readonly?: boolean;
   file: {
     category: string;
     advice?: string | null;
@@ -31,7 +32,7 @@ const props = defineProps<{
     path: string;
   };
 }>();
-const privateRoots = ref(false);
+
 const pending = ref(false),
   message = ref("");
 const advice = computed(() => {
@@ -44,46 +45,18 @@ const advice = computed(() => {
     return "旧临时文件 · 缓存路径及扩展名匹配，扫描时至少 30 天未修改。请核对占用和调试用途。";
   if (f.category.startsWith("model"))
     return "模型候选 · 先核对模型目录、下载状态和应用引用。";
-  if (f.duplicate)
-    return "内容重复 · 同一扫描内摘要相同，仍需核对应用引用及备份。";
   return "待确认 · 仅有文件名和扫描信息，来源未知，建议保留。";
 });
-async function locate() {
-  if (pending.value) return;
-  pending.value = true;
-  message.value = "";
-  try {
-    if (
-      await invoke<boolean>("locate", {
-        id: props.id,
-        entry: props.file.entry,
-        ...(privateRoots.value ? { excludePrivate: true } : {}),
-      })
-    )
-      message.value = "已请求资源管理器选中该项。";
-  } catch {
-    message.value = "无法定位，请核对扫描根目录、排除目录和文件是否变化。";
-  } finally {
-    pending.value = false;
-  }
-}
 </script>
 <template>
-  <button data-locate class="outline" :disabled="pending" @click="locate">定位文件</button>
   <details>
     <summary>清理建议</summary>
-    <p>依据为本机扫描 #{{ id }} · {{ file.path }}</p>
+    <p>{{ id < 0 ? "合并结果" : "本机扫描 #" + id }} · {{ file.path }}</p>
     <p>{{ advice }}</p>
-    <label
-      ><input
-        v-model="privateRoots"
-        type="checkbox"
-        :disabled="pending"
-      />重新选择原扫描排除的私密目录</label
-    >
     <p>尚未确认创建程序或文件用途。清理前请核对是否仍在使用。</p>
     <div
       v-if="
+        !readonly &&
         file.advice &&
         file.advice !== 'protect' &&
         file.category !== 'protected'

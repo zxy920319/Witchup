@@ -75,7 +75,7 @@ async function run(kind: string, start = 0) {
                 filter: filter.value,
                 offset: start,
                 folders: mode.value === "folders",
-                duplicates: mode.value === "duplicates",
+                duplicates: false,
               },
             }
           : { kind };
@@ -170,7 +170,6 @@ onBeforeUnmount(() => {
         >
           <option value="files">文件</option>
           <option value="folders">子目录</option>
-          <option value="duplicates">重复项</option>
         </select>
         <input
           v-model="filter"
@@ -194,7 +193,7 @@ onBeforeUnmount(() => {
         </p>
         <ul>
           <li v-for="r in data.page.files" :key="r.path">
-            {{ r.path }} · {{ r.bytes }} 字节 {{ r.duplicate ? "· 重复" : "" }}
+            {{ r.path }} · {{ r.bytes }} 字节
           </li>
           <li v-for="r in data.page.folders" :key="r.name">
             {{ r.name || "目录直属文件" }} · {{ r.files }} 项 ·

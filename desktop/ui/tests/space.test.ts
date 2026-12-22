@@ -83,7 +83,6 @@ it("discards stale requests, retries stalled reads, handles empty and zero byte 
   const s = useInventory();
   s.filter = "gguf";
   s.modelsOnly = true;
-  s.duplicates = true;
   s.history = [
     {
       id: 2,
@@ -101,7 +100,6 @@ it("discards stale requests, retries stalled reads, handles empty and zero byte 
     prefix: "",
     filter: "gguf",
     modelsOnly: true,
-    duplicateMin: 0,
     offset: 0,
   });
   await v.get("[role=alert] button").trigger("click");
@@ -190,7 +188,7 @@ it("restores analysis, switches locally, preserves it on failure and replaces on
   const next = mount(Details, { props: details });
   await tick();
   expect(next.get("select").element.value).toBe("b");
-  expect(next.text()).toContain("这是什么？");
+  expect(next.get('button[aria-label="这是什么"]').attributes("title")).toBe("这是什么");
   next.unmount();
   localStorage.clear();
 });
@@ -237,3 +235,13 @@ it("passes only scoped candidates into cleanup with no default picks or permanen
   v.unmount();
   expect(call).toHaveBeenLastCalledWith("cleanup_discard", { number: 7 });
 });
+
+it("opens a reviewed request for a selected catalog entry without forwarding its display path",async()=>{
+ call.mockResolvedValueOnce({choices,cached:null}).mockResolvedValueOnce(cached)
+ const view=mount(Details,{props:{...details,path:":group:3",label:"private display name",ask:true}})
+ await tick()
+ expect(call).toHaveBeenCalledWith("explain_space",{id:1,path:":group:3",folder:true,choice:expect.any(String)})
+ expect(JSON.stringify(call.mock.calls)).not.toContain("private display name")
+ expect(view.text()).toContain("构建输出")
+ view.unmount()
+})

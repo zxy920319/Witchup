@@ -88,17 +88,51 @@ fn payload(p: &Preference, prompt: String) -> Option<(url::Url, String)> {
         json!({"model":p.model,"stream":false,"messages":[{"role":"user","content":prompt}]});
     if p.protocol == Protocol::Ollama {
         body["format"] = json!("json")
+    } else if url.host_str() == Some("127.0.0.1") {
+        let field = json!({"type":"string","minLength":1,"maxLength":500});
+        body["response_format"] = json!({"type":"json_schema","json_schema":{"name":"assessment","strict":true,"schema":{
+          "type":"object","properties":{"decision":field,"evidence":field,"limits":field,"next":field},
+          "required":["decision","evidence","limits","next"],"additionalProperties":false
+        }}});
     }
     Some((url, body.to_string()))
 }
-fn decode(protocol: Protocol, bytes: &[u8]) -> Option<Assessment> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let path = match protocol {
-        Protocol::Codex => return None,
-        Protocol::Ollama => "/message/content",
-        Protocol::OpenAiCompatible => "/choices/0/message/content",
+fn parse_answer(raw: &str) -> Result<Assessment, &'static str> {
+    let s = raw.trim();
+    let json = if let Some(inner) = s.strip_prefix("```").and_then(|v| v.strip_suffix("```")) {
+        let (lang, body) = inner.split_once('\n').ok_or("invalid")?;
+        if !lang.trim().is_empty() && !lang.trim().eq_ignore_ascii_case("json") {
+            return Err("invalid");
+        }
+        body.trim()
+    } else {
+        s
     };
-    serde_json::from_str(value.pointer(path)?.as_str()?).ok()
+    let answer: Assessment = serde_json::from_str(json).map_err(|e| {
+        if e.is_eof() {
+            "truncated"
+        } else if e.is_data() {
+            "fields"
+        } else {
+            "invalid"
+        }
+    })?;
+    if !answer.valid() {
+        return Err("fields");
+    }
+    Ok(answer)
+}
+fn decode(protocol: Protocol, bytes: &[u8]) -> Result<Assessment, &'static str> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| "invalid")?;
+    let (path, finish) = match protocol {
+        Protocol::Codex => return Err("invalid"),
+        Protocol::Ollama => ("/message/content", "/done_reason"),
+        Protocol::OpenAiCompatible => ("/choices/0/message/content", "/choices/0/finish_reason"),
+    };
+    if v.pointer(finish).and_then(|v| v.as_str()) == Some("length") {
+        return Err("truncated");
+    }
+    parse_answer(v.pointer(path).and_then(|v| v.as_str()).ok_or("invalid")?)
 }
 
 pub fn explain(
@@ -247,7 +281,7 @@ pub(super) fn reviewed(
                 if p.protocol == Protocol::Codex {
                     let text = crate::tools::harness::codex_json(&body, valid)?;
                     failure.set("invalid");
-                    return Ok(serde_json::from_str::<Assessment>(&text)?);
+                    return Ok(parse_answer(&text).inspect_err(|e| failure.set(*e))?);
                 }
                 let bytes = crate::model_http::send(
                     &url,
@@ -264,7 +298,7 @@ pub(super) fn reviewed(
                     }
                 })?;
                 failure.set("invalid");
-                let answer = decode(p.protocol, &bytes).ok_or("invalid")?;
+                let answer = decode(p.protocol, &bytes).inspect_err(|e| failure.set(*e))?;
                 Ok(answer)
             },
         )

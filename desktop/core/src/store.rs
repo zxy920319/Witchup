@@ -134,6 +134,7 @@ pub(crate) fn control(dir: &Path) -> Result<Connection> {
     c.busy_timeout(std::time::Duration::from_secs(2))?;
     c.execute_batch("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS file_preferences(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('keep','important','mute','later30','later90')),identity BLOB NOT NULL,expires INTEGER);
+ CREATE TABLE IF NOT EXISTS drive_heads(drive TEXT PRIMARY KEY,id INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS scan_ranges(id INTEGER PRIMARY KEY,sealed BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY AUTOINCREMENT,started INTEGER DEFAULT(unixepoch()),
  status TEXT NOT NULL,pid INTEGER,birth INTEGER,files INTEGER DEFAULT 0,bytes INTEGER DEFAULT 0,allocated INTEGER,
@@ -183,11 +184,23 @@ pub(crate) fn range_key(id: i64) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(format!("scan-ranges-v1-{id}")).into()
 }
+pub(crate) fn remember_drives(c:&Connection,id:i64,ranges:&[String])->Result<()>{
+    for label in ranges {
+        let path=label.split_once(" · ").map_or(label.as_str(),|(_,p)|p);
+        if path.len()==3 && path.ends_with(":\\") && path.as_bytes()[0].is_ascii_alphabetic(){
+            c.execute("INSERT INTO drive_heads VALUES(?,?) ON CONFLICT(drive) DO UPDATE SET id=excluded.id WHERE excluded.id>drive_heads.id",params![path.to_ascii_uppercase(),id])?;
+        }
+    }
+    Ok(())
+}
+mod drives;
+pub use drives::combined;
+pub(crate) use drives::{browse,ranges,original};
 pub fn history(dir: &Path) -> Result<Vec<Summary>> {
     let c = control(dir)?;
     let idx = inventory(dir)?;
     let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified,coalesce(checked,0),coalesce(reused,0),sealed,coalesce(policy=4,0),enabled
-        FROM scans LEFT JOIN scan_content_check USING(id) LEFT JOIN scan_policy USING(id) LEFT JOIN scan_ranges USING(id) LEFT JOIN scan_reuse USING(id) LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
+        FROM scans LEFT JOIN scan_content_check USING(id) LEFT JOIN scan_policy USING(id) LEFT JOIN scan_ranges USING(id) LEFT JOIN scan_reuse USING(id) LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) WHERE id IN (SELECT id FROM scans ORDER BY id DESC LIMIT 50) OR id IN (SELECT id FROM drive_heads) ORDER BY id DESC")?;
     Ok(stmt
         .query_map([], |r| {
             Ok(Summary {
@@ -273,6 +286,9 @@ pub fn recover(dir: &Path) -> Result<()> {
         [last],
         |r| r.get(0),
     )?;
+    let rows=history(dir)?;
+    for row in rows.iter().filter(|s|s.available && matches!(s.status.as_str(),"complete"|"partial")){remember_drives(&c,row.id,&row.ranges)?;}
+    let retained=drives::retained(&rows);
     let mut idx = inventory(dir)?;
     let tx = idx.transaction()?;
     tx.execute_batch("CREATE TEMP TABLE keep(id INTEGER PRIMARY KEY)")?;
@@ -280,6 +296,7 @@ pub fn recover(dir: &Path) -> Result<()> {
       tx.execute("INSERT INTO keep VALUES(?)",[id?])?;
     }
     tx.execute("INSERT OR IGNORE INTO keep VALUES(?),(?)", [last, partial])?;
+    for id in retained {tx.execute("INSERT OR IGNORE INTO keep VALUES(?)",[id])?;}
     prune_runs(&tx)?;
     tx.commit()?;
     Ok(())
@@ -426,13 +443,13 @@ fn read_page(
     if filter.len() > 512 || filter.contains('\0') {
         return Err("invalid filter".into());
     }
-    snapshot(dir, id, archive, |tx| {
+    browse(dir, id, archive, |tx| {
         let order = if duplicate_min.is_some() {
             "bytes DESC,8,path"
         } else {
             "bytes DESC,path"
         };
-        let mut s=tx.prepare(&format!("SELECT e.path,e.bytes,e.allocated,e.category,EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path),e.rowid,(SELECT advice FROM locations WHERE run=e.run AND entry=e.rowid),CASE WHEN ?5 IS NOT NULL THEN (SELECT min(o.rowid) FROM entries o WHERE o.run=e.run AND o.digest=e.digest) END FROM entries e WHERE run=?1 AND (?4=0 OR category IN ('model','model_partial','model_disabled','model_blob')) AND (?6='' OR instr(path,?6)=1) AND instr(lower(path),lower(?2))>0 AND (?5 IS NULL OR (e.bytes>=?5 AND EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path))) ORDER BY {order} LIMIT 51 OFFSET ?3"))?;
+        let mut s=tx.prepare(&format!("SELECT e.path,e.bytes,e.allocated,e.category,CASE WHEN e.digest IS NULL THEN 0 ELSE EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path) END,e.rowid,(SELECT advice FROM locations WHERE run=e.run AND entry=e.rowid),CASE WHEN ?5 IS NOT NULL THEN (SELECT min(o.rowid) FROM entries o WHERE o.run=e.run AND o.digest=e.digest) END FROM entries e WHERE run=?1 AND (?4=0 OR category IN ('model','model_partial','model_disabled','model_blob')) AND (?6='' OR instr(path,?6)=1) AND instr(lower(path),lower(?2))>0 AND (?5 IS NULL OR (e.bytes>=?5 AND EXISTS(SELECT 1 FROM entries o WHERE o.run=e.run AND o.digest=e.digest AND o.path<>e.path))) ORDER BY {order} LIMIT 51 OFFSET ?3"))?;
         Ok(s.query_map(
             params![id, filter, offset, models, duplicate_min, prefix],
             |r| {
@@ -700,10 +717,10 @@ pub fn space_query(
     if filter.len() > 512 || filter.contains('\0') {
         return Err("invalid filter".into());
     }
-    if duplicate_min.is_none() && filter.is_empty() && !models_only && offset == 0 {
+    if id>0 && duplicate_min.is_none() && filter.is_empty() && !models_only && offset == 0 {
         return snapshot_read(dir, id, archive, true, |tx| map_layer(tx, id, &key));
     }
-    snapshot(dir, id, archive, |tx| {
+    browse(dir, id, archive, |tx| {
         let mut stmt = tx.prepare(&format!(
             "WITH paths AS (
                 SELECT substr(path,length(?2)+1) AS tail,bytes FROM entries e

@@ -25,12 +25,6 @@ const store = useInventory(),
   loading = ref(false),
   starting = ref(false),
   error = ref("");
-const quick = ref(true);
-function regular() {
-  quick.value = false;
-  mode.value = "files";
-  mft.value = false;
-}
 function reconcileChoices(list: Choice[]) {
   choices.value = list;
   const keys = new Set(list.flatMap((r) => (r.label ? [r.id.join()] : [])));
@@ -38,7 +32,6 @@ function reconcileChoices(list: Choice[]) {
     folders.value[k] = folders.value[k].filter((key) => keys.has(key));
 }
 defineExpose({
-  regular,
   reconcileChoices,
 });
 const mft = ref(false);
@@ -90,13 +83,6 @@ type Choice = { label: string | null; id: number[] };
 const mode = ref<Mode>("files"),
   choices = ref<Choice[]>([]),
   editing = ref(false),
-  modelHash = ref(false),
-  minimum = computed({
-    get: () => store.scanMinimum,
-    set: (value: number) => {
-      store.scanMinimum = value;
-    },
-  }),
   catalog = ref(false),
   sessions = ref(false);
 const folders = ref<Record<Mode, string[]>>({
@@ -116,23 +102,18 @@ try {
     )
   ) {
     folders.value = config.folders;
-    modelHash.value = config.modelHash === true;
     catalog.value = config.catalog === true;
     sessions.value = config.sessions === true;
-    if ([0, 1, 4, 16, 64, 100, 512].includes(config.minimum))
-      minimum.value = config.minimum;
   }
 } catch {}
 watch(
-  [folders, minimum, modelHash, sessions, catalog],
+  [folders, sessions, catalog],
   () => {
     try {
       localStorage.setItem(
         presetKey,
         JSON.stringify({
           folders: folders.value,
-          minimum: minimum.value,
-          modelHash: modelHash.value,
           sessions: sessions.value,
           catalog: catalog.value,
         }),
@@ -158,13 +139,7 @@ async function directories(kind: "add" | "list") {
 }
 const extra = computed(() => folders.value[mode.value]);
 watch(
-  () => [
-    mode.value,
-    props.hash,
-    quick.value,
-    chosen.value.join(","),
-    extra.value.length,
-  ],
+  () => [mode.value, chosen.value.join(","), extra.value.length],
   () => {
     mft.value = false;
   },
@@ -176,10 +151,6 @@ const hasScope = computed(
 );
 async function start() {
   if (locked.value || !hasScope.value) return;
-  const hash =
-    mode.value === "models"
-      ? modelHash.value
-      : mode.value === "files" && props.hash;
   const ids = extra.value.map((x) => x.split(",").map(Number));
   const selection = selected.value.map((d) => [d.letter, d.token]);
   starting.value = true;
@@ -187,7 +158,7 @@ async function start() {
   try {
     if (
       await invoke<boolean>("scan_disks", {
-        ...(mode.value === "files" && !hash && quick.value
+        ...(mode.value === "files"
           ? {
               quick: true,
               ...(mft.value &&
@@ -199,13 +170,10 @@ async function start() {
             }
           : {}),
         selection: mode.value === "files" ? selection : [],
-        hash,
-        reconcile: hash && props.reconcile,
+        hash: false,
+        reconcile: false,
         ...(ids.length ? { extra: ids } : {}),
         ...(mode.value !== "files" ? { collection: mode.value } : {}),
-        ...(hash && mode.value === "files" && minimum.value
-          ? { minimum: minimum.value }
-          : {}),
       })
     ) {
       try {
@@ -331,17 +299,7 @@ onBeforeUnmount(() => {
       <p>工作流仅列出 JSON 文件。依赖核对需在模型明细中单独发起。</p>
     </div>
     <details class="inv-options">
-      <summary>
-        扫描方式 ·
-        {{
-          mode !== "files"
-            ? "专项扫描"
-            : quick && !hash
-              ? "快速盘点"
-              : "常规扫描"
-        }}
-        · 预设与高级选项
-      </summary>
+      <summary>扫描预设与高级选项</summary>
       <div class="disk-actions">
         <label
           >扫描预设
@@ -351,42 +309,11 @@ onBeforeUnmount(() => {
             <option value="flows">工作流 JSON 清单</option>
           </select></label
         >
-        <label v-if="mode === 'files' && hash"
-          >查重下限
-          <select v-model.number="minimum" :disabled="locked">
-            <option
-              v-for="n in [0, 1, 4, 16, 64, 100, 512]"
-              :value="n"
-              :key="n"
-            >
-              {{ n }} MiB
-            </option>
-          </select></label
-        >
-        <label v-if="mode === 'models'"
-          ><input
-            data-model-hash
-            v-model="modelHash"
-            type="checkbox"
-            :disabled="locked"
-          />模型查重</label
-        >
         <button :disabled="loading || starting" @click="refresh">刷新</button>
       </div>
-      <label v-if="mode === 'files' && !hash"
-        ><input
-          type="checkbox"
-          v-model="quick"
-          :disabled="locked"
-        />快速盘点<span
-          >只读目录列表和逻辑大小。取消勾选改为常规扫描，可核实分配空间、核对工具环境。</span
-        ></label
-      >
       <label
         v-if="
           mode === 'files' &&
-          !hash &&
-          quick &&
           selected.length === 1 &&
           !extra.length &&
           selected[0]?.mft
@@ -421,9 +348,9 @@ onBeforeUnmount(() => {
         ><b v-else>请选择磁盘或文件夹</b
         ><small>
           {{
-            mode === "files" && quick && !hash
-              ? "快速盘点 · 先看空间和文件分布，不能核对工具环境"
-              : "常规扫描 · 完整结束后可核对工具环境"
+            mode === "files"
+              ? "仅扫描文件元数据，不读取文件内容"
+              : "按所选预设扫描"
           }}
         </small>
       </div>
