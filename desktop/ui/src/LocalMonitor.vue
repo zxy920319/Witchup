@@ -39,6 +39,8 @@ type Reading = {
   volume?: { at_ms: number; total: number; free: number } | null;
   receive_bps?: number | null;
   send_bps?: number | null;
+  service_status?: string;
+  service_sequence?: number;
   services?: ServiceSnapshot | null;
   performance?: {
     at_ms: number;
@@ -477,6 +479,24 @@ const time = (n: number) =>
         :host="hostEnabled"
         :gpu="performanceCounters"
       />
+      <ServiceList
+        v-if="services"
+        :history="rows.map((row) => row.services)"
+        :snapshot="latest.services"
+        :key="generation"
+        :status="latest.service_status"
+        :sequence="latest.service_sequence"
+        :target="{
+          device: 'local',
+          source: 'Windows SCM',
+          generation: generation!,
+        }"
+        :now="observedAt"
+        :stale="stale"
+      />
+      <p v-else class="meta">
+        本机服务与端口未开启。请先停止监控，勾选「查看本机服务与端口」，再开始监控。
+      </p>
       <details @toggle="expanded = ($event.target as HTMLDetailsElement).open">
         <summary>本机采样详情</summary>
         <div class="stats">
@@ -645,18 +665,6 @@ const time = (n: number) =>
           :key="generation"
           :generation="generation"
         />
-        <ServiceList
-          v-if="services"
-          :history="rows.map((row) => row.services)"
-          :snapshot="latest.services"
-          :target="{
-            device: 'local',
-            source: 'Windows SCM',
-            generation: generation!,
-          }"
-          :now="observedAt"
-          :stale="stale"
-        />
         <section class="tools storage">
           <div>
             <h2>本机模型</h2>
@@ -765,6 +773,19 @@ const time = (n: number) =>
           <MonitorBroker ref="brokerForm" />
         </fieldset>
 
+        <fieldset :disabled="enabled" class="broker">
+          <label
+            ><input
+              type="checkbox"
+              v-model="services"
+              data-services
+            />查看本机服务与端口</label
+          >
+          <p>
+            只读查看 Windows 事件日志、搜索、更新服务和 TCP
+            11434、8188。开始后需停止监控才能更改。
+          </p>
+        </fieldset>
         <details>
           <summary>本机采样范围</summary>
           <span
@@ -778,13 +799,6 @@ const time = (n: number) =>
                 v-model="performanceCounters"
                 data-performance
               />磁盘读写速率、GPU 最忙引擎和专用显存</label
-            >
-            <label
-              ><input
-                type="checkbox"
-                v-model="services"
-                data-services
-              />事件日志、搜索、系统更新服务和 TCP 11434、8188 监听状态</label
             >
           </fieldset>
           <span

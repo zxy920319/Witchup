@@ -380,6 +380,17 @@ fn monitor_broker(
     witchup_core::monitor::mqtt::preferences(&state.dir, &action, config).map_err(|_| ())
 }
 #[tauri::command]
+fn refresh_services(app: AppHandle, window: tauri::WebviewWindow, generation: u64) -> Option<u64> {
+    if window.label() != "main" || !window.is_visible().ok()? {
+        return None;
+    }
+    app.state::<Arc<Desktop>>()
+        .monitor
+        .lock()
+        .ok()?
+        .refresh_services(generation)
+}
+#[tauri::command]
 async fn read_local(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -1940,6 +1951,7 @@ fn main() {
             applications::app_settings,
             start_local,
             read_local,
+            refresh_services,
             system_timeline,
             clear_monitor_history,
             monitor_broker,

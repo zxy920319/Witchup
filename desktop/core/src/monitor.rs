@@ -39,6 +39,8 @@ pub struct Reading {
     pub receive_bps: Option<f64>,
     pub send_bps: Option<f64>,
     pub services: Option<Services>,
+    pub service_status: &'static str,
+    pub service_sequence: u64,
     pub performance: Option<performance::Sample>,
 }
 #[derive(Clone, Copy)]
@@ -153,6 +155,12 @@ impl Local {
         self.services = services::Poll::default();
         self.performance = None;
         self.volume = None;
+    }
+    pub fn refresh_services(&mut self, id: u64) -> Option<u64> {
+        if self.active() != Some(id) || !self.scope.services {
+            return None;
+        }
+        Some(self.services.refresh(Instant::now(), id))
     }
     pub fn active(&self) -> Option<u64> {
         self.enabled.then_some(self.generation)
@@ -340,6 +348,8 @@ impl Local {
             generation,
             performance,
             services,
+            service_status: self.services.status,
+            service_sequence: self.services.sequence,
             volume: self.volume.and_then(|(_, v)| v),
             receive_bps: rates.map(|r| r.0),
             send_bps: rates.map(|r| r.1),
@@ -438,6 +448,7 @@ mod tests {
         assert!(row.process_count.is_some());
         assert!(row.performance.is_none() && row.services.is_none());
         assert!(local.performance.is_none());
+        assert!(local.refresh_services(row.generation).is_none());
         assert!(!local.services.requested());
         assert!(
             serde_json::from_str::<Scope>(r#"{"services":true,"performance":false,"remote":true}"#)
