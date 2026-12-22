@@ -58,3 +58,24 @@ it("curates noisy categories independently and keeps every sibling repository", 
     picked.filter((r) => r.kind === "plugins").map((r) => r.index),
   ).toEqual([6999, 6998, 6997]);
 });
+
+it("leaves tool-installed copies and per-package caches out of recommendations", () => {
+  const rows = [
+    group("C:\\Users\\me\\.workbuddy\\skills\\copy", 1, "skills", "技能说明"),
+    group("D:\\project\\pkg\\__pycache__", 2, "cache", "缓存候选"),
+    group(
+      "D:\\SteamLibrary\\steamapps\\common\\game\\models",
+      3,
+      "models",
+      "模型目录",
+    ),
+    group(
+      "C:\\Users\\me\\AppData\\Local\\tool\\skills\\helper",
+      4,
+      "skills",
+      "技能说明",
+    ),
+    group("D:\\personal\\skills\\mine", 5, "skills", "技能说明"),
+  ];
+  expect(suggest(rows, []).map((r) => r.index)).toEqual([5]);
+});

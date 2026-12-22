@@ -191,9 +191,7 @@ it("orders recommendations by size, saves only checked items, then scans the new
     .mockResolvedValueOnce(false);
   await view.get("[data-refresh-choices]").trigger("click");
   await flushPromises();
-  expect(view.findAll(".recommend-list input")).toHaveLength(5);
   expect(view.find("[data-save-selected]").exists()).toBe(false);
-  await view.get(".show-all").trigger("click");
   expect(view.findAll(".recommend-list input")).toHaveLength(7);
   await view.get(".recommend-list input").setValue(true);
   await view.get("[data-save-selected]").trigger("click");
@@ -326,5 +324,62 @@ it("keeps the saved category and scans a selected ancestor only once", async () 
     "scan_suggestions",
     expect.objectContaining({ indices: [7], ids: [] }),
   );
+  v.unmount();
+});
+
+it("bounds the DOM for 7000 results, keeps selections and resets pagination on filtering", async () => {
+  const items = Array.from({ length: 7000 }, (_, i) => ({
+    path: "D:\\dev\\p" + i,
+    title: i === 6999 ? "模型" : "缓存",
+    index: i,
+    bytes: 7000 - i,
+  }));
+  const catalog = {
+    recommendations: () => items,
+    loadingSuggestions: () => false,
+  };
+  const v = mount(ScanChoices, {
+    props: {
+      hash: false,
+      reconcile: false,
+      catalog: catalog as never,
+      scanId: 9,
+    },
+  });
+  expect(v.findAll(".recommend-list label")).toHaveLength(20);
+  await v.get(".recommend-list input").setValue(true);
+  await v.get('.recommended [aria-label="下一页"]').trigger("click");
+  expect(v.get(".recommend-list").text()).toContain("p20");
+  await v.get(".recommended select").setValue("模型");
+  expect(v.findAll(".recommend-list label")).toHaveLength(1);
+  expect(v.get(".recommend-list").text()).toContain("p6999");
+  await v.get(".recommended input[type=search]").setValue("missing");
+  expect(v.text()).toContain("没有匹配");
+  await v.get(".recommended select").setValue("");
+  await v.get(".recommended input[type=search]").setValue("d:/DEV/P0");
+  expect(
+    (v.get(".recommend-list input").element as HTMLInputElement).checked,
+  ).toBe(true);
+  v.unmount();
+});
+it("pages saved folders separately and only changes selection on the current page", async () => {
+  const v = mount(ScanChoices, { props: { hash: false, reconcile: false } });
+  call.mockResolvedValueOnce(
+    Array.from({ length: 41 }, (_, i) => ({
+      label: "D:\\projects\\p" + i,
+      id: Array(16).fill(i),
+    })),
+  );
+  await v.get("[data-refresh-choices]").trigger("click");
+  await flushPromises();
+  expect(v.findAll(".choice")).toHaveLength(20);
+  await v.get(".choice-list .inv-bar button").trigger("click");
+  expect(v.text()).toContain("已选择 21");
+  await v.get('.choice-list [aria-label="下一页"]').trigger("click");
+  expect((v.get(".choice input").element as HTMLInputElement).checked).toBe(
+    true,
+  );
+  await v.get(".choice-list input[type=search]").setValue("p40");
+  expect(v.findAll(".choice")).toHaveLength(1);
   v.unmount();
 });

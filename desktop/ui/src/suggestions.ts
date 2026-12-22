@@ -27,7 +27,7 @@ const highlights = new Map([
   ["cache", 3],
 ]);
 const noise =
-  /\\(windows|program files( \(x86\))?|programdata|samples|examples|testdata|fixtures|node_modules|\.git|target|dist|\.venv|vendor|\.sites-checkout|\.chrome[^\\]*profile|extensions|chrome|\.worktrees|worktrees|tmp|temp|\.cache|\.cargo|\.npm|\.pnpm-store|\$recycle\.bin|system volume information)(\\|$)/i;
+  /\\(windows|program files( \(x86\))?|programdata|samples|examples|testdata|fixtures|__pycache__|site-packages|node_modules|\.git|target|dist|\.venv|vendor|\.sites-checkout|\.chrome[^\\]*profile|extensions|chrome|\.worktrees|worktrees|tmp|temp|\.cache|\.cargo|\.npm|\.pnpm-store|\$recycle\.bin|system volume information)(\\|$)/i;
 export function suggest(rows: Candidate[], saved: (string | null)[]) {
   const known = saved.filter((p): p is string => !!p).map(key);
   const candidates = rows
@@ -38,6 +38,16 @@ export function suggest(rows: Candidate[], saved: (string | null)[]) {
         (r.kind !== "projects" || r.marker.startsWith("Git ")) &&
         /^[a-z]:\\[^\\]+/i.test(r.path) &&
         !noise.test(r.path) &&
+        !(
+          r.kind !== "projects" &&
+          /\\(steamapps|marketplaces|\.workbuddy|\.codebuddy|\.pytest_cache|\.ruff_cache)(\\|$)/i.test(
+            r.path,
+          )
+        ) &&
+        !(
+          ["skills", "plugins", "mcp"].includes(r.kind) &&
+          /\\(appdata|cache|caches)(\\|$)/i.test(r.path)
+        ) &&
         !(
           r.kind === "projects" &&
           /\\(appdata|cache|caches|build|\.gradle|\.nuget)(\\|$)/i.test(r.path)

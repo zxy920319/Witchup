@@ -18,6 +18,7 @@ import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
+import FolderFilters from "./FolderFilters.vue";
 import type ScanCatalog from "./ScanCatalog.vue";
 const props = defineProps<{
   hash: boolean;
@@ -75,10 +76,79 @@ function toggleWorkspace(items: Recommendation[], checked: boolean) {
     ...(checked ? [...paths] : []),
   ];
 }
-const previewCount = computed(() =>
-  Math.min(5, others.value.filter((r) => rank(r) < 4).length),
+const pageSize = 20;
+function filters() {
+  const query = ref(""),
+    category = ref(""),
+    page = ref(0);
+  watch(
+    [query, category],
+    () => {
+      page.value = 0;
+    },
+    { flush: "sync" },
+  );
+  function matches(path: string, tag: string) {
+    return (
+      (!category.value || category.value === tag) &&
+      path
+        .toLowerCase()
+        .includes(query.value.trim().toLowerCase().replaceAll("/", "\\"))
+    );
+  }
+  return { query, category, page, matches };
+}
+const { query, category, page, matches } = filters();
+const {
+  query: savedQuery,
+  category: savedCategory,
+  page: savedPage,
+  matches: savedMatches,
+} = filters();
+function tag(r: Recommendation) {
+  return r.kind === "projects" ? r.marker : r.title;
+}
+const types = computed(() => [...new Set(suggested.value.map(tag))]);
+const matched = computed(() =>
+  [...workspaces.value.flatMap((g) => g.items), ...others.value].filter((r) =>
+    matches(r.path, tag(r)),
+  ),
 );
-const expanded = ref(false);
+const visibleItems = computed(() =>
+  matched.value.slice(page.value * pageSize, (page.value + 1) * pageSize),
+);
+const visibleWorkspaces = computed(() => {
+  const visible = new Set(visibleItems.value);
+  return workspaces.value
+    .map((group) => ({
+      path: group.path,
+      items: group.items.filter((r) => matches(r.path, tag(r))),
+      visible: group.items.filter((r) => visible.has(r)),
+    }))
+    .filter((group) => group.visible.length);
+});
+const visibleOthers = computed(() => {
+  const visible = new Set(visibleItems.value);
+  return others.value.filter((r) => visible.has(r));
+});
+const workspaceOpen = ref<Record<string, boolean>>({});
+watch([page, query, category], () => {
+  workspaceOpen.value = {};
+});
+const pageSelected = computed(
+  () =>
+    visibleItems.value.length > 0 &&
+    visibleItems.value.every((r) => chosen.value.includes(r.path)),
+);
+watch(matched, (items) => {
+  page.value = Math.min(
+    page.value,
+    Math.max(0, Math.ceil(items.length / pageSize) - 1),
+  );
+});
+watch(types, (names) => {
+  if (!names.includes(category.value)) category.value = "";
+});
 const chosen = computed({
   get: () => inventory.pickedRecommendations,
   set: (v: string[]) => (inventory.pickedRecommendations = v),
@@ -94,7 +164,8 @@ watch(
   () => props.scanId,
   () => {
     chosen.value = [];
-    expanded.value = false;
+    page.value = 0;
+    workspaceOpen.value = {};
     failed.value = [];
   },
 );
@@ -115,6 +186,14 @@ const selected = computed({
 });
 const selectedRows = computed(() =>
   rows.value.filter((r) => r.label && selected.value.includes(r.id)),
+);
+const selectionPreview = computed(() =>
+  [
+    ...selectedRows.value.map((r) => r.label!),
+    ...suggested.value
+      .filter((r) => chosen.value.includes(r.path))
+      .map((r) => r.path),
+  ].slice(0, pageSize),
 );
 const scanRecommendations = computed(() =>
   suggested.value.filter(
@@ -335,7 +414,7 @@ function importFolders() {
   void run("import");
 }
 defineExpose({ show, importFolders });
-const groups = computed(() => {
+const savedGroups = computed(() => {
   const map = new Map<string, Choice[]>();
   for (const r of rows.value) {
     const path = r.label?.toLowerCase() ?? "";
@@ -360,6 +439,44 @@ const groups = computed(() => {
     count: items.filter((i) => selected.value.includes(i.id)).length,
   }));
 });
+const filteredSaved = computed(() =>
+  savedGroups.value.flatMap((g) =>
+    g.items.filter((r) => savedMatches(r.label ?? "", g.name)),
+  ),
+);
+watch(filteredSaved, (items) => {
+  savedPage.value = Math.min(
+    savedPage.value,
+    Math.max(0, Math.ceil(items.length / pageSize) - 1),
+  );
+});
+watch(savedGroups, (groups) => {
+  if (!groups.some((g) => g.name === savedCategory.value))
+    savedCategory.value = "";
+});
+const pageRows = computed(() =>
+  filteredSaved.value.slice(
+    savedPage.value * pageSize,
+    (savedPage.value + 1) * pageSize,
+  ),
+);
+const selectableRows = computed(() => pageRows.value.filter((r) => r.label));
+const savedPageSelected = computed(() =>
+  selectableRows.value.every((r) => selected.value.includes(r.id)),
+);
+const groups = computed(() =>
+  savedGroups.value
+    .map((g) => {
+      const items = g.items.filter((r) => pageRows.value.includes(r));
+      return {
+        name: g.name,
+        items,
+        valid: items.filter((i) => i.label),
+        count: items.filter((i) => selected.value.includes(i.id)).length,
+      };
+    })
+    .filter((g) => g.items.length),
+);
 const icons: Record<string, unknown> = {
   "Git 仓库": FolderGit2,
   开发工具: Box,
@@ -448,15 +565,20 @@ onBeforeUnmount(() => {
         <button
           class="inv-link"
           :disabled="busy || inventory.busy"
-          @click="
-            selected = selected.length
-              ? []
-              : rows.filter((r) => r.label).map((r) => r.id)
-          "
+          @click="selectGroup(selectableRows, !savedPageSelected)"
         >
-          {{ selected.length ? "清空选择" : "全选常用目录" }}
+          {{ savedPageSelected ? "取消本页选择" : "全选本页" }}
         </button>
       </div>
+      <FolderFilters
+        label="常用目录"
+        v-model:query="savedQuery"
+        v-model:category="savedCategory"
+        v-model:page="savedPage"
+        :types="savedGroups.map((g) => g.name)"
+        :count="filteredSaved.length"
+        :size="pageSize"
+      />
       <details
         v-for="g in groups"
         :key="g.name"
@@ -542,24 +664,31 @@ onBeforeUnmount(() => {
         <button
           class="inv-link"
           :disabled="busy"
-          @click="chosen = accepted.length ? [] : suggested.map((r) => r.path)"
+          @click="toggleWorkspace(visibleItems, !pageSelected)"
         >
-          {{
-            accepted.length
-              ? "清空推荐选择"
-              : "全选推荐（" + suggested.length + "）"
-          }}
+          {{ pageSelected ? "取消本页选择" : "全选本页" }}
         </button>
       </div>
-      <small
-        >按工作区选择仓库，也可单独勾选。模型、工具和缓存只推荐占用较大的目录。</small
-      >
+      <FolderFilters
+        label="推荐目录"
+        v-model:query="query"
+        v-model:category="category"
+        v-model:page="page"
+        :types="types"
+        :count="matched.length"
+        :size="pageSize"
+      />
       <div class="recommend-list">
         <details
-          v-for="(group, i) in workspaces"
+          v-for="(group, i) in visibleWorkspaces"
           :key="group.path"
           class="workspace"
-          :open="i === 0"
+          :open="workspaceOpen[group.path] ?? (i === 0 || !!query)"
+          @toggle="
+            workspaceOpen[group.path] = (
+              $event.target as HTMLDetailsElement
+            ).open
+          "
         >
           <summary>
             <input
@@ -583,9 +712,21 @@ onBeforeUnmount(() => {
               ><b>{{ basename(group.path) }}</b
               ><small>{{ group.path }}</small></span
             >
-            <strong>{{ group.items.length }} 个 Git 仓库</strong>
+            <strong
+              >{{ group.items.length }} 个 Git 仓库{{
+                group.items.length > group.visible.length
+                  ? " · 本页 " + group.visible.length + " 个"
+                  : ""
+              }}</strong
+            >
           </summary>
-          <label v-for="r in group.items" :key="r.path" :title="r.path">
+          <label
+            v-for="r in (workspaceOpen[group.path] ?? (i === 0 || !!query))
+              ? group.visible
+              : []"
+            :key="r.path"
+            :title="r.path"
+          >
             <input
               type="checkbox"
               v-model="chosen"
@@ -596,10 +737,7 @@ onBeforeUnmount(() => {
             <small>{{ size?.(r.bytes) }}</small>
           </label>
         </details>
-        <label
-          v-for="r in expanded ? others : others.slice(0, previewCount)"
-          :key="r.path"
-        >
+        <label v-for="r in visibleOthers" :key="r.path">
           <input
             type="checkbox"
             v-model="chosen"
@@ -613,18 +751,6 @@ onBeforeUnmount(() => {
           <small>{{ size?.(r.bytes) }}</small>
         </label>
       </div>
-      <button
-        v-if="others.length > previewCount"
-        class="inv-link show-all"
-        @click="expanded = !expanded"
-        :aria-expanded="expanded"
-      >
-        {{
-          expanded
-            ? "收起推荐"
-            : "查看其余 " + (others.length - previewCount) + " 个目录"
-        }}
-      </button>
     </section>
     <p v-else-if="catalog?.loadingSuggestions()" role="status">
       正在整理推荐目录…
@@ -651,13 +777,21 @@ onBeforeUnmount(() => {
       <div class="selection">
         <details v-if="total">
           <summary>已选 {{ total }} 个目录</summary>
-          <p v-for="r in selectedRows" :key="r.id.join()">{{ r.label }}</p>
-          <p
-            v-for="r in suggested.filter((r) => accepted.includes(r.index))"
-            :key="r.path"
+          <button
+            class="inv-link"
+            :disabled="busy || inventory.busy"
+            @click="
+              selected = [];
+              chosen = [];
+            "
           >
-            {{ r.path }}
-          </p>
+            清空全部选择
+          </button>
+          <p v-for="path in selectionPreview" :key="path">{{ path }}</p>
+          <small v-if="total > pageSize"
+            >仅显示前 {{ pageSize }} 个目录，另有
+            {{ total - pageSize }} 个已选。</small
+          >
         </details>
         <span v-else>请选择要扫描的目录</span>
         <small v-if="accepted.length && rows.length + accepted.length > 512"
@@ -897,9 +1031,6 @@ details[data-scan-choices] > summary {
 .choice {
   grid-template-columns: minmax(0, 1fr) auto auto;
   padding-block: 10px;
-}
-.show-all {
-  margin: auto;
 }
 .folder-menu {
   position: relative;
