@@ -31,7 +31,7 @@ const analysis = ref<{
 function analyze(path: string, label: string) {
   analysis.value = { path, label, folder: true, bytes: 0 };
 }
-const props = defineProps<{ id: number; size: (n: number | null) => string }>();
+const props = defineProps<{ issue?:string; id: number; size: (n: number | null) => string }>();
 const emit = defineEmits<{
   settings: [];
   saved: [];
@@ -139,7 +139,7 @@ defineExpose({
           ...r,
           title: labels[r.kind as keyof typeof labels],
         })),
-  saveSuggestions: (indices: number[]) => use(indices, true),
+  folderBytes: (path:string) => all.value.find(r=> r.path.toLowerCase()===path.toLowerCase())?.bytes,
   loadingSuggestions: () => loading.value || busy.value,
   message: () => msg.value,
   cachePage: () => {
@@ -245,6 +245,10 @@ watch(
     void store.load();
   },
 );
+const problems=computed(()=>{
+ const root=focusPath.value.toLowerCase().replace(/\\+$/,"");
+ return (catalog.value?.problems??[]).map(([path,reason],i)=>({path,reason,i})).filter(({path})=>!root || path.toLowerCase()===root || path.toLowerCase().startsWith(root+"\\"));
+});
 async function retryLocation(problem: number) {
   if (busy.value) return;
   busy.value = true;
@@ -417,9 +421,11 @@ async function use(indices: number[], save: boolean) {
       </footer>
     </template>
   </dialog>
-  <details v-if="catalog?.problems?.length" class="picked">
-    <summary>查看读取失败的位置与建议（{{ catalog.problems.length }}）</summary>
-    <div v-for="([path, reason], i) in catalog.problems" :key="path">
+  <details v-if="issue || problems.length" class="picked scan-warning">
+    <summary>{{issue || "部分位置无法读取"}} · 查看详情</summary>
+    <p v-if="store.history.some(row=>row.status==='complete')">已保留上次完整基线</p>
+    <small v-if="problems.length">以下列出 {{problems.length}} 个位置。</small>
+    <div v-for="{path,reason,i} in problems" :key="path">
       <b>{{ reason }}</b><small>{{ path }}</small
       ><button
         v-if="!store.archived"
@@ -434,7 +440,7 @@ async function use(indices: number[], save: boolean) {
       选择需要重新扫描的文件夹
     </button>
   </details>
-  <div class="inv-bar" v-if="focusPath">
+  <div class="inv-bar" v-if="focusPath && (tab!=='map' || store.mapDirs.length>1)">
     <b style="overflow-wrap: anywhere"
       >{{
         tab === "docker" ? "Docker 为本机实时数据，已保留目录" : "当前范围"
@@ -979,4 +985,5 @@ small,
     justify-self: end;
   }
 }
+.picked.scan-warning{background:#fff7e9;color:#744817;margin:8px 0;padding:9px 14px;font-size:14px;border:1px solid #f1dfbf}
 </style>

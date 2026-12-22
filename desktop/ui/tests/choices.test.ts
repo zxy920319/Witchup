@@ -61,6 +61,8 @@ it("submits only ordered selected identities and preserves selection after a ref
   await v.get("[data-refresh-choices]").trigger("click");
   await flushPromises();
   const boxes = v.findAll(".choice input");
+  expect(boxes.every((b) => b.element.checked)).toBe(true);
+  for (const box of boxes) await box.setValue(false);
   await boxes[2].setValue(true);
   expect(v.get("[data-scan-selected]").attributes("disabled")).toBeUndefined();
   await boxes[0].setValue(true);
@@ -143,7 +145,9 @@ it("scans recommended positions without requiring a saved folder", async () => {
       catalog: catalog as never,
     },
   });
-  expect(v.text()).toContain("本次已选 1 个目录");
+  expect(v.get("[data-scan-selected]").attributes("disabled")).toBeDefined();
+  await v.get(".recommend-list input").setValue(true);
+  expect(v.text()).toContain("已选 1 个目录");
   call.mockResolvedValueOnce(false);
   await v.get("[data-scan-selected]").trigger("click");
   await flushPromises();
@@ -156,5 +160,86 @@ it("scans recommended positions without requiring a saved folder", async () => {
     reconcile: false,
   });
   expect(call).toHaveBeenCalledTimes(1);
+  v.unmount();
+});
+
+it("orders recommendations by size, saves only checked items, then scans the new id", async () => {
+  const items = Array.from({ length: 7 }, (_, index) => ({
+    index,
+    path: "D:\\Example\\" + index,
+    bytes: index,
+    title: "项目",
+  }));
+  const catalog = {
+    recommendations: (saved: string[]) =>
+      items.filter((r) => !saved.includes(r.path)),
+    loadingSuggestions: () => false,
+  };
+  const view = mount(ScanChoices, {
+    props: {
+      hash: false,
+      reconcile: false,
+      catalog: catalog as never,
+      scanId: 8,
+    },
+  });
+  const id = Array(16).fill(3);
+  call
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce([{ id, label: items[6].path }])
+    .mockResolvedValueOnce(false);
+  await view.get("[data-refresh-choices]").trigger("click");
+  await flushPromises();
+  expect(view.findAll(".recommend-list input")).toHaveLength(5);
+  expect(view.find("[data-save-selected]").exists()).toBe(false);
+  await view.get(".show-all").trigger("click");
+  expect(view.findAll(".recommend-list input")).toHaveLength(7);
+  await view.get(".recommend-list input").setValue(true);
+  await view.get("[data-save-selected]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith("use_groups", {
+    id: 8,
+    indices: [6],
+    save: true,
+  });
+  expect(view.get(".choice input").element.checked).toBe(true);
+  expect(view.find("[data-save-selected]").exists()).toBe(false);
+  await view.get("[data-scan-selected]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("scan_choice", {
+    id,
+    additional: [],
+    hash: false,
+    reconcile: false,
+  });
+  expect(view.text()).toContain("已取消扫描");
+  view.unmount();
+});
+it("deduplicates children and lets users drop unavailable paths without deleting favorites", async () => {
+  const rows = ["D:\\Work\\child", "D:\\work", "D:\\offline"].map(
+    (label, i) => ({ label, id: Array(16).fill(i + 1) }),
+  );
+  call
+    .mockResolvedValueOnce(rows)
+    .mockRejectedValueOnce("unavailable:" + JSON.stringify([rows[2].label]))
+    .mockResolvedValueOnce(false);
+  const v = mount(ScanChoices, { props: { hash: false, reconcile: false } });
+  await v.get("[data-refresh-choices]").trigger("click");
+  await flushPromises();
+  await v.get("[data-scan-selected]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith(
+    "scan_choice",
+    expect.objectContaining({ id: rows[1].id, additional: [rows[2].id] }),
+  );
+  await v.get(".feedback button").trigger("click");
+  expect(v.findAll(".choice")).toHaveLength(3);
+  await v.get("[data-scan-selected]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith(
+    "scan_choice",
+    expect.objectContaining({ id: rows[1].id, additional: [] }),
+  );
   v.unmount();
 });

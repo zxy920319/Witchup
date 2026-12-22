@@ -341,37 +341,45 @@ fn start(
         return Err("扫描设置不可用".into());
     }
     let image = worker_image().map_err(|_| "文件组件未验证")?;
-    let detail = match (hash, reconcile) {
-        (false, _) => "仅盘点元数据",
-        (true, false) => "读取文件内容查重",
-        (true, true) => "读取文件内容查重并增量复核一次",
-    };
-    let mut declined = false;
-    let mut index = 0;
-    let grant = saved::batch(&d.dir, ids, hash, |name| {
-        index += 1;
-        declined = !visible(w)
-            || !cleanup::confirm_action(
-                w,
-                &format!(
-                    "仅本次允许扫描以下目录？（{index}/{}）\n{name}\n{detail}\n全部确认后合并为一次盘点。",
-                    ids.len()
-                ),
-                windows_sys::w!("确认扫描范围"),
-            )
-            || !visible(w);
-        !declined
-    });
-    if declined {
-        return Ok(false);
-    }
-    let grant = grant.map_err(|_| "目录重叠、已离线、被替换或选择已失效，请重新核对")?;
-    if !visible(w) {
-        return Ok(false);
-    }
+    let mut names = Vec::new();
+    let grant = checked_saved(&d, ids, hash, &mut names)?;
     let combined = Grant::combine(grant, minimum).map_err(|_| "目录不可合并")?;
+    if !confirm_scan(w, &names, hash, reconcile)? {
+        return Ok(false);
+    }
     begin_combined(&d, image, combined.quick().map_err(|_|"仅支持元数据扫描")?, reconcile, ids.to_vec())
 }
+fn unavailable(paths: &[String]) -> String {
+    format!("unavailable:{}", serde_json::to_string(paths).unwrap_or_default())
+}
+
+fn checked_saved(d: &Desktop, ids: &[[u8; 16]], hash: bool, names: &mut Vec<String>) -> Result<Vec<Grant>,String> {
+    // Collect the exact labels for a single native prompt. No worker starts
+    // until every saved identity and the combined scope have been verified.
+    saved::batch(&d.dir, ids, hash, |name| {
+        names.push(name.to_owned());
+        true
+    }).map_err(|_| {
+        let failed: Vec<_> = names.iter().zip(ids).filter(|(_,id)| {
+            saved::authorize(&d.dir, **id, hash, |_| true).is_err()
+        }).map(|(name,_)| name.clone()).collect();
+        if failed.is_empty() { "目录重叠或选择已变化，请刷新常用目录后重试。".into() }
+        else { unavailable(&failed) }
+    })
+}
+
+fn confirm_scan(w: &tauri::WebviewWindow, names: &[String], hash: bool, reconcile: bool) -> Result<bool, String> {
+    let detail = match (hash, reconcile) {
+        (false, _) => "本次只查看文件信息，不会修改文件或保存新目录。",
+        (true, false) => "读取文件内容查重，不会修改文件。",
+        (true, true) => "读取文件内容查重并增量复核一次，不会修改文件。",
+    };
+    if !visible(w) { return Err("请回到主窗口后重试。".into()); }
+    let approved = folder_confirm::confirm(w, names, false, detail)?;
+    if !visible(w) { return Err("窗口已隐藏，未启动扫描。".into()); }
+    Ok(approved)
+}
+
 // The candidates mutex excludes removal until every saved root is tracked.
 fn begin_combined(
     d: &Arc<Desktop>,
@@ -568,9 +576,17 @@ pub async fn use_groups(
         let data =
             serde_json::to_vec(&FolderBackup { version: 1, paths }).map_err(|_| "路径无效")?;
         let labels = parse_backup(&data)?;
-        if !visible(&window) || (save && (!cleanup::confirm_action(
-            &window,&format!("保存为常用扫描范围？不会删除文件或自动授权。\n{}",labels.join("\n")),
-            windows_sys::w!("核对目录")) || !visible(&window))) {return Err("已取消".into())}
+        if !visible(&window) {return Err("窗口已隐藏".into())}
+        if save {
+            let failed: Vec<_> = labels.iter().filter(|name|
+                Grant::local(std::path::Path::new(name), std::slice::from_ref(&d.dir), false).is_err()
+            ).cloned().collect();
+            if !failed.is_empty() {return Err(unavailable(&failed))}
+            if !folder_confirm::confirm(&window, &labels, true, "只保存目录位置，不会开始扫描或开启自动巡检。")? {
+                return Err("已取消保存".into());
+            }
+            if !visible(&window) {return Err("窗口已隐藏，未保存目录。".into())}
+        }
         let paths = labels
             .into_iter()
             .map(std::path::PathBuf::from)
@@ -622,11 +638,7 @@ pub async fn scan_suggestions(
         let mut roots = if ids.is_empty() {
             vec![]
         } else {
-            saved::batch(&d.dir, &ids, hash, |name| {
-                names.push(name.to_string());
-                true
-            })
-            .map_err(|_| "已保存位置不可用")?
+            checked_saved(&d, &ids, hash, &mut names)?
         };
         let mut paths = vec![];
         if let Some(i) = problem {
@@ -644,31 +656,19 @@ pub async fn scan_suggestions(
                 ))
             }
         }
+        let mut failed = Vec::new();
         for p in paths {
-            roots.push(
-                Grant::local(&p, std::slice::from_ref(&d.dir), hash).map_err(|_| {
-                    format!("目录不可用或受保护，请取消勾选后重试：{}", p.display())
-                })?,
-            );
-            names.push(p.display().to_string())
+            match Grant::local(&p, std::slice::from_ref(&d.dir), hash) {
+                Ok(grant) => roots.push(grant),
+                Err(_) => failed.push(p.display().to_string()),
+            }
+            names.push(p.display().to_string());
+        }
+        if !failed.is_empty() {
+            return Err(if problem.is_some() { "该位置不可访问或受保护，请检查后再试。".into() } else { unavailable(&failed) });
         }
         let grant = Grant::combine(roots, minimum).and_then(Grant::quick).map_err(|_| "所选目录重叠或不可用")?;
-        let mode = if hash {
-            "读取文件内容查重"
-        } else {
-            "盘点文件信息"
-        };
-        if !visible(&window)
-            || !cleanup::confirm_action(
-                &window,
-                &format!(
-                    "仅本次扫描以下目录？{mode}，不保存新目录。\n{}",
-                    names.join("\n")
-                ),
-                windows_sys::w!("确认扫描范围"),
-            )
-            || !visible(&window)
-        {
+        if !confirm_scan(&window, &names, hash, reconcile)? {
             return Ok(false);
         }
         begin_combined(

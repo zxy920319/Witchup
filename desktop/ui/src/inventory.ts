@@ -122,12 +122,13 @@ export const useInventory = defineStore("inventory", () => {
   const more = ref(false);
   const error = ref("");
   const offset = ref(0);
-  const excludedRecommendations=ref<string[]>([]), mapDirs=ref<string[]>([])
+  const pickedRecommendations=ref<string[]>([]), mapDirs=ref<string[]>([])
   const quickProject=ref<{id:number,index:number,path:string}>();
   const cleanDraft=ref({wanted:["files"],choices:{} as Record<string,boolean>,tickets:{} as Record<string,string>, expanded:{} as Record<string,boolean>});
   const cleanRecent=ref(false),cleanDays=ref(30);
   const withDocker=ref(false),dockerPending=ref(false);
   const knownGroups=ref<Record<string,string>>({});
+  const choicesInitialized=ref(false);
   const draftChoices=ref<number[][]>([]);
   const filter = ref("");
   const modelsOnly = ref(false);
@@ -284,7 +285,7 @@ export const useInventory = defineStore("inventory", () => {
           retryHistory = true;
           return;
         }
-        if (rows.find(s => s.status === "complete" || s.status === "partial")?.id !== latest.value?.id) {selected.value = null;filter.value="";mapDirs.value=[];excludedRecommendations.value=[]}
+        if (rows.find(s => s.status === "complete" || s.status === "partial")?.id !== latest.value?.id) {selected.value = null;filter.value="";mapDirs.value=[];pickedRecommendations.value=[]}
         if (!next.busy && !["complete", "partial"].includes(rows[0]?.status ?? "")) dockerPending.value = false;
         combined.value=response.find(r=>r.id<0);
         history.value = rows;
@@ -355,7 +356,7 @@ export const useInventory = defineStore("inventory", () => {
     filter,
     modelsOnly,
     showModels,
-    draftChoices,quickProject,excludedRecommendations,mapDirs,cleanDraft,cleanRecent,cleanDays,withDocker,dockerPending,knownGroups,
+    draftChoices,choicesInitialized,quickProject,pickedRecommendations,mapDirs,cleanDraft,cleanRecent,cleanDays,withDocker,dockerPending,knownGroups,
     busy,
     pending,
     load,

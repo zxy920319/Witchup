@@ -7,6 +7,8 @@ import {
   Boxes,
   ScanLine,
   Plus,
+  RefreshCw,
+  Ellipsis,
   ChevronRight,
   HardDrive,
   Brain,
@@ -22,54 +24,87 @@ const props = defineProps<{
   reconcile: boolean;
   catalog?: InstanceType<typeof ScanCatalog>;
   scanId?: number;
+  size?: (n: number) => string;
 }>();
 type Choice = { id: number[]; label: string | null };
 const rows = ref<Choice[]>([]),
   busy = ref(false),
   error = ref("");
 const message = ref("");
-const suggested = computed(
-  () => props.catalog?.recommendations(rows.value.map((r) => r.label)) ?? [],
+const suggested = computed(() =>
+  [
+    ...(props.catalog?.recommendations(rows.value.map((r) => r.label)) ?? []),
+  ].sort((a, b) => b.bytes - a.bytes),
 );
-const useRecommended = ref(false);
-const skipped = computed({
-  get: () => inventory.excludedRecommendations,
-  set: (v: string[]) => (inventory.excludedRecommendations = v),
+const expanded = ref(false);
+const chosen = computed({
+  get: () => inventory.pickedRecommendations,
+  set: (v: string[]) => (inventory.pickedRecommendations = v),
 });
+const accepted = computed(() =>
+  suggested.value
+    .filter((r) => chosen.value.includes(r.path))
+    .map((r) => r.index),
+);
+const failed = ref<string[]>([]);
 const total = computed(() => selected.value.length + accepted.value.length);
 watch(
   () => props.scanId,
   () => {
-    skipped.value = [];
-    useRecommended.value = false;
+    chosen.value = [];
+    expanded.value = false;
+    failed.value = [];
   },
 );
-const accepted = computed(() =>
-  (rows.value.length && !useRecommended.value ? [] : suggested.value)
-    .filter((r) => !skipped.value.includes(r.path))
-    .map((r) => r.index),
-);
+const pathKey = (path: string) =>
+  path.replace(/[\\/]+$/, "").toLowerCase() + "\\";
+function basename(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+}
+function occupied(path: string | null) {
+  const n = path && props.catalog?.folderBytes?.(path);
+  return typeof n === "number" ? props.size?.(n) : "";
+}
 const selected = computed({
   get: () => inventory.draftChoices,
   set: (value: number[][]) => {
     inventory.draftChoices = value;
   },
 });
-const overlap = computed(() => {
-  const paths = rows.value
-    .filter((r) => r.label && selected.value.includes(r.id))
-    .map((r) => r.label!)
-    .concat(
-      suggested.value
-        .filter((r) => accepted.value.includes(r.index))
-        .map((r) => r.path),
-    )
-    .map((path) => path.toLowerCase().replace(/\\+$/, "") + "\\");
-  return paths.some((p, i) =>
-    paths.some((other, j) => i !== j && other.startsWith(p)),
+const selectedRows = computed(() =>
+  rows.value.filter((r) => r.label && selected.value.includes(r.id)),
+);
+const outerRows = computed(() =>
+  selectedRows.value.filter(
+    (r) =>
+      !selectedRows.value.some(
+        (other) =>
+          other !== r &&
+          pathKey(r.label!).startsWith(pathKey(other.label!)) &&
+          pathKey(r.label!) !== pathKey(other.label!),
+      ),
+  ),
+);
+const scanCount = computed(
+  () => outerRows.value.length + accepted.value.length,
+);
+const emit = defineEmits<{ changed: [Choice[]]; started: [] }>();
+function skipFailed() {
+  const invalid = new Set(failed.value.map(pathKey));
+  chosen.value = chosen.value.filter((p) => !invalid.has(pathKey(p)));
+  selected.value = selectedRows.value
+    .filter((r) => !invalid.has(pathKey(r.label!)))
+    .map((r) => r.id);
+  failed.value = [];
+  error.value = "";
+  message.value = "已移出本次选择，常用目录仍保留。";
+}
+function startSelected() {
+  const ids = selected.value.filter((id) =>
+    outerRows.value.some((r) => r.id === id),
   );
-});
-const emit = defineEmits<{ changed: [Choice[]] }>();
+  void run("start", ids[0], ids.slice(1));
+}
 function select(id: number[], event: Event) {
   const others = selected.value.filter((item) => item !== id);
   if ((event.target as HTMLInputElement).checked) others.push(id);
@@ -113,12 +148,13 @@ function reset() {
   error.value = "";
 }
 async function run(
-  kind: "list" | "import" | "export" | "add" | "remove" | "start",
+  kind: "list" | "import" | "export" | "add" | "remove" | "start" | "save",
   id?: number[],
   additional?: number[][],
 ) {
   if (busy.value) return;
   message.value = "";
+  failed.value = [];
   const seq = ++version;
   busy.value = true;
   error.value = "";
@@ -129,7 +165,7 @@ async function run(
           ? await invoke<boolean>("scan_suggestions", {
               id: props.scanId,
               indices: accepted.value,
-              ids: selected.value,
+              ids: id ? [id, ...additional] : [],
               minimum: 0,
               hash: false,
               reconcile: false,
@@ -142,11 +178,21 @@ async function run(
             })
       ) {
         inventory.dockerPending = inventory.withDocker;
+        emit("started");
         await inventory.refresh();
-      }
+      } else message.value = "已取消扫描，选择已保留。";
     } else {
+      const before = new Set(rows.value.map((r) => r.id.join()));
+      if (kind === "save") {
+        await invoke("use_groups", {
+          id: props.scanId,
+          indices: accepted.value,
+          save: true,
+        });
+        if (seq !== version) return;
+      }
       const result = await invoke<Choice[]>("scan_choices", {
-        action: id ? { kind, id } : { kind },
+        action: id ? { kind, id } : { kind: kind === "save" ? "list" : kind },
       });
       if (seq === version) {
         const current = new Map(
@@ -156,6 +202,24 @@ async function run(
           const row = current.get(key.join(","));
           return row ? [row.id] : [];
         });
+        if (!inventory.choicesInitialized) {
+          selected.value = [...current.values()].map((r) => r.id);
+          inventory.choicesInitialized = true;
+        } else if (kind === "save" || kind === "add" || kind === "import") {
+          selected.value = [
+            ...selected.value,
+            ...[...current.values()]
+              .filter((r) => !before.has(r.id.join()))
+              .map((r) => r.id),
+          ];
+        }
+        if (kind === "save") {
+          chosen.value = [];
+          message.value =
+            "已加入 " +
+            (result.length - rows.value.length) +
+            " 个常用目录，可直接开始扫描。";
+        }
         if (preview.value && !current.has(preview.value.root.id.join(",")))
           preview.value = undefined;
         if (kind === "remove" && id)
@@ -177,7 +241,14 @@ async function run(
     if (seq === version) {
       error.value =
         typeof e === "string" ? e : "操作未完成，请重新打开扫描设置。";
-      message.value = "已保留本次勾选，请刷新目录核对。";
+      if (error.value.startsWith("unavailable:")) {
+        failed.value = JSON.parse(error.value.slice("unavailable:".length));
+        error.value = "以下目录无法访问、已变化或受保护。";
+      }
+      if (error.value.startsWith("已取消")) {
+        message.value = error.value;
+        error.value = "";
+      }
     }
   } finally {
     busy.value = false;
@@ -246,6 +317,7 @@ function hide() {
     preview.value = undefined;
     rows.value = [];
     message.value = error.value = "";
+    failed.value = [];
   } else if (document.querySelector("details[data-scan-choices][open]"))
     void run("list");
 }
@@ -257,130 +329,66 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <details ref="panel" data-scan-choices @toggle="toggle">
-    <summary>常用扫描目录</summary>
+    <summary>常用目录</summary>
     <div class="inv-bar">
-      <h2>常用扫描目录</h2>
+      <h2>
+        我的常用目录 <small>{{ rows.length }}</small>
+      </h2>
       <div class="inv-buttons">
         <button
-          class="outline"
-          data-import
+          data-refresh-choices
+          class="inv-link"
+          aria-label="刷新目录"
+          title="刷新目录"
           :disabled="busy"
-          @click="run('import')"
+          @click="run('list')"
         >
-          导入目录
+          <RefreshCw :size="16" />
         </button>
-        <button
-          class="outline"
-          :disabled="busy || !rows.length"
-          @click="run('export')"
-        >
-          导出目录
-        </button>
-        <button class="primary" :disabled="busy" @click="run('add')">
+        <button class="outline" :disabled="busy" @click="run('add')">
           <Plus />添加文件夹
         </button>
+        <details class="folder-menu">
+          <summary aria-label="更多目录操作"><Ellipsis /></summary>
+          <div
+            @click="
+              (
+                $event.currentTarget as HTMLElement
+              ).parentElement?.removeAttribute('open')
+            "
+          >
+            <button data-import :disabled="busy" @click="run('import')">
+              导入目录
+            </button>
+            <button :disabled="busy || !rows.length" @click="run('export')">
+              导出目录
+            </button>
+          </div>
+        </details>
       </div>
     </div>
-    <p class="scope-note">
-      已保存
-      {{ rows.length }} 个目录。这里只决定扫描哪些位置，勾选不会授权删除。
+    <p v-if="!rows.length && !busy" class="scope-note">
+      添加常用文件夹，或从下方推荐中选择。只想扫一次？勾选后直接开始扫描。
     </p>
-    <details class="recommended" v-if="suggested.length" :open="!rows.length">
-      <summary>自动发现 · {{ suggested.length }} 个推荐目录</summary>
-      <p>
-        从这次扫描中优先选取各类占用较大的目录，跳过已保存和重叠位置。最多保存
-        32 个。勾选后即可扫描，无需保存。
-      </p>
-      <div class="recommend-list">
-        <label v-for="r in suggested" :key="r.path"
-          ><input
-            type="checkbox"
-            :checked="accepted.includes(r.index)"
-            @change="
-              if (rows.length && !useRecommended) {
-                useRecommended = true;
-                skipped = suggested.map((s) => s.path);
-              }
-              skipped = skipped.includes(r.path)
-                ? skipped.filter((p) => p !== r.path)
-                : [...skipped, r.path];
-            "
-          /><span
-            ><b>{{ r.title }}</b> · {{ r.marker }}<br />{{ r.path }}</span
-          ></label
-        >
-      </div>
-      <div class="inv-buttons">
+    <section class="choice-list" v-show="rows.length">
+      <div class="inv-bar">
+        <small>已选择 {{ selected.length }} 个常用目录</small>
         <button
-          class="outline"
+          class="inv-link"
+          :disabled="busy || inventory.busy"
           @click="
-            skipped = accepted.length ? suggested.map((r) => r.path) : [];
-            useRecommended = true;
+            selected = selected.length
+              ? []
+              : rows.filter((r) => r.label).map((r) => r.id)
           "
         >
-          {{ accepted.length ? "取消全选" : "全部选择" }}
+          {{ selected.length ? "清空选择" : "全选常用目录" }}
         </button>
-        <button
-          class="outline"
-          :disabled="busy || !accepted.length || catalog?.loadingSuggestions()"
-          @click="catalog?.saveSuggestions(accepted)"
-        >
-          另存为常用目录（{{ accepted.length }}）
-        </button>
-      </div>
-      <p role="status" v-if="catalog?.message()">{{ catalog.message() }}</p>
-    </details>
-    <p role="status" v-if="message">{{ message }}</p>
-    <p role="status" v-else-if="catalog?.message() && !suggested.length">
-      {{ catalog.message() }}
-    </p>
-    <p role="alert" v-if="overlap">
-      已选目录相互包含。请保留上层目录或只选择需要的子目录。
-    </p>
-    <p v-if="inventory.state.remaining_roots" role="status">
-      当前目录之后还有 {{ inventory.state.remaining_roots }} 个目录待扫描
-    </p>
-    <p role="status" v-if="busy || error">{{ error || "正在核对本机设置…" }}</p>
-    <p v-else-if="!rows.length && !suggested.length">
-      {{
-        catalog?.loadingSuggestions()
-          ? "正在整理推荐目录…"
-          : "还没有常用目录。可以添加文件夹、导入备份或先扫描磁盘。"
-      }}
-    </p>
-    <section class="choice-list">
-      <div class="inv-bar">
-        <b
-          >本次已选 {{ total }} 个目录{{
-            inventory.withDocker ? " + Docker" : ""
-          }}</b
-        >
-        <div class="inv-buttons">
-          <button
-            data-refresh-choices
-            class="inv-link"
-            :disabled="busy"
-            @click="run('list')"
-          >
-            刷新目录
-          </button>
-          <button
-            class="inv-link"
-            :disabled="busy || inventory.busy"
-            @click="
-              selected = selected.length
-                ? []
-                : rows.filter((r) => r.label).map((r) => r.id)
-            "
-          >
-            {{ selected.length ? "取消全选" : "全选常用目录" }}
-          </button>
-        </div>
       </div>
       <details
         v-for="g in groups"
         :key="g.name"
-        :open="groups.length === 1"
+        :open="true"
         class="scope-group"
       >
         <summary>
@@ -407,82 +415,168 @@ onBeforeUnmount(() => {
               @change="select(row.id, $event)"
               type="checkbox"
               :disabled="busy || !row.label || inventory.busy"
-            />{{ row.label || "当前用户无法解密此记录" }}</label
+            /><span
+              ><b>{{ row.label ? basename(row.label) : "目录不可用" }}</b
+              ><small>{{ row.label }}</small></span
+            ></label
           >
-          <button
-            :disabled="
-              busy ||
-              !row.label ||
-              inventory.busy ||
-              inventory.state.paused ||
-              !inventory.state.ready
-            "
-            @click="run('start', row.id)"
-          >
-            扫描此目录
-          </button>
-          <button
-            :disabled="busy || inventory.busy"
-            @click="run('remove', row.id)"
-          >
-            移除
-          </button>
-          <button
-            v-if="inventory.state.model_batch && row.label"
-            :disabled="busy"
-            @click="models(row)"
-          >
-            本批模型
-          </button>
+          <small>{{ occupied(row.label) }}</small>
+          <details class="folder-menu">
+            <summary :aria-label="'目录操作 ' + row.label">
+              <Ellipsis />
+            </summary>
+            <div
+              @click="
+                (
+                  $event.currentTarget as HTMLElement
+                ).parentElement?.removeAttribute('open')
+              "
+            >
+              <button
+                :disabled="
+                  busy ||
+                  !row.label ||
+                  inventory.busy ||
+                  inventory.state.paused ||
+                  !inventory.state.ready
+                "
+                @click="run('start', row.id)"
+              >
+                扫描此目录
+              </button>
+              <button
+                :disabled="busy || inventory.busy"
+                @click="run('remove', row.id)"
+              >
+                移除
+              </button>
+              <button
+                v-if="inventory.state.model_batch && row.label"
+                :disabled="busy"
+                @click="models(row)"
+              >
+                本批模型
+              </button>
+            </div>
+          </details>
         </div>
       </details>
-      <label class="scope-docker"
-        ><input
-          type="checkbox"
-          v-model="inventory.withDocker"
-          :disabled="busy || inventory.busy"
-        /><i class="inv-symbol"><Boxes /></i><b>Docker Desktop</b
-        ><span>单独确认 · 容器默认保护</span></label
-      >
     </section>
-    <div class="inv-foot">
-      <div>
-        <b>{{ total }} 个目录{{ inventory.withDocker ? " + Docker" : "" }}</b>
-        <small v-if="total > 32">最多一次扫描 32 个位置，请减少勾选。</small
-        ><small v-else>只扫描以上勾选的位置。未勾选的目录保留在清单中。</small>
+    <section v-if="suggested.length" class="recommended">
+      <div class="inv-bar">
+        <h3>
+          为你推荐 <small>{{ suggested.length }}</small>
+        </h3>
+        <button
+          class="inv-link"
+          :disabled="busy"
+          @click="chosen = accepted.length ? [] : suggested.map((r) => r.path)"
+        >
+          {{
+            accepted.length
+              ? "清空推荐选择"
+              : "全选推荐（" + suggested.length + "）"
+          }}
+        </button>
+      </div>
+      <div class="recommend-list">
+        <label
+          v-for="r in expanded ? suggested : suggested.slice(0, 5)"
+          :key="r.path"
+        >
+          <input
+            type="checkbox"
+            v-model="chosen"
+            :value="r.path"
+            :disabled="busy || inventory.busy"
+          />
+          <span
+            ><b>{{ basename(r.path) }}</b> · {{ r.title
+            }}<small>{{ r.path }}</small></span
+          >
+          <small>{{ size?.(r.bytes) }}</small>
+        </label>
+      </div>
+      <button
+        v-if="suggested.length > 5"
+        class="inv-link show-all"
+        @click="expanded = !expanded"
+        :aria-expanded="expanded"
+      >
+        {{
+          expanded
+            ? "收起推荐"
+            : "查看其余 " + (suggested.length - 5) + " 个目录"
+        }}
+      </button>
+    </section>
+    <p v-else-if="catalog?.loadingSuggestions()" role="status">
+      正在整理推荐目录…
+    </p>
+    <label class="scope-docker"
+      ><input
+        type="checkbox"
+        v-model="inventory.withDocker"
+        :disabled="busy || inventory.busy"
+      /><Boxes :size="17" />同时检查 Docker Desktop
+      <small>单独确认</small></label
+    >
+    <div class="inv-foot folder-actions">
+      <div v-if="error || message || busy" class="feedback" aria-live="polite">
+        <span>{{ error || message || "正在核对目录…" }}</span>
+        <details v-if="failed.length">
+          <summary>查看 {{ failed.length }} 个不可用目录</summary>
+          <p v-for="path in failed" :key="path">{{ path }}</p>
+        </details>
+        <button v-if="failed.length" class="inv-link" @click="skipFailed">
+          跳过这些目录
+        </button>
+      </div>
+      <div class="selection">
         <details v-if="total">
-          <summary>查看本次范围</summary>
+          <summary>已选 {{ total }} 个目录</summary>
+          <p v-for="r in selectedRows" :key="r.id.join()">{{ r.label }}</p>
           <p
             v-for="r in suggested.filter((r) => accepted.includes(r.index))"
             :key="r.path"
           >
             {{ r.path }}
           </p>
-          <p
-            v-for="r in rows.filter((x) => selected.includes(x.id))"
-            :key="r.id.join()"
-          >
-            {{ r.label }}
-          </p>
         </details>
+        <span v-else>请选择要扫描的目录</span>
+        <small v-if="scanCount > 32">一次最多扫描 32 个位置</small>
+        <small v-else-if="scanCount < total"
+          >子目录随上层一起扫描，共 {{ scanCount }} 个位置</small
+        >
+        <small v-if="inventory.withDocker">包含 Docker</small>
       </div>
-      <button
-        data-scan-selected
-        class="primary"
-        :disabled="
-          busy ||
-          !total ||
-          total > 32 ||
-          overlap ||
-          inventory.stale ||
-          inventory.busy ||
-          inventory.state.paused ||
-          !inventory.state.ready
-        "
-        @click="run('start', selected[0], selected.slice(1))"
-      >
-        <ScanLine />扫描选中位置
-      </button>
+      <div class="inv-buttons">
+        <button
+          v-if="accepted.length"
+          class="outline"
+          data-save-selected
+          :disabled="busy || catalog?.loadingSuggestions()"
+          @click="run('save')"
+        >
+          加入常用目录（{{ accepted.length }}）
+        </button>
+        <button
+          data-scan-selected
+          class="primary"
+          :disabled="
+            busy ||
+            !scanCount ||
+            scanCount > 32 ||
+            inventory.stale ||
+            inventory.busy ||
+            inventory.state.paused ||
+            !inventory.state.ready
+          "
+          @click="startSelected"
+        >
+          <ScanLine />开始扫描
+        </button>
+      </div>
     </div>
     <section v-if="preview" data-model-page>
       <h3>{{ preview.root.label }} · 本批模型（只读）</h3>
@@ -614,8 +708,6 @@ details[data-scan-choices] > summary {
   cursor: pointer;
 }
 .recommend-list {
-  max-height: 34vh;
-  overflow: auto;
   margin: 14px 0;
 }
 .recommend-list label {
@@ -632,5 +724,99 @@ details[data-scan-choices] > summary {
 .recommend-list input {
   flex: none;
   margin-top: 3px;
+}
+.choice label span,
+.recommend-list label span {
+  flex: 1;
+  min-width: 0;
+}
+.choice small,
+.recommend-list small {
+  display: block;
+  line-height: 1.55;
+}
+.choice small:last-of-type,
+.recommend-list label > small {
+  flex: none;
+}
+.choice {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding-block: 10px;
+}
+.show-all {
+  margin: auto;
+}
+.folder-menu {
+  position: relative;
+  padding: 0;
+}
+.folder-menu summary {
+  display: flex;
+  padding: 7px;
+  align-items: center;
+}
+.folder-menu > div {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  padding: 5px;
+  border: 1px solid #e6deef;
+  background: white;
+  border-radius: 12px;
+  box-shadow: 0 6px 24px #29145222;
+  z-index: 5;
+  min-width: 142px;
+}
+.folder-menu button {
+  width: 100%;
+  white-space: nowrap;
+}
+.folder-menu button:hover {
+  background: #f4f1fa;
+}
+.inv-foot.folder-actions {
+  position: sticky;
+  bottom: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 18px;
+  box-shadow: 0 4px 24px #32145818;
+  border-color: #ded6ef;
+}
+.folder-actions .feedback {
+  flex-basis: 100%;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.folder-actions details[open] {
+  max-height: 28vh;
+  overflow: auto;
+}
+.folder-actions .selection {
+  flex: 1 1 152px;
+}
+.folder-actions .inv-buttons {
+  flex-wrap: wrap;
+}
+.folder-actions summary {
+  margin: 0;
+}
+.recommended h3 {
+  margin: 0;
+}
+.scope-docker {
+  font-size: 14px;
+}
+@media (max-width: 850px) {
+  .choice {
+    padding-left: 12px;
+  }
+  .folder-actions .inv-buttons button {
+    padding-inline: 10px;
+  }
 }
 </style>

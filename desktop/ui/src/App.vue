@@ -47,6 +47,7 @@ import {
 } from "@lucide/vue";
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
+import {scanTime} from "./scanTime";
 import ScanTreemap from "./ScanTreemap.vue";
 import DuplicateCheck from "./DuplicateCheck.vue";
 import SpaceDetails from "./SpaceDetails.vue";
@@ -271,19 +272,39 @@ const activePane = computed(
 const category = ref("map");
 const duplicatePanel = ref(false);
 function driveSource(range: string) {
-  const root = range.split(" · ")[1];
+  const root = rangePath(range);
   return store.history.find(
     (s) =>
       s.available &&
       ["partial", "complete"].includes(s.status) &&
       s.ranges?.some(
-        (r) => r.split(" · ").at(-1)?.toLowerCase() === root?.toLowerCase(),
+        (r) => rangePath(r).toLowerCase() === root.toLowerCase(),
       ),
   );
 }
+const clockNow=ref(new Date());
+let dateTimer:number;
+onMounted(()=>{dateTimer=window.setInterval(()=>clockNow.value=new Date(),60000)});
+onUnmounted(()=>window.clearInterval(dateTimer));
+const drives=computed(()=>(store.combined?.ranges??[]).flatMap(range=>{
+  const scan=driveSource(range);
+  const name=range.split(" · ")[0];
+  const stale=!!scan && clockNow.value.getTime()-scan.started*1000>=7*86400000;
+  return scan?[{range,scan,name,caption:name.replace(/^([a-z])盘$/i,"$1:"),stale}]:[];
+}));
+const currentDrive=computed(()=>store.last?.id===store.combined?.id?drives.value.find(d=>d.name===store.mapDirs[0]):undefined);
+const shownScan=computed(()=>currentDrive.value?.scan??store.last);
+const resultIssue=computed(()=>{
+  const scan=shownScan.value;
+  if (!scan || store.archived) return "";
+  if (scan.available===false)return "明细已失效";
+  const issue=[scan.errors?scan.errors+" 项无法读取":"",scan.offline?scan.offline+" 项离线":""].filter(Boolean).join("，") || (scan.status==="partial"?"扫描部分完成":"");
+  return issue && currentDrive.value ? "来源扫描 · "+issue : issue;
+});
 const combinedSources = computed(() => {
   const sources = new Map<number, { scan: (typeof store.history)[number]; roots: string[] }>();
   for (const range of store.combined?.ranges ?? []) {
+    if(currentDrive.value && range!==currentDrive.value.range)continue;
     const scan = driveSource(range);
     if (!scan) continue;
     if (!sources.has(scan.id)) sources.set(scan.id, { scan, roots: [] });
@@ -293,6 +314,7 @@ const combinedSources = computed(() => {
 });
 async function browseDrive(range: string) {
   if (store.last?.id !== store.combined?.id) await store.reopen(null);
+  store.modelsOnly=false;
   store.mapDirs = [range.split(" · ")[0]];
   store.filter = "";
 }
@@ -352,7 +374,7 @@ function rangeSummary(ranges?: string[]) {
     .join(" · ");
 }
 const visibleRanges = computed(() =>
-  (store.last?.ranges ?? [])
+  (currentDrive.value?[currentDrive.value.range]:(store.last?.ranges ?? []))
     .map(rangePath)
     .filter((path) =>
       path.toLowerCase().includes(rangeSearch.value.trim().toLowerCase()),
@@ -370,6 +392,10 @@ const savedPanel = ref<InstanceType<typeof ScanChoices>>();
 watch(savedPanel, (panel) => {
   if (panel && activePane.value === "scope") panel.show();
 });
+function windowToTop(){
+  nextTick(()=>document.querySelector(".inventory-view")?.scrollTo?.({top:0}));
+
+}
 async function scopePanel() {
   pane.value = "scope";
   await nextTick();
@@ -913,11 +939,11 @@ onUnmounted(() => {
     <header>
       <div>
         <h1>{{ historyView ? "扫描历史" : "文件盘点" }}</h1>
-        <span>{{
+        <span :title="!historyView && shownScan ? date(shownScan.started):undefined">{{
           historyView
             ? "按磁盘查看最近结果，展开可查看早期记录"
-            : store.last
-              ? "上次扫描 · " + date(store.last.started)
+            : shownScan
+              ? (store.archived?"历史快照 · 盘点开始于 ":historyPoint?.id===shownScan.id?"盘点开始于 ":currentDrive?currentDrive.name+" · ":store.last?.id && store.last.id<0?"各盘最近扫描 · 最近更新 ":"上次扫描 · ") + scanTime(shownScan.started,clockNow)
               : "选择要检查的范围，自动发现以后需要关注的位置。"
         }}</span>
       </div>
@@ -1005,7 +1031,7 @@ onUnmounted(() => {
         选择磁盘
       </button>
       <button :aria-pressed="activePane === 'scope'" @click="scopePanel">
-        {{ store.last ? "扫描范围" : "自定义目录" }}
+        常用目录
       </button>
       <button
         v-if="store.last"
@@ -1076,6 +1102,8 @@ onUnmounted(() => {
         v-if="!historyView"
         v-show="activePane === 'scope'"
         ref="savedPanel"
+        :size="size"
+        @started="pane='results';category='map';windowToTop()"
         :catalog="catalogPanel"
         :scan-id="store.last?.id"
         @changed="diskPanel?.reconcileChoices($event);projectPanel?.updateChoices($event)"
@@ -1154,70 +1182,24 @@ onUnmounted(() => {
       </section>
     </template>
     <div v-else-if="store.last" v-show="activePane === 'results'">
-      <div class="drive-history" v-if="store.combined">
-        <button
-          class="outline"
-          :aria-pressed="store.last.id < 0"
-          @click="store.reopen(null)"
-        >
-          所有磁盘
-        </button>
-        <template v-for="range in store.combined.ranges" :key="range">
-          <button
-            v-if="driveSource(range)"
-            class="outline"
-            :aria-pressed="store.mapDirs[0] === range.split(' · ')[0]"
-            @click="browseDrive(range)"
-          >
-            {{ range.split(" · ")[0] }} ·
-            {{ date(driveSource(range)!.started) }}
-          </button>
-        </template>
-      </div>
-      <div class="inv-bar result-head">
-        <div class="scan-brief">
-          <div class="range-title">
-            <span>{{
-              store.archived
-                ? "历史快照 · 只读"
-                : store.last.id < 0
-                  ? "各盘最近一次扫描"
-                  : "最新扫描"
-            }}</span><span>{{ rangeSummary(store.last.ranges) }}</span>
-          </div>
-          <small
-            >{{ store.last.id < 0 ? "最近更新" : "盘点开始于" }}
-            {{ date(store.last.started) }} ·
-
-            {{ labels[store.last.status] }}</small
-          >
-          <div class="inv-buttons">
-            <button
-              class="inv-link"
-              @click="
-                rangeSearch = '';
-                rangeDialog?.showModal();
-              "
-            >
-              本次范围
-            </button>
-            <button class="inv-link" @click="rules?.showModal()">
-              AI 目录发现范围
-            </button>
-          </div>
+      <div class="result-summary">
+        <div class="drive-history" v-if="drives.length" role="group" aria-label="磁盘">
+          <button :aria-pressed="store.last.id < 0 && !currentDrive" @click="store.reopen(null)">全部</button>
+          <button v-for="d in drives" :key="d.range" :aria-pressed="currentDrive?.range===d.range"
+            :title="d.name+' · '+date(d.scan.started)+' · '+labels[d.scan.status]+(d.stale?' · 已超过一周，建议重新扫描':'')"
+            @click="browseDrive(d.range)">{{d.caption}}<i v-if="d.stale" aria-label="已超过一周"></i></button>
         </div>
-        <button
-          v-if="store.archived"
-          class="outline"
-          @click="historyPoint = undefined; store.reopen(null)"
-        >
-          返回最新结果
-        </button>
-        <button v-else class="disk-entry" @click="pane = 'disk'">
-          <span>全盘扫描 <small>选择磁盘，发现新目录</small></span
-          ><img src="./scan-folder.svg" alt="" />
-        </button>
+        <span v-if="!currentDrive">{{store.last.id<0?drives.length+" 个磁盘":rangeSummary(store.last.ranges)}} · {{size(store.last.bytes)}}</span>
+        <span v-if="shownScan" :title="currentDrive?'状态按来源扫描统计':undefined">{{labels[shownScan.status]}}</span>
+        <button class="inv-link" @click="rangeSearch='';rangeDialog?.showModal()">本次范围</button>
+        <button v-if="store.archived" class="outline" @click="historyPoint=undefined;store.reopen(null)">返回最新结果</button>
+        <details class="result-more">
+          <summary aria-label="更多扫描选项">更多</summary>
+          <button class="inv-link" @click="rules?.showModal()">AI 目录发现范围</button>
+        </details>
       </div>
+      <details class="changes-summary">
+        <summary>查看空间变化和扫描统计</summary>
       <ScanChanges
         v-if="store.last.id > 0"
         :key="store.last.id"
@@ -1235,6 +1217,8 @@ onUnmounted(() => {
           :roots="roots"
         />
       </template>
+        <p v-if="!currentDrive">扫描文件总数 {{store.last.files.toLocaleString()}} · 扫描逻辑总量 {{size(store.last.bytes)}} <span v-if="store.last.allocated!=null"> · 扫描分配空间 {{size(store.last.allocated)}}</span></p>
+      </details>
       <dialog
         ref="rangeDialog"
         class="inv-dialog range-detail"
@@ -1253,30 +1237,15 @@ onUnmounted(() => {
         </ul>
         <p v-else>{{ rangeSearch ? "没有匹配的路径" : "未记录范围" }}</p>
         <p>
-          排除 {{ store.last.excluded }} · 跳过链接 {{ store.last.links }} ·
-          离线 {{ store.last.offline }} · 无法读取 {{ store.last.errors }}
+          {{currentDrive?"来源扫描 · ":""}}排除 {{ shownScan?.excluded }} · 跳过链接 {{ shownScan?.links }} ·
+          离线 {{ shownScan?.offline }} · 无法读取 {{ shownScan?.errors }}
         </p>
         <p v-if="store.last.quick">未读取文件内容，未核实分配空间。</p>
         <button class="primary" @click="rangeDialog?.close()">知道了</button>
       </dialog>
-      <div
-        v-if="!store.archived && scanReason"
-        class="notice result-help"
-        role="status"
-      >
-        <div>
-          {{ scanReason }}。已读取的文件可以查看和分类。展开失败位置可单独重扫。
-          <small
-            v-if="
-              store.last.status === 'partial' &&
-              store.history.some((row) => row.status === 'complete')
-            "
-            >已保留上次完整基线</small
-          >
-        </div>
-      </div>
       <ScanCatalog
         ref="catalogPanel"
+        :issue="resultIssue"
         :key="store.last.id"
         :id="store.last.id"
         :size="size"
@@ -1293,50 +1262,6 @@ onUnmounted(() => {
         @environment="section = 'environment'"
       />
       <div v-show="category === 'map'">
-        <div class="stats" v-if="!store.mapDirs.length">
-          <div>
-            <span>扫描文件总数</span
-            ><strong>{{ store.last.files.toLocaleString() }}</strong>
-          </div>
-          <div>
-            <span>扫描逻辑总量</span
-            ><strong>{{ size(store.last.bytes) }}</strong>
-          </div>
-          <div
-            v-if="store.last.allocated != null"
-            title="按路径统计，硬链接可能重复计入"
-          >
-            <span>扫描分配空间</span
-            ><strong>{{ size(store.last.allocated) }}</strong>
-          </div>
-        </div>
-        <small v-if="store.last.id < 0"
-          >以下整次扫描分析仅针对最近扫描的范围
-          {{ rangeSummary(store.latest?.ranges) }}。</small
-        >
-        <ExplainScan
-          v-if="!store.archived && store.latest"
-          :key="store.last.id"
-          :id="store.latest.id"
-          :started="store.latest.started"
-          :status="store.latest.status"
-        />
-        <p class="meta" v-if="store.last.mft_directories != null">
-          <template v-if="store.last.mft_directories">
-            MFT 索引覆盖 {{ store.last.mft_directories }} 个目录
-          </template>
-          <template v-else-if="store.last.journal_directories != null">
-            已用 USN 更新本地索引
-          </template>
-          <template v-else>未使用 MFT，已按普通权限盘点</template>
-        </p>
-        <p class="meta" v-if="store.last.journal_directories != null">
-          NTFS 变更日志 · 本次枚举 {{ store.last.journal_directories }} 个目录
-        </p>
-        <p class="meta" v-if="store.last.usn_checked">
-          已核对 {{ store.last.usn_checked }} 个文件的 USN，复用
-          {{ store.last.reused }} 个哈希
-        </p>
         <section class="inventory-results">
           <p v-if="store.modelsOnly" class="meta">
             按相对路径、扩展名和大小筛选，包含下载片段、停用文件和缓存候选。精度来自文件名，未解析模型张量。模型驻留和推理活动未知。
@@ -1401,10 +1326,10 @@ onUnmounted(() => {
               <details class="scan-counts">
                 <summary>扫描统计</summary>
                 <p>
-                  排除 {{ store.last.excluded.toLocaleString() }} · 跳过链接
-                  {{ store.last.links.toLocaleString() }} · 离线
-                  {{ store.last.offline.toLocaleString() }} · 无法读取
-                  {{ store.last.errors.toLocaleString() }}
+                  排除 {{ shownScan?.excluded.toLocaleString() }} · 跳过链接
+                  {{ shownScan?.links.toLocaleString() }} · 离线
+                  {{ shownScan?.offline.toLocaleString() }} · 无法读取
+                  {{ shownScan?.errors.toLocaleString() }}
                 </p>
                 <p>
                   <span v-if="store.last.id < 0"
@@ -1414,6 +1339,35 @@ onUnmounted(() => {
               </details>
             </template>
           </ScanTreemap>
+          <details class="scan-extra" v-if="!store.archived && store.latest"><summary>分析最近一次扫描</summary>
+        <small v-if="store.last.id < 0"
+          >以下整次扫描分析仅针对最近扫描的范围
+          {{ rangeSummary(store.latest?.ranges) }}。</small
+        >
+        <ExplainScan
+          v-if="!store.archived && store.latest"
+          :key="store.last.id"
+          :id="store.latest.id"
+          :started="store.latest.started"
+          :status="store.latest.status"
+        />
+        <p class="meta" v-if="store.last.mft_directories != null">
+          <template v-if="store.last.mft_directories">
+            MFT 索引覆盖 {{ store.last.mft_directories }} 个目录
+          </template>
+          <template v-else-if="store.last.journal_directories != null">
+            已用 USN 更新本地索引
+          </template>
+          <template v-else>未使用 MFT，已按普通权限盘点</template>
+        </p>
+        <p class="meta" v-if="store.last.journal_directories != null">
+          NTFS 变更日志 · 本次枚举 {{ store.last.journal_directories }} 个目录
+        </p>
+        <p class="meta" v-if="store.last.usn_checked">
+          已核对 {{ store.last.usn_checked }} 个文件的 USN，复用
+          {{ store.last.reused }} 个哈希
+        </p>
+          </details>
           <SpaceDetails
             :key="selection?.path"
             v-if="selection"
@@ -1547,14 +1501,16 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.drive-history {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-.drive-history [aria-pressed="true"] {
-  background: #eee8fa;
-  color: #5736a4;
-}
+.result-summary,.drive-history{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.result-summary{font-size:14px;gap:12px;color:#625b72}
+.drive-history{background:#ece8f5;padding:4px;border-radius:12px;gap:2px;max-width:100%}
+.drive-history button{min-width:46px;justify-content:center;padding:6px 12px;color:#42395b;gap:5px}
+.drive-history button:hover{background:#fff9}
+.drive-history [aria-pressed="true"] {background:#6242b5;color:white}
+.drive-history i{width:7px;height:7px;background:#f39227;border-radius:50%}
+.changes-summary,.result-more,.scan-extra{font-size:14px;color:#574b72}
+.changes-summary{margin:8px 0 12px}
+.scan-extra{margin:14px 0}
+.result-summary summary,.changes-summary summary,.scan-extra summary{cursor:pointer}
+.result-summary .inv-link {padding:5px}
 </style>

@@ -28,6 +28,7 @@ fn worker_image() -> witchup_core::Result<Image> {
 mod activity;
 mod applications;
 mod choices;
+mod folder_confirm;
 mod cleanup;
 mod diagnostics;
 mod docker;

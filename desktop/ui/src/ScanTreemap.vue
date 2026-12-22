@@ -10,7 +10,6 @@ import {
   ScanLine,
   ArrowUp,
   ChevronRight,
-  CircleAlert,
 } from "@lucide/vue";
 
 import { useInventory } from "./inventory";
@@ -23,7 +22,7 @@ const ranking = defineModel<boolean>("ranking", { required: true });
 const dirs = computed(() => store.mapDirs);
 const root = ref<HTMLElement>();
 watch(dirs, (next, old) => {
-  if (!next.length && old.length && !restore) {
+  if (((!next.length && old.length) || (next.length===1 && old[0]!==next[0] && old.length)) && !restore) {
     offset.value = 0;
     parents.length = 0;
   }
@@ -309,10 +308,6 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
     </div>
     <slot name="duplicates" />
     <div class="result-status">
-      <span v-if="store.last?.status === 'partial'"
-        ><CircleAlert />部分完成 ·
-        排名仅包含已读取的文件，未读取的项目可能更大。</span
-      >
       <slot name="counts" />
     </div>
     <p v-if="filtered" class="meta">

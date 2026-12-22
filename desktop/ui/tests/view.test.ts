@@ -1964,6 +1964,7 @@ it("opens the AI scope dialog outside the hidden disk pane", async () => {
     const modal = view.get('dialog[aria-labelledby="ai-scope-title"]').element as HTMLDialogElement;
     modal.showModal = () => { modal.open = true; };
     modal.close = () => { modal.open = false; };
+    await view.get(".result-more summary").trigger("click");
     const open = view.findAll("button").find(b => b.text() === "AI 目录发现范围" && b.isVisible());
     await open!.trigger("click");
     expect(modal.open).toBe(true);
@@ -1978,11 +1979,12 @@ it("keeps multi-folder results compact and the disk illustration reachable", asy
   const view = mount(App);
   try {
     await flushPromises();
-    expect(view.get(".result-head").text()).toContain("F 盘 · 32 个目录");
-    expect(view.get(".result-head").text()).not.toContain("dir31");
+    expect(view.get(".result-summary").text()).toContain("F 盘 · 32 个目录");
+    expect(view.get(".result-summary").text()).not.toContain("dir31");
     await view.get(".range-detail input").setValue("dir31");
     expect(view.findAll(".range-detail li")).toHaveLength(1);
-    await view.get(".disk-entry").trigger("click");
+    expect(view.find(".disk-entry").exists()).toBe(false);
+    await view.findAll(".inv-tabs button").find(b=>b.text()==="全盘扫描")!.trigger("click");
     expect(view.get(".inv-hero img").exists()).toBe(true);
   } finally { view.unmount(); }
 });
@@ -2108,4 +2110,25 @@ it("routes a tray or notification activation to the patrol report without enabli
     expect(view.text()).toContain("D 盘容量紧张");
     expect(mock.mock.calls.filter(([op])=>op==="patrol").map(([,args])=>args.action.kind)).toEqual(["read"]);
   } finally {view.unmount();}
+});
+
+it("selects just one compact drive and reports its own scan time",async()=>{
+ const started=Math.floor(Date.now()/1000);
+ const c={...summary,id:1,ranges:["C:\\"],available:true,started:started-8*86400}
+ const d={...summary,id:2,ranges:["D:\\"],available:true,started}
+ const both={...summary,id:-2,ranges:["C盘 · C:\\","D盘 · D:\\"],available:true,started}
+ mock.mockImplementation(async op=>op==="snapshot"?init:op==="scans"?[d,c,both]:[]);
+ const v=mount(App);
+ try {
+   await flushPromises();
+   const buttons=v.findAll(".drive-history button");
+   expect(buttons.map(b=>b.text())).toEqual(["全部","C:","D:"]);
+   expect(buttons[1].attributes("title")).toContain("已超过一周");
+   for(const i of [1,2,0]){
+     await buttons[i].trigger("click"); await flushPromises();
+     expect(v.findAll('.drive-history [aria-pressed=true]').map(b=>b.text())).toEqual([buttons[i].text()]);
+     expect(useInventory().mapDirs).toEqual(i?[i===1?"C盘":"D盘"]:[]);
+     expect(v.get(".inventory-view header").text()).toContain(i===1?"C盘":i===2?"D盘":"最近更新");
+   }
+ }finally{v.unmount()}
 });
