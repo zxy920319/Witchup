@@ -333,6 +333,8 @@ A hold locks the original Git registration and moves the directory beside it wit
 
 ### Checking inactive legacy backups
 
+Run `python -I validation/portable.py --retired-staging` with the debug smoke build. This checks a fresh profile and two launches using a synthetic interrupted queue. Existing source files, copies and incomplete files remain in place. The application does not resume these operations.
+
 In 旧版备份核对, select closed standalone copies from a single installation. Use a separate run for each Assistant variant. The native picker allows up to 16 files totaling 64 MiB. Keep the original file names. Supported inputs include settings.json, known_runtime.json, scopes.json, bench.json, worktree-inventory-v1.json, jobs.json, win32-x64.json, job.json, home.json, timeline.sqlite, actions.db, activity.sqlite, executions.sqlite and reviews.sqlite. SQLite backups must use rollback journal format with no journal, WAL or shared memory companions. User-selected review omits device and model credentials and encrypted edit batches. It checks two repeat imports against independent memory restores and returns only aggregate counts. No pending entry enables an action.
 
 ### Reviewing build inputs

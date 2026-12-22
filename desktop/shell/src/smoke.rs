@@ -33,7 +33,7 @@ pub fn directory(tmp: &tempfile::TempDir) -> witchup_core::Result<std::path::Pat
     let dir = std::env::temp_dir().join(format!("witchup-smoke-{id}"));
     if std::env::args_os().any(|a| a == "--desktop-proposal") {
         std::fs::create_dir(&dir)?;
-    } else if !std::env::args_os().any(|a| a == "--restore-test")
+    } else if !std::env::args_os().any(|a| a == "--restore-test" || a == "--backup-review-smoke")
         || !dir.join("witchup.db").is_file()
     {
         return Err("missing smoke database".into());
@@ -390,11 +390,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         }) {
             return Ok(94);
         }
-        w.eval("if(!document.querySelector('[data-staging]')) document.querySelector('[data-backups]')?.click()")?;
-        if !until(|| {
-            let _=w.eval("if(document.querySelector('[data-backup-check]') && !document.querySelector('[data-stage-cache]'))location.hash='backups'");
-            w.url().is_ok_and(|s| s.fragment() == Some("backups"))
-        }) {
+        if !backup_review_only(&w)? {
             return Ok(98);
         }
         let rows = witchup_core::page(&state.dir, first.id, "file with spaces", 0)?;
@@ -822,6 +818,28 @@ fn rebuild_during_scan(
 
 // Only the explicitly selected disposable smoke build drives the real buttons.
 
+fn backup_review_only(w: &tauri::WebviewWindow) -> witchup_core::Result<bool> {
+    w.eval(r#"(() => {
+        location.hash = 'staging';
+        window.__TAURI_INTERNALS__.invoke('stage_copy').then(
+          () => location.hash = 'unexpected-command',
+          error => {
+            if (/not found/i.test(String(error)) && !document.querySelector('[data-staging]')) {
+              document.querySelector('[data-backups]')?.click();
+              location.hash = 'command-removed';
+            }
+          }
+        );
+    })()"#)?;
+    Ok(until(|| {
+        let _ = w.eval(r#"if(location.hash === '#command-removed' &&
+            document.querySelector('[data-backup-check]') &&
+            !document.querySelector('[data-stage-cache], [data-stage-checkout]') &&
+            !document.body.textContent.includes('选择源和目标')) location.hash='backups'"#);
+        w.url().is_ok_and(|s| s.fragment() == Some("backups"))
+    }))
+}
+
 fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i32> {
     if std::env::args().any(|a| a == "--second") {
         return Ok(71);
@@ -832,6 +850,9 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let Some(w) = app.get_webview_window("main") else {
         return Ok(73);
     };
+    if std::env::args_os().skip(1).eq(["--backup-review-smoke"]) {
+        return Ok(if backup_review_only(&w)? { 0 } else { 98 });
+    }
     let reveal=std::env::args_os().skip(1).eq(["--space-reveal"]);
     if reveal || std::env::args_os().skip(1).eq(["--space-smoke"]) {
         let desktop=app.state::<Arc<Desktop>>();
@@ -1175,11 +1196,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(114);
     }
-    w.eval("if(!document.querySelector('[data-staging]')) document.querySelector('[data-backups]')?.click()")?;
-    if !until(|| {
-        let _=w.eval("if(document.querySelector('[data-backup-check]') && !document.querySelector('[data-stage-cache]'))location.hash='backups'");
-        w.url().is_ok_and(|s| s.fragment() == Some("backups"))
-    }) {
+    if !backup_review_only(&w)? {
         return Ok(98);
     }
     let rows = witchup_core::page(&state.dir, first.id, "file with spaces", 0)?;
