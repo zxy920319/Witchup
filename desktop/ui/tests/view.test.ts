@@ -89,6 +89,7 @@ it("keeps the metric, range and file filter through a round trip, with one activ
     .mockResolvedValueOnce(init)
     .mockResolvedValueOnce([summary])
     .mockResolvedValueOnce([row])
+    .mockResolvedValueOnce({ choices: [], plan: { roots: [], alerts: false }, rows: [] })
     .mockResolvedValueOnce(7)
     .mockResolvedValueOnce(readings)
     .mockResolvedValue(undefined);
@@ -1418,6 +1419,7 @@ it("retains monitor filters only and requires a fresh opt-in after visiting Vaul
           },
         ],
       };
+    if (op === "patrol") return { choices: [], plan: { roots: [], alerts: false }, rows: [] };
     if (op === "start_local") return ++id;
     if (op === "read_local")
       return [
@@ -2064,11 +2066,11 @@ it("controls patrol in system monitoring without starting CPU monitoring", async
     if (op === "snapshot") return { ...init, sequence, patrol_enabled: enabled };
     if (op === "scans") return [];
     if (op === "patrol") {
-      if (args.action.kind !== "read") {
+      if (args.action.kind !== "summary") {
         enabled = args.action.kind === "enable";
         sequence++;
       }
-      return { rows: [], choices: [], plan: { alerts: enabled, root: null } };
+      return { rows: [], choices: [{label:"D:/Work"}], plan: { alerts: enabled, root: null } };
     }
   });
   const view = mount(App);
@@ -2085,7 +2087,7 @@ it("controls patrol in system monitoring without starting CPU monitoring", async
     await flushPromises();
     expect(toggle.attributes("aria-checked")).toBe("false");
     expect(view.find("[data-monitor-start]").exists()).toBe(true);
-    expect(mock.mock.calls.filter(([op]) => op === "patrol").map(([,args]) => args.action.kind)).toEqual(["read", "enable", "stop"]);
+    expect(mock.mock.calls.filter(([op]) => op === "patrol").map(([,args]) => args.action.kind)).toEqual(["summary", "enable", "stop"]);
   } finally {
     view.unmount();
   }
