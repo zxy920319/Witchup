@@ -46,7 +46,11 @@ type Cache = {
 };
 type Preview = {
   files: { number: number; rows: FileRow[] } | null;
-  partial: boolean;
+  page?: {
+    more: boolean;
+    visited: number;
+    skipped: [string, string, number | null][];
+  } | null;
   caches: [string, Cache | null, boolean][];
 };
 type Resource = {
@@ -97,7 +101,7 @@ const groups = [
   {
     id: "files",
     name: "临时文件与日志",
-    help: "当前用户 Temp 顶层 · 最多预览 200 个候选，默认隔离，可恢复",
+    help: "当前用户 Temp 顶层 · 按时间筛选，默认隔离，可恢复",
   },
   {
     id: "artifacts",
@@ -152,6 +156,34 @@ const report = ref<Preview>(),
   docker = ref<Docker>(),
   issues = ref<string[]>([]),
   results = ref<string[]>([]);
+const filePage = ref(0),
+  skipPage = ref(0);
+const pageSize = 50;
+const reasonNames: Record<string, string> = {
+  busy: "正被占用",
+  denied: "无访问权限",
+  missing: "已移走或不存在",
+  unreadable: "无法读取",
+};
+const skipped = computed(() => report.value?.page?.skipped ?? []);
+const skippedSummary = computed(() => {
+  const counts = new Map<string, number>();
+  let bytes = 0,
+    unknown = 0;
+  for (const [, reason, n] of skipped.value) {
+    counts.set(reason, (counts.get(reason) ?? 0) + 1);
+    if (n == null) unknown++;
+    else bytes += n;
+  }
+  return (
+    [...counts]
+      .map(([key, n]) => reasonNames[key] + " " + n + " 项")
+      .join("、") +
+    " · 已知大小 " +
+    size(bytes) +
+    (unknown ? "，另有 " + unknown + " 项大小未知" : "")
+  );
+});
 const selected = ref<string[]>([]),
   permanent = ref(false),
   expired = ref(false);
@@ -200,7 +232,11 @@ const sections = computed(() =>
               label: f.relative,
               note:
                 size(f.bytes) +
-                (f.bytes === 0 ? " · 空文件，默认不选" : "") +
+                (f.bytes === 0
+                  ? " · 空文件，默认不选"
+                  : f.bytes >= 64 * 1024 * 1024
+                    ? " · 大文件"
+                    : "") +
                 (f.kind === "low" ? " · 可选永久清除" : " · 仅可隔离"),
               bytes: f.bytes,
               low: f.kind === "low",
@@ -384,6 +420,7 @@ const amount = computed(() =>
   size(files.value.reduce((n, i) => n + (i.bytes ?? 0), 0)),
 );
 const step = ref("");
+let touchedFiles = false;
 let epoch = 0,
   timer = 0;
 function cancelRead() {
@@ -406,6 +443,8 @@ function clear() {
       () => {},
     );
   if (docker.value) void invoke("close_docker").catch(() => {});
+  touchedFiles = false;
+  filePage.value = skipPage.value = 0;
   report.value = undefined;
   docker.value = undefined;
   targetIds.value = [];
@@ -441,13 +480,15 @@ function restoreSelection() {
       .filter(
         (i) =>
           !i.blocked &&
-          (draft.choices[i.key] ?? (g.id === "files" && !!i.bytes)),
+          (draft.choices[i.key] ??
+            (g.id === "files" && !touchedFiles && !!i.bytes)),
       )
       .slice(0, 20)
       .map((i) => i.key),
   );
 }
 function pick(items: Item[], on: boolean) {
+  if (items[0]?.key.startsWith("f:")) touchedFiles = true;
   let count = 0;
   for (const i of items)
     if (!i.blocked)
@@ -456,6 +497,11 @@ function pick(items: Item[], on: boolean) {
   restoreSelection();
 }
 function toggleItem(i: Item, on: boolean) {
+  if (i.key.startsWith("f:") && !touchedFiles) {
+    touchedFiles = true;
+    for (const key of selected.value)
+      if (key.startsWith("f:")) draft.choices[key] = true;
+  }
   draft.choices[i.key] = on;
   eraseTrees.value = false;
   allowUnmerged.value = false;
@@ -477,7 +523,7 @@ watch(
   () => [props.recent, props.days],
   () => {
     if (running.value) return;
-
+    filePage.value = 0;
     for (const key in draft.choices)
       if (!key.startsWith("f:") && !key.startsWith("o:"))
         delete draft.choices[key];
@@ -563,12 +609,44 @@ async function preview(pickRepo = false) {
           return;
         }
         report.value = p;
-        if (p.partial)
-          issues.value.push(
-            "部分临时文件正被占用、不可读或超过检查上限，已跳过。",
-          );
+        if (has("files") && !p.files)
+          issues.value.push("无法读取当前用户的 Temp 目录，未检查临时文件。");
+        while (report.value?.page?.more && p.files) {
+          review.value = true;
+          if (!touchedFiles) restoreSelection();
+          step.value =
+            "已检查 " +
+            report.value.page.visited.toLocaleString() +
+            " 个目录项";
+          const number = p.files.number;
+          const next = await invoke<Preview>("quick_inventory", {
+            files: true,
+            tools: false,
+            resume: number,
+          });
+          if (n !== epoch) {
+            void invoke("cleanup_discard", { number }).catch(() => {});
+            return;
+          }
+          if (
+            !next?.page ||
+            next.files?.number !== number ||
+            !report.value?.files
+          )
+            throw Error("expired");
+          report.value.files.rows.push(...next.files.rows);
+          report.value.page.skipped.push(...next.page.skipped);
+          report.value.page.visited = next.page.visited;
+          report.value.page.more = next.page.more;
+        }
       } catch {
         if (n !== epoch) return;
+        if (report.value?.page?.more) {
+          cancelRead();
+          issues.value = [];
+          issues.value.push("临时文件检查中断，请重新检查。");
+          return;
+        }
         issues.value.push("本机检查未完成，请确认没有其他扫描正在运行。");
       }
     }
@@ -640,6 +718,7 @@ async function preview(pickRepo = false) {
 async function execute() {
   if (
     !review.value ||
+    pending.value ||
     overlap.value ||
     !countSelected.value ||
     expired.value ||
@@ -899,6 +978,51 @@ async function execute() {
             :key="g.id"
             class="choices"
           >
+            <template v-if="g.id === 'files' && report?.page">
+              <div class="temp-info" role="status">
+                {{ report.page.more ? "正在检查" : "已检查" }}
+                {{ report.page.visited.toLocaleString() }} 个目录项 ·
+                符合时间范围 {{ g.items.length }} 个文件，共
+                {{ size(g.items.reduce((sum, i) => sum + (i.bytes ?? 0), 0)) }}
+              </div>
+              <details v-if="skipped.length">
+                <summary>
+                  <ChevronRight />跳过 {{ skipped.length }} 项（全部时间） ·
+                  {{ skippedSummary }}
+                </summary>
+                <div class="pager" v-if="skipped.length > pageSize">
+                  <button
+                    class="inv-link"
+                    :disabled="!skipPage"
+                    @click="skipPage--"
+                  >
+                    上一页
+                  </button>
+                  {{ skipPage + 1 }} /
+                  {{ Math.ceil(skipped.length / pageSize) }}
+                  <button
+                    class="inv-link"
+                    :disabled="(skipPage + 1) * pageSize >= skipped.length"
+                    @click="skipPage++"
+                  >
+                    下一页
+                  </button>
+                </div>
+                <div class="scroll" :key="skipPage">
+                  <div
+                    class="temp-info"
+                    v-for="([name, reason, n], idx) in skipped.slice(
+                      skipPage * pageSize,
+                      (skipPage + 1) * pageSize,
+                    )"
+                    :key="idx"
+                  >
+                    {{ name }} · {{ reasonNames[reason] }} ·
+                    {{ n == null ? "大小未知" : size(n) }}
+                  </div>
+                </div>
+              </details>
+            </template>
             <template v-if="g.id === 'artifacts' && targets.length">
               <div class="summary">
                 <strong
@@ -944,11 +1068,16 @@ async function execute() {
               </div>
               <small>以下是按时间筛选的零散文件，可能已计入目录占用。</small>
             </template>
-            <small v-if="!g.items.length">{{
-              g.id === "artifacts" && targets.length
-                ? "没有符合时间条件的零散文件"
-                : g.empty
-            }}</small>
+            <small
+              v-if="
+                !g.items.length && !(g.id === 'files' && report?.page?.more)
+              "
+              >{{
+                g.id === "artifacts" && targets.length
+                  ? "没有符合时间条件的零散文件"
+                  : g.empty
+              }}</small
+            >
             <template v-else>
               <div class="summary">
                 <span
@@ -993,11 +1122,41 @@ async function execute() {
               >
                 <summary>
                   <ChevronRight />查看明细{{
-                    g.items.length > 20 ? " · 每批最多 20 项" : ""
+                    g.items.length > 20 ? " · 每次清理最多 20 项" : ""
                   }}
                 </summary>
-                <div class="scroll">
-                  <div v-for="i in g.items" :key="i.key">
+                <div
+                  class="pager"
+                  v-if="g.id === 'files' && g.items.length > pageSize"
+                >
+                  <button
+                    class="inv-link"
+                    :disabled="!filePage"
+                    @click="filePage--"
+                  >
+                    上一页
+                  </button>
+                  {{ filePage + 1 }} /
+                  {{ Math.ceil(g.items.length / pageSize) }}
+                  <button
+                    class="inv-link"
+                    data-next-files
+                    :disabled="(filePage + 1) * pageSize >= g.items.length"
+                    @click="filePage++"
+                  >
+                    下一页
+                  </button>
+                </div>
+                <div class="scroll" :key="g.id === 'files' ? filePage : g.id">
+                  <div
+                    v-for="i in g.id === 'files'
+                      ? g.items.slice(
+                          filePage * pageSize,
+                          (filePage + 1) * pageSize,
+                        )
+                      : g.items"
+                    :key="i.key"
+                  >
                     <label
                       ><input
                         type="checkbox"
@@ -1082,7 +1241,7 @@ async function execute() {
       已选整个目录，请取消其中重复勾选的零散文件。
     </p>
     <div class="actions">
-      <div v-if="!review">
+      <div v-if="!review || pending">
         <b>{{
           pending
             ? step
@@ -1132,7 +1291,7 @@ async function execute() {
         }}
       </button>
       <button
-        v-if="review && !expired"
+        v-if="review && !expired && !pending"
         class="primary"
         data-quick-run
         :disabled="overlap || running || disabled || !countSelected"
@@ -1144,6 +1303,21 @@ async function execute() {
   </div>
 </template>
 <style scoped>
+.temp-info {
+  padding: 10px 16px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  color: #534d61;
+}
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+  padding: 8px 16px;
+  font-size: 14px;
+}
+
 .plan {
   font-size: 15px;
   line-height: 1.55;

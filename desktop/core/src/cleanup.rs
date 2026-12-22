@@ -300,7 +300,15 @@ pub struct Candidate {
     #[serde(skip)]
     digest: [u8; 32],
 }
+#[derive(Serialize)]
+pub struct TempPage {
+    pub visited: u64,
+    pub more: bool,
+    pub skipped: Vec<(String, &'static str, Option<u64>)>,
+}
 pub struct Preview {
+    cursor: Option<fs::ReadDir>,
+    visited: u64,
     grant: Grant,
     id: i64,
     temp_at: Option<std::time::Instant>,
@@ -353,31 +361,51 @@ pub fn cache_permitted(dir: &Path, kind: super::cache::Kind) -> Result<bool> {
 }
 
 impl Preview {
-    // Independent, consented, bounded inventory. No path is accepted from web content.
-    pub fn temporary(dir: &Path, live: impl Fn() -> bool) -> Result<(Self, bool)> {
-        let at = std::time::Instant::now();
-        let grant = Grant::local(&temp_root()?, &[dir.to_owned()], true)?;
+    pub fn temporary(dir: &Path) -> Result<Self> {
+        Self::start_temp(dir, &temp_root()?)
+    }
+    fn start_temp(dir: &Path, root: &Path) -> Result<Self> {
+        let grant = Grant::local(root, &[dir.to_owned()], true)?;
         let rs = rules(&database(dir)?)?;
-        let mut rows = Vec::new();
-        let mut partial = false;
-
-        let mut budget = 256u64 * 1024 * 1024;
-        for (i, item) in fs::read_dir(&grant.root)?.enumerate() {
-            if i % 128 == 0 && !live() {
+        let cursor = Some(fs::read_dir(&grant.root)?);
+        Ok(Self {
+            grant,
+            id: 0,
+            temp_at: None,
+            cursor,
+            visited: 0,
+            rs,
+            rows: vec![],
+        })
+    }
+    // Yield the directory cursor to the caller regularly, without truncating the scan.
+    pub fn next_temp(&mut self, dir: &Path, live: impl Fn() -> bool) -> Result<TempPage> {
+        self.grant.check_root()?;
+        let cursor = self.cursor.as_mut().ok_or("no scan")?;
+        let mut skipped = vec![];
+        let start = std::time::Instant::now();
+        for n in 0..512 {
+            if n % 32 == 0 && !live() {
                 return Err("cancelled".into());
             }
-            if i >= 10000 || rows.len() >= 200 || at.elapsed().as_secs() >= 20 {
-                partial = true;
+            if n > 0 && start.elapsed().as_millis() >= 120 {
                 break;
             }
+            let Some(item) = cursor.next() else {
+                self.cursor = None;
+                self.temp_at = Some(std::time::Instant::now());
+                break;
+            };
+            self.visited += 1;
             let Ok(item) = item else {
-                partial = true;
+                skipped.push((format!("目录项 #{}", self.visited), "unreadable", None));
                 continue;
             };
             let Ok(relative) = item.file_name().into_string() else {
+                skipped.push((format!("目录项 #{}", self.visited), "unreadable", None));
                 continue;
             };
-            let Ok(p) = relative_path(&grant, &relative) else {
+            let Ok(p) = relative_path(&self.grant, &relative) else {
                 continue;
             };
             if !matches!(
@@ -390,46 +418,57 @@ impl Preview {
             ) {
                 continue;
             }
-            let Ok(f) = open(&p, false) else {
-                partial = true;
-                continue;
-            };
-            let Some(kind) = eligible(dir, &p, &rs, &f) else {
-                continue;
-            };
-            let m = f.metadata()?;
-            if m.len() > budget || m.len() > 64 * 1024 * 1024 {
-                partial = true;
+            if self.rs.iter().any(|r| {
+                r.kind != "allow"
+                    && Path::new(&p.to_string_lossy().to_lowercase()).starts_with(&r.path)
+            }) {
                 continue;
             }
-            budget -= m.len();
-            let stamp = location_stamp(&f, &relative)?;
+            let metadata = item.metadata().ok();
+            if metadata.as_ref().is_some_and(|m| !m.is_file()) {
+                continue;
+            }
+            let f = match open(&p, false) {
+                Ok(f) => f,
+                Err(e) => {
+                    let reason = match e.raw_os_error() {
+                        Some(32 | 33) => "busy",
+                        Some(5) => "denied",
+                        Some(2 | 3) => "missing",
+                        _ => "unreadable",
+                    };
+                    skipped.push((relative, reason, metadata.map(|m| m.len())));
+                    continue;
+                }
+            };
+            let (Ok(m), Ok(stamp)) = (f.metadata(), location_stamp(&f, &relative)) else {
+                skipped.push((relative, "unreadable", metadata.map(|m| m.len())));
+                continue;
+            };
+            let Some(kind) = eligible(dir, &p, &self.rs, &f) else {
+                continue;
+            };
             let seconds =
-                |v: io::Result<std::time::SystemTime>| v.ok()?.elapsed().ok().map(|t| t.as_secs());
-            rows.push(Candidate {
-                entry: i as i64 + 1,
+                |t: io::Result<std::time::SystemTime>| t.ok()?.elapsed().ok().map(|d| d.as_secs());
+            self.rows.push(Candidate {
+                entry: self.visited as i64,
                 relative,
                 bytes: m.len(),
                 allocated: None,
                 kind,
                 stamp,
-                digest: [0; 32], // Metadata only until native confirmation.
+                digest: [0; 32],
                 created_seconds: seconds(m.created()),
                 idle_seconds: seconds(m.modified())
                     .zip(seconds(m.accessed()))
                     .map(|(a, b)| a.min(b)),
             });
         }
-        Ok((
-            Self {
-                grant,
-                id: 0,
-                temp_at: Some(at),
-                rs,
-                rows,
-            },
-            partial,
-        ))
+        Ok(TempPage {
+            visited: self.visited,
+            more: self.cursor.is_some(),
+            skipped,
+        })
     }
     pub fn inspect(dir: &Path, root: &Path, id: i64) -> Result<Self> {
         let grant = Grant::local(root, &[dir.to_owned()], true)?;
@@ -483,6 +522,8 @@ impl Preview {
             grant,
             id,
             temp_at: None,
+            cursor: None,
+            visited: 0,
             rs,
             rows,
         })
@@ -499,6 +540,9 @@ impl Preview {
         })
     }
     fn move_one(&self, dir: &Path, image: &Image, row: &Candidate, op: i64) -> Result<i64> {
+        if self.cursor.is_some() {
+            return Err("scan in progress".into());
+        }
         self.grant.check_root()?;
         let p = relative_path(&self.grant, &row.relative)?;
         let parent = p.parent().ok_or("parent")?;
@@ -820,4 +864,50 @@ mod recovery_tests {
         }
         Ok(())
     }
+}
+
+#[test]
+fn temporary_cursor_ignores_old_limits() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    add(dir, root.path(), "allow")?;
+    for i in 0..10001 {
+        File::create(root.path().join(format!("{i}.txt")))?;
+    }
+    for i in 0..525 {
+        File::create(root.path().join(format!("{i}.tmp")))?;
+    }
+    File::create(root.path().join("huge.log"))?.set_len(300 * 1024 * 1024)?;
+    let _locked = File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(root.path().join("locked.tmp"))?;
+    let mut p = Preview::start_temp(dir, root.path())?;
+    assert!(p.next_temp(dir, || false).is_err());
+    let mut pages = 0;
+    let mut skipped = vec![];
+    loop {
+        let page = p.next_temp(dir, || true)?;
+        pages += 1;
+        skipped.extend(page.skipped);
+        if !page.more {
+            break;
+        }
+    }
+    assert!(pages > 20);
+    assert_eq!(p.visited, 10528);
+    assert_eq!(p.rows.len(), 526);
+    assert_eq!(
+        p.rows.iter().map(|r| r.bytes).sum::<u64>(),
+        300 * 1024 * 1024
+    );
+    assert!(
+        skipped
+            .iter()
+            .any(|(name, reason, _)| name == "locked.tmp" && *reason == "busy")
+    );
+    Ok(())
 }

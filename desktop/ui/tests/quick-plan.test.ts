@@ -261,3 +261,73 @@ it("requires explicit selection and combines target and checkout removal", async
   expect(v.text()).toContain("已取消目录操作");
   v.unmount();
 });
+
+it("streams temp batches without losing selections or mixing skipped files with candidates", async () => {
+  const v = mount(Quick, { props });
+  const rows = Array.from({ length: 51 }, (_, i) => ({
+    ...report.files.rows[0],
+    entry: i + 1,
+    relative: i + ".tmp",
+    bytes: 300 * 1024 * 1024,
+  }));
+  let send!: (value: unknown) => void;
+  mock
+    .mockResolvedValueOnce({
+      files: { number: 88, rows },
+      caches: [],
+      page: { visited: 512, more: true, skipped: [["held.tmp", "busy", 7]] },
+    })
+    .mockImplementationOnce(() => new Promise((resolve) => (send = resolve)));
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("正在检查");
+  expect(v.text()).toContain("held.tmp");
+  expect(v.text()).toContain("正被占用");
+  expect(v.findAll("[data-item]")).toHaveLength(50);
+  expect(v.find("[data-quick-run]").exists()).toBe(false);
+  await v.get('[data-item="f:0.tmp"]').setValue(false);
+  await v.get("[data-next-files]").trigger("click");
+  await v.get('[data-item="f:50.tmp"]').setValue(true);
+  send({
+    files: {
+      number: 88,
+      rows: [{ ...rows[0], entry: 52, relative: "last.tmp" }],
+    },
+    page: {
+      more: false,
+      visited: 540,
+      skipped: [["denied.log", "denied", null]],
+    },
+  });
+  await flushPromises();
+  expect(v.text()).toContain("无访问权限");
+  expect(v.text()).toContain("last.tmp");
+  expect(v.text()).toContain("大文件");
+  expect(
+    (v.get('[data-item="f:50.tmp"]').element as HTMLInputElement).checked,
+  ).toBe(true);
+  expect(v.text()).toContain("已选 20 项");
+  v.unmount();
+});
+it("discards a cancelled cursor and ignores a late page", async () => {
+  const v = mount(Quick, { props });
+  let send!: (value: unknown) => void;
+  mock
+    .mockResolvedValueOnce({
+      ...report,
+      page: { more: true, visited: 512, skipped: [] },
+    })
+    .mockImplementationOnce(() => new Promise((resolve) => (send = resolve)));
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  await v
+    .findAll("button")
+    .find((b) => b.text() === "取消检查")!
+    .trigger("click");
+  send({ ...report, page: { more: false, visited: 700, skipped: [] } });
+  await flushPromises();
+  expect(mock).toHaveBeenCalledWith("cleanup_discard", { number: 77 });
+  expect(v.find("[data-quick-run]").exists()).toBe(false);
+  expect(v.text()).toContain("已取消预览");
+  v.unmount();
+});

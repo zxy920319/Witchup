@@ -8,6 +8,7 @@ use witchup_core::cleanup::{self as api, Candidate, Preview};
 pub struct Session {
     number: u64,
     preview: Option<Preview>,
+    temp_generation: u64,
     batch: Option<batch::Batch>,
     revision: u64,
 }
@@ -19,7 +20,7 @@ pub struct List {
 #[derive(Serialize)]
 pub struct QuickReport {
     files: Option<List>,
-    partial: bool,
+    page: Option<api::TempPage>,
     caches: Vec<(&'static str, Option<witchup_core::cache::Preview>, bool)>,
 }
 #[tauri::command]
@@ -28,6 +29,7 @@ pub async fn quick_inventory(
     window: tauri::WebviewWindow,
     files: bool,
     tools: bool,
+    resume: Option<u64>,
 ) -> Result<Option<QuickReport>, ()> {
     use witchup_core::cache::{self, Kind};
     let d = state.inner().clone();
@@ -44,10 +46,16 @@ pub async fn quick_inventory(
         }
         let mut report = QuickReport {
             files: None,
-            partial: false,
+            page: None,
             caches: vec![],
         };
-        s.preview = None;
+        if let Some(number) = resume {
+            if !files || tools || number != s.number || s.temp_generation != generation {
+                return Err(());
+            }
+        } else {
+            s.preview = None;
+        }
         if tools {
             for (name, kind) in [
                 ("uv", Kind::Uv),
@@ -64,14 +72,24 @@ pub async fn quick_inventory(
                     .push((name, p, api::cache_permitted(&d.dir, kind).unwrap_or(false)));
             }
         }
-        if files && let Ok((preview, partial)) = Preview::temporary(&d.dir, live) {
-            s.number += 1;
-            report.partial = partial;
-            report.files = Some(List {
-                number: s.number,
-                rows: preview.rows.clone(),
-            });
-            s.preview = Some(preview);
+        if files {
+            if resume.is_none() {
+                s.number += 1;
+                s.temp_generation = generation;
+                s.preview = Preview::temporary(&d.dir).ok();
+            }
+            let number = s.number;
+            if let Some(mut preview) = s.preview.take() {
+                let from = preview.rows.len();
+                report.page = Some(preview.next_temp(&d.dir, live).map_err(|_| ())?);
+                report.files = Some(List {
+                    number,
+                    rows: preview.rows[from..].to_vec(),
+                });
+                s.preview = Some(preview);
+            } else if resume.is_some() {
+                return Err(());
+            }
         }
         if !live() {
             s.preview = None;
