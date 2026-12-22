@@ -1,17 +1,17 @@
 //! Smart Home host-integration/gateway.py. Exact read-only, non-retained state only.
 use super::timeline::Point;
-use crate::{Result, coordinator::local_data, store};
+use crate::Result;
 use rumqttc::{
     AsyncClient, ConnectReturnCode, ConnectionError, Event, Incoming, MqttOptions, QoS,
     SubscribeReasonCode, TlsConfiguration, Transport,
 };
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::{path::Path, time::Duration};
+use serde::Deserialize;
+
+use std::time::Duration;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::oneshot;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Broker {
     pub address: String,
@@ -85,59 +85,22 @@ fn private_endpoint(host: &str) -> bool {
         _ => host == "localhost" || host.ends_with(".ts.net"),
     }
 }
-pub fn preferences(dir: &Path, action: &str, config: Option<Broker>) -> Result<Option<Broker>> {
-    let c = store::control(dir)?;
-    c.execute_batch("CREATE TABLE IF NOT EXISTS monitor_broker(id INTEGER PRIMARY KEY CHECK(id=1),sealed BLOB NOT NULL)")?;
-    let key = Sha256::digest("wumode-monitor-broker-v1").into();
-    match action {
-        "save" => {
-            let b = config.ok_or("missing")?;
-            b.options()?;
-            let bytes = local_data(key, &serde_json::to_vec(&b)?, true)?;
-            c.execute("INSERT OR REPLACE INTO monitor_broker VALUES(1,?)", [bytes])?;
-            Ok(None)
-        }
-        "forget" => {
-            c.execute("DELETE FROM monitor_broker WHERE id=1", [])?;
-            Ok(None)
-        }
-        "read" => {
-            let Some(mut b) = saved(&c, key)? else {
-                return Ok(None);
-            };
-            b.password.clear();
-            Ok(Some(b))
-        }
-        _ => Err("action".into()),
+// Credentials are accepted only in the authenticated device lease response.
+// Never accept an endpoint from the WebView, or a previous standalone profile.
+pub(crate) fn from_lease(origin: &str, lease: &serde_json::Value) -> Option<Broker> {
+    let b: Broker = serde_json::from_value(lease.get("hostMonitor")?.clone()).ok()?;
+    let hub = url::Url::parse(origin).ok()?;
+    let endpoint = url::Url::parse(&b.address).ok()?;
+    if hub.scheme() != "https"
+        || endpoint.scheme() != "mqtts"
+        || hub.host() != endpoint.host()
+        || b.username.is_empty()
+        || b.password.is_empty()
+    {
+        return None;
     }
-}
-fn saved(c: &rusqlite::Connection, key: [u8; 32]) -> Result<Option<Broker>> {
-    use rusqlite::OptionalExtension;
-    let bytes: Option<Vec<u8>> = c
-        .query_row("SELECT sealed FROM monitor_broker WHERE id=1", [], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    bytes
-        .map(|b| Ok(serde_json::from_slice(&local_data(key, &b, false)?)?))
-        .transpose()
-}
-pub fn prepare(dir: &Path, b: Broker, use_saved: bool) -> Result<Broker> {
-    let b = if use_saved {
-        let old = saved(
-            &store::control(dir)?,
-            Sha256::digest("wumode-monitor-broker-v1").into(),
-        )?
-        .ok_or("missing")?;
-        if old.address != b.address || old.username != b.username || old.topic != b.topic {
-            return Err("changed".into());
-        }
-        old
-    } else {
-        b
-    };
-    b.options()?;
-    Ok(b)
+    b.options().ok()?;
+    Some(b)
 }
 
 #[derive(Deserialize)]
@@ -193,7 +156,16 @@ async fn listen(b: Broker, update: impl Fn(Update)) {
         let (client, mut events) = AsyncClient::new(opts, 4);
         let mut subscribed = false;
         loop {
-            match events.poll().await {
+            let event = if subscribed {
+                events.poll().await
+            } else {
+                let Ok(event) = tokio::time::timeout(Duration::from_secs(10), events.poll()).await
+                else {
+                    break;
+                };
+                event
+            };
+            match event {
                 Ok(Event::Incoming(Incoming::ConnAck(_))) => {
                     if client.subscribe(&b.topic, QoS::AtLeastOnce).await.is_err() {
                         break;
@@ -247,16 +219,13 @@ mod tests {
         }
     }
     #[test]
-    fn saved_settings_are_bound_and_redacted() -> Result<()> {
-        let d = tempfile::tempdir()?;
-        preferences(d.path(), "save", Some(config()))?;
-        let mut read = preferences(d.path(), "read", None)?.unwrap();
-        assert!(read.password.is_empty());
-        read.address = "mqtts://elsewhere.invalid".into();
-        assert!(prepare(d.path(), read, true).is_err());
-        preferences(d.path(), "forget", None)?;
-        assert!(preferences(d.path(), "read", None)?.is_none());
-        Ok(())
+    fn only_a_matching_secure_lease_can_enable_monitoring() {
+        let mut v = serde_json::json!({"hostMonitor":{"address":"mqtts://hub.example:8883","topic":"hosts/main/state","username":"reader","password":"example"}});
+        assert!(from_lease("https://hub.example:9443", &v).is_some());
+        assert!(from_lease("https://other.example", &v).is_none());
+        assert!(from_lease("https://hub.example", &serde_json::json!({})).is_none());
+        v["hostMonitor"]["address"] = serde_json::json!("mqtt://hub.example");
+        assert!(from_lease("https://hub.example", &v).is_none());
     }
     #[test]
     fn exact_topics_and_fresh_samples() {

@@ -2,7 +2,8 @@
 import { mount, flushPromises } from "@vue/test-utils";
 import { afterEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import MonitorBroker from "../src/MonitorBroker.vue";
+import LocalMonitor from "../src/LocalMonitor.vue";
+import { createPinia, setActivePinia } from "pinia";
 import SystemOverview from "../src/SystemOverview.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
@@ -10,21 +11,17 @@ afterEach(() => {
   vi.useRealTimers();
   call.mockReset();
 });
-it("keeps MQTT off until requested and allows a different broker and topic", async () => {
-  const v = mount(MonitorBroker);
-  expect(v.vm.config()).toBe(null);
-  expect(call).not.toHaveBeenCalled();
-  call.mockResolvedValueOnce(null);
-  await v.get("[data-host]").setValue(true);
-  await flushPromises();
-  const fields = v.findAll(".fields input");
-  await fields[0].setValue("mqtts://example.org");
-  await fields[1].setValue("custom/+/state");
-  expect(() => v.vm.config()).toThrow();
-  await fields[1].setValue("custom/host/state");
-  expect(v.vm.config()?.broker.topic).toBe("custom/host/state");
-  await v.get("[data-host]").setValue(false);
-  expect(v.vm.config()).toBe(null);
+it("uses the device link and never asks customers for broker settings", async () => {
+  setActivePinia(createPinia());
+  const v = mount(LocalMonitor, { props: { hub: "unbound" } });
+  await v.get("[data-connect-hub]").trigger("click");
+  expect(v.emitted("connect")).toHaveLength(1);
+  await v.setProps({ hub: "unsupported" });
+  expect(v.text()).toContain("暂未提供资源监控");
+  await v.setProps({ hub: "enabled" });
+  expect(v.text()).toContain("自动显示服务器资源");
+  expect(v.text()).not.toMatch(/树莓派|MQTT|代理地址|状态主题/);
+  expect(v.find("[data-connect-hub]").exists()).toBe(false);
   v.unmount();
 });
 it("preserves history through gaps and marks remote stale independently", async () => {
@@ -92,7 +89,7 @@ it("preserves history through gaps and marks remote stale independently", async 
   expect(v.findAll(".plot path[stroke]")).toHaveLength(1);
   call.mockResolvedValue({ state: "denied", latest: null, hub: [], local: [] });
   await vi.advanceTimersByTimeAsync(5000);
-  expect(v.text()).toContain("订阅被拒绝");
+  expect(v.text()).toContain("无查看权限");
   v.unmount();
 });
 

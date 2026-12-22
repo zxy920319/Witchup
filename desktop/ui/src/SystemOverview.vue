@@ -8,6 +8,7 @@ type Point = { at: number; gap?: boolean; uptime?: number | null } & Record<
   number | null
 >;
 type Timeline = {
+  host_epoch?: number;
   local: Point[];
   hub: Point[];
   save_error?: boolean;
@@ -144,7 +145,8 @@ const status = computed(() => {
       return "部分数据缺失";
     return "资源正常";
   }
-  if (h.state === "denied") return "订阅被拒绝";
+  if (h.state === "denied") return "无查看权限";
+  if (!h.state || h.state === "unavailable") return "服务器监控暂不可用";
   if (h.state === "offline") return "连接中断，重试中";
   if (h.state === "invalid") return "数据无效或过期";
   if (h.state === "waiting")
@@ -155,15 +157,11 @@ const status = computed(() => {
     : "采样中断";
 });
 const hint = computed(() => {
-  if (!props.host)
-    return "当前仅监控本机。下次开启时可勾选 MQTT，查看 Hub 所在主机。";
-  if (status.value === "订阅被拒绝")
-    return "请检查 MQTT 账号、密码和状态主题的读取权限。";
+  if (status.value === "无查看权限") return "请在设备连接中核对 Hub 授权。";
   if (status.value === "未收到采样")
-    return "请核对主题和主机采集器。MQTT 连接成功后仍需等待新消息。";
-  if (status.value === "数据无效或过期")
-    return "请核对采样时间、设备时钟和 Smart Home 消息格式。";
-  return "MQTT 仅反映服务器资源，Hub 应用可用性需单独确认。";
+    return "服务器还没有发来新的读数，本机监控正常运行。";
+  if (status.value === "数据无效或过期") return "正在等待服务器更新读数。";
+  return "本机监控可继续使用，服务器读数会自动更新。";
 });
 function uptime(sec?: number | null) {
   if (sec == null) return "—";
@@ -230,12 +228,13 @@ async function sync() {
   busy = true;
   lastSync = now.value;
   try {
+    const hadHost = props.host;
     const h = await invoke<Timeline | null>("system_timeline", {
       generation: props.latest?.generation ?? null,
       localAfter: history.value?.local.at(-1)?.at ?? 0,
       hubAfter: history.value?.hub.at(-1)?.at ?? 0,
     });
-    if (!alive) return;
+    if (!alive || hadHost !== props.host) return;
     if (!h || !Array.isArray(h.local) || !Array.isArray(h.hub)) {
       error.value = true;
       return;
@@ -250,10 +249,14 @@ async function sync() {
           (p) => p.at >= now.value - 86400000 && p.at <= now.value + 5000,
         );
     };
+    const changed = h.host_epoch !== history.value?.host_epoch;
     history.value = {
       ...h,
       local: merge(history.value?.local, h.local),
-      hub: h.state === "denied" ? [] : merge(history.value?.hub, h.hub),
+      hub:
+        !props.host || h.state === "denied"
+          ? []
+          : merge(changed ? [] : history.value?.hub, h.hub),
     };
     error.value = false;
   } catch {
@@ -267,6 +270,20 @@ function refresh() {
   void sync();
 }
 watch(() => props.visible, refresh);
+watch(
+  () => props.host,
+  () => {
+    if (history.value)
+      history.value = {
+        ...history.value,
+        hub: [],
+        latest: null,
+        state: "checking",
+      };
+    if (!props.host && metric.value === "temperature") metric.value = "gpu";
+    refresh();
+  },
+);
 onMounted(() => {
   if (!props.latest) refresh();
   timer = window.setInterval(sync, 1000);
@@ -412,13 +429,10 @@ function step(dir: number) {
           <small>{{ detail(k) }}</small>
         </button>
       </div>
-      <div class="server">
+      <div v-if="host" class="server">
         <div class="line">
           <strong><Server :size="18" />Hub 服务器</strong>
-          <span v-if="!host" class="quiet"
-            >未连接 · 停止后可设置树莓派或其他服务器</span
-          >
-          <span v-else :class="['status', { ok: status === '资源正常' }]"
+          <span :class="['status', { ok: status === '资源正常' }]"
             >{{ status }} {{ remote ? " · " + clock(remote.at) : "" }}</span
           >
         </div>

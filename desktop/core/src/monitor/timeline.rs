@@ -17,6 +17,7 @@ pub struct Point {
 }
 #[derive(Default, Serialize, Clone)]
 pub struct Timeline {
+    host_epoch: u64,
     local: VecDeque<Point>,
     hub: VecDeque<Point>,
     state: &'static str,
@@ -119,6 +120,7 @@ impl Local {
         }
         let t = &self.timeline;
         (self.active() == Some(g)).then(|| Timeline {
+            host_epoch: t.host_epoch,
             local: since(&t.local, local_after),
             hub: since(&t.hub, hub_after),
             latest: t.latest,
@@ -138,27 +140,78 @@ impl Local {
             ..Default::default()
         })
     }
-    pub fn prepare_host(&mut self, broker: super::mqtt::Broker) {
+    // A binding gets a subscription check even with monitoring off. The check
+    // ends on SUBACK. Only an active local generation can retain telemetry.
+    pub fn sync_host(
+        &mut self,
+        lease: Option<(String, super::mqtt::Broker)>,
+    ) -> Option<(u64, super::mqtt::Broker, tokio::sync::oneshot::Receiver<()>)> {
+        if self.host_lease != lease {
+            // A refreshed password does not change the source or its history.
+            let rotation = matches!((&self.host_lease,&lease),(Some((d,a)),Some((e,b))) if d==e && a.address==b.address && a.username==b.username && a.topic==b.topic);
+            self.host_epoch += 1;
+            self.stop_host = None;
+            self.host_lease = lease;
+            self.host_session = None;
+            if !rotation {
+                self.timeline.host_epoch = self.host_epoch;
+                self.host_checked = false;
+                self.host_source = None;
+                self.timeline.hub.clear();
+                self.timeline.latest = None;
+                self.timeline.state = "unavailable";
+            }
+        }
+        let (device, broker) = self.host_lease.as_ref()?;
+        let active = self.active();
+        if self.host_session == active
+            && (self.stop_host.is_some() || active.is_none() && self.host_checked)
+        {
+            return None;
+        }
+        self.host_epoch += 1;
+        self.host_session = active;
         let mut key = Sha256::new();
-        for field in [&broker.address, &broker.username, &broker.topic] {
+        for field in [device, &broker.address, &broker.username, &broker.topic] {
             key.update(field.as_bytes());
             key.update([0]);
         }
         self.host_source = Some(key.finalize().into());
-        self.broker = Some(broker);
-        self.timeline.state = "checking";
-    }
-    pub fn start_host(
-        &mut self,
-        g: u64,
-    ) -> Option<(super::mqtt::Broker, tokio::sync::oneshot::Receiver<()>)> {
-        if self.active() != Some(g) {
-            return None;
+        if self.timeline.latest.is_none() {
+            self.timeline.state = "checking";
         }
-        let b = self.broker.take()?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.stop_host = Some(tx);
-        Some((b, rx))
+        Some((self.host_epoch, broker.clone(), rx))
+    }
+    pub fn monitor_check(&self) -> &'static str {
+        if self.host_checked {
+            "ready"
+        } else {
+            self.timeline.state
+        }
+    }
+    pub fn host_event(&mut self, epoch: u64, result: super::mqtt::Update) {
+        if self.host_epoch != epoch || self.stop_host.is_none() {
+            return;
+        }
+        if matches!(result, Err("waiting") | Ok(_)) {
+            self.host_checked = true;
+        }
+        if matches!(result, Err("denied" | "offline" | "invalid")) {
+            self.host_checked = false;
+        }
+        if let Some(g) = self.host_session {
+            if matches!(result, Err("waiting")) && self.timeline.state == "ok" {
+                return;
+            }
+            self.update_host(g, result)
+        } else if let Err(state) = result {
+            self.timeline.state = state;
+            if self.host_checked {
+                self.stop_host = None;
+            }
+        }
     }
     pub fn update_host(&mut self, g: u64, result: super::mqtt::Update) {
         if self.active() != Some(g) {
@@ -212,6 +265,42 @@ mod tests {
         assert!(rows[0].gap);
         assert!(!rows[1].gap);
         assert_eq!(rows[1].gpu, Some(0.));
+    }
+    #[test]
+    fn binding_checks_subscription_without_collecting_and_retires_old_sessions() {
+        let mut l = Local::default();
+        let lease = Some((
+            "device".to_owned(),
+            super::super::mqtt::Broker {
+                address: "mqtts://hub.example".into(),
+                topic: "host/main/state".into(),
+                username: "reader".into(),
+                password: "example".into(),
+            },
+        ));
+        let (probe, _, mut stop) = l.sync_host(lease.clone()).unwrap();
+        l.host_event(probe, Err("waiting"));
+        assert_eq!(l.monitor_check(), "ready");
+        assert!(matches!(
+            stop.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(l.sync_host(lease.clone()).is_none());
+        let g = l.start();
+        let (active, _, _rx) = l.sync_host(lease.clone()).unwrap();
+        l.host_event(probe, Ok(Point::default()));
+        assert!(l.timeline(g, 0, 0).unwrap().hub.is_empty());
+        l.host_event(active, Ok(Point { at: 5, ..Point::default() }));
+        assert!(l.timeline(g, 0, 0).unwrap().latest.is_some());
+        let mut rotated = lease.clone();
+        rotated.as_mut().unwrap().1.password = "new".into();
+        assert!(l.sync_host(rotated).is_some());
+        assert_eq!(l.timeline(g, 0, 0).unwrap().hub.len(), 1);
+        l.sync_host(None);
+        l.host_event(active, Ok(Point::default()));
+        assert!(l.timeline(g, 0, 0).unwrap().latest.is_none());
+        assert!(l.sync_host(lease).is_some());
+        assert_eq!(l.active(), Some(g));
     }
     #[test]
     fn bounds_gaps_and_revocation() {

@@ -9,8 +9,8 @@ import LocalModels from "./LocalModels.vue";
 import CpuExplanation from "./CpuExplanation.vue";
 import ServiceList, { type ServiceSnapshot } from "./ServiceList.vue";
 import SystemOverview from "./SystemOverview.vue";
-import MonitorBroker from "./MonitorBroker.vue";
-defineProps<{
+const props = defineProps<{
+  hub?: string;
   visible?: boolean;
   busy?: boolean;
   files?: number;
@@ -19,6 +19,7 @@ defineProps<{
   last?: Scan;
 }>();
 const emit = defineEmits<{
+  connect: [];
   active: [boolean];
   stopping: [string, boolean];
   inventory: [boolean, boolean?];
@@ -91,8 +92,34 @@ const progress = computed(() => {
   return activeRequests(cards);
 });
 
-const brokerForm = ref<InstanceType<typeof MonitorBroker>>();
-const hostEnabled = ref(false);
+const hasMonitor = computed(() =>
+  ["enabled", "probing", "denied", "offline"].includes(props.hub ?? ""),
+);
+const hubText = computed(() => {
+  switch (props.hub) {
+    case "enabled":
+      return "已连接 Hub，开始监控后会自动显示服务器资源。";
+    case "probing":
+      return "已连接 Hub，正在核对服务器监控权限…";
+    case "denied":
+      return "已连接 Hub，当前设备没有服务器监控权限。";
+    case "offline":
+      return "已连接 Hub，服务器监控暂时无法连接。";
+    case "unsupported":
+      return "已连接 Hub，服务器暂未提供资源监控。";
+    case "paused":
+      return "设备连接已暂停，本机监控可继续使用。";
+    case "checking":
+    case "recovering":
+      return "正在核对 Hub 连接…";
+    case "unconfirmed":
+      return "等待 Hub 确认设备连接。";
+    case "unavailable":
+      return "暂时无法连接 Hub，本机监控可继续使用。";
+    default:
+      return "连接 Hub 后可查看服务器资源。";
+  }
+});
 const expanded = ref(false);
 const reviewing = ref(false);
 const confirming = ref(false);
@@ -269,7 +296,6 @@ async function release(g: number) {
 }
 function stop() {
   expanded.value = false;
-  hostEnabled.value = false;
   showTasks.value = false;
   if (releasing.value !== undefined) {
     if (stopFailed.value) void release(releasing.value);
@@ -358,20 +384,9 @@ async function start() {
       ["gpu", "read", "write"].includes(metric.value)
     )
       metric.value = "cpu";
-    let remote;
-    try {
-      remote = brokerForm.value?.config();
-    } catch {
-      stop();
-      message.value = "请检查 MQTT 代理地址和状态主题，或取消勾选仅查看本机。";
-      return;
-    }
-    hostEnabled.value = !!remote;
     const g = await Promise.race([
       invoke<number | null>("start_local", {
         revoked,
-        broker: remote?.broker ?? null,
-        saved: remote?.saved ?? false,
         scope: {
           services: services.value,
           performance: performanceCounters.value,
@@ -387,9 +402,7 @@ async function start() {
     }
     if (g == null) {
       stop();
-      message.value = remote
-        ? "无法开启，请检查 MQTT 地址、主题与已保存配置，或取消勾选仅查看本机。"
-        : "窗口不可见，未开始采样。";
+      message.value = "暂时无法开始监控，请在窗口中重试。";
       return;
     }
     generation = g;
@@ -476,9 +489,20 @@ const time = (n: number) =>
         :latest="latest"
         :stale="stale"
         :visible="visible"
-        :host="hostEnabled"
+        :host="hasMonitor"
         :gpu="performanceCounters"
       />
+      <p v-if="!hasMonitor" class="meta">
+        {{ hubText }}
+        <button
+          v-if="!hub || hub === 'unbound' || hub === 'unconfirmed'"
+          class="wu-link"
+          data-connect-hub
+          @click="emit('connect')"
+        >
+          连接 Hub
+        </button>
+      </p>
       <ServiceList
         v-if="services"
         :history="rows.map((row) => row.services)"
@@ -769,10 +793,17 @@ const time = (n: number) =>
             点击「开始监控」即可查看本机。使用云端模型时，这里只显示你电脑上的开销。
           </p>
         </template>
-        <fieldset :disabled="enabled" class="broker">
-          <MonitorBroker ref="brokerForm" />
-        </fieldset>
-
+        <p v-if="!enabled" class="meta">
+          {{ hubText }}
+          <button
+            v-if="!hub || hub === 'unbound' || hub === 'unconfirmed'"
+            class="wu-link"
+            data-connect-hub
+            @click="emit('connect')"
+          >
+            连接 Hub
+          </button>
+        </p>
         <fieldset :disabled="enabled" class="broker">
           <label
             ><input

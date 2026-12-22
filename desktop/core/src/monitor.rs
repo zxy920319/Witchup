@@ -91,7 +91,10 @@ pub struct Local {
     timeline: timeline::Timeline,
     archive: Option<archive::Archive>,
     host_source: Option<archive::Source>,
-    broker: Option<mqtt::Broker>,
+    host_lease: Option<(String, mqtt::Broker)>,
+    host_epoch: u64,
+    host_checked: bool,
+    host_session: Option<u64>,
     stop_host: Option<tokio::sync::oneshot::Sender<()>>,
     network: Option<Network>,
     services: services::Poll,
@@ -149,7 +152,8 @@ impl Local {
         self.history.clear();
         self.timeline = Default::default();
         self.host_source = None;
-        self.broker = None;
+        self.host_epoch += 1;
+        self.host_session = None;
         self.stop_host = None;
         self.network = None;
         self.services = services::Poll::default();

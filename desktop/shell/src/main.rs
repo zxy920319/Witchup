@@ -208,29 +208,16 @@ fn start_local(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
     revoked: tauri::ipc::Channel<u64>,
-    broker: Option<witchup_core::monitor::mqtt::Broker>,
-    saved: Option<bool>,
     scope: witchup_core::monitor::Scope,
 ) -> Option<u64> {
     if window.label() != "main" || !window.is_visible().ok()? || state.job.lock().ok()?.quitting {
         return None;
     }
-    let broker = match broker {
-        Some(config) if product_enabled() => Some(
-            witchup_core::monitor::mqtt::prepare(&state.dir, config, saved.unwrap_or(false))
-                .ok()?,
-        ),
-        Some(_) => return None,
-        None => None,
-    };
     // Only an explicit opt-in starts a new generation. Restoring the window
     // reads the original one, so a late stop cannot revoke a newer opt-in.
     let mut local = state.monitor.lock().ok()?;
     let mut channel = state.revoked.lock().ok()?;
     let id = local.reserve(scope)?;
-    if let Some(b) = broker {
-        local.prepare_host(b);
-    }
     *channel = Some(revoked);
     Some(id)
 }
@@ -368,18 +355,6 @@ async fn clear_monitor_history(
     .map_err(|_| ())?
 }
 #[tauri::command]
-fn monitor_broker(
-    state: State<Arc<Desktop>>,
-    window: tauri::WebviewWindow,
-    action: String,
-    config: Option<witchup_core::monitor::mqtt::Broker>,
-) -> Result<Option<witchup_core::monitor::mqtt::Broker>, ()> {
-    if window.label() != "main" || !window.is_visible().unwrap_or(false) || !product_enabled() {
-        return Err(());
-    }
-    witchup_core::monitor::mqtt::preferences(&state.dir, &action, config).map_err(|_| ())
-}
-#[tauri::command]
 fn refresh_services(app: AppHandle, window: tauri::WebviewWindow, generation: u64) -> Option<u64> {
     if window.label() != "main" || !window.is_visible().ok()? {
         return None;
@@ -405,21 +380,6 @@ async fn read_local(
     let desktop = app.state::<Arc<Desktop>>().inner().clone();
     if !desktop.monitor.lock().ok()?.confirm_read(generation) {
         return None;
-    }
-    let start = desktop.monitor.lock().ok()?.start_host(generation);
-    if let Some((broker, stop)) = start {
-        let d = Arc::downgrade(&desktop);
-        tauri::async_runtime::spawn(witchup_core::monitor::mqtt::subscribe(
-            broker,
-            stop,
-            move |sample| {
-                if let Some(d) = d.upgrade()
-                    && let Ok(mut local) = d.monitor.lock()
-                {
-                    local.update_host(generation, sample);
-                }
-            },
-        ));
     }
     let worker = desktop.clone();
     let history = tauri::async_runtime::spawn_blocking(move || {
@@ -662,9 +622,18 @@ async fn assistant_connection(
     if window.label() != "main" || !window.is_visible().unwrap_or(false) || !product_enabled() {
         return Err(());
     }
-    let dir = state.dir.clone();
+    let desktop = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let result = model_settings::assistant::settings(&dir, start, forget).map_err(|_| ())?;
+        let disconnect = forget.is_some();
+        let mut result =
+            model_settings::assistant::settings(&desktop.dir, start, forget).map_err(|_| ())?;
+        if disconnect {
+            desktop.monitor.lock().map_err(|_| ())?.sync_host(None);
+        }
+        if result["monitor"] == true {
+            result["monitorCheck"] =
+                serde_json::json!(desktop.monitor.lock().map_err(|_| ())?.monitor_check());
+        }
         if open {
             let url = result["link"].as_str().ok_or(())?;
             if !url.starts_with("https://") {
@@ -1412,6 +1381,30 @@ fn startup_guidance(version: Option<&str>) -> &'static str {
     }
 }
 
+fn sync_monitor_binding(state: &Arc<Desktop>) {
+    let enabled = state.job.lock().is_ok_and(|j| !j.paused && !j.quitting);
+    let start = state.monitor.lock().ok().and_then(|mut m| {
+        let lease = enabled
+            .then(model_settings::assistant::monitor_lease)
+            .flatten();
+        m.sync_host(lease)
+    });
+    if let Some((epoch, broker, stop)) = start {
+        let weak = Arc::downgrade(state);
+        tauri::async_runtime::spawn(witchup_core::monitor::mqtt::subscribe(
+            broker,
+            stop,
+            move |sample| {
+                if let Some(d) = weak.upgrade()
+                    && let Ok(mut m) = d.monitor.lock()
+                {
+                    m.host_event(epoch, sample);
+                }
+            },
+        ));
+    }
+}
+
 fn product_enabled() -> bool {
     cfg!(debug_assertions) || cfg!(feature = "local-rc") && WORKER_CERT.is_some() && PIN.is_some()
 }
@@ -1664,6 +1657,14 @@ fn main() {
                     drop(state);
                     std::thread::sleep(std::time::Duration::from_secs(8));
                   }
+                });
+                let weak=Arc::downgrade(app.state::<Arc<Desktop>>().inner());
+                std::thread::spawn(move||{
+                    while let Some(state)=weak.upgrade(){
+                        sync_monitor_binding(&state);
+                        drop(state);
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
                 });
                 proposal::finish_timer(app.handle().clone());
                 cleanup::removal::timer(app.handle().clone());
@@ -1954,7 +1955,6 @@ fn main() {
             refresh_services,
             system_timeline,
             clear_monitor_history,
-            monitor_broker,
             local_residents,
             explain_cpu,
             cancel_cpu,
