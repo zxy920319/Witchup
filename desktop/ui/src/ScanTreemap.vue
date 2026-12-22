@@ -10,7 +10,6 @@ import {
   ScanLine,
   ArrowUp,
   ChevronRight,
-  CircleAlert,
 } from "@lucide/vue";
 
 import { useInventory } from "./inventory";
@@ -23,7 +22,7 @@ const ranking = defineModel<boolean>("ranking", { required: true });
 const dirs = computed(() => store.mapDirs);
 const root = ref<HTMLElement>();
 watch(dirs, (next, old) => {
-  if (!next.length && old.length && !restore) {
+  if (((!next.length && old.length) || (next.length===1 && old[0]!==next[0] && old.length)) && !restore) {
     offset.value = 0;
     parents.length = 0;
   }
@@ -308,13 +307,6 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
       <slot name="controls" />
     </div>
     <slot name="duplicates" />
-    <div class="result-status">
-      <span v-if="store.last?.status === 'partial'"
-        ><CircleAlert />部分完成 ·
-        排名仅包含已读取的文件，未读取的项目可能更大。</span
-      >
-      <slot name="counts" />
-    </div>
     <p v-if="filtered" class="meta">
       按当前筛选重新计算本层占比。
       <button
@@ -453,8 +445,8 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
 .measures {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 18px 0;
-  margin: 16px 0 20px;
+  padding: 12px 0;
+  margin: 12px 0;
 }
 .measures div {
   padding: 0 20px;
@@ -476,8 +468,8 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
   color: #6642ba;
 }
 .chart {
-  padding: 20px 24px;
-  margin-bottom: 20px;
+  padding: 8px 12px;
+  margin-bottom: 16px;
 }
 .chart > .inv-bar b,
 .chart small {
@@ -486,7 +478,7 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
 .canvas {
   position: relative;
   height: clamp(245px, 27vw, 350px);
-  margin: 14px 0;
+  margin: 4px 0;
 }
 .tile {
   position: absolute;

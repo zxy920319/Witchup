@@ -883,7 +883,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         reports::tick(d.inner());
         if !until(||d.job.lock().unwrap().grant.is_none()) || history(&d.dir)?.len()!=3 {return Ok(169)}
         if !until(||{
-            let _=w.eval(r#"if(!location.hash && document.querySelector('[data-monitor]')){document.querySelector('[data-monitor]').click();location.hash='monitor'}else if(location.hash==='#monitor' && document.querySelector('.patrol-growth') && document.querySelector('[role=switch][aria-checked=true]')){document.querySelector('.patrol-growth .actions button').click();location.hash='files'}else if(location.hash==='#files' && document.querySelector('.patrol-growth .file')?.textContent.includes('growth.bin')){document.querySelector('[role=switch][aria-checked=true]').click();location.hash='stop'}else if(location.hash==='#stop' && document.querySelector('[role=switch][aria-checked=false]'))location.hash='verified'"#);
+            let _=w.eval(r#"if((!location.hash || location.hash==='#folders') && !document.querySelector('.patrol-panel') && document.querySelector('[data-folder-scope]')){document.querySelector('[data-folder-scope]').click();location.hash='folders'}else if(location.hash==='#folders' && document.querySelector('.patrol-growth') && document.querySelector('[role=switch][aria-checked=true]')){document.querySelector('.patrol-growth .actions button').click();location.hash='files'}else if(location.hash==='#files' && document.querySelector('.patrol-growth .file')?.textContent.includes('growth.bin')){document.querySelector('[role=switch][aria-checked=true]').click();location.hash='stop'}else if(location.hash==='#stop' && document.querySelector('[role=switch][aria-checked=false]'))location.hash='verified'"#);
             w.url().is_ok_and(|s|s.fragment()==Some("verified"))
         }){return Ok(170)}
         if plan::restore(&d.dir)?.is_some() || history(&d.dir)?.len()!=3{return Ok(171)}
@@ -1483,7 +1483,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     witchup_core::saved::forget(&state.dir, trial)?;
     w.eval("document.querySelector('[data-report]')?.click()")?;
     if !until(|| {
-        let _=w.eval("if(document.querySelector('[data-arm]')?.disabled&&document.querySelector('main meter'))location.hash='patrol-ready'");
+        let _=w.eval("if(document.querySelector('[data-patrol-title]')&&!document.querySelector('[data-arm]')&&document.querySelector('main meter'))location.hash='patrol-ready'");
         w.url().is_ok_and(|s| s.fragment() == Some("patrol-ready"))
     }) {
         return Ok(117);

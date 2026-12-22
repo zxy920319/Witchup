@@ -41,7 +41,7 @@ impl Config {
     }
     pub fn validate(&self) -> Result<()> {
         if !self.enabled()
-            || self.roots.len() > 32
+            || self.roots.len() > saved::MAX_CHOICES
             || self.volumes.len() > 26
             || self.limit == 0
             || self.delta == 0
@@ -86,7 +86,7 @@ pub fn restore(dir: &Path) -> Result<Option<Config>> {
     let c = store(dir)?;
     let Some(bytes) = c
         .query_row(
-            "SELECT sealed FROM patrol_consent WHERE slot=1 AND length(sealed)<=65536",
+            "SELECT sealed FROM patrol_consent WHERE slot=1 AND length(sealed)<=131072",
             [],
             |r| r.get::<_, Vec<u8>>(0),
         )
@@ -99,9 +99,13 @@ pub fn restore(dir: &Path) -> Result<Option<Config>> {
     if !cfg.persistent {
         return Err("not persistent".into());
     }
+    let had_roots = !cfg.roots.is_empty();
     let choices = saved::list(dir)?;
     cfg.roots
         .retain(|rule| choices.iter().any(|c| c.id == rule.id && c.label.is_some()));
+    if had_roots && cfg.roots.is_empty() {
+        return Ok(None);
+    }
     Ok(cfg.enabled().then_some(cfg))
 }
 pub fn acknowledge(dir: &Path, roots: &[Id]) -> Result<()> {
@@ -159,6 +163,7 @@ mod tests {
         let id = saved::remember(p, other.path())?;
         let mut cfg = Config {
             roots: vec![Rule { id, threshold: 30 }],
+            alerts: true,
             limit: 20,
             delta: 50,
             ..Default::default()

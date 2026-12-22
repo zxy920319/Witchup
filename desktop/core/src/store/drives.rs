@@ -42,6 +42,13 @@ pub(super) fn retained(rows: &[Summary]) -> Vec<i64> {
     parts(rows).values().map(|p| p.scan.id).collect()
 }
 
+// Recommendations still need drive results after a folder-only scan.
+fn drive_view(rows: &[Summary]) -> Option<(i64, BTreeMap<char, Part<'_>>)> {
+    let all = parts(rows);
+    let anchor = all.values().map(|p| p.scan.id).max()?;
+    all.values().any(|p| p.scan.id != anchor).then_some((-anchor, all))
+}
+
 fn view(rows: &[Summary]) -> Option<(i64, BTreeMap<char, Part<'_>>)> {
     let latest = rows
         .iter()
@@ -62,7 +69,7 @@ fn labels(parts: &BTreeMap<char, Part<'_>>) -> Vec<String> {
 pub(crate) fn ranges(dir: &Path, id: i64) -> Result<Vec<String>> {
     let rows = history(dir)?;
     if id < 0 {
-        return view(&rows)
+        return drive_view(&rows)
             .filter(|(k, _)| *k == id)
             .map(|(_, m)| labels(&m))
             .ok_or_else(|| "expired view".into());
@@ -125,7 +132,7 @@ pub(crate) fn browse<T>(
         return snapshot(dir, id, archive, read);
     }
     let rows = history(dir)?;
-    let (_, all) = view(&rows)
+    let (_, all) = drive_view(&rows)
         .filter(|(k, _)| *k == id)
         .ok_or("expired view")?;
     let db = inventory(dir)?;
@@ -221,6 +228,13 @@ fn rescan_replaces_one_drive_and_keeps_real_history() -> Result<()> {
     assert_eq!((merged.id, merged.files, merged.bytes), (-4, 2, 24));
     assert_eq!(original(dir,-4,r"D盘\code\package.json")?,(3,r"D盘-2\code\package.json".to_owned()));
     assert_eq!(original(dir,-4,r"C盘\new")?,(4,"new".to_owned()));
+    let mut scoped = history(dir)?;
+    let mut folder = scoped.iter().find(|r| r.id == 4).unwrap().clone();
+    folder.id = 6;
+    folder.ranges = vec![r"C:\work".into()];
+    scoped.insert(0, folder);
+    assert!(view(&scoped).is_none());
+    assert_eq!(drive_view(&scoped).unwrap().0, -4);
     for n in 6..65 {
         c.execute("INSERT INTO scans(id,status) VALUES(?,'cancelled')", [n])?;
     }

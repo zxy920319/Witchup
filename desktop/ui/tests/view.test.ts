@@ -1418,6 +1418,7 @@ it("retains monitor filters only and requires a fresh opt-in after visiting Vaul
           },
         ],
       };
+    if (op === "patrol") return { choices: [], plan: { roots: [], alerts: false }, rows: [] };
     if (op === "start_local") return ++id;
     if (op === "read_local")
       return [
@@ -1962,6 +1963,7 @@ it("opens the AI scope dialog outside the hidden disk pane", async () => {
     const modal = view.get('dialog[aria-labelledby="ai-scope-title"]').element as HTMLDialogElement;
     modal.showModal = () => { modal.open = true; };
     modal.close = () => { modal.open = false; };
+    await view.get(".result-more summary").trigger("click");
     const open = view.findAll("button").find(b => b.text() === "AI 目录发现范围" && b.isVisible());
     await open!.trigger("click");
     expect(modal.open).toBe(true);
@@ -1976,11 +1978,12 @@ it("keeps multi-folder results compact and the disk illustration reachable", asy
   const view = mount(App);
   try {
     await flushPromises();
-    expect(view.get(".result-head").text()).toContain("F 盘 · 32 个目录");
-    expect(view.get(".result-head").text()).not.toContain("dir31");
+    expect(view.get(".result-summary").text()).toContain("F 盘 · 32 个目录");
+    expect(view.get(".result-summary").text()).not.toContain("dir31");
     await view.get(".range-detail input").setValue("dir31");
     expect(view.findAll(".range-detail li")).toHaveLength(1);
-    await view.get(".disk-entry").trigger("click");
+    expect(view.find(".disk-entry").exists()).toBe(false);
+    await view.findAll(".inv-tabs button").find(b=>b.text()==="全盘扫描")!.trigger("click");
     expect(view.get(".inv-hero img").exists()).toBe(true);
   } finally { view.unmount(); }
 });
@@ -2058,35 +2061,45 @@ it("never substitutes a combined or partial scan as a per-drive baseline",async(
  view.unmount();
 });
 
-it("controls patrol in system monitoring without starting CPU monitoring", async () => {
+it("keeps patrol visible in saved folders and only enables it with usable folders", async () => {
   let enabled = false, sequence = 1;
   mock.mockImplementation(async (op, args) => {
     if (op === "snapshot") return { ...init, sequence, patrol_enabled: enabled };
     if (op === "scans") return [];
+    if (op === "scan_choices") return args.action.kind === "add" ? [{ id: Array(16).fill(1), label: "D:/Work" }] : [];
     if (op === "patrol") {
-      if (args.action.kind !== "read") {
-        enabled = args.action.kind === "enable";
-        sequence++;
-      }
-      return { rows: [], choices: [], plan: { alerts: enabled, root: null } };
+      enabled = args.action.kind === "enable";
+      sequence++;
+      return { rows: [], choices: [{label:"D:/Work"}], plan: { alerts: enabled, root: null } };
     }
   });
   const view = mount(App);
   try {
     await flushPromises();
     await view.get("[data-monitor]").trigger("click");
-    const toggle = view.get('[role="switch"][aria-label="自动巡检"]');
+    const selector = '[role="switch"][aria-label="自动巡检"]';
+    expect(view.find(selector).exists()).toBe(false);
+    await view.get("[data-files]").trigger("click");
+    await view.get("[data-folder-scope]").trigger("click");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await flushPromises();
+    const toggle = view.get("[data-scan-choices] " + selector);
+    expect(toggle.attributes("disabled")).toBeDefined();
+    await view.get("[data-add-folder]").trigger("click");
+    await flushPromises();
+    expect(toggle.attributes("disabled")).toBeUndefined();
     expect(toggle.attributes("aria-checked")).toBe("false");
     await toggle.trigger("click");
     await flushPromises();
-    await view.get("[data-arm]").trigger("click");
-    await flushPromises();
+    expect(view.find("[data-arm]").exists()).toBe(false);
     expect(toggle.attributes("aria-checked")).toBe("true");
     await toggle.trigger("click");
     await flushPromises();
     expect(toggle.attributes("aria-checked")).toBe("false");
-    expect(view.find("[data-monitor-start]").exists()).toBe(true);
-    expect(mock.mock.calls.filter(([op]) => op === "patrol").map(([,args]) => args.action.kind)).toEqual(["read", "enable", "stop"]);
+    await view.findAll(".choice button").find(b => b.text() === "移除")!.trigger("click");
+    await flushPromises();
+    expect(toggle.attributes("disabled")).toBeDefined();
+    expect(mock.mock.calls.filter(([op]) => op === "patrol").map(([,args]) => args.action.kind)).toEqual(["enable", "stop"]);
   } finally {
     view.unmount();
   }
@@ -2107,4 +2120,25 @@ it("routes a tray or notification activation to the patrol report without enabli
     expect(view.text()).toContain("D 盘容量紧张");
     expect(mock.mock.calls.filter(([op])=>op==="patrol").map(([,args])=>args.action.kind)).toEqual(["read"]);
   } finally {view.unmount();}
+});
+
+it("selects just one compact drive and reports its own scan time",async()=>{
+ const started=Math.floor(Date.now()/1000);
+ const c={...summary,id:1,ranges:["C:\\"],available:true,started:started-8*86400}
+ const d={...summary,id:2,ranges:["D:\\"],available:true,started}
+ const both={...summary,id:-2,ranges:["C盘 · C:\\","D盘 · D:\\"],available:true,started}
+ mock.mockImplementation(async op=>op==="snapshot"?init:op==="scans"?[d,c,both]:[]);
+ const v=mount(App);
+ try {
+   await flushPromises();
+   const buttons=v.findAll(".drive-history button");
+   expect(buttons.map(b=>b.text())).toEqual(["全部","C:","D:"]);
+   expect(buttons[1].attributes("title")).toContain("已超过一周");
+   for(const i of [1,2,0]){
+     await buttons[i].trigger("click"); await flushPromises();
+     expect(v.findAll('.drive-history [aria-pressed=true]').map(b=>b.text())).toEqual([buttons[i].text()]);
+     expect(useInventory().mapDirs).toEqual(i?[i===1?"C盘":"D盘"]:[]);
+     expect(v.get(".inventory-view header").text()).toContain(i===1?"C盘":i===2?"D盘":"最近更新");
+   }
+ }finally{v.unmount()}
 });

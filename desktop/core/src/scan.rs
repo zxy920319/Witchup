@@ -439,6 +439,7 @@ pub struct Image {
     pub path: PathBuf,
     pub digest: [u8; 32],
 }
+pub mod skill_roots;
 pub mod cache;
 #[path = "cleanup.rs"]
 pub mod cleanup;
@@ -763,20 +764,24 @@ impl Grant {
     }
     /// Mint only from a local user selection. Never accept paths via web IPC.
     pub fn local(root: &Path, excludes: &[PathBuf], hash: bool) -> Result<Self> {
-        if !root.is_absolute()
-            || root
-                .components()
-                .any(|c| private(&c.as_os_str().to_string_lossy()))
-        {
+        Self::local_checked(root, excludes, hash, false)
+    }
+    fn local_checked(root: &Path, excludes: &[PathBuf], hash: bool, skills: bool) -> Result<Self> {
+        let permitted = |path: &Path| {
+            if skills {
+                !hash && skill_roots::allowed(path)
+            } else {
+                !path.components().any(|c| private(&c.as_os_str().to_string_lossy()))
+            }
+        };
+        if !root.is_absolute() || !permitted(root) {
             return Err("private or relative root".into());
         }
         let pins = Arc::new(local_directory(root)?);
         let root = fs::canonicalize(root)?;
         if !root.to_string_lossy().starts_with(r"\\?\")
             || root.to_string_lossy().starts_with(r"\\?\UNC\")
-            || root
-                .components()
-                .any(|c| private(&c.as_os_str().to_string_lossy()))
+            || !permitted(&root)
         {
             return Err("unsupported root".into());
         }
@@ -1243,18 +1248,22 @@ fn run_scan(
                 progress(s, None)
             })?;
         } else {
-            for grant in grant.roots() {
-                Walker {
-                    refresh: refresh.as_deref_mut(),
-                    pending: Vec::with_capacity(32),
-                    grant,
-                    worker: &mut worker,
-                    launch: &launch,
-                    db: &tx,
-                    summary: &mut summary,
-                    progress: &mut progress,
+            let roots: Vec<_> = grant.roots().collect();
+            for batch in roots.chunks(32) {
+                grant.check()?;
+                for &grant in batch {
+                    Walker {
+                        refresh: refresh.as_deref_mut(),
+                        pending: Vec::with_capacity(32),
+                        grant,
+                        worker: &mut worker,
+                        launch: &launch,
+                        db: &tx,
+                        summary: &mut summary,
+                        progress: &mut progress,
+                    }
+                    .walk(&grant.root, 0)?;
                 }
-                .walk(&grant.root, 0)?;
             }
         }
         grant.check()?;
@@ -1287,6 +1296,7 @@ fn run_scan(
         {
             summary.change = crate::store::difference(&tx, previous, id)?;
         }
+        summary.skill_totals = skill_roots::totals(&c, &tx, grant, &summary)?;
         grant.check()?;
         tx.commit()?;
         // Keep the previous index visible until the durable control record is published.
@@ -1303,6 +1313,7 @@ fn run_scan(
             params![id, summary.content_check],
         )?;
         duplicates::remember(&publication, id, grant)?;
+        skill_roots::publish(&publication, grant, &summary)?;
         let ch = summary.change.as_ref();
         publication.execute(
             "INSERT INTO baselines VALUES(?,?,?,?,?,?)",

@@ -31,7 +31,7 @@ const analysis = ref<{
 function analyze(path: string, label: string) {
   analysis.value = { path, label, folder: true, bytes: 0 };
 }
-const props = defineProps<{ id: number; size: (n: number | null) => string }>();
+const props = defineProps<{ issue?:string; id: number; size: (n: number | null) => string }>();
 const emit = defineEmits<{
   settings: [];
   saved: [];
@@ -137,9 +137,9 @@ defineExpose({
       ? []
       : suggest(all.value, saved).map((r) => ({
           ...r,
-          title: labels[r.kind as keyof typeof labels],
+          title: r.kind === "skill_roots" ? "Skills 目录" : r.kind === "projects" ? r.marker : labels[r.kind as keyof typeof labels],
         })),
-  saveSuggestions: (indices: number[]) => use(indices, true),
+  folderBytes: (path:string) => all.value.find(r=> r.path.toLowerCase()===path.toLowerCase())?.bytes,
   loadingSuggestions: () => loading.value || busy.value,
   message: () => msg.value,
   cachePage: () => {
@@ -180,15 +180,16 @@ async function load() {
         cache: "开发工具",
         plugins: "AI 工具目录",
         skills: "AI 工具目录",
+        skill_roots: "Skills 目录",
         mcp: "AI 工具目录",
         folders: "目录与小文件",
       };
       const groups: Record<string, string> = {};
       for (const r of result.groups)
-        if (r.kind !== "folders" || !groups[r.path.toLowerCase()])
+        if (r.kind === "projects" || r.kind === "skill_roots" || !groups[r.path.toLowerCase()])
           groups[r.path.toLowerCase()] =
-            r.marker === "项目标记" ? "开发项目" : names[r.kind];
-      store.knownGroups = groups;
+            r.marker === "项目标记" ? "开发项目" : r.kind === "projects" ? r.marker : names[r.kind];
+      store.knownGroups = { ...store.knownGroups, ...groups };
     }
   } catch (e) {
     if (n === seq)
@@ -245,6 +246,10 @@ watch(
     void store.load();
   },
 );
+const problems=computed(()=>{
+ const root=focusPath.value.toLowerCase().replace(/\\+$/,"");
+ return (catalog.value?.problems??[]).map(([path,reason],i)=>({path,reason,i})).filter(({path})=>!root || path.toLowerCase()===root || path.toLowerCase().startsWith(root+"\\"));
+});
 async function retryLocation(problem: number) {
   if (busy.value) return;
   busy.value = true;
@@ -417,9 +422,11 @@ async function use(indices: number[], save: boolean) {
       </footer>
     </template>
   </dialog>
-  <details v-if="catalog?.problems?.length" class="picked">
-    <summary>查看读取失败的位置与建议（{{ catalog.problems.length }}）</summary>
-    <div v-for="([path, reason], i) in catalog.problems" :key="path">
+  <details v-if="issue || problems.length" class="picked scan-warning">
+    <summary>{{issue || "部分位置无法读取"}} · 查看详情</summary>
+    <p v-if="store.history.some(row=>row.status==='complete')">已保留上次完整基线</p>
+    <small v-if="problems.length">以下列出 {{problems.length}} 个位置。</small>
+    <div v-for="{path,reason,i} in problems" :key="path">
       <b>{{ reason }}</b><small>{{ path }}</small
       ><button
         v-if="!store.archived"
@@ -434,7 +441,7 @@ async function use(indices: number[], save: boolean) {
       选择需要重新扫描的文件夹
     </button>
   </details>
-  <div class="inv-bar" v-if="focusPath">
+  <div class="inv-bar" v-if="focusPath && (tab!=='map' || store.mapDirs.length>1)">
     <b style="overflow-wrap: anywhere"
       >{{
         tab === "docker" ? "Docker 为本机实时数据，已保留目录" : "当前范围"
@@ -452,7 +459,7 @@ async function use(indices: number[], save: boolean) {
       {{ label }}
     </button>
   </nav>
-  <p v-if="loading" role="status">正在根据扫描记录归纳常用目录…</p>
+  <p v-if="loading && tab!=='map'" role="status">正在根据扫描记录归纳常用目录…</p>
   <p v-if="msg" role="status">
     {{ msg }} <button v-if="!catalog" @click="load">重试</button>
   </p>
@@ -646,7 +653,7 @@ async function use(indices: number[], save: boolean) {
             :disabled="
               r.marker.includes('受保护') ||
               busy ||
-              (picked.length >= 32 && !picked.includes(r.index))
+              (picked.length >= 512 && !picked.includes(r.index))
             "
           /><i class="inv-symbol"
             ><FolderGit2 v-if="r.kind === 'projects'" /><FileText v-else /></i
@@ -726,19 +733,6 @@ async function use(indices: number[], save: boolean) {
       </footer>
     </section>
   </template>
-  <p
-    v-if="tab === 'map' && catalog && all.some((r) => r.kind !== 'folders')"
-    class="notice"
-  >
-    已归纳
-    {{ all.filter((r) => r.kind !== "folders").length }}
-    个分类位置。<template v-if="!store.archived"
-      >已按类别整理下次扫描建议，不会删除内容。
-      <button class="outline" @click="emit('scope')">
-        查看推荐目录
-      </button></template
-    >
-  </p>
 </template>
 <style scoped>
 .catalog,
@@ -979,4 +973,5 @@ small,
     justify-self: end;
   }
 }
+.picked.scan-warning{background:#fff7e9;color:#744817;margin:8px 0;padding:9px 14px;font-size:14px;border:1px solid #f1dfbf}
 </style>

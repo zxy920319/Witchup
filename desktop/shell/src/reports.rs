@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use witchup_core::{
     reports::{
         self, Period,
-        plan::{self, Config, DAY, Id, Rule, Volume},
+        plan::{self, Config, DAY, Id, Rule},
     },
     saved,
 };
@@ -97,7 +97,7 @@ impl Plan {
         self.early.retain(|root| *root != id);
         self.due = None;
         self.message = Some("已移除关联巡检目录。".into());
-        if !self.config.enabled() {
+        if self.config.roots.is_empty() {
             *self = Self::default();
         }
     }
@@ -512,25 +512,10 @@ pub enum Action {
     Stop,
     Ignore,
     Later,
-    Folder {
-        scan: i64,
-    },
-    Enable {
-        root: Option<[u8; 16]>,
-        hour: u8,
-        #[serde(default)]
-        roots: Vec<Rule>,
-        #[serde(default)]
-        volumes: Vec<Volume>,
-        #[serde(default)]
-        persistent: bool,
-        alerts: bool,
-        limit: u32,
-        delta: u32,
-    },
-    Export {
-        scan: i64,
-    },
+    Folder { scan: i64 },
+    Summary,
+    Enable,
+    Export { scan: i64 },
 }
 #[derive(Serialize)]
 pub struct View {
@@ -551,6 +536,40 @@ pub async fn patrol(
         .await
         .map_err(|_| "巡检中断")?
 }
+// Build the plan from today's saved locations, never from paths supplied by the UI.
+fn automatic_plan(choices: &[saved::Choice], since: i64) -> Result<Config, String> {
+    let mut folders = Vec::<(std::path::PathBuf, Id)>::new();
+    for choice in choices {
+        let Some(label) = &choice.label else { continue };
+        let path = std::path::PathBuf::from(label.to_lowercase());
+        if folders.iter().any(|(parent, _)| path.starts_with(parent)) {
+            continue;
+        }
+        folders.retain(|(child, _)| !child.starts_with(&path));
+        folders.push((path, choice.id));
+    }
+    if folders.is_empty() {
+        return Err("请先在「文件盘点」保存常用目录".into());
+    }
+    if folders.len() > saved::MAX_CHOICES {
+        return Err("最多巡检 512 个独立目录，请在「文件盘点」合并或减少常用目录。".into());
+    }
+    let config = Config {
+        roots: folders
+            .into_iter()
+            .map(|(_, id)| Rule { id, threshold: 30 })
+            .collect(),
+        alerts: true,
+        persistent: true,
+        limit: 20,
+        delta: 50,
+        since,
+        ..Default::default()
+    };
+    config.validate().map_err(|_| "无法创建巡检计划")?;
+    Ok(config)
+}
+
 fn run(
     d: &Desktop,
     w: &tauri::WebviewWindow,
@@ -563,9 +582,10 @@ fn run(
         return Err("窗口不可用".into());
     }
     let _guard = d.candidates.try_lock().map_err(|_| "请稍后重试")?;
+    let summary = matches!(action, Action::Summary);
     let mut result = Some("已取消");
     match action {
-        Action::Read => result = None,
+        Action::Read | Action::Summary => result = None,
         Action::Stop => {
             let mut j = d.job.lock().unwrap();
             if j.patrol.running
@@ -614,85 +634,28 @@ fn run(
             vault::open_directory(std::path::Path::new(&path)).map_err(|_| "无法打开该目录")?;
             result = Some("已打开目录");
         }
-        Action::Enable {
-            root,
-            hour,
-            alerts,
-            limit,
-            delta,
-            mut roots,
-            volumes,
-            persistent,
-        } => {
-            if let Some(id) = root {
-                roots.push(Rule { id, threshold: 30 });
-            }
-            let config = Config {
-                roots,
-                volumes,
-                alerts,
-                limit,
-                delta,
-                persistent,
-                since: now(),
-                hour,
-            };
-            config.validate().map_err(|_| "巡检范围或阈值无效")?;
+        Action::Enable => {
             if std::env::args_os().len() != 1 && !std::env::args_os().skip(1).eq(["--settings"]) {
                 return Err("请从普通桌面入口设置有效巡检".into());
             }
             if d.job.lock().unwrap().patrol.config.enabled() {
                 return Err("请先停止原计划".into());
             }
-            let mut note = String::from(if persistent {
-                "持续授权：以后正常启动 WuMode 时自动恢复，关闭开关即可撤销。\n"
-            } else {
-                "仅本次运行有效，退出即停止。\n"
-            });
             let choices = saved::list(&d.dir).map_err(|_| "无法读取目录")?;
-            let mut paths = Vec::<String>::new();
-            if !config.roots.is_empty() {
-                if hour > 0 {
-                    note.push_str(&format!("常规扫描最早从本机时间 {hour} 点开始。\n"));
-                }
-                note.push_str(
-                    "每日空闲时仅扫描下列目录元数据，不查重、不删除。磁盘异常时可提前检查。\n",
-                );
-            }
+            let config = automatic_plan(&choices, now())?;
+            let mut note = String::from(
+                "每天空闲时检查以下常用目录，每小时检查本机磁盘空间。\n只查看文件信息，发现异常会提醒你，不会删除文件。\n\n",
+            );
             for rule in &config.roots {
                 let label = choices
                     .iter()
                     .find(|c| c.id == rule.id)
                     .and_then(|c| c.label.as_ref())
                     .ok_or("目录失效")?;
-                let lower = label.to_lowercase();
-                let path = std::path::Path::new(&lower);
-                if paths
-                    .iter()
-                    .any(|old| path.starts_with(old) || std::path::Path::new(old).starts_with(path))
-                {
-                    return Err("已选目录存在包含关系，请仅保留父目录或子目录，避免重复统计".into());
-                }
-                paths.push(lower);
-                note.push_str(&format!(
-                    "{label} · {}\n",
-                    if rule.threshold == 0 {
-                        "仅记录".into()
-                    } else {
-                        format!("增长 {} GiB 提醒", rule.threshold)
-                    }
-                ));
+                note.push_str(label);
+                note.push('\n');
             }
-            if alerts {
-                note.push_str(&format!("每小时检查所有本地固定磁盘，保留一天容量样本。默认剩余不足 {limit} GiB、约一小时减少 30 GiB 或一天减少 {delta} GiB 提醒。\n"));
-                for v in &config.volumes {
-                    note.push_str(&format!(
-                        "{} 盘：剩余不足 {}，一小时减少 {}，一天减少 {} GiB。\n",
-                        v.letter, v.limit, v.rapid, v.delta
-                    ));
-                }
-            }
-            note.push_str("异常时显示应用内或 Windows 通知。");
+            note.push_str("\n下次打开 WuMode 会继续巡检，随时可以关闭。");
             let mut page = String::new();
             for line in note.lines() {
                 if page.encode_utf16().count() + line.encode_utf16().count() > 1750 {
@@ -703,7 +666,7 @@ fn run(
                             windows_sys::w!("核对巡检范围 · 继续确认"),
                         )
                     {
-                        return Err("已取消，未保存巡检授权".into());
+                        return Err("已取消，自动巡检仍处于关闭状态".into());
                     }
                     page.clear();
                 }
@@ -711,7 +674,7 @@ fn run(
                 page.push('\n');
             }
             if visible()
-                && cleanup::confirm_action(w, &page, windows_sys::w!("确认自动巡检授权"))
+                && cleanup::confirm_action(w, &page, windows_sys::w!("开启自动巡检？"))
                 && visible()
             {
                 for r in &config.roots {
@@ -725,15 +688,12 @@ fn run(
                 let mut j = d.job.lock().unwrap();
                 j.patrol = Plan {
                     config,
-                    message: Some("已启用，将在空闲 5 分钟后检查到期目录。".into()),
                     ..Default::default()
                 };
                 j.sequence += 1;
-                result = Some(if persistent {
-                    "已启用持续巡检"
-                } else {
-                    "本次运行已授权"
-                });
+                result = Some("已开启自动巡检");
+            } else {
+                result = Some("已取消，自动巡检仍处于关闭状态");
             }
         }
         Action::Export { scan } => {
@@ -763,7 +723,11 @@ fn run(
     Ok(View {
         plan: d.job.lock().unwrap().patrol.clone(),
         choices: saved::list(&d.dir).map_err(|_| "读取目录失败")?,
-        rows: reports::rows(&d.dir, period).map_err(|_| "读取报告失败")?,
+        rows: if summary {
+            Vec::new()
+        } else {
+            reports::rows(&d.dir, period).map_err(|_| "读取报告失败")?
+        },
         result,
     })
 }
@@ -788,6 +752,43 @@ fn interactive_report_selection() -> witchup_core::Result<()> {
 #[cfg(test)]
 mod patrol_tests {
     use super::*;
+    #[test]
+    fn automatic_plan_requires_folders_and_avoids_duplicate_scans() {
+        let choice = |n, path: &str| saved::Choice {
+            category: None,
+            id: [n; 16],
+            label: Some(path.into()),
+        };
+        let unavailable = saved::Choice {
+            category: None,
+            id: [0; 16],
+            label: None,
+        };
+        assert!(automatic_plan(&[], 1).is_err());
+        assert!(automatic_plan(&[unavailable], 1).is_err());
+        let plan = automatic_plan(
+            &[
+                choice(1, r"D:\Work\cache"),
+                choice(2, r"D:\work"),
+                choice(3, r"D:\WORK"),
+                choice(4, r"D:\workshop"),
+                choice(5, r"D:\work\temp"),
+            ],
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.roots.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![[2; 16], [4; 16]]
+        );
+        assert!(plan.persistent && plan.alerts);
+        assert!(plan.roots.iter().all(|r| r.threshold == 30));
+        assert_eq!((plan.limit, plan.delta, plan.hour), (20, 50, 0));
+        let many: Vec<_> = (0..33)
+            .map(|n| choice(n, &format!(r"D:\folder{n}")))
+            .collect();
+        assert_eq!(automatic_plan(&many, 1).unwrap().roots.len(), 33);
+    }
     #[test]
     fn idle_missed_manual_retry_and_early_scan() {
         let mut p = Plan::default();
@@ -831,6 +832,7 @@ mod patrol_tests {
             threshold: 30,
         };
         let mut p = Plan::default();
+        p.config.alerts = true;
         p.config.roots = vec![a.clone(), b.clone()];
         let change = |rule: Rule| {
             Outcome(
@@ -848,10 +850,13 @@ mod patrol_tests {
             )
         };
         p.publish(change(a.clone()));
-        p.publish(change(b));
+        p.publish(change(b.clone()));
         assert_eq!(p.growth.len(), 2);
         p.remove(a.id);
         p.publish(change(a));
         assert_eq!(p.growth.len(), 1);
+        assert!(p.config.alerts);
+        p.remove(b.id);
+        assert!(!p.config.enabled());
     }
 }
