@@ -824,17 +824,34 @@ async fn scans(state: State<'_, Arc<Desktop>>) -> Result<Vec<Summary>, String> {
     .map_err(|_| "历史读取中断")?
 }
 #[tauri::command]
+async fn map_file(
+    state: State<'_, Arc<Desktop>>,
+    id: i64,
+    path: String,
+) -> Result<Item, String> {
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::map_file(&dir, id, &path).map_err(|_| "文件索引已变化".to_string())
+    })
+    .await
+    .map_err(|_| "无法读取文件".to_string())?
+}
+#[tauri::command]
 async fn space_map(
     state: State<'_, Arc<Desktop>>,
     id: i64,
     prefix: String,
     filter: String,
     models_only: bool,
+    duplicate_min: Option<u64>,
+    archive: Option<bool>,
     offset: u32,
 ) -> Result<Vec<witchup_core::SpaceEntry>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::space_page(&dir, id, &prefix, &filter, models_only, offset)
+        witchup_core::space_query(
+            &dir, id, &prefix, &filter, models_only, offset, duplicate_min, archive.unwrap_or(false),
+        )
             .map_err(|_| "空间索引不可用，请检查盘点记录".to_owned())
     })
     .await
@@ -1729,6 +1746,8 @@ fn main() {
             environment::environment_action,
             explain::ticket_review,
             explain::explain_local,
+            explain::explain_space,
+            cleanup::space_preview,
             explain::close_explanation,
             activity::start_activity,
             activity::stop_activity,
@@ -1753,6 +1772,7 @@ fn main() {
             proposal::latest_answer,
             scans,
             results,
+            map_file,
             space_map,
             cleanup::cleanup_discard,
             cleanup::cleanup_operation,

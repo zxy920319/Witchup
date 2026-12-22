@@ -232,7 +232,7 @@ async function choose(p: Use, source: string) {
         <p>
           {{
             r.id === "explain"
-              ? "解释本机 CPU 采样摘要"
+              ? "解释 CPU 采样和空间地图中的文件、目录"
               : "使用 Codex 时，Hub 会在发送前提示确认"
           }}
         </p>

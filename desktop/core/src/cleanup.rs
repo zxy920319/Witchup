@@ -471,14 +471,34 @@ impl Preview {
         })
     }
     pub fn inspect(dir: &Path, root: &Path, id: i64) -> Result<Self> {
+        Self::inspect_scope(dir, root, id, None)
+    }
+    pub fn inspect_scope(
+        dir: &Path,
+        root: &Path,
+        id: i64,
+        scope_item: Option<(&str, bool)>,
+    ) -> Result<Self> {
         let grant = Grant::local(root, &[dir.to_owned()], true)?;
         if grant.scope()? != scope(dir, id)? {
             return Err("wrong root".into());
         }
         let rs = rules(&database(dir)?)?;
         let rows = crate::store::published(dir, id, |tx| {
-            let mut s=tx.prepare("SELECT e.rowid,e.path,e.bytes,l.stamp,e.digest,e.allocated FROM entries e JOIN locations l ON l.run=e.run AND l.entry=e.rowid WHERE e.run=? AND length(e.digest)=32 AND l.advice!='protect' ORDER BY e.allocated DESC,e.path")?;
-            let mut cursor = s.query([id])?;
+            // Restrict before sorting and before the 200-candidate cap.
+            let (exact, prefix) = match scope_item {
+                Some((path, true)) => (None, Some(format!("{path}\\"))),
+                Some((path, false)) => (Some(path), None),
+                None => (None, None),
+            };
+            let mut s = tx.prepare(
+                "SELECT e.rowid,e.path,e.bytes,l.stamp,e.digest,e.allocated
+                 FROM entries e JOIN locations l ON l.run=e.run AND l.entry=e.rowid
+                 WHERE e.run=?1 AND length(e.digest)=32 AND l.advice!='protect'
+                 AND (?2 IS NULL OR e.path=?2) AND (?3 IS NULL OR instr(e.path,?3)=1)
+                 ORDER BY e.allocated DESC,e.path",
+            )?;
+            let mut cursor = s.query(rusqlite::params![id, exact, prefix])?;
             let mut rows = Vec::new();
             while let Some(r) = cursor.next()? {
                 let relative: String = r.get(1)?;
@@ -797,6 +817,35 @@ mod recovery_tests {
             digest: Sha256::digest(fs::read(&path)?).into(),
             path,
         })
+    }
+    #[test]
+    fn space_preview_limits_candidates_to_exact_file_or_subtree() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("files");
+        let db = tmp.path().join("state");
+        fs::create_dir(&db)?;
+        for name in ["A", "A2"] {
+            fs::create_dir_all(root.join(name))?;
+            let path = root.join(name).join("sample.tmp");
+            fs::write(&path, b"known")?;
+            File::options().write(true).open(path)?.set_modified(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86400),
+            )?;
+        }
+        add(&db, &root, "allow")?;
+        let grant = Grant::local(&root, std::slice::from_ref(&db), true)?;
+        let run = crate::scan(&db, &worker()?, &grant, |_| {})?;
+        let all = Preview::inspect(&db, &root, run.id)?;
+        assert_eq!(all.rows.len(), 2);
+        for scope in [("A",true),(r"A\sample.tmp",false)] {
+            let one = Preview::inspect_scope(&db, &root, run.id, Some(scope))?;
+            assert_eq!(one.rows.len(), 1);
+            assert_eq!(one.rows[0].relative, r"A\sample.tmp");
+            let other = all.rows.iter().find(|r| r.relative.starts_with("A2")).unwrap();
+            assert!(one.selected_files(&[other.entry], false).is_none());
+        }
+        assert!(records(&db)?.holds.is_empty());
+        Ok(())
     }
     #[test]
     #[ignore = "child of six_interruption_boundaries"]

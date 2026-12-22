@@ -36,7 +36,12 @@ fn settings(server: &TcpListener, protocol: Protocol) -> Preference {
 }
 #[test]
 fn explicit_review_sends_exact_preview_to_one_loopback_provider() -> crate::Result<()> {
-    for protocol in [Protocol::Ollama, Protocol::OpenAiCompatible] {
+    for (protocol, space) in [
+        (Protocol::Ollama, false),
+        (Protocol::OpenAiCompatible, false),
+        (Protocol::Ollama, true),
+        (Protocol::OpenAiCompatible, true),
+    ] {
         let dir = tempfile::tempdir()?;
         let server = TcpListener::bind("127.0.0.1:0")?;
         super::super::update(
@@ -80,16 +85,39 @@ fn explicit_review_sends_exact_preview_to_one_loopback_provider() -> crate::Resu
             .unwrap();
             String::from_utf8(data).unwrap()
         });
-        let answer = explain(
-            dir.path(),
-            8,
-            &rows(),
-            || true,
-            |s| {
-                *preview.borrow_mut() = s.into();
-                true
-            },
-        )?;
+        let answer = if space {
+            let d = dir.path();
+            crate::store::control(d)?.execute_batch(
+                "INSERT INTO scans(id,status,files,bytes) VALUES(1,'complete',1,26)",
+            )?;
+            crate::store::inventory(d)?.execute_batch(r"INSERT INTO entries VALUES (1,'private\target\debug\secret.txt',26,26,'other',NULL);INSERT INTO checkpoint VALUES(1,1,26);")?;
+            let ask = |yes| {
+                super::super::space::explain(
+                    d,
+                    1,
+                    r"private\target",
+                    true,
+                    || true,
+                    |s| {
+                        *preview.borrow_mut() = s.into();
+                        yes
+                    },
+                )
+            };
+            assert_eq!(ask(false).err(), Some("denied"));
+            ask(true)?
+        } else {
+            explain(
+                dir.path(),
+                8,
+                &rows(),
+                || true,
+                |s| {
+                    *preview.borrow_mut() = s.into();
+                    true
+                },
+            )?
+        };
         assert_eq!(answer.decision, "ok");
         let sent = worker.join().unwrap();
         let (head, body) = sent.split_once("\r\n\r\n").unwrap();
@@ -100,7 +128,16 @@ fn explicit_review_sends_exact_preview_to_one_loopback_provider() -> crate::Resu
         }));
         assert!(!head.to_lowercase().contains("authorization:"));
         assert!(
-            preview.borrow().contains(body) && body.contains("20.0%") && !body.contains("888888")
+            preview.borrow().contains(body)
+                && (if space {
+                    body.contains("target")
+                        && body.contains("debug")
+                        && !body.contains("private")
+                        && !body.contains("secret.txt")
+                } else {
+                    body.contains("20.0%")
+                })
+                && !body.contains("888888")
         );
     }
     Ok(())

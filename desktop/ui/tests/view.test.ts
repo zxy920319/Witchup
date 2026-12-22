@@ -650,35 +650,15 @@ it("filters model candidates before pagination and labels filename precision", a
   view.unmount();
 });
 
-it("drills into a literal folder, returns and combines file filters", async () => {
+it("uses one map and combines file filters", async () => {
   mock
     .mockResolvedValueOnce(init)
     .mockResolvedValueOnce([summary])
     .mockResolvedValueOnce([row]);
   const view = mount(App);
   await flushPromises();
-  const parent = [{ name: "a%\\", bytes: 1024, files: 1, total: 2048 }];
-  mock.mockResolvedValueOnce(parent);
-  await view.get("[data-folders]").trigger("click");
-  await flushPromises();
-  expect(view.text()).toContain("50.0%");
-  mock.mockResolvedValueOnce([{ ...parent[0], name: "", total: 1024 }]);
-  await view.get("[data-child]").trigger("click");
-  await flushPromises();
-  expect(mock).toHaveBeenLastCalledWith("folders", {
-    id: 1,
-    prefix: "a%\\",
-    offset: 0,
-  });
-  expect(view.text()).toContain("本层直属文件");
-  mock.mockResolvedValueOnce(parent);
-  await view.get("section .tools button").trigger("click");
-  await flushPromises();
-  expect(mock).toHaveBeenLastCalledWith("folders", {
-    id: 1,
-    prefix: "",
-    offset: 0,
-  });
+  expect(view.find('[data-space]').exists()).toBe(false)
+  expect(view.get('[data-folders]').text()).toBe('本层排名')
   await view.get('nav[aria-label="盘点视图"] button').trigger("click");
   mock.mockResolvedValue([]);
   await view.get("[data-duplicates]").setValue(true);
@@ -765,7 +745,7 @@ it("sends only snapshot and entry identifiers for file location", async () => {
   const v = mount(App);
   await flushPromises();
   expect(v.text()).toContain("来源未知");
-  await v.get("td details button").trigger("click");
+  await v.get("td [data-locate]").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenLastCalledWith("locate", { id: 1, entry: 42 });
   expect(v.text()).toContain("无法定位");
@@ -1540,6 +1520,7 @@ it("keeps keyboard navigation scoped to the current panel and restores focus", a
     }
     await send("Escape");
     expect(useInventory().filter).toBe("");
+    await v.get('nav[aria-label="盘点视图"] button').trigger("click");
     const rows = v.findAll("td summary");
     (rows[0].element as HTMLElement).focus();
     await send("ArrowDown");
