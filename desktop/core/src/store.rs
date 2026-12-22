@@ -28,6 +28,8 @@ pub struct Summary {
     pub available: bool,
     pub started: i64,
     pub change: Option<Change>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skill_totals: Vec<crate::skill_roots::Total>,
 }
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -137,6 +139,8 @@ pub(crate) fn control(dir: &Path) -> Result<Connection> {
     c.execute_batch("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS file_preferences(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('keep','important','mute','later30','later90')),identity BLOB NOT NULL,expires INTEGER);
  CREATE TABLE IF NOT EXISTS drive_heads(drive TEXT PRIMARY KEY,id INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS skill_totals(run INTEGER,position INTEGER,scope BLOB,count INTEGER,bytes INTEGER,net INTEGER,delta INTEGER,PRIMARY KEY(run,position));
+ CREATE INDEX IF NOT EXISTS skills_by_scope ON skill_totals(scope,run);
  CREATE TABLE IF NOT EXISTS scan_ranges(id INTEGER PRIMARY KEY,sealed BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY AUTOINCREMENT,started INTEGER DEFAULT(unixepoch()),
  status TEXT NOT NULL,pid INTEGER,birth INTEGER,files INTEGER DEFAULT 0,bytes INTEGER DEFAULT 0,allocated INTEGER,
@@ -257,6 +261,7 @@ pub fn history(dir: &Path) -> Result<Vec<Summary>> {
                     .unwrap_or_default(),
                 started: r.get(9)?,
                 change: change_at(r)?,
+                skill_totals: crate::skill_roots::history(&c,r.get(0)?)?,
                 usn_checked: r.get(16)?,
                 reused: r.get(17)?,
             })

@@ -105,12 +105,13 @@ pub fn remember_typed(dir: &Path, paths: &[PathBuf], categories: &[&str]) -> Res
     Ok(ids)
 }
 fn insert_choice(dir: &Path, chosen: &Path, tx: &Connection, existing: &mut Vec<Choice>, category: Option<&str>) -> Result<[u8; 16]> {
-    let grant = Grant::local(chosen, &[dir.to_owned()], false)?;
+    let grant = skill_roots::grant(dir,chosen,false)?;
     let display = label(&grant.root)?;
     let record = Record {
         path: grant.root.clone(),
         scope: grant.scope()?,
         category: match std::fs::symlink_metadata(grant.root.join(".git")) {
+            _ if chosen.file_name().is_some_and(|s|s.eq_ignore_ascii_case("skills")) => Some("Skills 目录".into()),
             Ok(m) if m.is_dir() => Some("Git 仓库".into()),
             Ok(m) if m.is_file() => Some("Git 工作树或子模块".into()),
             _ => category.filter(|s| !s.is_empty()).map(str::to_owned),
@@ -181,7 +182,7 @@ pub fn authorize(
     if !current()? {
         return Err("removed choice".into());
     }
-    let grant = Grant::local(&item.path, &[dir.to_owned()], hash)?;
+    let grant = skill_roots::grant(dir,&item.path,hash)?;
     if grant.root != item.path || grant.scope()? != item.scope || !current()? {
         grant.revoke();
         return Err("root changed".into());

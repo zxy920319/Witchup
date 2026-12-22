@@ -466,9 +466,9 @@ pub async fn discover(
         {
             return Ok(value.clone());
         }
-        let value = Arc::new(
-            witchup_core::discovery::catalog(&dir, id).map_err(|_| "扫描明细不可用，请重新盘点")?,
-        );
+        let mut catalog = witchup_core::discovery::catalog(&dir, id).map_err(|_| "扫描明细不可用，请重新盘点")?;
+        witchup_core::skill_roots::append(&dir, &mut catalog);
+        let value = Arc::new(catalog);
         if !visible(&window) {
             return Err("窗口已隐藏".to_string());
         }
@@ -579,7 +579,7 @@ pub async fn use_groups(
         if !visible(&window) {return Err("窗口已隐藏".into())}
         if save {
             let failed: Vec<_> = labels.iter().filter(|name|
-                Grant::local(std::path::Path::new(name), std::slice::from_ref(&d.dir), false).is_err()
+                witchup_core::skill_roots::grant(&d.dir,std::path::Path::new(name),false).is_err()
             ).cloned().collect();
             if !failed.is_empty() {return Err(unavailable(&failed))}
             if !folder_confirm::confirm(&window, &labels, true, "只保存目录位置，不会开始扫描或开启自动巡检。")? {
@@ -665,7 +665,7 @@ pub async fn scan_suggestions(
         }
         let mut failed = Vec::new();
         for p in paths {
-            match Grant::local(&p, std::slice::from_ref(&d.dir), hash) {
+            match witchup_core::skill_roots::grant(&d.dir,&p,hash) {
                 Ok(grant) => roots.push(grant),
                 Err(_) => failed.push(p.display().to_string()),
             }

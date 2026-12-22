@@ -383,3 +383,26 @@ it("pages saved folders separately and only changes selection on the current pag
   expect(v.findAll(".choice")).toHaveLength(1);
   v.unmount();
 });
+
+it("shows net skill growth by matching the correct range in a combined scan", async () => {
+  const v = mount(ScanChoices, {
+    props: { hash: false, reconcile: false, size: (n: number) => n + " B" },
+  });
+  const path = "C:\\Users\\me\\.agents\\skills";
+  useInventory().history = [
+    {
+      id: 42,
+      ranges: ["C盘-1 · C:\\dev", "C盘-2 · " + path],
+      skill_totals: [{ position: 1, count: 5, bytes: 120, net: 2, delta: 20 }],
+    } as never,
+  ];
+  call.mockResolvedValueOnce([
+    { id: Array(16).fill(1), label: path, category: "Skills 目录" },
+  ]);
+  await v.get("[data-refresh-choices]").trigger("click");
+  await flushPromises();
+  expect(v.get(".choice").text()).toContain(
+    "5 个技能 · 120 B · 净增 2 个 · +20 B",
+  );
+  v.unmount();
+});

@@ -2,7 +2,15 @@ import { defineStore } from "pinia";
 import { computed, onScopeDispose, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
+export interface SkillTotal {
+  position: number;
+  count: number;
+  bytes: number;
+  net: number | null;
+  delta: number | null;
+}
 export interface Scan {
+  skill_totals?: SkillTotal[];
   quick?: boolean;
   content_check?: boolean;
   ranges?: string[];

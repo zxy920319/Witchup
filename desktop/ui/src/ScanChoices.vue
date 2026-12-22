@@ -64,6 +64,7 @@ const others = computed(() => {
     .sort((a, b) => rank(a) - rank(b));
 });
 function rank(r: Recommendation) {
+  if (r.kind === "skill_roots") return -1;
   if (r.marker === "Git 仓库") return 0;
   if (r.marker === "Git 工作树或子模块") return 4;
   if (r.kind === "cache") return 3;
@@ -111,7 +112,7 @@ function tag(r: Recommendation) {
 const types = computed(() => [...new Set(suggested.value.map(tag))]);
 const matched = computed(() =>
   [...workspaces.value.flatMap((g) => g.items), ...others.value].filter((r) =>
-    matches(r.path, tag(r)),
+    matches(r.path + " " + (r.marker ?? ""), tag(r)),
   ),
 );
 const visibleItems = computed(() =>
@@ -122,7 +123,9 @@ const visibleWorkspaces = computed(() => {
   return workspaces.value
     .map((group) => ({
       path: group.path,
-      items: group.items.filter((r) => matches(r.path, tag(r))),
+      items: group.items.filter((r) =>
+        matches(r.path + " " + (r.marker ?? ""), tag(r)),
+      ),
       visible: group.items.filter((r) => visible.has(r)),
     }))
     .filter((group) => group.visible.length);
@@ -174,7 +177,36 @@ const pathKey = (path: string) =>
 function basename(path: string) {
   return path.split(/[\\/]/).filter(Boolean).at(-1) || path;
 }
+const skillStats = computed(() => {
+  const values = new Map<string, string>();
+  for (const scan of inventory.history) {
+    for (const total of scan.skill_totals ?? []) {
+      const raw = scan.ranges?.[total.position];
+      if (!raw) continue;
+      const key = pathKey(raw.replace(/^[a-z]盘-\d+ · /i, ""));
+      if (values.has(key)) continue;
+      const delta = total.delta ?? 0;
+      const net = total.net ?? 0;
+      const change =
+        total.net === null
+          ? "首次记录"
+          : (net
+              ? (net > 0 ? "净增 " : "净减 ") + Math.abs(net) + " 个 · "
+              : "") +
+            (delta === 0
+              ? "空间不变"
+              : (delta > 0 ? "+" : "−") + props.size?.(Math.abs(delta)));
+      values.set(
+        key,
+        total.count + " 个技能 · " + props.size?.(total.bytes) + " · " + change,
+      );
+    }
+  }
+  return values;
+});
 function occupied(path: string | null) {
+  if (path && basename(path).toLowerCase() === "skills")
+    return skillStats.value.get(pathKey(path)) ?? "扫描后统计";
   const n = path && props.catalog?.folderBytes?.(path);
   return typeof n === "number" ? props.size?.(n) : "";
 }
@@ -610,7 +642,13 @@ onBeforeUnmount(() => {
               type="checkbox"
               :disabled="busy || !row.label || inventory.busy"
             /><span
-              ><b>{{ row.label ? basename(row.label) : "目录不可用" }}</b
+              ><b>{{
+                row.label
+                  ? row.category === "Skills 目录"
+                    ? row.label.split("\\").slice(-2).join("\\")
+                    : basename(row.label)
+                  : "目录不可用"
+              }}</b
               ><small>{{ row.label }}</small></span
             ></label
           >
@@ -745,10 +783,12 @@ onBeforeUnmount(() => {
             :disabled="busy || inventory.busy"
           />
           <span
-            ><b>{{ basename(r.path) }}</b> · {{ r.title
-            }}<small>{{ r.path }}</small></span
+            ><b>{{ r.kind === "skill_roots" ? r.marker : basename(r.path) }}</b>
+            · {{ r.title }}<small>{{ r.path }}</small></span
           >
-          <small>{{ size?.(r.bytes) }}</small>
+          <small>{{
+            r.kind === "skill_roots" ? occupied(r.path) : size?.(r.bytes)
+          }}</small>
         </label>
       </div>
     </section>
@@ -799,7 +839,7 @@ onBeforeUnmount(() => {
         >
         <small v-if="scanCount > 512">一次最多选择 512 个位置</small>
         <small v-else-if="scanCount > 32"
-          >分 {{ Math.ceil(scanCount / 32) }} 批扫描，结果合并显示</small
+          >分批扫描 {{ scanCount }} 个位置，结果合并显示</small
         >
         <small v-else-if="scanCount < total"
           >子目录随上层一起扫描，共 {{ scanCount }} 个位置</small

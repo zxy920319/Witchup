@@ -137,7 +137,7 @@ defineExpose({
       ? []
       : suggest(all.value, saved).map((r) => ({
           ...r,
-          title: r.kind === "projects" ? r.marker : labels[r.kind as keyof typeof labels],
+          title: r.kind === "skill_roots" ? "Skills 目录" : r.kind === "projects" ? r.marker : labels[r.kind as keyof typeof labels],
         })),
   folderBytes: (path:string) => all.value.find(r=> r.path.toLowerCase()===path.toLowerCase())?.bytes,
   loadingSuggestions: () => loading.value || busy.value,
@@ -180,12 +180,13 @@ async function load() {
         cache: "开发工具",
         plugins: "AI 工具目录",
         skills: "AI 工具目录",
+        skill_roots: "Skills 目录",
         mcp: "AI 工具目录",
         folders: "目录与小文件",
       };
       const groups: Record<string, string> = {};
       for (const r of result.groups)
-        if (r.kind === "projects" || !groups[r.path.toLowerCase()])
+        if (r.kind === "projects" || r.kind === "skill_roots" || !groups[r.path.toLowerCase()])
           groups[r.path.toLowerCase()] =
             r.marker === "项目标记" ? "开发项目" : r.kind === "projects" ? r.marker : names[r.kind];
       store.knownGroups = { ...store.knownGroups, ...groups };

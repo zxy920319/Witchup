@@ -82,3 +82,16 @@ it("leaves tool-installed copies and per-package caches out of recommendations",
   rows.push(group("D:\\projects\\my-skills", 7));
   expect(suggest(rows, []).map((r) => r.index)).toEqual([7]);
 });
+
+it("offers Skills parents, never the individual skills or an overlapping tool home", () => {
+  const rows = [
+    group("C:\\Users\\me\\.agents\\skills", 1, "skill_roots", "全局 Skills"),
+    group("C:\\Users\\me\\.agents", 2, "agents", "工具目录"),
+    group("C:\\Users\\me\\.agents\\skills\\one", 3, "skills", "技能说明"),
+    group("C:\\Users\\me\\.codex\\skills", 4, "skill_roots", "Codex Skills"),
+    group("D:\\work\\repo", 5),
+    group("D:\\work\\repo\\.agents\\skills", 6, "skill_roots", "项目 Skills"),
+  ];
+  expect(suggest(rows, []).map((r) => r.index)).toEqual([1, 4, 6, 5]);
+  expect(suggest(rows, [rows[0].path]).some((r) => r.index === 1)).toBe(false);
+});

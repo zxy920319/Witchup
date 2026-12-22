@@ -89,6 +89,26 @@ function toggle() {
         >暂无对比</span
       >
     </div>
+    <p
+      v-for="total in scan.skill_totals"
+      :key="total.position"
+      class="skill-total"
+    >
+      {{ scan.ranges?.[total.position] }} · {{ total.count }} 个技能 ·
+      {{ size(total.bytes) }}
+      <template v-if="total.net !== null && total.delta !== null">
+        ·
+        {{
+          total.net > 0
+            ? "净增 " + total.net + " 个"
+            : total.net < 0
+              ? "净减 " + Math.abs(total.net) + " 个"
+              : "数量不变"
+        }}
+        · {{ delta(total.delta) }}
+      </template>
+      <template v-else> · 首次完整记录</template>
+    </p>
     <div v-if="change && expanded" class="change-body">
       <template v-if="!subset"
         >新增 {{ change.added }} 项 · 减少 {{ change.removed }} 项 · 大小变化
