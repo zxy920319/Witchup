@@ -156,7 +156,7 @@ pub fn review_backups(
         if crate::scan::links(&file)? != 1 {
             return Err("shared backup".into());
         }
-        crate::transfer::single_stream(path)?;
+        crate::file_checks::single_stream(path)?;
         remaining = remaining
             .checked_sub(file.metadata()?.len())
             .ok_or("size limit")?;

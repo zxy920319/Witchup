@@ -140,12 +140,10 @@ fn candidate_thresholds_and_tamper() -> Result<()> {
         |_| {},
     )?;
     let preview = Preview::inspect(dir, root, run.id)?;
-    let mut recent = preview
-        .rows
-        .iter()
+    let mut recent: Vec<_> = preview.rows.iter()
         .filter(|row| row.kind == "recent")
         .map(|row| row.relative.as_str())
-        .collect::<Vec<_>>();
+        .collect();
     recent.sort_unstable();
     assert_eq!(recent, ["13.log", "13.pyc", "13.tmp"]);
     assert_eq!(preview.rows.len() - recent.len(), 28);
