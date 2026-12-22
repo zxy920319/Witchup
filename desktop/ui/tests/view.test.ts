@@ -1977,3 +1977,19 @@ it("filters both cleanup modes at three days without carrying a selection across
  expect(v.findAll("[data-cleanup-entry]")).toHaveLength(4);
  v.unmount()
 })
+it("opens the AI scope dialog outside the hidden disk pane", async () => {
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce([summary]).mockResolvedValueOnce([row]);
+  const view = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    const modal = view.get('dialog[aria-labelledby="ai-scope-title"]').element as HTMLDialogElement;
+    modal.showModal = () => { modal.open = true; };
+    modal.close = () => { modal.open = false; };
+    const open = view.findAll("button").find(b => b.text() === "AI 目录发现范围" && b.isVisible());
+    await open!.trigger("click");
+    expect(modal.open).toBe(true);
+    expect(modal.closest('[style*="display: none"]')).toBeNull();
+    modal.querySelector("button")!.click();
+    expect(modal.open).toBe(false);
+  } finally { view.unmount(); }
+});

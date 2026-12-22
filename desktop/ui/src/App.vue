@@ -239,6 +239,7 @@ async function toolsPage() {
   await nextTick();
   catalogPanel.value?.cachePage();
 }
+const rules = ref<HTMLDialogElement>();
 const rangeDialog = ref<HTMLDialogElement>();
 const cleanupPanel = ref<InstanceType<typeof Cleanup>>();
 async function protection() {
@@ -891,10 +892,25 @@ onUnmounted(() => {
       </div>
       <img src="./scan-folder.svg" alt="" />
     </div>
+    <dialog class="inv-dialog" ref="rules" aria-labelledby="ai-scope-title">
+      <h2 id="ai-scope-title">AI 目录发现范围</h2>
+      <p>
+        只在本次选择的磁盘和文件夹内识别。发现以下工具目录时，仅记录目录存在，不进入私密目录。
+      </p>
+      <p>
+        Codex、DSH、Claude、Gemini、OpenCode、Antigravity、Hermes、Cursor、Windsurf、Cline、Roo、Aider、Continue、Kiro、Qwen、Trae、Kilo、Copilot、OpenClaw
+      </p>
+      <p>
+        另按可见的名称归纳模型、工作流、Skills、MCP
+        和插件，不读取会话正文与凭据。
+      </p>
+      <button class="primary" autofocus @click="rules?.close()">知道了</button>
+    </dialog>
     <div v-show="activePane !== 'results'">
       <DiskScan
         v-show="activePane === 'disk'"
         ref="diskPanel"
+        @rules="rules?.showModal()"
         v-if="!historyView"
         :hash="hash"
         :reconcile="reconcile"
@@ -1052,7 +1068,7 @@ onUnmounted(() => {
           >
         </div>
         <div class="inv-buttons">
-          <button class="inv-link" @click="diskPanel?.showRules()">
+          <button class="inv-link" @click="rules?.showModal()">
             AI 目录发现范围
           </button>
           <button

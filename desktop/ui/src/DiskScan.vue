@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Search, HardDrive, Box, ScanLine, Plus, Lock } from "@lucide/vue";
-const rules = ref<HTMLDialogElement>();
+const emit = defineEmits<{ rules: [] }>();
 
 import Publishers from "./Publishers.vue";
 import ExternalIndex from "./ExternalIndex.vue";
@@ -40,7 +40,6 @@ function reconcileChoices(list: Choice[]) {
 defineExpose({
   regular,
   reconcileChoices,
-  showRules: () => rules.value?.showModal(),
 });
 const mft = ref(false);
 const key = "inventory.drives.v1";
@@ -244,23 +243,10 @@ onBeforeUnmount(() => {
   <section class="disk-scan" aria-label="按磁盘扫描">
     <div class="disk-actions">
       <h2 style="margin-right: auto">选择磁盘</h2>
-      <button class="inv-link" @click="rules?.showModal()">
+      <button class="inv-link" @click="emit('rules')">
         <Search />AI 目录发现范围
       </button>
-      <dialog class="inv-dialog" ref="rules">
-        <h2>AI 目录发现范围</h2>
-        <p>
-          只在本次选择的磁盘和文件夹内识别。发现以下工具目录时，仅记录目录存在，不进入私密目录。
-        </p>
-        <p>
-          Codex、DSH、Claude、Gemini、OpenCode、Antigravity、Hermes、Cursor、Windsurf、Cline、Roo、Aider、Continue、Kiro、Qwen、Trae、Kilo、Copilot、OpenClaw
-        </p>
-        <p>
-          另按可见的名称归纳模型、工作流、Skills、MCP
-          和插件，不读取会话正文与凭据。
-        </p>
-        <button class="primary" @click="rules?.close()">知道了</button>
-      </dialog>
+
       <button
         v-if="mode === 'files'"
         data-all
