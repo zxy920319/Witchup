@@ -240,6 +240,42 @@ async function toolsPage() {
   catalogPanel.value?.cachePage();
 }
 const rules = ref<HTMLDialogElement>();
+const rangeSearch = ref("");
+function rangePath(raw: string) {
+  return raw.replace(/^[a-z]盘-\d+ · /i, "");
+}
+function rangeSummary(ranges?: string[]) {
+  if (!ranges?.length) return "未记录范围";
+  if (ranges.length <= 4 && ranges.every(r => /^[a-z]盘$/i.test(r))) return ranges.join("、");
+  const paths = ranges.map(rangePath);
+  const disks = [
+    ...new Set(
+      paths
+        .map((p) => p.match(/^([a-z]):/i)?.[1]?.toUpperCase())
+        .filter(Boolean),
+    ),
+  ];
+  const drives = paths.filter((p) => /^[a-z]:\\?$/i.test(p)).length;
+  const dirs = paths.length - drives;
+  if (paths.length === 1)
+    return drives
+      ? disks[0] + " 盘"
+      : paths[0].split("\\").filter(Boolean).pop();
+  const where =
+    disks.length > 3
+      ? disks.length + " 个磁盘"
+      : disks.map((d) => d + " 盘").join("、");
+  return [where, drives ? drives + " 个整盘" : "", dirs ? dirs + " 个目录" : ""]
+    .filter(Boolean)
+    .join(" · ");
+}
+const visibleRanges = computed(() =>
+  (store.last?.ranges ?? [])
+    .map(rangePath)
+    .filter((path) =>
+      path.toLowerCase().includes(rangeSearch.value.trim().toLowerCase()),
+    ),
+);
 const rangeDialog = ref<HTMLDialogElement>();
 const cleanupPanel = ref<InstanceType<typeof Cleanup>>();
 async function protection() {
@@ -856,15 +892,10 @@ onUnmounted(() => {
     </nav>
     <div
       class="inv-hero"
-      v-if="
-        !historyView &&
-        !store.last &&
-        !store.state.busy &&
-        activePane === 'disk'
-      "
+      v-if="!historyView && !store.state.busy && activePane === 'disk'"
     >
       <div>
-        <h2>选择从哪里开始</h2>
+        <h2>{{ store.last ? "重新发现磁盘上的内容" : "选择从哪里开始" }}</h2>
         <p>扫描所选磁盘自动发现常用目录，或直接指定文件夹、导入之前的备份。</p>
         <div class="inv-buttons">
           <button
@@ -1018,8 +1049,11 @@ onUnmounted(() => {
                 }}</span>
               </td>
               <td style="white-space: normal; overflow-wrap: anywhere">
-                {{ row.quick ? "快速 · " : ""
-                }}{{ row.ranges?.join("、") || "未记录范围" }}
+                {{ row.quick ? "快速 · " : "" }}{{ rangeSummary(row.ranges) }}
+                <details v-if="row.ranges?.length">
+                  <summary>查看范围</summary>
+                  <p v-for="r in row.ranges" :key="r">{{ rangePath(r) }}</p>
+                </details>
                 <button
                   v-if="row.available && row.id !== store.last?.id"
                   @click="
@@ -1056,36 +1090,60 @@ onUnmounted(() => {
     </template>
     <div v-else-if="store.last" v-show="activePane === 'results'">
       <div class="inv-bar result-head">
-        <div>
-          <b
-            >{{ store.archived ? "历史快照 · 只读" : "最新扫描" }} ·
-            {{ store.last.ranges?.join("、") || "未记录范围" }}</b
-          >
+        <div class="scan-brief">
+          <div class="range-title">
+            <span>{{ store.archived ? "历史快照 · 只读" : "最新扫描" }}</span
+            ><span>{{ rangeSummary(store.last.ranges) }}</span>
+          </div>
           <small
             >盘点开始于 {{ date(store.last.started) }} ·
             {{ store.last.quick ? "快速盘点" : "常规扫描" }} ·
             {{ labels[store.last.status] }}</small
           >
+          <div class="inv-buttons">
+            <button
+              class="inv-link"
+              @click="
+                rangeSearch = '';
+                rangeDialog?.showModal();
+              "
+            >
+              本次范围
+            </button>
+            <button class="inv-link" @click="rules?.showModal()">
+              AI 目录发现范围
+            </button>
+          </div>
         </div>
-        <div class="inv-buttons">
-          <button class="inv-link" @click="rules?.showModal()">
-            AI 目录发现范围
-          </button>
-          <button
-            v-if="store.archived"
-            class="outline"
-            @click="store.reopen(null)"
-          >
-            返回最新结果
-          </button>
-          <button v-else class="outline" @click="rangeDialog?.showModal()">
-            本次范围
-          </button>
-        </div>
+        <button
+          v-if="store.archived"
+          class="outline"
+          @click="store.reopen(null)"
+        >
+          返回最新结果
+        </button>
+        <button v-else class="disk-entry" @click="pane = 'disk'">
+          <span>全盘扫描 <small>选择磁盘，发现新目录</small></span
+          ><img src="./scan-folder.svg" alt="" />
+        </button>
       </div>
-      <dialog ref="rangeDialog" class="inv-dialog">
-        <h2>本次扫描范围</h2>
-        <p v-for="r in store.last.ranges" :key="r">{{ r }}</p>
+      <dialog
+        ref="rangeDialog"
+        class="inv-dialog range-detail"
+        aria-labelledby="range-title"
+      >
+        <h2 id="range-title">本次扫描范围</h2>
+        <input
+          v-if="(store.last.ranges?.length ?? 0) > 5"
+          type="search"
+          v-model="rangeSearch"
+          placeholder="搜索目录名称或路径"
+          aria-label="搜索扫描范围"
+        />
+        <ul v-if="visibleRanges.length">
+          <li v-for="r in visibleRanges" :key="r"><FolderOpen />{{ r }}</li>
+        </ul>
+        <p v-else>{{ rangeSearch ? "没有匹配的路径" : "未记录范围" }}</p>
         <p>
           排除 {{ store.last.excluded }} · 跳过链接 {{ store.last.links }} ·
           离线 {{ store.last.offline }} · 无法读取 {{ store.last.errors }}

@@ -1993,3 +1993,17 @@ it("opens the AI scope dialog outside the hidden disk pane", async () => {
     expect(modal.open).toBe(false);
   } finally { view.unmount(); }
 });
+it("keeps multi-folder results compact and the disk illustration reachable", async () => {
+  const ranges = Array.from({length:32},(_,i)=> "F盘-"+(i+1)+" · F:\\models\\dir"+i);
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce([{...summary,ranges}]).mockResolvedValueOnce([row]);
+  const view = mount(App);
+  try {
+    await flushPromises();
+    expect(view.get(".result-head").text()).toContain("F 盘 · 32 个目录");
+    expect(view.get(".result-head").text()).not.toContain("dir31");
+    await view.get(".range-detail input").setValue("dir31");
+    expect(view.findAll(".range-detail li")).toHaveLength(1);
+    await view.get(".disk-entry").trigger("click");
+    expect(view.get(".inv-hero img").exists()).toBe(true);
+  } finally { view.unmount(); }
+});

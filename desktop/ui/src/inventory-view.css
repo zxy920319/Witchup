@@ -213,8 +213,10 @@
   }
 }
 @media (max-width: 650px) {
-  .inv-hero img {
-    display: none;
+  .inventory-view .inv-hero img {
+    width: 80px;
+    height: 80px;
+    align-self: flex-start;
   }
   .inventory-view {
     padding: 20px 14px;
@@ -266,4 +268,102 @@
   .inventory-view .result-head > div:first-child {
     max-width: 100%;
   }
+}
+
+.inventory-view .result-head {
+  margin: 0 0 20px;
+  gap: 16px;
+}
+.scan-brief {
+  flex: 1 1 270px;
+  padding: 6px 0;
+}
+.range-title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 16px;
+}
+.range-title span:first-child {
+  font-weight: 600;
+}
+.range-title span:last-child {
+  color: #625974;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.scan-brief small {
+  display: block;
+  margin: 7px 0;
+  color: #756e85;
+}
+.scan-brief .inv-buttons {
+  gap: 6px;
+}
+.scan-brief button.inv-link {
+  padding: 7px 12px;
+  background: #f6f3fd;
+  font-size: 14px;
+}
+.inventory-view button.disk-entry {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px 12px 22px;
+  border-radius: 16px;
+  background: linear-gradient(112deg, #f1ebff, #e7edff);
+  color: #392762;
+  font-size: 17px;
+  font-weight: 600;
+}
+.disk-entry img {
+  width: 104px;
+  height: 76px;
+}
+.disk-entry small {
+  display: block;
+  font-weight: 400;
+  margin-top: 6px;
+  color: #625581;
+  font-size: 13px;
+}
+.inventory-view button.disk-entry:hover {
+  box-shadow: inset 0 0 0 1px #b5a2e8;
+}
+.range-detail {
+  width: min(580px, 86vw);
+  box-sizing: border-box;
+}
+.range-detail input {
+  padding: 10px 14px;
+  border: 1px solid #dcd5ed;
+  border-radius: 9px;
+  width: 100%;
+  font: inherit;
+  margin: 12px 0;
+}
+.range-detail ul {
+  padding: 0;
+  max-height: 42vh;
+  overflow: auto;
+  list-style: none;
+}
+.range-detail li {
+  display: flex;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  padding: 12px 8px;
+  font-size: 14px;
+  line-height: 1.55;
+  border-bottom: 1px solid #eeeaf5;
+}
+.range-detail li svg {
+  flex: none;
+  width: 17px;
+  color: #7962b5;
 }
