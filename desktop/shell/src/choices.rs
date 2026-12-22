@@ -92,8 +92,41 @@ fn visible(window: &tauri::WebviewWindow) -> bool {
 #[serde(rename_all = "lowercase", tag = "kind", deny_unknown_fields)]
 pub enum Action {
     List,
+    Export,
+    Import,
     Add,
     Remove { id: [u8; 16] },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderBackup {
+    version: u8,
+    paths: Vec<String>,
+}
+
+fn parse_backup(data: &[u8]) -> Result<Vec<String>, String> {
+    let error = "请使用 WuMode 导出的本地目录备份（最多 32 项）";
+    let backup: FolderBackup = serde_json::from_slice(data).map_err(|_| error)?;
+    if data.len() > 262144
+        || backup.version != 1
+        || !(1..=32).contains(&backup.paths.len())
+        || backup.paths.iter().any(|s| {
+            let b = s.as_bytes();
+            b.len() < 3
+                || !b[0].is_ascii_alphabetic()
+                || &b[1..3] != b":\\"
+                || s[2..].contains([':', '/'])
+                || s.encode_utf16().count() > 1400
+                || s.split('\\').any(|p| matches!(p, "." | ".."))
+                || s.chars().any(|c| {
+                    c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                })
+        })
+    {
+        return Err(error.into());
+    }
+    Ok(backup.paths)
 }
 
 #[tauri::command]
@@ -118,6 +151,85 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
     }
     match action {
         Action::List => {}
+        Action::Export => {
+            use std::io::Write;
+            let paths = list()?
+                .into_iter()
+                .map(|r| r.label)
+                .collect::<Option<Vec<_>>>()
+                .ok_or("存在无法解密的目录，请先核对")?;
+            if paths.is_empty() {
+                return Err("尚无常用目录".into());
+            }
+            if !cleanup::confirm_action(
+                w,
+                &format!(
+                    "以明文 JSON 保存 {} 条路径，可能包含用户名。请保存在可信位置。不会导出扫描记录、文件、巡检或授权。",
+                    paths.len()
+                ),
+                windows_sys::w!("导出常用目录"),
+            ) {
+                return Err("已取消导出".into());
+            }
+            let Some(path) = rfd::FileDialog::new()
+                .set_file_name("WuMode-folders.json")
+                .add_filter("JSON", &["json"])
+                .save_file()
+            else {
+                return Err("已取消导出".into());
+            };
+            if !visible(w)
+                || path
+                    .extension()
+                    .is_none_or(|x| !x.eq_ignore_ascii_case("json"))
+            {
+                return Err("请选择 JSON 文件".into());
+            }
+            let bytes = serde_json::to_vec_pretty(&FolderBackup { version: 1, paths })
+                .map_err(|_| "无法编码目录")?;
+            std::fs::File::create_new(path)
+                .map_err(|_| "请选择新的文件名，已有文件不会覆盖")?
+                .write_all(&bytes)
+                .map_err(|_| "写入失败，请检查可用空间")?;
+        }
+        Action::Import => {
+            use std::io::Read;
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .pick_file()
+            else {
+                return Err("已取消导入".into());
+            };
+            let mut data = Vec::new();
+            std::fs::File::open(path)
+                .map_err(|_| "无法打开备份")?
+                .take(262145)
+                .read_to_end(&mut data)
+                .map_err(|_| "读取失败")?;
+            let paths = parse_backup(&data)?;
+            if !visible(w)
+                || !cleanup::confirm_action(
+                    w,
+                    &format!(
+                        "合并以下 {} 个目录？重复路径将跳过，不会覆盖原范围、启动扫描或恢复授权。\n{}",
+                        paths.len(),
+                        paths.join("\n")
+                    ),
+                    windows_sys::w!("导入常用目录"),
+                )
+                || !visible(w)
+            {
+                return Err("已取消导入".into());
+            }
+            saved::remember_all(
+                &d.dir,
+                &paths
+                    .into_iter()
+                    .map(std::path::PathBuf::from)
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|_| "未导入。请核对目录是否可访问、身份是否变化及 32 项上限。原范围保留。")?;
+        }
         Action::Add => {
             let Some(path) = rfd::FileDialog::new()
                 .set_title("选择常用扫描目录")
@@ -149,12 +261,13 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
             if cleanup::confirm_action(
                 w,
                 &format!(
-                    "移除此目录选择，并停止由它发起的扫描？不会删除文件或历史记录。\n{}",
+                    "从常用扫描范围移除这个目录？关联巡检将停用，涉及此目录的扫描将停止，本批模型列表可能失效。磁盘文件、历史记录和项目登记会保留。\n{}",
                     item.label.as_deref().unwrap_or("不可解密的目录记录")
                 ),
                 windows_sys::w!("移除扫描目录"),
             ) && visible(w)
             {
+                saved::forget(&d.dir, id).map_err(|_| "未能保存移除操作，请重试")?;
                 {
                     let mut j = d.job.lock().unwrap();
                     if j.model_lists.iter().any(|(root, _)| *root == id) {
@@ -174,7 +287,6 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
                         j.sequence += 1;
                     }
                 }
-                saved::forget(&d.dir, id).map_err(|_| "未能保存移除操作，请重试")?;
             }
         }
     }
@@ -316,4 +428,248 @@ pub async fn batch_models(
     })
     .await
     .map_err(|_| "读取中断")?
+}
+
+pub(super) type Index = std::sync::Mutex<Option<(i64, Arc<witchup_core::discovery::Catalog>)>>;
+#[tauri::command]
+pub async fn discover(
+    state: State<'_, Arc<Desktop>>,
+    index: State<'_, Arc<Index>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+) -> Result<Arc<witchup_core::discovery::Catalog>, String> {
+    if !visible(&window) {
+        return Err("窗口不可用".into());
+    }
+    let dir = state.dir.clone();
+    let cache = index.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut entry = cache.lock().map_err(|_| "分类不可用")?;
+        if let Some((key, value)) = entry.as_ref()
+            && *key == id
+        {
+            return Ok(value.clone());
+        }
+        let value = Arc::new(
+            witchup_core::discovery::catalog(&dir, id).map_err(|_| "扫描明细不可用，请重新盘点")?,
+        );
+        if !visible(&window) {
+            return Err("窗口已隐藏".to_string());
+        }
+        *entry = Some((id, value.clone()));
+        Ok(value)
+    })
+    .await
+    .map_err(|_| "分类中断")?
+}
+#[tauri::command]
+pub async fn agent_usage(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<serde_json::Value>, ()> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let live=||cleanup::check(&window,&d);
+        if !live()||!cleanup::confirm_action(&window,"仅本次统计用户主目录内已知 AI 工具的会话、技能、插件、工作树、日志、缓存和 MCP 配置文件数量与大小？只查看目录项，不读取正文或凭据，不保存明细。",windows_sys::w!("AI 工具目录 · 只读")) || !live(){return Ok(None)}
+        let usage=witchup_core::agent_usage(&d.dir,live).map_err(|_|())?;
+        if !live(){return Err(())}
+        Ok(Some(serde_json::json!(usage)))
+    }).await.map_err(|_|())?
+}
+#[tauri::command]
+pub async fn group_detail(
+    state: State<'_, Arc<Desktop>>,
+    index: State<'_, Arc<Index>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    position: usize,
+    offset: u32,
+    git: bool,
+) -> Result<serde_json::Value, String> {
+    let d = state.inner().clone();
+    let cache = index.inner().clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        if !visible(&window){return Err("窗口不可用".to_owned())}
+        let catalog=cache.lock().map_err(|_|"分类不可用")?.as_ref().filter(|(key,_)|*key==id).ok_or("请重新读取目录")?.1.clone();
+        let group=catalog.groups.get(position).ok_or("已失效")?;
+        let value=if git{
+            if group.marker!="Git 仓库" || !cleanup::check(&window,&d){return Err("仓库不可用".into())}
+            if !cleanup::confirm_action(&window,&format!("只读查看该仓库的本地分支与工作树登记？不运行 Git，不读取工作区内容，不联网。\n{}",group.path),windows_sys::w!("查看 Git 登记")){return Err("已取消".into())}
+            let rows=witchup_core::review::registrations(std::path::Path::new(&group.path)).map_err(|_|"无法读取本地 Git 登记")?;
+            serde_json::json!(rows)
+        }else{
+            let rows=witchup_core::discovery::contents(&d.dir,id,group,offset).map_err(|_|"明细不可用，请核对扫描范围")?;
+            serde_json::json!(rows)
+        };
+        if !visible(&window){return Err("窗口不可用".to_owned())}
+        Ok(value)
+    }).await.map_err(|_|"读取中断")?
+}
+#[tauri::command]
+pub async fn use_groups(
+    state: State<'_, Arc<Desktop>>,
+    index: State<'_, Arc<Index>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    indices: Vec<usize>,
+    save: bool,
+) -> Result<(), String> {
+    let d = state.inner().clone();
+    let cache = index.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !visible(&window)
+            || indices.is_empty()
+            || indices.len() > 32
+            || (!save && indices.len() != 1)
+        {
+            return Err("选择无效".to_string());
+        }
+        let _guard = d
+            .candidates
+            .try_lock()
+            .map_err(|_| "请先完成当前本机确认")?;
+        let snapshot = cache
+            .lock()
+            .map_err(|_| "分类不可用")?
+            .as_ref()
+            .filter(|(key, _)| *key == id)
+            .ok_or("请重新读取扫描结果")?
+            .1
+            .clone();
+        let paths = indices
+            .iter()
+            .map(|&i| {
+                snapshot
+                    .groups
+                    .get(i)
+                    .map(|g| g.path.clone())
+                    .ok_or("目录已失效")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let data =
+            serde_json::to_vec(&FolderBackup { version: 1, paths }).map_err(|_| "路径无效")?;
+        let labels = parse_backup(&data)?;
+        let action = if save {
+            "保存为常用扫描范围？不会删除文件或自动授权。"
+        } else {
+            "在资源管理器中定位目录？"
+        };
+        if !cleanup::confirm_action(
+            &window,
+            &format!("{action}\n{}", labels.join("\n")),
+            windows_sys::w!("核对目录"),
+        ) || !visible(&window)
+        {
+            return Err("已取消".into());
+        }
+        let paths = labels
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect::<Vec<_>>();
+        if save {
+            saved::remember_all(&d.dir, &paths)
+                .map_err(|_| "未保存。请检查目录可用性、受保护范围和 32 项上限")?;
+        } else {
+            let _grant = Grant::local(&paths[0], std::slice::from_ref(&d.dir), false)
+                .map_err(|_| "目录已变化、受保护或不可访问")?;
+            crate::vault::reveal(&std::fs::canonicalize(&paths[0]).map_err(|_| "目录已变化")?)
+                .map_err(|_| "无法定位目录")?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "操作中断")?
+}
+
+#[tauri::command]
+pub async fn scan_suggestions(
+    state: State<'_, Arc<Desktop>>,
+    index: State<'_, Arc<Index>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    indices: Vec<usize>,
+    ids: Vec<[u8; 16]>,
+    minimum: u64,
+    hash: bool,
+    reconcile: bool,
+    problem: Option<usize>,
+) -> Result<bool, String> {
+    let d = state.inner().clone();
+    let cache = index.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = d.candidates.try_lock().map_err(|_| "请先完成当前确认")?;
+        if !visible(&window) || indices.len() + ids.len() > 32 || reconcile && !hash {
+            return Err("请核对范围，最多选择 32 个位置".into());
+        }
+        let catalog = cache
+            .lock()
+            .map_err(|_| "分类不可用")?
+            .as_ref()
+            .filter(|(key, _)| *key == id)
+            .ok_or("请重新读取扫描结果")?
+            .1
+            .clone();
+        let mut names = vec![];
+        let mut roots = if ids.is_empty() {
+            vec![]
+        } else {
+            saved::batch(&d.dir, &ids, hash, |name| {
+                names.push(name.to_string());
+                true
+            })
+            .map_err(|_| "已保存位置不可用")?
+        };
+        let mut paths = vec![];
+        if let Some(i) = problem {
+            let p = PathBuf::from(&catalog.problems.get(i).ok_or("位置已失效")?.0);
+            let path = if p.is_dir() {
+                p
+            } else {
+                p.parent().ok_or("目录不可用")?.to_owned()
+            };
+            paths.push(path)
+        } else {
+            for i in indices {
+                paths.push(PathBuf::from(
+                    &catalog.groups.get(i).ok_or("目录已失效")?.path,
+                ))
+            }
+        }
+        for p in paths {
+            roots.push(
+                Grant::local(&p, std::slice::from_ref(&d.dir), hash).map_err(|_| {
+                    format!("目录不可用或受保护，请取消勾选后重试：{}", p.display())
+                })?,
+            );
+            names.push(p.display().to_string())
+        }
+        let grant = Grant::combine(roots, minimum).map_err(|_| "所选目录重叠或不可用")?;
+        let mode = if hash {
+            "读取文件内容查重"
+        } else {
+            "盘点文件信息"
+        };
+        if !visible(&window)
+            || !cleanup::confirm_action(
+                &window,
+                &format!(
+                    "仅本次扫描以下目录？{mode}，不保存新目录。\n{}",
+                    names.join("\n")
+                ),
+                windows_sys::w!("确认扫描范围"),
+            )
+            || !visible(&window)
+        {
+            return Ok(false);
+        }
+        begin_combined(
+            &d,
+            worker_image().map_err(|_| "文件组件未验证")?,
+            grant,
+            reconcile,
+            ids,
+        )
+    })
+    .await
+    .map_err(|_| "扫描准备中断")?
 }

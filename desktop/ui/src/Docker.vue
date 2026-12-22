@@ -1,6 +1,14 @@
 <script setup lang="ts">
-import { ref, onBeforeUnmount } from "vue";
+import { onMounted, ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+const props = defineProps<{
+  auto?: boolean;
+  initialDays?: number;
+  focusKind?: string;
+}>();
+onMounted(() => {
+  if (props.auto) void run();
+});
 const kinds = { container: "容器", image: "镜像", volume: "卷" };
 type Row = {
   kind: keyof typeof kinds;
@@ -9,10 +17,15 @@ type Row = {
   state: string;
   size: string;
   eligible: boolean;
+  protected?: boolean;
 };
 type Report = [number, { rows: Row[]; totals: string[][] }];
-type Action = { kind: "remove"; index: number } | { kind: "prune_cache" };
+type Action =
+  | { kind: "protect"; index: number; locked: boolean }
+  | { kind: "remove"; index: number }
+  | { kind: "prune_cache"; days?: number };
 const status = {
+  updated: "保护设置已保存，重新读取后生效。",
   removed: "已确认移除",
   cancelled: "已取消",
   pruned: "缓存清理命令已完成，卷清单未变。请重新读取核对容量。",
@@ -22,6 +35,8 @@ const view = ref<Report>(),
   busy = ref(false),
   info = ref(""),
   page = ref(0);
+const days = ref(props.initialDays ?? 30);
+const stale = ref(false);
 let turn = 0,
   timer = 0;
 function reset() {
@@ -46,11 +61,12 @@ async function run(action?: Action) {
     if (!action) {
       const next = await invoke<Report | null>("read_docker");
       if (!next || id !== turn) return;
+      stale.value = false;
       view.value = next;
       timer = window.setTimeout(() => {
         if (turn === id) {
-          reset();
-          info.value = "快照已过期";
+          stale.value = true;
+          info.value = "当前为历史数据，请重新读取后再操作。";
         }
       }, 120000);
     } else if (previous) {
@@ -80,9 +96,17 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section>
-    <h2>本机 Docker</h2>
+    <h2>
+      {{
+        focusKind === "cache"
+          ? "Docker 构建缓存"
+          : focusKind === "images"
+            ? "Docker 镜像与引用"
+            : "本机 Docker"
+      }}
+    </h2>
     <p>
-      只连接本机管道。移除不会进入隔离区。运行中的容器和被引用的卷不能移除。
+      默认保护所有容器。关联的镜像和卷不能移除。只连接本机管道。移除不会进入隔离区。运行中的容器和被引用的卷不能移除。
     </p>
     <button class="outline" data-docker :disabled="busy" @click="run()">
       读取本机资源
@@ -92,13 +116,22 @@ onBeforeUnmount(() => {
       {{ busy ? "等待本机确认或核对…" : info }}
     </p>
     <template v-if="view">
+      <p class="notice">
+        已保护
+        {{
+          view[1].rows.filter((r) => r.kind === "container" && r.protected)
+            .length
+        }}
+        个容器。Docker
+        的估算包含已停止的受保护容器，不能作为实际可释放空间。请以下方逐项核对结果为准。
+      </p>
       <table>
         <thead>
           <tr>
             <th>类型</th>
             <th>数量</th>
             <th>容量</th>
-            <th>可回收</th>
+            <th>引擎估算（未扣保护）</th>
           </tr>
         </thead>
         <tbody>
@@ -107,8 +140,25 @@ onBeforeUnmount(() => {
           </tr>
         </tbody>
       </table>
-      <button data-prune class="outline" @click="run({ kind: 'prune_cache' })">
-        清理超过 720 小时未用的构建缓存
+      <label
+        >构建缓存
+        <select
+          v-model.number="days"
+          :disabled="stale"
+          aria-label="构建缓存时间范围"
+        >
+          <option v-for="d in [3, 7, 30, 90, 180]" :value="d" :key="d">
+            超过 {{ d }} 天未用
+          </option>
+        </select></label
+      >
+      <button
+        data-prune
+        :disabled="stale"
+        class="outline"
+        @click="run({ kind: 'prune_cache', ...(days === 30 ? {} : { days }) })"
+      >
+        清理超过 {{ days }} 天未用的构建缓存
       </button>
       <p>{{ view[1].rows.length }} 项 · 快照保留 2 分钟</p>
       <table>
@@ -134,10 +184,22 @@ onBeforeUnmount(() => {
               <button
                 class="outline"
                 data-remove
-                :disabled="!row.eligible"
+                :disabled="stale || !row.eligible || row.protected"
                 @click="run({ kind: 'remove', index: page * 30 + i })"
               >
-                {{ row.eligible ? "移除" : "受保护" }}
+                {{ row.eligible && !row.protected ? "移除" : "受保护" }}
+              </button>
+              <button
+                :disabled="stale"
+                @click="
+                  run({
+                    kind: 'protect',
+                    index: page * 30 + i,
+                    locked: !row.protected,
+                  })
+                "
+              >
+                {{ row.protected ? "解除保护" : "保护" }}
               </button>
             </td>
           </tr>
@@ -158,11 +220,22 @@ onBeforeUnmount(() => {
 <style scoped>
 section {
   margin-block: 1rem;
+  padding: 20px 24px;
+  overflow-x: auto;
 }
 td,
 th {
   text-align: left;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+section > label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 0 12px;
+}
+section > button {
+  margin: 4px 8px 8px 0;
 }
 </style>

@@ -269,6 +269,7 @@ impl Walk<'_> {
             .remove(&rel)
             .filter(|d| !d.retry && d.id == id && !self.dirty.contains(&id));
         let mut d = if let Some(d) = cached {
+            self.tx.prepare_cached("INSERT OR REPLACE INTO discovery_markers SELECT ?,parent,name,kind FROM discovery_markers WHERE run=? AND parent=? AND kind NOT LIKE '!%'")?.execute(params![self.summary.id,self.previous,rel])?;
             if !d.files.is_empty() {
                 // In binary collation ']' immediately follows '\'. Restrict
                 // the index range first and then exclude deeper descendants.
@@ -302,6 +303,11 @@ impl Walk<'_> {
                 .prepare_cached("SELECT bytes FROM entries WHERE run=? AND path=?")?;
             let mut visit = |name: String, attr: u32, bytes: u64, file: u64| -> Result<()> {
                 self.g.check()?;
+                if private(&name)
+                    && let Some(m) = marker(self.g, &self.g.root.join(&rel), &name, attr)
+                {
+                    insert_marker(self.tx, self.summary.id, &m)?
+                }
                 if private(&name)
                     || !self.g.excludes.is_empty()
                         && self.g.excludes.contains(

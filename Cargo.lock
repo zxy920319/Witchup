@@ -4371,9 +4371,11 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "witchup-core"
-version = "0.1.14"
+version = "0.1.25"
 dependencies = [
+ "base64 0.23.1",
  "flate2",
+ "png",
  "regex",
  "rusqlite",
  "serde",
@@ -4388,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "witchup-desktop"
-version = "0.1.14"
+version = "0.1.25"
 dependencies = [
  "rfd",
  "serde",
@@ -4405,7 +4407,7 @@ dependencies = [
 
 [[package]]
 name = "witchup-file-worker"
-version = "0.1.14"
+version = "0.1.25"
 dependencies = [
  "rusqlite",
  "sha2 0.10.9",

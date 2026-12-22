@@ -1,6 +1,6 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([string]$WixArchive, [switch]$Rehearsal, [switch]$DownloadWix,
+param([switch]$PayloadOnly, [string]$WixArchive, [switch]$Rehearsal, [switch]$DownloadWix,
       [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool, [string]$InternalVerifier, [string]$ClientHash,
       [string]$DesktopRpcHash = $env:WITCHUP_DESKTOP_RPC_V1_SHA256)
 $ErrorActionPreference = 'Stop'
@@ -170,6 +170,8 @@ try {
         Assert-TaskReceiver $payload $manifest
     }
     $manifest | ConvertTo-Json -Depth 6 | Set-Content "$payload/components.json" -Encoding utf8NoBOM
+    # Exercise the signed desktop and verified helper set before producing an MSI.
+    if ($PayloadOnly) { Write-Output $payload; return }
     $obj = Join-Path $out 'Witchup.wixobj'
     $suffix = if ($Rehearsal) {'-rehearsal'} elseif ($InternalVerifier) {'-internal'} else {''}
     $msi = Join-Path $out "WuMode-$version-x64$suffix.msi"

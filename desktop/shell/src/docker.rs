@@ -36,39 +36,76 @@ pub async fn read_docker(
     if window.label() != "main" {
         return Err(());
     }
-    d.docker.clear();
-    let id = d.docker.next.load(Ordering::Acquire);
-    tauri::async_runtime::spawn_blocking(move || {
-        let s = &d.docker;
-        let _lock = s.operation.try_lock().map_err(|_| ())?;
-        let valid = || s.valid(&d, &window, id);
-        if !valid()
-            || !cleanup::confirm_action(
-                &window,
-                "仅本次通过已核验的 Docker 工具读取本机容器、镜像、卷与容量？不连接远端，不读取个人配置，不清理资源。",
-                windows_sys::w!("读取本机 Docker"),
-            )
-            || !valid()
-        {
-            return Ok(None);
-        }
-        let view = Arc::new(inventory(valid).map_err(|_| ())?);
-        let rows = view.clone();
-        let mut slot = s.loaded.lock().map_err(|_| ())?;
-        if s.next.load(Ordering::Acquire) != id {
-            return Ok(None);
-        }
-        *slot = Some(view);
-        Ok(Some((id, rows)))
-    })
-    .await
-    .map_err(|_| ())?
+    tauri::async_runtime::spawn_blocking(move || read_snapshot(&d, &window, true))
+        .await
+        .map_err(|_| ())?
 }
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Remove { index: usize },
-    PruneCache,
+    PruneCache { days: Option<u16> },
+    Protect { index: usize, locked: bool },
+}
+#[tauri::command]
+pub async fn quick_docker(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    generation: u64,
+    images: Vec<usize>,
+    days: Option<u16>,
+) -> Result<Vec<&'static str>, ()> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = &d.docker;
+        let _lock = s.operation.try_lock().map_err(|_| ())?;
+        let valid = || s.valid(&d, &window, generation) && cleanup::check(&window, &d);
+        if !valid()
+            || (images.is_empty() && days.is_none())
+            || images.len() > 20
+            || days.is_some_and(|n| !matches!(n, 1 | 3 | 7 | 30 | 90 | 180))
+        {
+            return Err(());
+        }
+        let view = s.loaded.lock().map_err(|_| ())?.take().ok_or(())?;
+        if images
+            .iter()
+            .enumerate()
+            .any(|(i, &n)| !view.quick_image(n) || images[..i].contains(&n))
+        {
+            return Err(());
+        }
+        let mut results = vec![];
+        let confirm = |msg: &str| {
+            valid()
+                && cleanup::confirm_action(&window, msg, windows_sys::w!("确认本机 Docker 操作"))
+                && valid()
+        };
+        if let Some(n) = days {
+            let outcome = view
+                .prune(&d.dir, n, valid, confirm)
+                .unwrap_or("unconfirmed");
+            results.push(outcome);
+            if outcome != "pruned" {
+                return Ok(results);
+            }
+        }
+        for index in images {
+            if !valid() {
+                break;
+            }
+            let outcome = view
+                .apply(&d.dir, Some(index), valid, confirm)
+                .unwrap_or("unconfirmed");
+            results.push(outcome);
+            if outcome != "removed" {
+                break;
+            }
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|_| ())?
 }
 #[tauri::command]
 pub async fn docker_action(
@@ -89,7 +126,30 @@ pub async fn docker_action(
         let view = s.loaded.lock().map_err(|_| ())?.take().ok_or(())?;
         let index = match action {
             Action::Remove { index } => Some(index),
-            Action::PruneCache => None,
+            Action::PruneCache { days } => {
+                return view
+                    .prune(&d.dir, days.unwrap_or(30), valid, |message| {
+                        cleanup::confirm_action(
+                            &window,
+                            message,
+                            windows_sys::w!("确认清理构建缓存"),
+                        )
+                    })
+                    .map_err(|_| ());
+            }
+            Action::Protect { index, locked } => {
+                return view
+                    .protect(&d.dir, index, locked, |message| {
+                        valid()
+                            && cleanup::confirm_action(
+                                &window,
+                                message,
+                                windows_sys::w!("Docker 保护"),
+                            )
+                            && valid()
+                    })
+                    .map_err(|_| ());
+            }
         };
         view.apply(&d.dir, index, valid, |message| {
             cleanup::confirm_action(&window, message, windows_sys::w!("确认本机 Docker 操作"))
@@ -98,4 +158,38 @@ pub async fn docker_action(
     })
     .await
     .map_err(|_| ())?
+}
+
+pub(super) fn read_snapshot(
+    d: &Arc<Desktop>,
+    window: &tauri::WebviewWindow,
+    prompt: bool,
+) -> Result<Option<(u64, Arc<Inventory>)>, ()> {
+    d.docker.clear();
+    let id = d.docker.next.load(Ordering::Acquire);
+
+    let s = &d.docker;
+    let _lock = s.operation.try_lock().map_err(|_| ())?;
+    let valid = || s.valid(&d, &window, id);
+    if !valid()
+        || (prompt
+            && !cleanup::confirm_action(
+                &window,
+                "仅本次通过已核验的 Docker 工具读取本机容器、镜像、卷与容量？不连接远端，不读取个人配置，不清理资源。",
+                windows_sys::w!("读取本机 Docker"),
+            ))
+        || !valid()
+    {
+        return Ok(None);
+    }
+    let mut snapshot = inventory(valid).map_err(|_| ())?;
+    snapshot.load_protection(&d.dir).map_err(|_| ())?;
+    let view = Arc::new(snapshot);
+    let rows = view.clone();
+    let mut slot = s.loaded.lock().map_err(|_| ())?;
+    if s.next.load(Ordering::Acquire) != id {
+        return Ok(None);
+    }
+    *slot = Some(view);
+    Ok(Some((id, rows)))
 }

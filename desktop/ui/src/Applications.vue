@@ -35,6 +35,7 @@ type CachePreview = {
   unavailable: boolean;
 };
 const policies = {
+  pnpm: "store prune · 清理未引用的包",
   npm: "verify · 核验缓存",
   pip: "purge · 清空缓存",
   uv: "prune · 清理未使用条目",
@@ -188,9 +189,21 @@ async function settings() {
     <p role="status" v-if="error || busy">
       {{ error || "等待本机确认或读取…" }}
     </p>
-    <details class="preview">
+    <details class="preview" open>
       <summary>默认缓存预览</summary>
       <div class="tools">
+        <button
+          v-for="(_, name) in policies"
+          :key="name"
+          :disabled="busy"
+          @click="
+            kind = name;
+            receipt = '';
+            preview();
+          "
+        >
+          {{ name }} · 核对缓存
+        </button>
         <select
           aria-label="缓存工具"
           v-model="kind"

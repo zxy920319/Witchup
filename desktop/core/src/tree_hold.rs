@@ -8,6 +8,9 @@ const SUFFIX: &str = ".witchup-parked";
 #[path = "checkout_removal.rs"]
 mod removal;
 pub use removal::CheckoutRemoval;
+#[path = "build_target.rs"]
+mod build_target;
+pub use build_target::BuildTarget;
 struct Observation {
     seal: [u8; 32],
     admin: PathBuf,
@@ -26,7 +29,7 @@ pub struct TreeHold<'a> {
     state: &'a Path,
     image: &'a Image,
     root: [u8; 32],
-    execution: [u8; 16],
+    execution: Option<[u8; 16]>,
     token: String,
     recovery: bool,
     before: Observation,
@@ -322,6 +325,127 @@ impl<'a> TreeHold<'a> {
     ) -> Result<Self> {
         Self::prepare_inner(selected, repo, state, image, evidence, live, false)
     }
+    /// Reversible only. Never accept a delegated root through this path,
+    /// even if its assignment has since been released.
+    pub fn prepare_local(
+        selected: Selection,
+        repo: Selection,
+        state: &'a Path,
+        image: &'a Image,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Self> {
+        Self::prepare_manual(selected, repo, state, image, live, false)
+    }
+    pub fn prepare_manual(
+        selected: Selection,
+        repo: Selection,
+        state: &'a Path,
+        image: &'a Image,
+        live: &dyn Fn() -> bool,
+        allow_unmerged: bool,
+    ) -> Result<Self> {
+        Self::prepare_manual_inner(selected, repo, state, image, live, allow_unmerged, false)
+    }
+    /// A linked checkout inside .witchup/worktrees cannot be parked. Allow
+    /// direct removal only after checking both Git indexes and registration.
+    pub fn remove_registered(
+        path: &Path,
+        repo: Selection,
+        state: &'a Path,
+        image: &'a Image,
+        live: &dyn Fn() -> bool,
+        allow_unmerged: bool,
+    ) -> Result<()> {
+        let pins = local_directory(path)?;
+        let root = path.canonicalize()?;
+        let nested = root.parent() == Some(repo.root.join(".witchup/worktrees").as_path());
+        let selected = if nested {
+            if cleanup::blocked(Path::new(root.file_name().ok_or("missing")?)) {
+                return Err("protected".into());
+            }
+            Selection {
+                root,
+                _pins: pins,
+                store: None,
+            }
+        } else {
+            Selection::finished(path, true)?
+        };
+        Self::prepare_manual_inner(selected, repo, state, image, live, allow_unmerged, true)?
+            .delete_manual(live)
+    }
+    fn prepare_manual_inner(
+        selected: Selection,
+        repo: Selection,
+        state: &'a Path,
+        image: &'a Image,
+        live: &dyn Fn() -> bool,
+        allow_unmerged: bool,
+        direct: bool,
+    ) -> Result<Self> {
+        let path = &selected.root;
+        let nested =
+            direct && path.parent() == Some(repo.root.join(".witchup/worktrees").as_path());
+        let parked = path.with_file_name(format!(
+            "{}{SUFFIX}",
+            path.file_name().and_then(|v| v.to_str()).ok_or("root")?
+        ));
+        if !live()
+            || (!nested && cleanup::blocked(path))
+            || cleanup::blocked(&repo.root)
+            || (!nested && path.starts_with(&repo.root))
+            || repo.root.starts_with(path)
+            || !absent(&parked)
+            || path.to_string_lossy().ends_with(SUFFIX)
+        {
+            return Err("unsupported".into());
+        }
+        let root = checkout_identity(&open(path, true)?)?;
+        let _schema = Ledger::open(state)?;
+        let db = control(state)?;
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM checkout_assignments WHERE root=?)",
+            [root],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err("delegated".into());
+        }
+        let local = selected.local_delivery(&repo, state, live)?;
+        let refs = repo.root.join(".git/refs/heads");
+        if !(direct && allow_unmerged)
+            && ((local.included != Some(true)
+                && !(allow_unmerged && local.included == Some(false)))
+                || branch_path(&repo.root, &repo.root.join(".git"))?.strip_prefix(&refs)?
+                    != Path::new("main"))
+        {
+            return Err("unmerged".into());
+        }
+        let before = Inspect {
+            nested,
+            original: path,
+            repo: &repo.root,
+            state,
+            image,
+        }
+        .preview(path, None, live)?;
+        if before.head != local.head || before.target != local.target || !before.fence.unchanged() {
+            return Err("changed".into());
+        }
+        let token = db.query_row("SELECT lower(hex(randomblob(24)))", [], |r| r.get(0))?;
+        Ok(Self {
+            original: path.clone(),
+            selected,
+            repo,
+            parked,
+            state,
+            image,
+            root,
+            execution: None,
+            token,
+            recovery: false,
+            before,
+        })
+    }
     fn prepare_inner(
         selected: Selection,
         repo: Selection,
@@ -362,8 +486,17 @@ impl<'a> TreeHold<'a> {
         }
         let root = checkout_identity(&open(path, true)?)?;
         let ledger = Ledger::open(state)?;
-        let owner = ledger.released_owner(root)?;
         let db = control(state)?;
+        let assigned: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM checkout_assignments WHERE root=?)",
+            [root],
+            |r| r.get(0),
+        )?;
+        let owner = if assigned {
+            Some(ledger.released_owner(root)?)
+        } else {
+            None
+        };
         let prior: Option<([u8; 32], String)> = db
             .query_row(
                 "SELECT seal,token FROM tree_holds WHERE root=?",
@@ -399,7 +532,7 @@ impl<'a> TreeHold<'a> {
             }
             let remote = evidence.ok_or("delivery required")?;
             let binding = remote.binding.as_ref().ok_or("missing binding")?;
-            if !matches_owner(owner, binding)
+            if !matches_owner(owner.ok_or("unassigned")?, binding)
                 || remote.state != "merged"
                 || remote.checks.is_none()
                 || remote.included != Some(true)
@@ -434,7 +567,7 @@ impl<'a> TreeHold<'a> {
             state,
             image,
             root,
-            execution: owner.execution,
+            execution: owner.map(|o| o.execution),
             token,
             recovery,
             before,
@@ -499,7 +632,8 @@ impl<'a> TreeHold<'a> {
             let n=db.execute(
                 "INSERT INTO tree_holds(root,seal,token,phase) SELECT ?1,?2,?3,'pending'
                  WHERE NOT EXISTS(SELECT 1 FROM checkout_assignments WHERE root=?1 AND released IS NULL)
-                 AND ?4=(SELECT execution FROM checkout_assignments WHERE root=?1 ORDER BY rowid DESC LIMIT 1)",
+                 AND ((?4 IS NULL AND NOT EXISTS(SELECT 1 FROM checkout_assignments WHERE root=?1))
+                 OR ?4=(SELECT execution FROM checkout_assignments WHERE root=?1 ORDER BY rowid DESC LIMIT 1))",
                 params![self.root,seal,self.token,self.execution],
             )?;
             if n != 1 || !live() || !self.before.fence.unchanged() {

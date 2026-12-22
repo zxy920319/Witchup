@@ -89,7 +89,7 @@ fn proof(dir: &Path, run: i64, entry: i64) -> Result<Candidate> {
         return Err("incomplete".into());
     }
     crate::store::published(dir, run, |tx| {
-        Ok(tx.query_row("SELECT e.path,e.bytes,l.stamp,e.digest,e.allocated FROM entries e JOIN locations l ON e.run=l.run AND e.rowid=l.entry WHERE e.run=? AND e.rowid=? AND e.category IN ('model','model_disabled') AND e.bytes>0",params![run,entry],|r|Ok(Candidate{entry,relative:r.get(0)?,bytes:r.get(1)?,stamp:r.get(2)?,digest:r.get(3)?,allocated:r.get(4)?,kind:"weight"}))?)
+        Ok(tx.query_row("SELECT e.path,e.bytes,l.stamp,e.digest,e.allocated FROM entries e JOIN locations l ON e.run=l.run AND e.rowid=l.entry WHERE e.run=? AND e.rowid=? AND e.category IN ('model','model_disabled') AND e.bytes>0",params![run,entry],|r|Ok(Candidate{created_seconds:None,idle_seconds:None,entry,relative:r.get(0)?,bytes:r.get(1)?,stamp:r.get(2)?,digest:r.get(3)?,allocated:r.get(4)?,kind:"weight"}))?)
     })
 }
 // The pasted workflow must be byte-identical to the sole workflow in

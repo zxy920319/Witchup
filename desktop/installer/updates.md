@@ -126,6 +126,17 @@ $switch = @{
 ./switch-update.ps1 @switch -Package $stagedMsi
 ```
 
+For a manually built local WuMode Preview update on the existing Witchup
+development machine, use the reviewed checkout's coordinator directly with
+`./switch-update.ps1 @switch -LocalPreview -Package $verifiedLocalMsi`.
+First run verify.ps1 and independently check the expected commit, MSI digest,
+manifest and publisher. Use the same switch for recovery. This mode requires
+the existing per-user Preview path, a valid timestamped Windows signature
+and the developer certificate SHA-256 pin on both the installed host and MSI.
+It retains the full release layout, cold checkpoint and receiver checks.
+It cannot be combined with InternalSigned. Never apply this option to a
+download or use it for distribution. Online staging stays unchanged.
+
 The controller holds the startup gate while it checks the installed product, fingerprints closed databases and runs a single Windows Installer transaction. A pending marker prevents normal startup after an interruption. Only a verified target or a verified original installation with unchanged data clears the marker. Failure after MSI commit is not permission to uninstall or downgrade. Keep the current databases, original packages, update record and installer log for recovery.
 
 If an installer exit needs reconciliation, use `./switch-update.ps1 @switch -Recover` with the original inputs. This path does not invoke msiexec. A restart request or missing exit receipt requires a new Windows boot before recovery. The updater compares the recorded process ID and creation time to distinguish an active installer. After a reboot without an exit receipt it reports only the verified installed state and leaves the exit code null. Changed data, an unknown manifest or a failed health probe keeps startup blocked pending manual reconciliation. Never clear a pending marker to force startup.

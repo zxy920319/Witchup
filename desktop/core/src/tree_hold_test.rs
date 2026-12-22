@@ -650,3 +650,113 @@ fn run_checkout(interruption: u8, nested: bool, automatic: Option<bool>) -> Resu
     assert!(tree.join("new").exists());
     Ok(())
 }
+
+#[test]
+fn local_merged_roundtrip() -> Result<()> {
+    let path = std::env::current_exe()?
+        .ancestors()
+        .find(|p| p.ends_with("debug") || p.ends_with("release"))
+        .unwrap()
+        .join("WuMode-File-Worker.exe");
+    use sha2::{Digest, Sha256};
+    let image = Image {
+        digest: Sha256::digest(fs::read(&path)?).into(),
+        path,
+    };
+    let temp = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = state.path();
+    let repo = temp.path().join("repo");
+    let tree = temp.path().join("task");
+    let held = temp.path().join("task.witchup-parked");
+    git(temp.path(), &["init", "-b", "main", "repo"]);
+    fs::write(repo.join("hello.txt"), b"fixture")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "fixture"]);
+    git(
+        &repo,
+        &["worktree", "add", "-b", "task", tree.to_str().unwrap()],
+    );
+    assert!(crate::review::tree_usage(&tree, &repo, dir, &|| true)?.0 >= 7);
+    let plan = || {
+        TreeHold::prepare_local(
+            Selection::finished(&tree, true)?,
+            Selection::finished(&repo, true)?,
+            dir,
+            &image,
+            &|| true,
+        )
+    };
+    fs::write(tree.join("hello.txt"), b"local changes")?;
+    assert!(plan().is_err());
+    fs::write(tree.join("hello.txt"), b"fixture")?;
+    plan()?.apply(&|| true)?;
+    assert!(held.exists() && !tree.exists());
+    TreeHold::prepare(
+        Selection::finished(&held, true)?,
+        Selection::finished(&repo, true)?,
+        dir,
+        &image,
+        None,
+        &|| true,
+    )?
+    .apply(&|| true)?;
+    assert_eq!(fs::read(tree.join("hello.txt"))?, b"fixture");
+    fs::write(tree.join("hello.txt"), b"next")?;
+    git(&tree, &["add", "."]);
+    git(&tree, &["commit", "-m", "unmerged"]);
+    assert!(plan().is_err());
+    TreeHold::prepare_manual(
+        Selection::finished(&tree, true)?,
+        Selection::finished(&repo, true)?,
+        dir,
+        &image,
+        &|| true,
+        true,
+    )?
+    .apply(&|| true)?;
+    TreeHold::prepare(
+        Selection::finished(&held, true)?,
+        Selection::finished(&repo, true)?,
+        dir,
+        &image,
+        None,
+        &|| true,
+    )?
+    .apply(&|| true)?;
+    assert_eq!(fs::read(tree.join("hello.txt"))?, b"next");
+    TreeHold::prepare_manual(
+        Selection::finished(&tree, true)?,
+        Selection::finished(&repo, true)?,
+        dir,
+        &image,
+        &|| true,
+        true,
+    )?
+    .delete_manual(&|| true)?;
+    assert!(!tree.exists());
+    assert!(repo.join(".git/refs/heads/task").exists());
+    assert_eq!(crate::review::registrations(&repo)?.len(), 1);
+    let nested = repo.join(".witchup/worktrees/example");
+    git(
+        &repo,
+        &["worktree", "add", "-b", "example", nested.to_str().unwrap()],
+    );
+    let remove = || {
+        TreeHold::remove_registered(
+            &nested,
+            Selection::finished(&repo, true)?,
+            dir,
+            &image,
+            &|| true,
+            false,
+        )
+    };
+    fs::write(nested.join("hello.txt"), b"dirty")?;
+    assert!(remove().is_err());
+    fs::write(nested.join("hello.txt"), b"fixture")?;
+    remove()?;
+    assert!(!nested.exists());
+    assert!(repo.join(".git/refs/heads/example").exists());
+    Ok(())
+}

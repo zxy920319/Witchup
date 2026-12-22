@@ -13,15 +13,69 @@ pub struct Outcome {
     pub status: &'static str,
 }
 
+fn fingerprint(row: &Row) -> Result<[u8; 32]> {
+    let target: [u8; 32] = Sha256::new()
+        .chain_update(b"stop-v1")
+        .chain_update(row.pid.to_le_bytes())
+        .chain_update(&row.birth)
+        .chain_update(row.path.as_deref().ok_or("missing path")?)
+        .finalize()
+        .into();
+    Ok(target)
+}
+#[derive(Serialize)]
+pub(super) struct Receipt {
+    id: i64,
+    stamp: i64,
+    pub(super) status: String,
+    pub(super) matching_pid: Option<u32>,
+}
+pub(super) fn history(dir: &Path, rows: &[Row]) -> Result<Vec<Receipt>> {
+    let active: BTreeMap<_, _> = rows
+        .iter()
+        .filter_map(|r| Some((fingerprint(r).ok()?, r.pid)))
+        .collect();
+    let db = db(dir)?;
+    let mut stmt =
+        db.prepare("SELECT id,stamp,status,target FROM stop_log ORDER BY id DESC LIMIT 50")?;
+    Ok(stmt
+        .query_map([], |r| {
+            let target: [u8; 32] = r.get(3)?;
+            Ok(Receipt {
+                id: r.get(0)?,
+                stamp: r.get(1)?,
+                status: r.get(2)?,
+                matching_pid: active.get(&target).copied(),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
 impl Snapshot {
+    fn confirmation_start(&self) -> std::time::Instant {
+        if self.created.elapsed().as_secs() < 60 {
+            self.created
+        } else {
+            std::time::Instant::now()
+        }
+    }
+
     fn find(&self, key: &Selection) -> Result<&Row> {
-        if self.created.elapsed().as_secs() >= 60 || key.birth.is_empty() {
+        if key.birth.is_empty() {
             return Err("refresh required".into());
         }
         self.rows
             .iter()
             .find(|r| r.pid == key.pid && r.birth == key.birth && r.path.is_some())
             .ok_or_else(|| "unknown selection".into())
+    }
+    pub fn same_image(&self, key: &Selection) -> Result<Vec<u32>> {
+        let path = self.find(key)?.path.as_deref().ok_or("unknown image")?;
+        Ok(self
+            .rows
+            .iter()
+            .filter(|r| r.path.as_deref().is_some_and(|p| marker(p) == marker(path)))
+            .map(|r| r.pid)
+            .collect())
     }
     pub fn known(
         &self,
@@ -32,10 +86,22 @@ impl Snapshot {
     ) -> Result<bool> {
         let row = self.find(key)?;
         let path = row.path.as_deref().ok_or("unknown image")?;
-        if !confirm(path) {
+        let matches = || {
+            handle(row.pid, false).is_some_and(|h| {
+                birth(h.0).map(|t| t.to_string()) == Some(row.birth.clone())
+                    && image(h.0).as_ref() == row.path.as_ref()
+            })
+        };
+        if !matches() {
+            return Err("identity changed".into());
+        }
+        let start = self.confirmation_start();
+        if !confirm(path) || start.elapsed().as_secs() >= 60 {
             return Ok(false);
         }
-        self.find(key)?;
+        if !matches() {
+            return Err("identity changed".into());
+        }
         let conn = db(dir)?;
         if value {
             conn.execute(
@@ -57,13 +123,34 @@ impl Snapshot {
         if !live() || keys.is_empty() || keys.len() > 10 {
             return Err("invalid selection".into());
         }
+        let start = self.confirmation_start();
         let mut unique = BTreeSet::new();
         let mut rows = Vec::new();
         let mut names = Vec::new();
+        let mut result = Vec::new();
         for key in keys {
             let row = self.find(key)?;
             if !unique.insert(row.pid) || row.reason.is_some() {
                 return Err("ineligible selection".into());
+            }
+            let Some(h) = handle(row.pid, false) else {
+                result.push(Outcome {
+                    pid: row.pid,
+                    status: "unavailable",
+                });
+                continue;
+            };
+            if birth(h.0).map(|t| t.to_string()).as_ref() != Some(&row.birth)
+                || image(h.0).as_ref() != row.path.as_ref()
+                || Guard::read(&parents()?)?
+                    .reason(h.0, row.pid, row.path.as_deref().unwrap())
+                    .is_some()
+            {
+                result.push(Outcome {
+                    pid: row.pid,
+                    status: "changed",
+                });
+                continue;
             }
             names.push(format!(
                 "PID {} · {}",
@@ -72,13 +159,28 @@ impl Snapshot {
             ));
             rows.push(row);
         }
+        if rows.is_empty() {
+            return Ok(result);
+        }
         if !live() || !confirm(&names.join("\n")) {
-            return Ok(Vec::new());
+            if !result.is_empty() {
+                result.extend(rows.iter().map(|r| Outcome {
+                    pid: r.pid,
+                    status: "cancelled",
+                }));
+            }
+            return Ok(result);
+        }
+        if start.elapsed().as_secs() >= 60 {
+            result.extend(rows.iter().map(|r| Outcome {
+                pid: r.pid,
+                status: "timeout",
+            }));
+            return Ok(result);
         }
         let conn = db(dir)?;
-        let mut result = Vec::new();
         for row in rows {
-            let ready = || live() && self.created.elapsed().as_secs() < 60;
+            let ready = || live() && start.elapsed().as_secs() < 60;
             let status = stop_one(&conn, row, ready).unwrap_or("unconfirmed");
             result.push(Outcome {
                 pid: row.pid,
@@ -118,13 +220,7 @@ fn stop_one(
     if !verify()? {
         return Ok("changed");
     }
-    let target: [u8; 32] = Sha256::new()
-        .chain_update(b"stop-v1")
-        .chain_update(row.pid.to_le_bytes())
-        .chain_update(&row.birth)
-        .chain_update(row.path.as_deref().ok_or("missing path")?)
-        .finalize()
-        .into();
+    let target = fingerprint(row)?;
     conn.execute(
         "INSERT INTO stop_log(target,status) VALUES(?,'pending')",
         [target],
@@ -151,6 +247,7 @@ fn stop_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use std::{
         os::windows::process::CommandExt,
         process::{Command, Stdio},
@@ -333,6 +430,8 @@ mod tests {
         assert!(child.try_wait()?.is_some());
         let after = snapshot(dir, || true)?;
         assert!(after.find(&key).is_err());
+        assert_eq!(after.history[0].status, "exited");
+        assert_eq!(after.history[0].matching_pid, None);
         let orphan = after.find(&descendant)?;
         assert_eq!(orphan.parent, None);
         assert!(!orphan.known);

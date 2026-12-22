@@ -24,11 +24,273 @@ use witchup_file_worker::{Request, Worker};
 
 const BLOCK: u32 =
     FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+// Only retain the type of the directory entry already seen in the parent listing.
+// Never open Git metadata or walk into an excluded Agent home.
+fn marker(
+    g: &Grant,
+    parent: &Path,
+    name: &str,
+    attr: u32,
+) -> Option<(String, String, &'static str)> {
+    if attr & (FILE_ATTRIBUTE_REPARSE_POINT | BLOCK) != 0 || g.collection.is_some() {
+        return None;
+    }
+    let directory = attr & FILE_ATTRIBUTE_DIRECTORY != 0;
+    let kind = match name.to_ascii_lowercase().as_str() {
+        ".git" if directory => "Git 仓库",
+        ".git" => "Git 工作树或子模块",
+        ".codex" | ".dsh" | ".claude" | ".gemini" | ".opencode" | ".antigravity"
+        | ".codex-home" | ".dsh-home" | ".hermes" | ".cursor" | ".windsurf" | ".cline" | ".roo"
+        | ".aider" | ".continue" | ".kiro" | ".qwen" | ".trae" | ".kilo" | ".copilot"
+        | ".openclaw"
+            if directory =>
+        {
+            "受保护的工具目录"
+        }
+        _ => return None,
+    };
+    if g.excludes
+        .contains(&parent.join(name).to_string_lossy().to_lowercase())
+    {
+        return None;
+    }
+    let rel = parent.strip_prefix(&g.root).ok()?.to_str()?;
+    let key = format!("{}{rel}", g.prefix);
+    Some((key.trim_end_matches('\\').to_owned(), name.to_owned(), kind))
+}
+#[derive(serde::Serialize, Default)]
+pub struct AgentUsage {
+    name: String,
+    files: u64,
+    bytes: u64,
+    sessions: u64,
+    skills: u64,
+    plugins: u64,
+    configs: u64,
+    incomplete: bool,
+}
+impl AgentUsage {
+    fn measure(
+        &mut self,
+        dir: &Path,
+        depth: u8,
+        area: &str,
+        budget: &mut usize,
+        live: &impl Fn() -> bool,
+    ) -> Result<()> {
+        if depth > 16 || *budget == 0 {
+            self.incomplete = true;
+            return Ok(());
+        }
+        let mut list = Entries::open(dir)?;
+        while let Some(item) = list.next() {
+            if *budget == 0 || (*budget % 256 == 0 && !live()) {
+                self.incomplete = true;
+                break;
+            }
+            *budget -= 1;
+            let Ok((name, attr)) = item else {
+                self.incomplete = true;
+                continue;
+            };
+            let Some(name) = name.to_str() else { continue };
+            if attr & (BLOCK | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                self.incomplete = true;
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            // The separate, native-confirmed usage probe counts names and lengths only.
+            // Keep normal scans and every cleanup route out of these directories.
+            let session_root = depth == 0
+                && attr & FILE_ATTRIBUTE_DIRECTORY != 0
+                && matches!(lower.as_str(), "sessions" | "archived_sessions");
+            if private(name) && !session_root {
+                continue;
+            }
+            if attr & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                let next = if depth == 0 { lower.as_str() } else { area };
+                if !matches!(
+                    next,
+                    "sessions"
+                        | "archived_sessions"
+                        | "projects"
+                        | "skills"
+                        | "plugins"
+                        | "agents"
+                        | "extensions"
+                        | "logs"
+                        | "cache"
+                        | "worktrees"
+                        | "mcp"
+                        | "tmp"
+                        | "history"
+                        | "conversations"
+                ) {
+                    continue;
+                }
+                let path = dir.join(name);
+                let Ok(_pin) = open(&path, true) else {
+                    self.incomplete = true;
+                    continue;
+                };
+                if self.measure(&path, depth + 1, next, budget, live).is_err() {
+                    self.incomplete = true
+                }
+                continue;
+            }
+            if matches!(
+                lower.as_str(),
+                "mcp.json" | "mcp_config.json" | ".mcp.json" | "mcp_servers.json"
+            ) {
+                self.configs += 1
+            } else if depth == 0 {
+                continue;
+            }
+            if lower == "skill.md" {
+                self.skills += 1
+            }
+            if lower == "plugin.json" {
+                self.plugins += 1
+            }
+            if matches!(
+                area,
+                "sessions" | "archived_sessions" | "conversations" | "projects" | "history"
+            ) && (lower.ends_with(".jsonl") || lower.ends_with(".json"))
+            {
+                self.sessions += 1
+            }
+            self.files += 1;
+            self.bytes = self.bytes.saturating_add(list.logical_size());
+        }
+        Ok(())
+    }
+}
+pub(crate) const AGENT_NAMES: &[&str] = &[
+    ".codex",
+    ".codex-home",
+    ".claude",
+    ".gemini",
+    ".hermes",
+    ".dsh",
+    ".dsh-home",
+    ".cursor",
+    ".opencode",
+    ".windsurf",
+    ".cline",
+    ".roo",
+    ".aider",
+    ".continue",
+    ".kiro",
+    ".qwen",
+    ".trae",
+    ".kilo",
+    ".copilot",
+    ".openclaw",
+    ".antigravity",
+    ".agents",
+    ".workbuddy",
+    ".codebuddy",
+    ".augment",
+    ".goose",
+    ".vscode",
+    ".vscode-insiders",
+    ".lmstudio",
+    ".ollama",
+];
+pub fn agent_usage(dir: &Path, live: impl Fn() -> bool) -> Result<Vec<AgentUsage>> {
+    let base = crate::tools::package::profile()?;
+    let _pins = local_directory(&base)?;
+    let excluded = cleanup::exclusions(dir)?;
+    let mut result = vec![];
+    for &name in AGENT_NAMES {
+        if !live() {
+            return Err("hidden".into());
+        }
+        let root = base.join(name);
+        let Ok(_pin) = open(&root, true) else {
+            continue;
+        };
+        let path = PathBuf::from(root.canonicalize()?.to_string_lossy().to_lowercase());
+        if excluded
+            .iter()
+            .any(|e| path.starts_with(e) || e.starts_with(&path))
+        {
+            continue;
+        }
+        let mut row = AgentUsage {
+            name: name.to_string(),
+            ..Default::default()
+        };
+        if row.measure(&root, 0, "", &mut 50000, &live).is_err() {
+            row.incomplete = true
+        }
+        result.push(row)
+    }
+    result.sort_by_key(|r| std::cmp::Reverse(r.bytes));
+    Ok(result)
+}
+#[test]
+fn usage_only_counts_metadata_after_opt_in() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::create_dir(dir.path().join("sessions"))?;
+    fs::write(dir.path().join("sessions").join("demo.jsonl"), b"abc")?;
+    fs::write(
+        dir.path().join("sessions").join("auth.json"),
+        b"do not count",
+    )?;
+    assert!(private("sessions"));
+    let mut usage = AgentUsage::default();
+    usage.measure(dir.path(), 0, "", &mut 1000, &|| true)?;
+    assert_eq!((usage.sessions, usage.files, usage.bytes), (1, 1, 3));
+    Ok(())
+}
+fn diagnostic(
+    g: &Grant,
+    parent: &Path,
+    name: &str,
+    error: &io::Error,
+) -> Option<(String, String, &'static str)> {
+    if g.collection.is_some() || private(name) || name.chars().any(char::is_control) {
+        return None;
+    }
+    let rel = parent.strip_prefix(&g.root).ok()?.to_str()?;
+    let reason = match error.raw_os_error() {
+        Some(5) => "!权限不足，请检查访问权限",
+        Some(32 | 33) => "!文件被占用，请关闭使用它的程序",
+        Some(2 | 3) => "!项目已移动或不存在",
+        _ => "!无法访问，请检查磁盘和文件状态",
+    };
+    Some((
+        format!("{}{rel}", g.prefix)
+            .trim_end_matches('\\')
+            .to_owned(),
+        name.to_owned(),
+        reason,
+    ))
+}
+fn insert_marker(tx: &rusqlite::Connection, id: i64, m: &(String, String, &str)) -> Result<()> {
+    tx.prepare_cached("INSERT OR REPLACE INTO discovery_markers VALUES(?,?,?,?)")?
+        .execute(params![id, m.0, m.1, m.2])?;
+    Ok(())
+}
 pub(crate) fn private(name: &str) -> bool {
     let s = name.trim_end_matches([' ', '.']).to_ascii_lowercase();
     matches!(
         s.as_str(),
-        ".codex"
+        ".hermes"
+            | ".cursor"
+            | ".windsurf"
+            | ".cline"
+            | ".roo"
+            | ".aider"
+            | ".continue"
+            | ".kiro"
+            | ".qwen"
+            | ".trae"
+            | ".kilo"
+            | ".copilot"
+            | ".openclaw"
+            | ".codex"
             | ".dsh"
             | ".codex-internal"
             | ".codex-home"
@@ -610,7 +872,14 @@ impl Walker<'_> {
         let listing = match Entries::open(path) {
             Ok(x) => x,
             Err(e) if depth == 0 => return Err(e.into()),
-            Err(_) => {
+            Err(e) => {
+                if self.summary.errors < 100
+                    && let (Some(parent), Some(name)) =
+                        (path.parent(), path.file_name().and_then(|n| n.to_str()))
+                    && let Some(m) = diagnostic(self.grant, parent, name, &e)
+                {
+                    insert_marker(self.db, self.summary.id, &m)?
+                }
                 self.summary.errors += 1;
                 return Ok(());
             }
@@ -626,6 +895,11 @@ impl Walker<'_> {
                 continue;
             };
             let p = path.join(name);
+            if private(name)
+                && let Some(m) = marker(self.grant, path, name, attr)
+            {
+                insert_marker(self.db, self.summary.id, &m)?
+            }
             if private(name)
                 || self
                     .grant
@@ -644,9 +918,17 @@ impl Walker<'_> {
                 continue;
             }
             let directory = attr & FILE_ATTRIBUTE_DIRECTORY != 0;
-            let Ok(file) = open(&p, directory) else {
-                self.summary.errors += 1;
-                continue;
+            let file = match open(&p, directory) {
+                Ok(f) => f,
+                Err(e) => {
+                    if self.summary.errors < 100
+                        && let Some(m) = diagnostic(self.grant, path, name, &e)
+                    {
+                        insert_marker(self.db, self.summary.id, &m)?
+                    }
+                    self.summary.errors += 1;
+                    continue;
+                }
             };
             if directory {
                 self.walk(&p, depth + 1)?;
@@ -951,8 +1233,12 @@ fn run_scan(
                     params![scope],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 ).optional()?
-            } else { None };
-            journal::index(grant, &tx, &mut summary, seed, previous, |s| progress(s, None))?;
+            } else {
+                None
+            };
+            journal::index(grant, &tx, &mut summary, seed, previous, |s| {
+                progress(s, None)
+            })?;
         } else {
             for grant in grant.roots() {
                 Walker {

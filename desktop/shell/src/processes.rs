@@ -43,7 +43,6 @@ pub async fn read_processes(
         return Err(());
     }
     let d = state.inner().clone();
-    d.processes.clear();
     let generation = d.processes.generation.load(Ordering::Acquire);
     tauri::async_runtime::spawn_blocking(move || read(&d, &window, generation))
         .await
@@ -55,7 +54,7 @@ fn read(d: &Desktop, w: &tauri::WebviewWindow, generation: u64) -> Result<Option
     if !active()
         || !cleanup::confirm_action(
             w,
-            "仅本次读取本机进程名称、进程号、启动身份、父进程、内存和本机 TCP 监听端口？程序路径仅用于本机核对，不采集命令行或会话。不会停止程序。",
+            "仅本次读取本机进程名称、进程号、启动身份、父进程、图标、CPU、内存、GPU、专用显存和本机 TCP 监听端口，并核对本机受托任务及最近 50 条停止记录？列表保留至清空、离开或隐藏窗口。程序路径仅用于本机核对，不采集命令行或会话。不会停止程序。",
             windows_sys::w!("读取本机进程"),
         )
         || !active()
@@ -70,6 +69,17 @@ fn read(d: &Desktop, w: &tauri::WebviewWindow, generation: u64) -> Result<Option
     if d.processes.generation.load(Ordering::Acquire) != generation {
         return Err(());
     }
+    let generation = d
+        .processes
+        .generation
+        .compare_exchange(
+            generation,
+            generation + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .map_err(|_| ())?
+        + 1;
     *slot = Some(report.clone());
     Ok(Some(View { generation, report }))
 }
@@ -82,6 +92,7 @@ pub enum Action {
 #[derive(Serialize)]
 pub struct Response {
     changed: bool,
+    affected: Vec<u32>,
     results: Vec<Outcome>,
 }
 #[tauri::command]
@@ -126,6 +137,7 @@ fn act(
             }).map_err(|_|())?;
             Response {
                 changed,
+                affected: report.same_image(&target).map_err(|_| ())?,
                 results: Vec::new(),
             }
         }
@@ -140,13 +152,11 @@ fn act(
                 allowed()&&cleanup::confirm_action(w,&format!("强制结束以下选中进程？可能丢失未保存的数据。不会递归结束子进程。\n{names}"),windows_sys::w!("确认停止选中进程"))&&allowed()
             }).map_err(|_|())?;
             Response {
+                affected: Vec::new(),
                 changed: !results.is_empty(),
                 results,
             }
         }
     };
-    if answer.changed && !answer.results.is_empty() {
-        d.processes.clear()
-    }
     Ok(answer)
 }

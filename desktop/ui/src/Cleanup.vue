@@ -1,9 +1,51 @@
 <script setup lang="ts">
+import {
+  Brush,
+  Package,
+  History,
+  ChevronRight,
+  ShieldCheck,
+  FolderGit2,
+  Box,
+  Layers,
+} from "@lucide/vue";
+import Docker from "./Docker.vue";
+import QuickPlan from "./QuickPlan.vue";
+const locked = ref(false);
+const quick = ref<InstanceType<typeof QuickPlan>>();
+function resetPlan() {
+  quick.value?.reset();
+}
+function prepareQuick() {
+  discard();
+  detail.value = null;
+}
+
+const detail = ref<
+  "files" | "images" | "cache" | "work" | "rules" | "history" | null
+>(null);
+defineExpose({
+  protection: () => {
+    detail.value = "rules";
+  },
+});
+function togglePanel(which: typeof detail.value) {
+  detail.value = detail.value === which ? null : which;
+}
+
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { preferences } from "./preferences";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
+defineEmits<{ prepare: []; tools: [] }>();
+const needsScan = computed(
+  () =>
+    !inventory.last ||
+    inventory.archived ||
+    inventory.last.quick ||
+    (inventory.last.ranges?.length ?? 0) > 1,
+);
 type Rule = { id: number; path: string; kind: string; expires?: number | null };
 type Held = {
   id: number;
@@ -13,6 +55,8 @@ type Held = {
   at: number;
 };
 type Row = {
+  created_seconds?: number | null;
+  idle_seconds?: number | null;
   entry: number;
   relative: string;
   bytes: number;
@@ -405,9 +449,41 @@ const actions: Record<string, string> = {
   tree_restore: "恢复受托工作树",
   dependency_restore: "恢复依赖",
 };
-const low = computed(
-  () => preview.value?.rows.filter((r) => r.kind === "low") ?? [],
+const rulesPanel = ref<HTMLElement>(),
+  workPanel = ref<HTMLElement>();
+const recent = computed({
+    get: () => inventory.cleanRecent,
+    set: (v: boolean) => (inventory.cleanRecent = v),
+  }),
+  days = computed({
+    get: () => inventory.cleanDays,
+    set: (v: number) => (inventory.cleanDays = v),
+  });
+const periods = computed(() =>
+  recent.value ? [1, 3, 7, 30, 90, 0] : [1, 3, 7, 30, 90, 180, 0],
 );
+function setMode(value: boolean) {
+  if (recent.value === value) {
+    detail.value = null;
+    return;
+  }
+  detail.value = null;
+  recent.value = value;
+  days.value = value ? 1 : 30;
+  selected.value = [];
+}
+const filtered = computed(
+  () =>
+    preview.value?.rows.filter((r) => {
+      if (recent.value)
+        return (
+          !days.value ||
+          (r.created_seconds != null && r.created_seconds <= days.value * 86400)
+        );
+      return r.idle_seconds != null && r.idle_seconds > days.value * 86400;
+    }) ?? [],
+);
+const low = computed(() => filtered.value.filter((r) => r.kind === "low"));
 const onlyLow = computed(
   () =>
     selected.value.length > 0 &&
@@ -539,7 +615,8 @@ async function load() {
 }
 onMounted(load);
 async function act(action: string, id = 0) {
-  if (busy.value) return;
+  if (busy.value || locked.value) return;
+  resetPlan();
   busy.value = true;
   message.value = "";
   failed.value = [];
@@ -597,24 +674,185 @@ async function act(action: string, id = 0) {
 }
 </script>
 <template>
-  <main>
+  <main class="inventory-view clean-view">
     <header>
       <div>
-        <h1>清理与恢复</h1>
-        <span>只处理最近内容扫描中的临时文件，隔离后可恢复。</span>
+        <h1>快速清理</h1>
+        <span>只整理这次勾选的内容。扫描过的目录不会整体删除。</span>
       </div>
-      <button
-        class="primary"
-        data-preview
-        :disabled="busy || !inventory.last || inventory.busy"
-        @click="act('preview', inventory.last?.id)"
-      >
-        生成预览
+      <button class="outline" @click="$emit('tools')">
+        <Package />工具缓存
       </button>
     </header>
+    <nav class="inv-tabs" aria-label="清理时间依据" :inert="locked">
+      <button
+        :disabled="busy"
+        :aria-pressed="!recent && detail !== 'history'"
+        @click="setMode(false)"
+      >
+        长期未用
+      </button>
+      <button
+        :disabled="busy"
+        :aria-pressed="recent && detail !== 'history'"
+        @click="setMode(true)"
+      >
+        最近产生
+      </button>
+      <button
+        :aria-pressed="detail === 'history'"
+        @click="togglePanel('history')"
+      >
+        <History />清理记录
+      </button>
+    </nav>
+    <section class="quick" v-show="detail !== 'history'">
+      <div class="inv-bar time">
+        <div>
+          <b>时间范围</b>
+          <small>{{
+            recent
+              ? "按创建时间筛选。整项维护需单独选择。"
+              : "按最后访问或修改时间筛选。整项维护需单独选择。"
+          }}</small>
+        </div>
+        <select
+          aria-label="时间范围"
+          :disabled="busy || locked"
+          v-model.number="days"
+          @change="selected = []"
+        >
+          <option v-for="n in periods" :key="n" :value="n">
+            {{
+              !n
+                ? "全部时间"
+                : recent
+                  ? n === 1
+                    ? "最近 24 小时"
+                    : "最近 " + n + " 天"
+                  : "超过 " + n + " 天未使用"
+            }}
+          </option>
+        </select>
+      </div>
+      <QuickPlan
+        ref="quick"
+        :draft="inventory.cleanDraft"
+        :project="inventory.quickProject"
+        @unfocus="inventory.quickProject = undefined"
+        :scan-id="inventory.latest?.id"
+        :days="days"
+        :recent="recent"
+        :disabled="busy || inventory.busy"
+        @prepare="prepareQuick"
+        @lock="locked = $event"
+        @finished="load"
+      />
+    </section>
+    <details
+      class="advanced-clean"
+      v-show="detail !== 'history'"
+      :inert="locked"
+      @toggle="if (($event.target as HTMLDetailsElement).open) resetPlan();"
+    >
+      <summary>更多操作 · 指定目录查重、Docker 管理、工作树与依赖</summary>
+      <section class="quick">
+        <div class="inv-bar category">
+          <input
+            type="checkbox"
+            aria-label="选择临时文件"
+            :disabled="busy || !filtered.length"
+            :checked="!!selected.length && selected.length === filtered.length"
+            @change="
+              selected =
+                selected.length === filtered.length
+                  ? []
+                  : filtered.map((r) => r.entry)
+            "
+          />
+          <div>
+            <b>测试副本与临时文件</b
+            ><small>{{
+              preview
+                ? selected.length +
+                  " / " +
+                  filtered.length +
+                  " 项 · " +
+                  filtered.reduce((n, r) => n + r.bytes, 0).toLocaleString() +
+                  " 字节"
+                : needsScan
+                  ? "先选择一个目录，查重后预览可整理的文件"
+                  : "先生成预览，逐项核对"
+            }}</small>
+          </div>
+          <button class="inv-link" v-if="needsScan" @click="$emit('prepare')">
+            <ChevronRight />选择文件夹并查重
+          </button>
+          <button
+            v-else
+            class="inv-link"
+            data-preview
+            :disabled="busy || inventory.busy"
+            @click="
+              detail = 'files';
+              act('preview', inventory.last?.id);
+            "
+          >
+            <ChevronRight />{{ preview ? "刷新预览" : "生成预览" }}
+          </button>
+        </div>
+        <div
+          class="inv-bar category"
+          v-for="k in ['cache', 'images'] as const"
+          :key="k"
+        >
+          <Box v-if="k === 'cache'" /><Layers v-else />
+          <div>
+            <b>{{
+              k === "cache" ? "Docker 构建缓存" : "未引用的 Docker 镜像"
+            }}</b><small>{{
+              k === "cache"
+                ? "按未使用时间单独筛选，不按创建时间清理"
+                : "不受时间筛选影响，核对引用后逐项选择"
+            }}</small>
+          </div>
+          <button class="inv-link" @click="togglePanel(k)">
+            <ChevronRight />{{ detail === k ? "收起" : "查看明细" }}
+          </button>
+        </div>
+        <div class="inv-bar category">
+          <FolderGit2 />
+          <div>
+            <b>工作树与依赖</b
+            ><small>高级操作 · 核对本地修改、合并状态与依赖</small>
+          </div>
+          <button class="inv-link" @click="togglePanel('work')">
+            <ChevronRight />{{ detail === "work" ? "收起" : "查看明细" }}
+          </button>
+        </div>
+      </section>
+      <Docker
+        v-if="detail === 'cache' || detail === 'images'"
+        :key="detail"
+        :initial-days="recent ? 30 : days"
+        :focus-kind="detail"
+      />
+    </details>
+    <div v-if="detail !== 'history'" class="inv-bar protect" :inert="locked">
+      <i class="inv-symbol"><ShieldCheck /></i>
+      <div>
+        <b>保护清单</b
+        ><small
+          >容器默认保护 ·
+          {{ records.rules.filter((r) => r.kind === "protect").length }}
+          项个人目录保护</small
+        >
+      </div>
+      <button class="inv-link" @click="togglePanel('rules')">管理保护</button>
+    </div>
     <p role="status" v-if="message">{{ message }}</p>
     <p v-for="name in failed" :key="name">未确认 · {{ name }}</p>
-    <section v-if="preview">
+    <section v-if="preview" v-show="detail === 'files'">
       <div class="tools">
         <h2>清理预览</h2>
         <span
@@ -622,11 +860,10 @@ async function act(action: string, id = 0) {
           {{ bytes.toLocaleString() }} 字节</span
         >
         <button
-          class="outline"
-          :disabled="busy || !selected.length"
-          @click="act('hold')"
+          :disabled="busy || !filtered.length"
+          @click="selected = filtered.map((r) => r.entry)"
         >
-          确认隔离
+          选择全部
         </button>
       </div>
       <details v-if="chosen.length" data-picked>
@@ -647,7 +884,7 @@ async function act(action: string, id = 0) {
       <div v-if="low.length" class="tools disposal">
         <button
           data-all-low
-          :disabled="busy || low.length > 20"
+          :disabled="busy"
           @click="selected = low.map((r) => r.entry)"
         >
           仅选全部低风险项（{{ low.length }}）
@@ -667,28 +904,60 @@ async function act(action: string, id = 0) {
       <p v-if="!preview.rows.length">
         没有可核验的候选。请开启内容检测并检查规则。
       </p>
-      <p v-else>最多显示 200 项，每批最多选择 20 项。清单不自动勾选。</p>
-      <label v-for="row in preview.rows" :key="row.entry"
+      <p v-else-if="!filtered.length">
+        这个时间范围内没有符合条件的项目。可以更换时间范围。
+      </p>
+      <p v-else>最多显示 200 项。清单不自动勾选。</p>
+      <label v-for="row in filtered" :key="row.entry"
         ><input
           type="checkbox"
           data-cleanup-entry
           v-model="selected"
           :value="row.entry"
-          :disabled="
-            busy || (selected.length >= 20 && !selected.includes(row.entry))
-          "
+          :disabled="busy"
         />{{ row.relative }} · {{ row.bytes.toLocaleString() }} 字节 ·
         {{ row.kind === "low" ? "低风险" : "人工复核" }}</label
       >
     </section>
-    <section>
+    <div class="inv-foot" v-if="preview && detail === 'files'">
+      <div>
+        <b
+          >已选 {{ selected.length }} 项 · 预计释放
+          {{ onlyLow ? bytes.toLocaleString() : 0 }} 字节</b
+        >
+        <small>{{
+          onlyLow
+            ? "永久清除无法撤销。也可在明细中选择隔离。"
+            : "隔离后可恢复，暂不释放空间。"
+        }}</small>
+      </div>
+      <button
+        class="primary"
+        data-hold
+        :disabled="busy || !selected.length"
+        @click="act('hold')"
+      >
+        <Brush />确认隔离
+      </button>
+      <button
+        v-if="onlyLow"
+        class="danger"
+        :disabled="busy"
+        @click="act('low')"
+      >
+        永久清除所选内容
+      </button>
+    </div>
+    <section v-show="detail === 'history'">
       <div class="tools">
         <h2>隔离区 · {{ records.holds.length }}</h2>
         <button data-refresh-holds @click="load" :disabled="busy">刷新</button>
       </div>
       <p v-if="!records.holds.length">暂无隔离文件</p>
       <p v-else>
-        隔离文件仍占用磁盘空间。自动清除已关闭，满 30 天也不会自动删除。
+        隔离文件仍占用磁盘空间。自动清除已关闭，满 30
+        天也不会自动删除。核对项目产物时选择原项目根目录，AI
+        临时文件选择用户主目录。
       </p>
       <p v-if="records.holds.some((h) => h.phase !== 'held')" role="alert">
         上次操作中断。请重新选择原扫描目录核对文件。即使文件已在原位置，也需核对内容后才能结清记录。遇到同名冲突时会保留双方文件。
@@ -734,7 +1003,7 @@ async function act(action: string, id = 0) {
         </button>
       </div>
     </section>
-    <section v-if="records.recoverable?.length">
+    <section v-show="detail === 'history'" v-if="records.recoverable?.length">
       <h2>已清除模型 · 已登记公开来源</h2>
       <p>
         下载前须确认来源和原目录。文件大小与摘要均一致才恢复，同名文件不会覆盖。源不可用时保留清除记录。
@@ -750,9 +1019,9 @@ async function act(action: string, id = 0) {
         </button>
       </div>
     </section>
-    <section>
+    <section v-show="detail === 'rules'">
       <div class="tools">
-        <h2>清理规则</h2>
+        <h2 ref="rulesPanel">清理规则</h2>
         <button
           v-for="(label, kind) in names"
           :key="kind"
@@ -763,8 +1032,9 @@ async function act(action: string, id = 0) {
         </button>
       </div>
       <p>
-        仅限本机 Temp 或白名单内至少 14
-        天未修改的候选。保护和排除优先，同一目录需要先移除保护或排除规则才能加入白名单。满
+        仅限本机 Temp 或白名单内的候选。近 14 天修改过的临时文件、日志和 Python
+        字节码仅可人工核对后隔离，其余候选至少 14
+        天未修改。保护和排除优先，同一目录需要先移除保护或排除规则才能加入白名单。满
         30 天的 .tmp 标为低风险。
       </p>
       <div class="line" v-for="r in records.rules" :key="r.id">
@@ -785,9 +1055,11 @@ async function act(action: string, id = 0) {
         </button>
       </div>
     </section>
-    <section>
+    <section v-show="detail === 'work'" :inert="locked">
+      <h2>工作树与依赖</h2>
+      <p>先检查本地修改，再决定是否暂存。暂存只移动目录，不会释放空间。</p>
       <div class="tools">
-        <h2>完工目录估算</h2>
+        <h2 ref="workPanel">完工目录估算</h2>
         <button
           data-tree-estimate
           :disabled="busy || inventory.busy"
@@ -901,7 +1173,7 @@ async function act(action: string, id = 0) {
         </button>
       </div>
       <p data-remote-status role="status" v-if="remote">{{ remote }}</p>
-      <h3>受托工作树暂存与恢复</h3>
+      <h3>工作树暂存与恢复</h3>
       <p>
         填写上方工单号，选择已完工且停止使用的受托工作树。核对交付后可将整树暂存到同级目录，名称以
         .witchup-parked 结尾。保留分支和 Git 登记，不释放空间。恢复时无需联网。
@@ -918,7 +1190,7 @@ async function act(action: string, id = 0) {
         :disabled="busy || inventory.busy"
         @click="holdTree(true)"
       >
-        恢复或处理暂存中断…
+        恢复工作树或处理暂存中断…
       </button>
       <p v-if="treeResult" role="status">{{ treeResult }}</p>
       <h3>依赖目录暂存与恢复</h3>
@@ -990,7 +1262,7 @@ async function act(action: string, id = 0) {
       </div>
       <p role="status" v-if="dependencyMessage">{{ dependencyMessage }}</p>
     </section>
-    <section v-if="records.audit?.length">
+    <section v-show="detail === 'history'" v-if="records.audit?.length">
       <div class="tools">
         <h2>近期操作</h2>
         <span>最多 100 条 · 仅本机</span>
@@ -1033,6 +1305,32 @@ async function act(action: string, id = 0) {
   </main>
 </template>
 <style scoped>
+.quick {
+  padding: 20px;
+}
+.quick nav {
+  margin-block: 14px;
+}
+.quick select {
+  border: 1px solid #dedbe8;
+  background: white;
+  border-radius: 8px;
+  padding: 8px 14px;
+  margin-left: 12px;
+  font: inherit;
+  color: inherit;
+}
+.quick label {
+  display: flex;
+  align-items: center;
+}
+.quick .tools {
+  justify-content: flex-start;
+  gap: 12px;
+}
+.quick h2 {
+  margin-right: auto;
+}
 .danger {
   color: #9f2631;
   border: 1px solid #d5989f;
@@ -1043,12 +1341,12 @@ async function act(action: string, id = 0) {
 }
 section {
   margin-bottom: 18px;
-  padding-bottom: 12px;
+  padding: 18px 22px;
 }
 p,
 label,
 .line {
-  margin: 8px 22px;
+  margin: 10px 0;
   overflow-wrap: anywhere;
 }
 .line {
@@ -1067,5 +1365,73 @@ input {
 p {
   font-size: 14px;
   color: #625a73;
+}
+
+.clean-view .quick {
+  padding: 4px;
+  overflow: visible;
+  margin: 0 0 20px;
+}
+.quick .time {
+  padding: 13px 24px;
+  background: #faf9fc;
+}
+.inv-bar.category,
+.inv-bar.protect {
+  justify-content: flex-start;
+  padding: 12px 24px;
+  min-height: 67px;
+  gap: 16px;
+  border-top: 1px solid #eeebf4;
+}
+.inv-bar.category button,
+.inv-bar.protect button {
+  margin-left: auto;
+}
+.inv-bar.category > svg {
+  width: 18px;
+  color: #625778;
+}
+.inv-bar.category b,
+.protect b,
+.time b {
+  font-size: 15px;
+}
+.inv-bar.category button svg {
+  width: 15px;
+}
+.inv-bar.protect {
+  padding: 19px 24px;
+  border: 1px solid #e8e4ed;
+  border-radius: 15px;
+  background: white;
+  margin: 20px auto;
+}
+.clean-view .inv-foot {
+  margin-top: 24px;
+  padding: 20px 24px;
+}
+.clean-view .inv-foot > div {
+  margin-right: auto;
+}
+.clean-view .notice {
+  margin: 0;
+  border-radius: 0;
+}
+.advanced-clean {
+  background: #fff;
+  border: 1px solid #e6e1ef;
+  border-radius: 12px;
+  padding: 14px 22px;
+  margin-bottom: 18px;
+}
+.advanced-clean summary {
+  cursor: pointer;
+  color: #543a93;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.advanced-clean[open] summary {
+  margin-bottom: 14px;
 }
 </style>

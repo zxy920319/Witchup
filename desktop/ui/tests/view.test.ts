@@ -9,7 +9,7 @@ const mock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
   invoke: (...args: unknown[]) =>
-    args[0] === "assistant_connection" ? Promise.resolve(null) : args[0] === "list_disks" ? Promise.resolve([]) : mock(...args),
+    args[0] === "space_map" ? Promise.resolve([]) : args[0] === "discover" ? Promise.resolve({groups:[],omitted:0}) : args[0] === "assistant_connection" ? Promise.resolve(null) : args[0] === "list_disks" ? Promise.resolve([]) : mock(...args),
 }));
 const init = {
   ready: true,
@@ -679,7 +679,7 @@ it("drills into a literal folder, returns and combines file filters", async () =
     prefix: "",
     offset: 0,
   });
-  await view.get("nav button").trigger("click");
+  await view.get('nav[aria-label="盘点视图"] button').trigger("click");
   mock.mockResolvedValue([]);
   await view.get("[data-duplicates]").setValue(true);
   await flushPromises();
@@ -848,8 +848,8 @@ it("requires local setup before asking for dispatch, without sending the plan", 
 it("starts cleanup with no selection and submits only the remaining entry", async () => {
   const records = { rules: [], holds: [] };
   const rows = [
-    { entry: 1, relative: "one.tmp", kind: "low", bytes: 12, allocated: 8 },
-    { entry: 2, relative: "two.log", kind: "review", bytes: 5, allocated: 4 },
+    { entry: 1, relative: "one.tmp", kind: "low", idle_seconds: 40*86400, bytes: 12, allocated: 8 },
+    { entry: 2, relative: "two.log", kind: "review", idle_seconds: 40*86400, bytes: 5, allocated: 4 },
   ];
   mock.mockImplementation(
     async (name) =>
@@ -882,7 +882,7 @@ it("starts cleanup with no selection and submits only the remaining entry", asyn
   expect(v.get("[data-picked]").text()).toContain("two.log");
   expect(v.get("[data-picked]").text()).not.toContain("one.tmp");
   expect(v.text()).toContain("已选 1 项 · 5 字节");
-  await v.get("main section button").trigger("click");
+  await v.get("[data-hold]").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("cleanup_hold", {
     number: 4,
@@ -1069,9 +1069,9 @@ it("updates the 30 day boundary without initiating cleanup", async () => {
 });
 it("keeps expiry manual and only submits explicitly selected low risk rows", async () => {
   const rows = [
-    { entry: 1, kind: "low", relative: "a.tmp", bytes: 3 },
-    { entry: 2, kind: "review", relative: "b.log", bytes: 4 },
-    { entry: 3, kind: "low", relative: "c.tmp", bytes: 7 },
+    { entry: 1, kind: "low", idle_seconds: 40*86400, relative: "a.tmp", bytes: 3 },
+    { entry: 2, kind: "review", idle_seconds: 40*86400, relative: "b.log", bytes: 4 },
+    { entry: 3, kind: "low", idle_seconds: 40*86400, relative: "c.tmp", bytes: 7 },
   ];
   const holds = [
     { id: 7, relative: "old.tmp", bytes: 1, phase: "held", at: 1 },
@@ -1951,4 +1951,59 @@ it("reopens a historical range read-only and returns to current files", async ()
   expect(view.text()).toContain("demo.txt");
   expect(view.text()).not.toContain("previous.txt");
   view.unmount();
+});
+it("filters both cleanup modes at three days without carrying a selection across modes",async()=>{
+ const rows=[
+ {entry:1,relative:"old.tmp",bytes:7,kind:"low",idle_seconds:31*86400,created_seconds:32*86400},
+ {entry:2,relative:"new.log",bytes:2,kind:"recent",idle_seconds:86400,created_seconds:3*86400},
+ {entry:3,relative:"middle.log",bytes:4,kind:"review",idle_seconds:3*86400+1,created_seconds:8*86400},
+ {entry:4,relative:"unknown.log",bytes:1,kind:"review",idle_seconds:null,created_seconds:null}];
+ mock.mockImplementation(async(name)=>({snapshot:init,scans:[summary],results:[row],cleanup_records:{rules:[],holds:[]},cleanup_pick:{number:4,rows}})[name as string]);
+ const v=mount(App);
+ await flushPromises();
+ await v.get("[data-cleanup]").trigger("click");await flushPromises()
+ await v.get("[data-preview]").trigger("click");await flushPromises()
+ const range=v.get('select[aria-label="时间范围"]');
+ expect(v.findAll("[data-cleanup-entry]")).toHaveLength(1);
+ await range.setValue("3");
+ expect(v.findAll("[data-cleanup-entry]")).toHaveLength(2);
+ await v.get("[data-cleanup-entry]").setValue(true);
+ await v.findAll('nav[aria-label="清理时间依据"] button')[1].trigger("click");
+ expect(v.text()).toContain("已选 0 项");
+ await range.setValue("3");
+ expect(v.findAll("[data-cleanup-entry]")).toHaveLength(1);
+ expect(v.text()).toContain("new.log");
+ await range.setValue("0");
+ expect(v.findAll("[data-cleanup-entry]")).toHaveLength(4);
+ v.unmount()
+})
+it("opens the AI scope dialog outside the hidden disk pane", async () => {
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce([summary]).mockResolvedValueOnce([row]);
+  const view = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    const modal = view.get('dialog[aria-labelledby="ai-scope-title"]').element as HTMLDialogElement;
+    modal.showModal = () => { modal.open = true; };
+    modal.close = () => { modal.open = false; };
+    const open = view.findAll("button").find(b => b.text() === "AI 目录发现范围" && b.isVisible());
+    await open!.trigger("click");
+    expect(modal.open).toBe(true);
+    expect(modal.closest('[style*="display: none"]')).toBeNull();
+    modal.querySelector("button")!.click();
+    expect(modal.open).toBe(false);
+  } finally { view.unmount(); }
+});
+it("keeps multi-folder results compact and the disk illustration reachable", async () => {
+  const ranges = Array.from({length:32},(_,i)=> "F盘-"+(i+1)+" · F:\\models\\dir"+i);
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce([{...summary,ranges}]).mockResolvedValueOnce([row]);
+  const view = mount(App);
+  try {
+    await flushPromises();
+    expect(view.get(".result-head").text()).toContain("F 盘 · 32 个目录");
+    expect(view.get(".result-head").text()).not.toContain("dir31");
+    await view.get(".range-detail input").setValue("dir31");
+    expect(view.findAll(".range-detail li")).toHaveLength(1);
+    await view.get(".disk-entry").trigger("click");
+    expect(view.get(".inv-hero img").exists()).toBe(true);
+  } finally { view.unmount(); }
 });

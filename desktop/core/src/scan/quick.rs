@@ -5,6 +5,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 const BATCH: usize = 512;
 #[derive(Default)]
 struct Batch {
+    markers: Vec<(String, String, &'static str)>,
     rows: Vec<(String, u64, &'static str)>,
     excluded: u64,
     offline: u64,
@@ -56,7 +57,14 @@ fn walk(
         match Entries::open(dir) {
             Ok(l) => Some(l),
             Err(e) if depth == 0 => return Err(e.into()),
-            Err(_) => {
+            Err(e) => {
+                if batch.markers.len() < 100
+                    && let (Some(parent), Some(name)) =
+                        (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
+                    && let Some(m) = diagnostic(g, parent, name, &e)
+                {
+                    batch.markers.push(m)
+                }
                 batch.errors += 1;
                 return Ok(());
             }
@@ -87,6 +95,13 @@ fn walk(
             continue;
         };
         if private(name) {
+            if let Some(m) = marker(g, dir, name, attr) {
+                batch.markers.push(m);
+                if batch.markers.len() >= BATCH {
+                    out.send(std::mem::take(batch))
+                        .map_err(|_| "index stopped")?;
+                }
+            }
             batch.excluded += 1;
             continue;
         }
@@ -109,9 +124,17 @@ fn walk(
         if attr & FILE_ATTRIBUTE_DIRECTORY != 0 {
             let path = dir.join(name);
             // Keep each parent pinned against rename/reparse substitution while enumerating.
-            let Ok(_pin) = open(&path, true) else {
-                batch.errors += 1;
-                continue;
+            let _pin = match open(&path, true) {
+                Ok(f) => f,
+                Err(e) => {
+                    if batch.markers.len() < 100
+                        && let Some(m) = diagnostic(g, dir, name, &e)
+                    {
+                        batch.markers.push(m)
+                    }
+                    batch.errors += 1;
+                    continue;
+                }
             };
             walk(g, &path, &_pin, depth + 1, out, batch)?;
             continue;
@@ -196,6 +219,9 @@ pub(super) fn index(
                 summary.links += batch.links;
                 summary.offline += batch.offline;
                 summary.errors += batch.errors;
+                for m in &batch.markers {
+                    insert_marker(tx, summary.id, m)?
+                }
                 insert_rows(tx, summary.id, &batch.rows)?;
                 summary.files += batch.rows.len() as u64;
                 for (_, bytes, _) in batch.rows {

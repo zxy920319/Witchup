@@ -1,6 +1,7 @@
 //! Explicit, short-lived local task view. No command lines, environment,
 //! session files, remote endpoints or process memory are collected.
 mod action;
+mod resources;
 use crate::{Result, store::control};
 pub use action::{Outcome, Selection};
 use serde::Serialize;
@@ -11,7 +12,6 @@ use std::{
     mem::size_of,
     path::{Path, PathBuf},
     ptr::null_mut,
-    time::Instant,
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -34,15 +34,18 @@ pub struct Row {
     pub memory: Option<usize>,
     pub reason: Option<&'static str>,
     pub known: bool,
+    #[serde(flatten)]
+    resources: resources::Metrics,
     #[serde(skip)]
     path: Option<String>,
 }
 #[derive(Serialize)]
 pub struct Snapshot {
+    #[serde(skip)]
+    created: std::time::Instant,
+    history: Vec<action::Receipt>,
     rows: Vec<Row>,
     pub ports_complete: bool,
-    #[serde(skip)]
-    created: Instant,
 }
 struct Handle(HANDLE);
 impl Drop for Handle {
@@ -324,7 +327,7 @@ pub fn snapshot(dir: &Path, live: impl Fn() -> bool) -> Result<Snapshot> {
     if !live() {
         return Err("cancelled".into());
     }
-    let created = Instant::now();
+
     let known = db(dir)?
         .prepare("SELECT image FROM known_images LIMIT 4096")?
         .query_map([], |r| r.get(0))?
@@ -371,17 +374,20 @@ pub fn snapshot(dir: &Path, live: impl Fn() -> bool) -> Result<Snapshot> {
             parent: Some(parent),
             ports: ports.remove(&pid).unwrap_or_default().into_iter().collect(),
             memory: p.and_then(memory),
+            resources: Default::default(),
             reason,
             known: path.as_deref().is_some_and(|s| known.contains(&marker(s))),
             path,
         });
     }
     reconcile_parents(&mut rows, &births);
+    resources::populate(dir, &mut rows, live)?;
     rows.sort_by_key(|r| std::cmp::Reverse(r.memory));
     Ok(Snapshot {
+        created: std::time::Instant::now(),
+        history: action::history(dir, &rows)?,
         rows,
         ports_complete,
-        created,
     })
 }
 
@@ -400,6 +406,22 @@ fn reconcile_parents(rows: &mut [Row], births: &BTreeMap<u32, u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "explicit local resource sampling"]
+    fn local_metrics() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = snapshot(dir.path(), || true).unwrap();
+        let value = serde_json::to_value(data).unwrap();
+        let rows = value["rows"].as_array().unwrap();
+        for field in ["gpu", "cpu", "vram", "icon", "task"] {
+            println!(
+                "{}: {}",
+                field,
+                rows.iter().filter(|r| !r[field].is_null()).count()
+            );
+        }
+        assert!(rows.iter().any(|r| r["cpu"].is_number()));
+    }
     #[test]
     fn process_inventory_projection() {
         let mut ports = BTreeMap::new();
@@ -424,6 +446,7 @@ mod tests {
             },
             ports: ports.remove(&pid).unwrap_or_default().into_iter().collect(),
             memory: None,
+            resources: Default::default(),
             reason: (pid == 20).then_some("unknown"),
             known: false,
             path: (pid != 20).then(|| r"D:\private\sample.exe".into()),
@@ -439,15 +462,16 @@ mod tests {
             [None, Some(25), None, None, None]
         );
         let snap = Snapshot {
+            created: std::time::Instant::now(),
+            history: vec![],
             rows,
             ports_complete: true,
-            created: Instant::now(),
         };
         let value = serde_json::to_value(&snap).unwrap();
         assert_eq!(value["rows"][1]["ports"], serde_json::json!([3030, 3031]));
         assert_eq!(value["rows"][4]["reason"], "unknown");
         for row in value["rows"].as_array().unwrap() {
-            assert_eq!(row.as_object().unwrap().len(), 8);
+            assert_eq!(row.as_object().unwrap().len(), 13);
             for field in [
                 "pid", "name", "birth", "parent", "ports", "memory", "reason", "known",
             ] {

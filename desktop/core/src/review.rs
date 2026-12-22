@@ -38,6 +38,7 @@ pub use estimate::Estimate;
 #[path = "dependencies.rs"]
 mod dependencies;
 pub(crate) use dependencies::{CheckoutPair, SharedStore};
+pub use dependencies::{registrations, tree_usage};
 pub(crate) fn checkout_file(p: &Path) -> Result<File> {
     let f = dependencies::exclusive(p)?;
     if !f.metadata()?.is_file() {
@@ -45,7 +46,7 @@ pub(crate) fn checkout_file(p: &Path) -> Result<File> {
     }
     Ok(f)
 }
-pub use dependencies::{CheckoutRemoval, DependencyPlan, LocalDelivery, SpaceChange, TreeHold};
+pub use dependencies::{BuildTarget, CheckoutRemoval, DependencyPlan, LocalDelivery, SpaceChange, TreeHold};
 struct Identity(u64, [u8; 16]);
 pub(crate) fn checkout_identity(f: &File) -> Result<[u8; 32]> {
     let Identity(volume, file) = identity(f)?;

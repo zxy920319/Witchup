@@ -2,7 +2,11 @@
 import { nextTick, ref, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Folder, ArrowUp } from "@lucide/vue";
-const props = defineProps<{ id: number; size: (n: number) => string }>();
+const props = defineProps<{
+  startAt?: string;
+  id: number;
+  size: (n: number) => string;
+}>();
 type Row = { name: string; files: number; bytes: number; total: number };
 const rows = ref<Row[]>([]),
   prefix = ref(""),
@@ -46,7 +50,7 @@ async function load(path: string, start = 0) {
     }
   }
 }
-onMounted(() => load(""));
+onMounted(() => load(props.startAt ?? ""));
 </script>
 <template>
   <section ref="section">

@@ -71,15 +71,31 @@ pub fn list(dir: &Path) -> Result<Vec<Choice>> {
 
 /// Called only after the native picker and a separate save confirmation.
 pub fn remember(dir: &Path, chosen: &Path) -> Result<[u8; 16]> {
+    remember_all(dir, &[chosen.to_owned()]).map(|ids| ids[0])
+}
+
+/// One transaction, no restored grants or patrol permissions.
+pub fn remember_all(dir: &Path, paths: &[PathBuf]) -> Result<Vec<[u8; 16]>> {
+    if paths.is_empty() || paths.len() > 32 {
+        return Err("selection limit".into());
+    }
+    let mut conn = db(dir)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut ids = Vec::new();
+    for path in paths {
+        ids.push(insert_choice(dir, path, &tx)?);
+    }
+    tx.commit()?;
+    Ok(ids)
+}
+fn insert_choice(dir: &Path, chosen: &Path, tx: &Connection) -> Result<[u8; 16]> {
     let grant = Grant::local(chosen, &[dir.to_owned()], false)?;
     let display = label(&grant.root)?;
     let record = Record {
         path: grant.root.clone(),
         scope: grant.scope()?,
     };
-    let mut conn = db(dir)?;
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let existing = rows(&tx)?;
+    let existing = rows(tx)?;
     if let Some(old) = existing.iter().find(|r| {
         r.label
             .as_deref()
@@ -105,7 +121,6 @@ pub fn remember(dir: &Path, chosen: &Path) -> Result<[u8; 16]> {
         "INSERT INTO scan_choices(id,sealed) VALUES(?,?)",
         params![id, sealed],
     )?;
-    tx.commit()?;
     Ok(id)
 }
 
@@ -241,6 +256,18 @@ impl ModelList {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_is_atomic_and_deduplicates() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let root = tempfile::tempdir()?;
+        let path = root.path().to_owned();
+        assert!(remember_all(state.path(), &[path.clone(), path.join("missing")]).is_err());
+        assert!(list(state.path())?.is_empty());
+        let ids = remember_all(state.path(), &[path.clone(), path])?;
+        assert_eq!(ids[0], ids[1]);
+        assert_eq!(list(state.path())?.len(), 1);
+        Ok(())
+    }
     #[test]
     fn restart_does_not_restore_authority_or_follow_replacements() -> Result<()> {
         let state = tempfile::tempdir()?;

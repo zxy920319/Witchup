@@ -10,7 +10,7 @@ mod local_git;
 #[path = "tree_hold.rs"]
 mod tree_hold;
 pub use local_git::LocalDelivery;
-pub use tree_hold::{CheckoutRemoval, TreeHold};
+pub use tree_hold::{BuildTarget, CheckoutRemoval, TreeHold};
 #[path = "compact_hold.rs"]
 mod compact_hold;
 #[path = "shared_store.rs"]
@@ -111,6 +111,51 @@ fn branch(main: &Path, admin: &Path) -> Result<(Vec<File>, PathBuf)> {
         return Err("branch unavailable".into());
     }
     Ok((pins, path))
+}
+// Display registration metadata only. Never follow a gitdir supplied by a repository.
+pub fn registrations(path: &Path) -> Result<Vec<(String, String, bool)>> {
+    let _root = local_directory(path)?;
+    let dot = path.join(".git");
+    let _dot = open(&dot, true)?;
+    let head = |p: &Path| -> String {
+        let Ok(line) = marker_text(&p.join("HEAD")) else {
+            return "分支未知".into();
+        };
+        if let Some(branch) = line.strip_prefix(r"ref: refs\heads\")
+            && branch.len() <= 256
+            && !branch.chars().any(char::is_control)
+        {
+            return branch.replace('\\', "/");
+        }
+        "分离头指针或分支未知".into()
+    };
+    let mut list = vec![(path.display().to_string(), head(&dot), false)];
+    let base = dot.join("worktrees");
+    if absent(&base) {
+        return Ok(list);
+    }
+    let _pins = local_directory(&base)?;
+    for item in fs::read_dir(&base)?.take(256) {
+        let dir = item?.path();
+        let Ok(_pin) = open(&dir, true) else { continue };
+        if marker_text(&dir.join("commondir")).as_deref().ok() != Some(r"..\..") {
+            continue;
+        }
+        let Ok(raw) = marker_text(&dir.join("gitdir")) else {
+            continue;
+        };
+        let Some(target) = raw.strip_suffix(r"\.git") else {
+            continue;
+        };
+        if target.chars().any(char::is_control)
+            || target.as_bytes().get(1) != Some(&b':')
+            || !Path::new(target).is_absolute()
+        {
+            continue;
+        }
+        list.push((target.to_owned(), head(&dir), !absent(&dir.join("locked"))))
+    }
+    Ok(list)
 }
 fn git_dir(root: &Path, main: &Path) -> Result<PathBuf> {
     git_dir_at(root, root, main)
@@ -768,4 +813,72 @@ impl CheckoutPair {
         }
         self.check()
     }
+}
+
+/// Count logical bytes only. Do not follow links or grant removal authority.
+pub fn tree_usage(
+    root: &Path,
+    main: &Path,
+    dir: &Path,
+    live: &dyn Fn() -> bool,
+) -> Result<(u64, bool)> {
+    let _pins = local_directory(root)?;
+    let _repo = local_directory(main)?;
+    let root = root.canonicalize()?;
+    let main = main.canonicalize()?;
+    git_dir(&root, &main)?;
+    let excluded = cleanup::exclusions(dir)?
+        .into_iter()
+        .chain([dir.canonicalize()?])
+        .map(|e| PathBuf::from(e.to_string_lossy().to_lowercase()))
+        .collect::<Vec<_>>();
+    fn visit(
+        path: &Path,
+        excluded: &[PathBuf],
+        live: &dyn Fn() -> bool,
+        depth: u32,
+    ) -> Result<(u64, bool)> {
+        use std::os::windows::fs::MetadataExt;
+        if !live() {
+            return Err("cancelled".into());
+        }
+        if depth > 96 {
+            return Ok((0, true));
+        }
+        let folded = PathBuf::from(path.to_string_lossy().to_lowercase());
+        if excluded.iter().any(|e| folded.starts_with(e)) {
+            return Ok((0, true));
+        }
+        let Ok(_pin) = open(path, true) else {
+            return Ok((0, true));
+        };
+        let Ok(items) = fs::read_dir(path) else {
+            return Ok((0, true));
+        };
+        let mut bytes = 0u64;
+        let mut partial = false;
+        for item in items {
+            let Ok(item) = item else {
+                partial = true;
+                continue;
+            };
+            let Ok(m) = item.metadata() else {
+                partial = true;
+                continue;
+            };
+            if m.file_attributes() & 0x400 != 0 || private(&item.file_name().to_string_lossy()) {
+                partial = true;
+                continue;
+            }
+            if m.is_dir() {
+                let (size, skipped) = visit(&item.path(), excluded, live, depth + 1)?;
+                bytes = bytes.saturating_add(size);
+                partial |= skipped
+            } else {
+                bytes = bytes.saturating_add(m.len())
+            }
+        }
+        Ok((bytes, partial))
+    }
+    visit(&root, &excluded, live, 0)
 }

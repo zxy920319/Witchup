@@ -123,14 +123,14 @@ fn guarded_actions() -> Result<()> {
         Ok(result.to_owned())
     };
     let view = inspect(&q)?;
-    let run = |index, yes| view.perform(&q, dir, index, &|| true, |_| yes);
+    let run = |index, yes| view.perform(&q, dir, index, 30, &|| true, |_| yes);
     assert!(run(Some(0), true).is_err());
     referenced.set(true);
     assert!(run(Some(1), true).is_err());
     referenced.set(false);
     assert_eq!(run(Some(1), false)?, "cancelled");
     assert!(
-        view.perform(&q, dir, Some(1), &|| true, |_| {
+        view.perform(&q, dir, Some(1), 30, &|| true, |_| {
             changed.set(true);
             true
         })
@@ -222,4 +222,37 @@ fn disposable_container() -> Result<()> {
         }
         outcome.unwrap_or_else(|e| std::panic::resume_unwind(e))
     })
+}
+#[test]
+fn locks_survive_restart_and_require_confirmation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let item = Item {
+        kind: "container",
+        id: "a".repeat(64),
+        name: "fixture".into(),
+        size: "1 MB".into(),
+        state: "exited".into(),
+        eligible: true,
+        protected: false,
+        stamp: None,
+    };
+    let mut snap = Inventory {
+        rows: vec![item],
+        totals: vec![],
+        engine: "fake".into(),
+        at: Instant::now(),
+    };
+    snap.load_protection(dir.path())?;
+    assert!(snap.rows[0].protected);
+    assert_eq!(snap.protect(dir.path(), 0, false, |_| false)?, "cancelled");
+    snap.load_protection(dir.path())?;
+    assert!(snap.rows[0].protected);
+    assert_eq!(snap.protect(dir.path(), 0, false, |_| true)?, "updated");
+    snap.load_protection(dir.path())?;
+    assert!(!snap.rows[0].protected);
+    snap.engine = "second".into();
+    snap.load_protection(dir.path())?;
+    assert!(snap.rows[0].protected);
+    assert!(snap.prune(dir.path(), 0, || true, |_| panic!()).is_err());
+    Ok(())
 }

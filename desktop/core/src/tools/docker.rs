@@ -16,7 +16,7 @@ const DF: &[&str] = &[
     "--format",
     "{{.Type}}\t{{.TotalCount}}\t{{.Size}}\t{{.Reclaimable}}",
 ];
-const CACHE: &[&str] = &["builder", "prune", "--filter", "until=720h", "--force"];
+
 type Query<'a> = dyn Fn(&[&str]) -> Result<String> + 'a;
 
 fn cli<T>(active: &dyn Fn() -> bool, use_client: impl FnOnce(&Query) -> Result<T>) -> Result<T> {
@@ -48,7 +48,11 @@ fn cli<T>(active: &dyn Fn() -> bool, use_client: impl FnOnce(&Query) -> Result<T
             cwd: home,
             env: env.clone(),
             input: &[],
-            timeout: Duration::from_secs(if params == CACHE { 120 } else { 15 }),
+            timeout: Duration::from_secs(if params.starts_with(&["builder", "prune"]) {
+                120
+            } else {
+                15
+            }),
         };
         let out = run.execute(|_| Ok(()), active)?;
         if out.code != 0 || out.stdout.len() > 2 * 1024 * 1024 {
@@ -66,6 +70,7 @@ pub struct Item {
     size: String,
     state: String,
     eligible: bool,
+    pub protected: bool,
     #[serde(skip)]
     stamp: Option<String>,
 }
@@ -152,6 +157,12 @@ fn inspect(q: &Query) -> Result<Inventory> {
             let eligible = safe(&id)
                 && match kind {
                     "volume" => stamp.is_some(),
+                    "image" => {
+                        hash.len() == 64
+                            && hash.bytes().all(|x| x.is_ascii_hexdigit())
+                            && q(&["ps", "-aq", "--filter", &format!("ancestor={id}")])
+                                .is_ok_and(|s| s.trim().is_empty())
+                    }
                     _ => {
                         hash.len() == 64
                             && hash.bytes().all(|x| x.is_ascii_hexdigit())
@@ -166,6 +177,7 @@ fn inspect(q: &Query) -> Result<Inventory> {
                 size,
                 state,
                 eligible,
+                protected: false,
                 stamp,
             })
         }
@@ -197,7 +209,79 @@ fn volume(q: &Query, id: &str) -> Result<String> {
     }
     Ok(created)
 }
+fn preferences(dir: &Path) -> Result<rusqlite::Connection> {
+    let c = rusqlite::Connection::open(dir.join("witchup.db"))?;
+    c.execute_batch("CREATE TABLE IF NOT EXISTS docker_protection(resource BLOB PRIMARY KEY, locked INTEGER NOT NULL)")?;
+    Ok(c)
+}
+fn resource(engine: &str, r: &Item) -> [u8; 32] {
+    Sha256::digest(format!("{}\\0{}\\0{}", engine, r.kind, r.id)).into()
+}
 impl Inventory {
+    pub fn load_protection(&mut self, dir: &Path) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        let c = preferences(dir)?;
+        let mut query = c.prepare("SELECT locked FROM docker_protection WHERE resource=?")?;
+        for r in &mut self.rows {
+            r.protected = query
+                .query_row([resource(&self.engine, r)], |row| row.get::<_, bool>(0))
+                .optional()?
+                .unwrap_or(r.kind == "container");
+        }
+        Ok(())
+    }
+    pub fn protect(
+        &self,
+        dir: &Path,
+        index: usize,
+        locked: bool,
+        confirm: impl FnOnce(&str) -> bool,
+    ) -> Result<&'static str> {
+        let r = self.rows.get(index).ok_or("missing")?;
+        if self.at.elapsed().as_secs() >= 120 {
+            return Err("expired".into());
+        }
+        if !confirm(&format!(
+            "{} {} 的保护设置？对象 {}。此操作不移除任何资源。",
+            if locked { "开启" } else { "解除" },
+            r.kind,
+            r.name
+        )) {
+            return Ok("cancelled");
+        }
+        preferences(dir)?.execute(
+            "INSERT OR REPLACE INTO docker_protection VALUES(?,?)",
+            rusqlite::params![resource(&self.engine, r), locked],
+        )?;
+        Ok("updated")
+    }
+    pub fn quick_image(&self, index: usize) -> bool {
+        self.rows.get(index).is_some_and(|r| {
+            r.kind == "image"
+                && r.eligible
+                && !r.protected
+                && self
+                    .rows
+                    .iter()
+                    .filter(|x| x.kind == "image" && x.id == r.id)
+                    .count()
+                    == 1
+        })
+    }
+    pub fn prune(
+        &self,
+        dir: &Path,
+        days: u16,
+        active: impl Fn() -> bool,
+        confirm: impl FnOnce(&str) -> bool,
+    ) -> Result<&'static str> {
+        if !matches!(days, 1 | 3 | 7 | 30 | 90 | 180) {
+            return Err("invalid age".into());
+        }
+        cli(&active, |q| {
+            self.perform(q, dir, None, days, &active, confirm)
+        })
+    }
     pub fn apply(
         &self,
         dir: &Path,
@@ -205,13 +289,16 @@ impl Inventory {
         active: impl Fn() -> bool,
         confirm: impl FnOnce(&str) -> bool,
     ) -> Result<&'static str> {
-        cli(&active, |q| self.perform(q, dir, index, &active, confirm))
+        cli(&active, |q| {
+            self.perform(q, dir, index, 30, &active, confirm)
+        })
     }
     fn perform(
         &self,
         q: &Query,
         dir: &Path,
         index: Option<usize>,
+        days: u16,
         active: &dyn Fn() -> bool,
         confirm: impl FnOnce(&str) -> bool,
     ) -> Result<&'static str> {
@@ -220,7 +307,12 @@ impl Inventory {
             return Err("expired".into());
         }
         let row = index
-            .map(|i| self.rows.get(i).filter(|r| r.eligible).ok_or("protected"))
+            .map(|i| {
+                self.rows
+                    .get(i)
+                    .filter(|r| r.eligible && !r.protected)
+                    .ok_or("protected")
+            })
             .transpose()?;
         let volume_id = || match row {
             Some(r) if r.kind == "volume" => volume(q, &r.id).map(Some),
@@ -230,6 +322,7 @@ impl Inventory {
         if row.and_then(|r| r.stamp.as_ref()) != stamp.as_ref() {
             return Err("replaced volume".into());
         }
+        let age = format!("until={}h", days * 24);
         let (label, args) = match row {
             Some(r) => (
                 format!(
@@ -239,15 +332,17 @@ impl Inventory {
                 vec![r.kind, "rm", r.id.as_str()],
             ),
             None => (
-                "永久清除本机 Docker 超过 720 小时未使用的可回收构建缓存？不清理卷、容器或镜像。"
-                    .to_owned(),
-                CACHE.to_vec(),
+                format!(
+                    "永久清除本机 Docker 超过 {days} 天未使用的可回收构建缓存？不清理卷、容器或镜像。"
+                ),
+                vec!["builder", "prune", "--filter", &age, "--force"],
             ),
         };
         if !valid() || !confirm(&label) || !valid() {
             return Ok("cancelled");
         }
-        let fresh = inspect(q)?;
+        let mut fresh = inspect(q)?;
+        fresh.load_protection(dir)?;
         if fresh.engine != self.engine || volume_id()? != stamp {
             return Err("identity changed".into());
         }

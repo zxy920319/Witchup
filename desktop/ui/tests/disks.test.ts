@@ -15,6 +15,8 @@ const call = vi.mocked(invoke),
   }));
 async function open() {
   call.mockResolvedValueOnce(rows);
+  if (localStorage.getItem("inventory.plan.v1"))
+    call.mockResolvedValueOnce([{ id: Array(16).fill(3), label: "extra" }]);
   const v = mount(DiskScan, {
     props: { hash: false, reconcile: true, size: String },
   });
@@ -46,7 +48,9 @@ it("defaults to C, runs only after a click and restores confirmed disk selection
   });
   v.unmount();
   const next = await open();
-  expect(next.findAll("input").every((x) => x.element.checked)).toBe(true);
+  expect(next.findAll(".disk-grid input").every((x) => x.element.checked)).toBe(
+    true,
+  );
   next.unmount();
 });
 it("rejects stale disks and never starts if none selected", async () => {
@@ -65,7 +69,7 @@ it("combines disks and saved folders and remembers independent model choices", a
   call.mockResolvedValueOnce([{ id, label: "extra" }]);
   await v.get("[data-settings]").trigger("click");
   await flushPromises();
-  await v.findAll("input")[0].setValue(true);
+  await v.get("[data-extra-choice]").setValue(true);
   call.mockResolvedValueOnce(false);
   await v.get("[data-start-disks]").trigger("click");
   await flushPromises();
@@ -78,8 +82,8 @@ it("combines disks and saved folders and remembers independent model choices", a
   });
   await v.get("select").setValue("models");
   expect(v.get("[data-start-disks]").attributes("disabled")).toBeDefined();
-  await v.findAll("input")[0].setValue(true);
-  await v.findAll("input")[1].setValue(true);
+  await v.get("[data-extra-choice]").setValue(true);
+  await v.get("[data-model-hash]").setValue(true);
   v.unmount();
   const again = await open();
   await again.get("select").setValue("models");

@@ -1,3 +1,5 @@
+#[path = "batch.rs"]
+pub mod batch;
 #[path = "checkout_removal.rs"]
 pub mod removal;
 use super::*;
@@ -6,11 +8,97 @@ use witchup_core::cleanup::{self as api, Candidate, Preview};
 pub struct Session {
     number: u64,
     preview: Option<Preview>,
+    temp_generation: u64,
+    batch: Option<batch::Batch>,
+    revision: u64,
 }
 #[derive(Serialize)]
 pub struct List {
     number: u64,
     rows: Vec<Candidate>,
+}
+#[derive(Serialize)]
+pub struct QuickReport {
+    files: Option<List>,
+    page: Option<api::TempPage>,
+    caches: Vec<(&'static str, Option<witchup_core::cache::Preview>, bool)>,
+}
+#[tauri::command]
+pub async fn quick_inventory(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    files: bool,
+    tools: bool,
+    resume: Option<u64>,
+) -> Result<Option<QuickReport>, ()> {
+    use witchup_core::cache::{self, Kind};
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lock = d.candidates.try_lock().map_err(|_| ())?;
+        let mut s = d.cleanup.try_lock().map_err(|_| ())?;
+        let generation = d.app_generation.load(std::sync::atomic::Ordering::Acquire);
+        let live = || {
+            generation == d.app_generation.load(std::sync::atomic::Ordering::Acquire)
+                && check(&window, &d)
+        };
+        if !live() || !(files || tools) {
+            return Err(());
+        }
+        let mut report = QuickReport {
+            files: None,
+            page: None,
+            caches: vec![],
+        };
+        if let Some(number) = resume {
+            if !files || tools || number != s.number || s.temp_generation != generation {
+                return Err(());
+            }
+        } else {
+            s.preview = None;
+        }
+        if tools {
+            for (name, kind) in [
+                ("uv", Kind::Uv),
+                ("pip", Kind::Pip),
+                ("npm", Kind::Npm),
+                ("pnpm", Kind::Pnpm),
+            ] {
+                if !live() {
+                    return Err(());
+                }
+                let p = cache::estimate(kind, live).ok();
+                report
+                    .caches
+                    .push((name, p, api::cache_permitted(&d.dir, kind).unwrap_or(false)));
+            }
+        }
+        if files {
+            if resume.is_none() {
+                s.number += 1;
+                s.temp_generation = generation;
+                s.preview = Preview::temporary(&d.dir).ok();
+            }
+            let number = s.number;
+            if let Some(mut preview) = s.preview.take() {
+                let from = preview.rows.len();
+                report.page = Some(preview.next_temp(&d.dir, live).map_err(|_| ())?);
+                report.files = Some(List {
+                    number,
+                    rows: preview.rows[from..].to_vec(),
+                });
+                s.preview = Some(preview);
+            } else if resume.is_some() {
+                return Err(());
+            }
+        }
+        if !live() {
+            s.preview = None;
+            return Err(());
+        }
+        Ok(Some(report))
+    })
+    .await
+    .map_err(|_| ())?
 }
 pub(super) fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
     if !crate::product_enabled() || w.label() != "main" || !w.is_visible().unwrap_or(false) {
@@ -250,6 +338,40 @@ pub async fn file_preference(
  Ok(changed)
  }).await.map_err(|_|())?
 }
+fn file_summary(preview: &Preview, rows: &[&Candidate]) -> String {
+    let bytes = rows.iter().map(|r| r.bytes as u128).sum::<u128>();
+    let mut msg = format!(
+        "已选 {} 个文件，共 {:.2} MiB（{} 字节）\n目录：{}",
+        rows.len(),
+        bytes as f64 / 1048576.0,
+        bytes,
+        preview.root().display()
+    );
+    let mut shown = 0;
+    for row in rows.iter().take(5) {
+        if row.relative.encode_utf16().count() > 120 {
+            break;
+        }
+        msg.push('\n');
+        msg.push_str(&row.relative);
+        shown += 1;
+    }
+    if rows.len() > shown {
+        msg.push_str(&format!(
+            "\n另有 {} 个已选文件，完整清单见清理预览。",
+            rows.len() - shown
+        ))
+    }
+    msg
+}
+type FileProgress = Option<tauri::ipc::Channel<(usize, usize)>>;
+fn file_progress(progress: &FileProgress, done: usize, total: usize) {
+    if let Some(channel) = progress
+        && (done % 10 == 0 || done == total)
+    {
+        let _ = channel.send((done, total));
+    }
+}
 #[tauri::command]
 pub async fn cleanup_hold(
     state: State<'_, Arc<Desktop>>,
@@ -257,52 +379,39 @@ pub async fn cleanup_hold(
     number: u64,
     entries: Vec<i64>,
     permanent: Option<bool>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Option<Vec<i64>>, String> {
+    let progress: FileProgress = progress.map(|id| id.channel_on(window.as_ref().clone()));
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut s = d.cleanup.try_lock().map_err(|_| "busy")?;
-        if !check(&window, &d) || number != s.number || entries.is_empty() || entries.len() > 20 {
+        if !check(&window, &d) || number != s.number || entries.is_empty() {
             return Err("invalid preview".to_owned());
         }
         let preview = s.preview.take().ok_or("expired")?;
-        let rows: Vec<_> = preview
-            .rows
-            .iter()
-            .filter(|r| entries.contains(&r.entry))
-            .collect();
         let permanent=permanent==Some(true);
-        if rows.len() != entries.len() || (permanent && rows.iter().any(|r|r.kind!="low")) {
-            return Err("changed".into());
-        }
-        let files = rows
-            .iter()
-            .map(|r| r.relative.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let msg = format!(
-            "将 {} 个文件移至同卷隔离区，可按原路径恢复。\n根目录：{}\n共 {} 字节。\n{}",
-            rows.len(),preview.root().display(),
-            rows.iter().map(|r| r.bytes).sum::<u64>(),
-            files
-        );
+        let rows=preview.selected_files(&entries,permanent).ok_or("changed")?;
+        let summary=file_summary(&preview,&rows);
         let confirmed=if permanent {
-            let warning=format!("永久清除选中的 {} 个低风险文件？\n根目录：{}\n{}\n\n共 {} 字节。将先隔离再核验清除，不进入回收站，无法撤销。",rows.len(),preview.root().display(),files,rows.iter().map(|r|r.bytes).sum::<u64>());
-            confirm_deletion(&window,&warning)
-        }else{confirm(msg)};
+            confirm_deletion(&window,&format!("{summary}\n\n永久清除所选低风险文件，不进入回收站。请确认所选内容可以安全删除，删除后将无法恢复。"))
+        }else{confirm(format!("{summary}\n\n核对后将所选文件移至同卷隔离区，可恢复，不释放空间。"))};
         if !confirmed {
             for r in rows {
                 preview.cancel(&d.dir, r).map_err(|_| "audit")?;
             }
             return Ok(None);
         }
+        let confirmed_at=std::time::Instant::now();
         let worker = image()?;
         let mut failed = Vec::new();
-        for r in rows {
+        let total=rows.len();
+        for (index,r) in rows.into_iter().enumerate() {
+            file_progress(&progress,index,total);
             if !check(&window, &d) {
                 preview.cancel(&d.dir, r).map_err(|_| "audit")?;
                 failed.push(r.entry)
             } else {
-                let result=preview.apply(&d.dir,&worker,r).and_then(|id|{
+                let result=preview.apply_batch(&d.dir,&worker,r,confirmed_at).and_then(|id|{
                     if permanent {
                         api::Disposal::review(&d.dir,preview.root(),id,api::Mode::LowRisk)?
                             .confirmed(&worker,||check(&window,&d))?;
@@ -312,6 +421,7 @@ pub async fn cleanup_hold(
                 if result.is_err(){failed.push(r.entry)}
             }
         }
+        file_progress(&progress,total,total);
         Ok(Some(failed))
     })
     .await
@@ -624,7 +734,7 @@ pub async fn completed_tree(
     if !check(&window, &d) || url.len() > 300 || ticket.len() > 60 {
         return Err("invalid".into());
     }
-    tauri::async_runtime::spawn_blocking(move || tree_action(d, window, restore, ticket, url))
+    tauri::async_runtime::spawn_blocking(move || tree_action(d, window, restore, ticket, url, None))
         .await
         .map_err(|_| "interrupted")?
 }
@@ -634,6 +744,7 @@ fn tree_action(
     restore: bool,
     ticket: String,
     url: String,
+    pair: Option<(PathBuf, PathBuf)>,
 ) -> Result<Option<(u64, u64)>, String> {
     use witchup_core::review::{PullRequest, Selection, TreeHold};
     let _lock = d.cleanup.try_lock().map_err(|_| "busy")?;
@@ -641,31 +752,33 @@ fn tree_action(
     let ask = |message: &str| {
         live()
             && !message.contains(['\r', '\t'])
-            && confirm_action(
-                &window,
-                message,
-                windows_sys::w!("受托工作树 · 核对单个目录"),
-            )
+            && confirm_action(&window, message, windows_sys::w!("工作树 · 核对单个目录"))
             && live()
     };
     if !live() {
         return Err("busy".to_string());
     }
-    let Some(root) = rfd::FileDialog::new()
-        .set_title(if restore {
-            "选择暂存目录，若中断后仍在原位则选择原目录"
-        } else {
-            "选择已完工且停止使用的受托工作树"
-        })
-        .pick_folder()
-    else {
-        return Ok(None);
-    };
-    if !live() {
-        return Ok(None);
-    }
-    let Some(main) = rfd::FileDialog::new().set_title("选择主仓库").pick_folder() else {
-        return Ok(None);
+    let local = pair.is_some() && ticket.is_empty();
+    let (root, main) = if let Some(paths) = pair {
+        paths
+    } else {
+        let Some(root) = rfd::FileDialog::new()
+            .set_title(if restore {
+                "选择暂存目录，若中断后仍在原位则选择原目录"
+            } else {
+                "选择已完工且停止使用的受托工作树"
+            })
+            .pick_folder()
+        else {
+            return Ok(None);
+        };
+        if !live() {
+            return Ok(None);
+        }
+        let Some(main) = rfd::FileDialog::new().set_title("选择主仓库").pick_folder() else {
+            return Ok(None);
+        };
+        (root, main)
     };
     let scope = format!("工作树 {}\n主仓库 {}", root.display(), main.display());
     if !ask(&format!(
@@ -676,7 +789,7 @@ fn tree_action(
     let selected = Selection::finished(&root, true).map_err(|_| "scope")?;
     let repo = Selection::finished(&main, true).map_err(|_| "scope")?;
     let worker = image()?;
-    let request = if restore {
+    let request = if restore || local {
         None
     } else {
         let project =
@@ -707,8 +820,12 @@ fn tree_action(
             .map_err(|_| "delivery")
     };
     let evidence = query()?;
-    let plan = TreeHold::prepare(selected, repo, &d.dir, &worker, evidence.as_ref(), &live)
-        .map_err(|_| "retain")?;
+    let plan = if local {
+        TreeHold::prepare_local(selected, repo, &d.dir, &worker, &live)
+    } else {
+        TreeHold::prepare(selected, repo, &d.dir, &worker, evidence.as_ref(), &live)
+    }
+    .map_err(|_| "retain")?;
     let (files, bytes) = plan.totals();
     let action = if restore {
         "恢复原目录并解除本次暂存锁"
