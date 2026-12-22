@@ -25,7 +25,7 @@ fn inventory(
     {
         return Err("unsafe entry".into());
     }
-    if let Err(err) = crate::transfer::single_stream(path) {
+    if let Err(err) = crate::file_checks::single_stream(path) {
         if !directory
             || err
                 .downcast_ref::<io::Error>()
@@ -108,8 +108,8 @@ struct Scope {
     admin_id: [u8; 32],
     ticket: String,
 }
-// This constructor stays private to permanent removal. Generic selections,
-// staging and directory scans still reject the private .witchup ancestor.
+// This constructor stays private to permanent removal. Generic selections
+// and directory scans still reject the private .witchup ancestor.
 fn selection(tree: &Path, main: &Path) -> Result<Selection> {
     let parent = main.join(".witchup").join("worktrees");
     if tree.parent() != Some(parent.as_path()) {

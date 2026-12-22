@@ -758,40 +758,6 @@ it("opens the indexed parent directory directly and handles a missing drive", as
   expect(v.text()).not.toContain("internal");
   v.unmount();
 });
-it("requests native staging without paths and renders the verified receipt", async () => {
-  mock
-    .mockResolvedValueOnce(init)
-    .mockResolvedValueOnce([])
-    .mockResolvedValueOnce(undefined)
-    .mockResolvedValueOnce({
-      ...init,
-      sequence: 2,
-      copy: { phase: "verified", files: 3, bytes: 15, copied: 2, rechecked: 1 },
-    })
-    .mockResolvedValueOnce([]);
-  const v = mount(App);
-  await flushPromises();
-  await v.get("[data-staging]").trigger("click");
-  await v.get("header button").trigger("click");
-  await flushPromises();
-  expect(mock).toHaveBeenCalledWith("stage_copy");
-  expect(v.text()).toContain("新复制 2 个，复核已有 1 个");
-  await v.get("[data-stage-tree]").trigger("click");
-  await flushPromises();
-  expect(mock).toHaveBeenCalledWith("stage_copy", { checkout: true });
-  await v.get("[data-stage-cache]").trigger("click");
-  await flushPromises();
-  expect(mock).toHaveBeenCalledWith("stage_copy", { cache: true });
-  await v.get("[data-shared-cache]").setValue(true);
-  expect(v.text()).toContain("必须全部核对，漏选时停止");
-  await v.get("[data-stage-cache]").trigger("click");
-  await flushPromises();
-  expect(mock).toHaveBeenCalledWith("stage_copy", {
-    cache: true,
-    shared: true,
-  });
-  v.unmount();
-});
 it("requires local setup before asking for dispatch, without sending the plan", async () => {
   const schedule = {
     tool: "Codex",
@@ -1389,6 +1355,25 @@ it("requires a ticket for checkout parking and recovers offline without sending 
   expect(v.text()).toContain("已恢复 2 个文件");
   v.unmount();
 });
+it("ignores the removed staging link and stale copy state", async () => {
+  const prior = window.location.hash;
+  window.location.hash = "staging";
+  mock.mockImplementation(async (op) =>
+    op === "snapshot" ? { ...init, copy: { phase: "copying" } } : [],
+  );
+  const v = mount(App);
+  try {
+    await flushPromises();
+    expect(v.find("[data-staging]").exists()).toBe(false);
+    await v.get("[data-backups]").trigger("click");
+    expect(v.find("[data-backup-check]").exists()).toBe(true);
+    expect(v.text()).not.toMatch(/跨卷暂存|选择源和目标|迁移或回退缓存/);
+    expect(mock.mock.calls.map(([op]) => op)).not.toContain("stage_copy");
+  } finally {
+    v.unmount();
+    window.location.hash = prior;
+  }
+});
 it("reviews only user-selected backup counts and retains revoked and pending actions", async () => {
   mock.mockImplementation(async (op) =>
     op === "snapshot"
@@ -1404,7 +1389,7 @@ it("reviews only user-selected backup counts and retains revoked and pending act
   );
   const v = mount(App);
   await flushPromises();
-  await v.get("[data-staging]").trigger("click");
+  await v.get("[data-backups]").trigger("click");
   await flushPromises();
   await v.get("[data-backup-check]").trigger("click");
   await flushPromises();

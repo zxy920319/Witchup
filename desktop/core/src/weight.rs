@@ -239,7 +239,7 @@ impl Target<'_> {
         tracked(dir, object, operation, |op| {
             let pins = local_directory(&grant.root)?;
             crate::coordinator::Ledger::require_idle(dir, &pins)?;
-            crate::transfer::single_stream(&path)?;
+            crate::file_checks::single_stream(&path)?;
             let f = verified(image, &path, name, row.stamp, row.digest)?;
             let _workflow = match &action {
                 Action::Disable { workflow } | Action::Hold { workflow } => {

@@ -38,7 +38,7 @@ pub(super) fn tick(d: &Arc<Desktop>) {
         .as_secs();
     let plan = {
         let j = d.job.lock().unwrap();
-        if j.quitting || j.paused || j.grant.is_some() || j.copy_stop.is_some() {
+        if j.quitting || j.paused || j.grant.is_some() || j.backup_review_stop.is_some() {
             return;
         }
         j.patrol.clone()

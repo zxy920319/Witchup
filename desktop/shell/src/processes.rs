@@ -146,7 +146,7 @@ fn act(
                 active()
                     && d.job
                         .lock()
-                        .is_ok_and(|j| !j.delegated() && j.grant.is_none() && j.copy_stop.is_none())
+                        .is_ok_and(|j| !j.delegated() && j.grant.is_none() && j.backup_review_stop.is_none())
             };
             let results=report.stop(&d.dir,&targets,allowed,|names|{
                 allowed()&&cleanup::confirm_action(w,&format!("强制结束以下选中进程？可能丢失未保存的数据。不会递归结束子进程。\n{names}"),windows_sys::w!("确认停止选中进程"))&&allowed()

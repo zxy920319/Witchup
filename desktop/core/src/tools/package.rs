@@ -718,7 +718,7 @@ mod tests {
         let link = d.path().join("bin");
         let actual = d.path().join("version");
         fs::create_dir(&actual)?;
-        crate::transfer::junction(&link, &actual)?;
+        crate::file_checks::junction(&link, &actual)?;
         let mut p = Pins::default();
         assert!(p.dir(&link).is_err());
         assert!(p.junction(&link, d.path().join("other")).is_err());

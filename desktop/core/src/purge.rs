@@ -109,7 +109,7 @@ impl Disposal {
         crate::coordinator::Ledger::require_idle(&self.dir, &_pins)?;
         let path = folder.join(format!("{}.hold", m.token));
         let f = verified(image, &path, &m.name, m.stamp, m.digest)?;
-        crate::transfer::single_stream(&path)?;
+        crate::file_checks::single_stream(&path)?;
         let registered = self.mode == Mode::Held
             && weight::recovery::disposable(&database(&self.dir)?, &self.grant, self.id).is_ok();
         let output = self.mode == Mode::Held

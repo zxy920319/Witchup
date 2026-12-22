@@ -66,8 +66,8 @@ struct Job {
     patrol: reports::Plan,
     binding_event: Option<proposal::BindingEvent>,
     schedule_error: bool,
-    copy: vault::CopyState,
-    copy_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    backup_review: vault::BackupReviewState,
+    backup_review_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     card: Option<proposal::Card>,
     startup_check: Option<Observation>,
     grant: Option<Grant>,
@@ -155,7 +155,7 @@ impl Job {
             || self.draining()
             || self.duplicate.is_some()
             || self.grant.is_some()
-            || self.copy_stop.is_some()
+            || self.backup_review_stop.is_some()
         {
             return Err("当前无法开始新扫描".into());
         }
@@ -184,7 +184,7 @@ impl Job {
     }
 
     fn pending_work(&self) -> bool {
-        self.duplicate.is_some() || self.grant.is_some() || self.copy_stop.is_some() || self.delegated()
+        self.duplicate.is_some() || self.grant.is_some() || self.backup_review_stop.is_some() || self.delegated()
     }
 
     fn exit_notice(&self) -> Option<&'static str> {
@@ -468,7 +468,7 @@ fn augment_activity(state: &Desktop, activity: &mut witchup_core::update::Activi
     if let Ok(job) = state.job.try_lock() {
         use witchup_core::tools::proposal::Phase;
         activity.scans |= job.grant.is_some() || job.duplicate.is_some();
-        activity.transfers |= job.copy_stop.is_some();
+        activity.transfers |= job.backup_review_stop.is_some();
         activity.delegations |= job.batch.iter().any(|slot| slot.busy());
         activity.unknown |= job.quitting || job.inspecting || job.pairing_busy;
         if let Some(card) = &job.card {
@@ -766,7 +766,7 @@ struct View {
     pairing: bool,
     binding_event: Option<proposal::BindingEvent>,
     schedule_error: bool,
-    copy: vault::CopyState,
+    backup_review: vault::BackupReviewState,
     proposal: Option<proposal::Card>,
     startup_check: Option<Observation>,
     busy: bool,
@@ -802,7 +802,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         pairing: job.pairing_busy,
         binding_event: job.binding_event,
         schedule_error: job.schedule_error,
-        copy: job.copy.clone(),
+        backup_review: job.backup_review.clone(),
         startup_check: job.startup_check,
         busy: job.grant.is_some(),
         paused: job.paused,
@@ -1238,7 +1238,7 @@ fn tray_action(app: &AppHandle, action: &str) {
                     return;
                 }
                 j.quitting = true;
-                if let Some(stop) = &j.copy_stop {
+                if let Some(stop) = &j.backup_review_stop {
                     stop.store(true, std::sync::atomic::Ordering::Release)
                 }
                 j.paused = true;
@@ -1804,9 +1804,8 @@ fn main() {
             cleanup::cleanup_hold,
             vault::open_index_folder,
             vault::locate,
-            vault::stage_copy,
             vault::review_backups,
-            vault::cancel_copy,
+            vault::cancel_backup_review,
             folders,
             proposal::recent_tasks,
             proposal::auto_finish,
