@@ -132,6 +132,7 @@ pub fn explain(
             question: QUESTION,
             prompt,
         },
+        || effective(dir, Use::Explain),
         active,
         review,
     )
@@ -148,6 +149,7 @@ pub(super) fn reviewed(
     dir: &Path,
     generation: u64,
     subject: Subject,
+    resolve: impl Fn() -> crate::Result<(u32, super::Saved)>,
     active: impl Fn() -> bool,
     review: impl FnOnce(&str) -> bool,
 ) -> Result<Assessment, &'static str> {
@@ -159,7 +161,7 @@ pub(super) fn reviewed(
         question,
         prompt,
     } = subject;
-    let (override_revision, saved) = effective(dir, Use::Explain).map_err(|_| "settings")?;
+    let (override_revision, saved) = resolve().map_err(|_| "settings")?;
     if saved.invalid {
         return Err("route");
     }
@@ -201,7 +203,7 @@ pub(super) fn reviewed(
     let session = Explanation::select(key, facts, now, until).map_err(|_| "samples")?;
     let valid = || {
         active()
-            && effective(dir, Use::Explain).ok().is_some_and(|(rev, s)| {
+            && resolve().ok().is_some_and(|(rev, s)| {
                 rev == override_revision
                     && s.slot == saved.slot
                     && s.revision == saved.revision

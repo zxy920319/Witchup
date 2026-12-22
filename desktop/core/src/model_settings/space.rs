@@ -73,24 +73,173 @@ fn evidence(dir: &Path, scan: i64, path: &str, folder: bool) -> crate::Result<Su
         },
     })
 }
+
+use super::{Protocol, Saved, Use};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Record {
+    pub answer: Assessment,
+    model: String,
+    generated: i64,
+    fingerprint: String,
+    stale: bool,
+}
+#[derive(Serialize)]
+pub struct Panel {
+    pub choices: Vec<Choice>,
+    pub cached: Option<Record>,
+}
+
+// Bind selection to a configured route. The webview never supplies endpoints or slots.
+fn routes(dir: &Path) -> crate::Result<Vec<(Choice, Saved)>> {
+    let mut list = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut add = |source: &str, saved: Saved| -> crate::Result<()> {
+        if let Some(p) = &saved.preference {
+            let raw = serde_json::to_string(&(p, &saved.slot))?;
+            if !seen.insert(raw.clone()) {
+                return Ok(());
+            }
+            let id = format!(
+                "{:x}",
+                Sha256::digest(format!("{source}:{}:{raw}", saved.revision))
+            );
+            let label = match p.protocol {
+                Protocol::Codex => p.model.clone(),
+                protocol => format!(
+                    "{} · {} · {}",
+                    p.model,
+                    if protocol == Protocol::Ollama {
+                        "Ollama"
+                    } else {
+                        "OpenAI 兼容"
+                    },
+                    p.endpoint
+                ),
+            };
+            let label = format!("{source} · {label}");
+            list.push((Choice { id, label }, saved));
+        }
+        Ok(())
+    };
+    add("本机分析", super::read(dir, Use::Explain)?)?;
+    add("默认", super::read(dir, Use::Default)?)?;
+    // The catalog contains anonymous connections only. Never borrow a ticket-review credential.
+    let ticket = super::read(dir, Use::TicketReview)?;
+    if ticket
+        .preference
+        .as_ref()
+        .is_some_and(|p| p.protocol == Protocol::Codex)
+    {
+        add("运行时", ticket)?;
+    }
+    for p in super::catalog(dir, None)? {
+        add(
+            "模型库",
+            Saved {
+                revision: 1,
+                slot: None,
+                invalid: false,
+                preference: Some(p),
+            },
+        )?;
+    }
+    Ok(list)
+}
+
+fn cache(
+    dir: &Path,
+    scan: i64,
+    path: &str,
+    folder: bool,
+) -> crate::Result<(rusqlite::Connection, String)> {
+    let db = store::control(dir)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS space_answers(item TEXT PRIMARY KEY,record TEXT NOT NULL)",
+    )?;
+    // Legacy scans without a root identity must never share answers across scans.
+    let scope: Vec<u8> = db
+        .query_row("SELECT scope FROM baselines WHERE id=?", [scan], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or_else(|| scan.to_le_bytes().to_vec());
+    let key = Sha256::digest(serde_json::to_vec(&(scope, path, folder))?);
+    Ok((db, format!("{key:x}")))
+}
+fn fingerprint(subject: &Subject) -> String {
+    format!("{:x}", Sha256::digest(subject.prompt.as_bytes()))
+}
+pub fn panel(dir: &Path, scan: i64, path: &str, folder: bool) -> crate::Result<Panel> {
+    store::published(dir, scan, |_| Ok(()))?;
+    let (db, key) = cache(dir, scan, path, folder)?;
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT record FROM space_answers WHERE item=?",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut cached = raw.and_then(|s| serde_json::from_str::<Record>(&s).ok());
+    if let Some(record) = &mut cached {
+        record.stale = record.fingerprint != fingerprint(&evidence(dir, scan, path, folder)?);
+    }
+    Ok(Panel {
+        choices: routes(dir)?.into_iter().map(|(choice, _)| choice).collect(),
+        cached,
+    })
+}
 pub fn explain(
     dir: &Path,
     scan: i64,
     path: &str,
     folder: bool,
+    choice: &str,
     active: impl Fn() -> bool,
     review: impl FnOnce(&str) -> bool,
-) -> Result<Assessment, &'static str> {
+) -> Result<Record, &'static str> {
+    let selected = || -> crate::Result<(Choice, Saved)> {
+        routes(dir)?
+            .into_iter()
+            .find(|(c, _)| c.id == choice)
+            .ok_or_else(|| "model changed".into())
+    };
+    let model = selected().map_err(|_| "settings")?.0.label;
     let subject = evidence(dir, scan, path, folder).map_err(|_| "changed")?;
+    let fingerprint = fingerprint(&subject);
     let current = || active() && store::published(dir, scan, |_| Ok(())).is_ok();
-    reviewed(dir, scan as u64, subject, &active, |body| {
-        current() && review(body) && current()
-    })
-    .and_then(|answer| {
-        if current() {
-            Ok(answer)
-        } else {
-            Err("changed")
-        }
-    })
+    let answer = reviewed(
+        dir,
+        scan as u64,
+        subject,
+        || Ok((0, selected()?.1)),
+        &active,
+        |body| current() && review(body) && current(),
+    )?;
+    if !current() {
+        return Err("changed");
+    }
+    let (db, key) = cache(dir, scan, path, folder).map_err(|_| "cache")?;
+    let record = Record {
+        model,
+        answer,
+        generated: db
+            .query_row("SELECT unixepoch()", [], |r| r.get(0))
+            .map_err(|_| "cache")?,
+        fingerprint,
+        stale: false,
+    };
+    let raw = serde_json::to_string(&record).map_err(|_| "cache")?;
+    db.execute(
+        "INSERT INTO space_answers VALUES(?,?) ON CONFLICT(item) DO UPDATE SET record=excluded.record",
+        params![key, raw],
+    ).map_err(|_| "cache")?;
+    Ok(record)
 }

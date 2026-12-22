@@ -247,7 +247,9 @@ The scan transaction writes its checkpoint after the last entry. Later inserts, 
 
 In 文件盘点, choose 目录占用 for the latest complete or partial scan. Each level lists indexed descendants by logical bytes, with a separate bucket for direct files. The denominator includes all pages at that level. Folder navigation uses literal relative prefixes in the published index. It does not open a path or request a new grant. Empty folders and entries skipped by the scan are absent. A partial scan covers only indexed files.
 
-Use 仅看重复文件 after a content scan. At least two distinct paths in that scan must have the same digest. The optional 至少 16 MiB display filter matches the legacy size cutoff. Neither filter changes which files are hashed. A path or model filter may hide the other copy. The list offers no deletion action.
+In 空间地图 open a file or directory and choose an analysis model. The selection is local to the map. Opening details reads the latest successful answer from the local database without contacting a model. The cache matches scan scope, relative path and item type. Re-scanning with different indexed counts, bytes or recognized markers flags the answer as stale. Only an explicitly confirmed request can replace it. Cancelling or failing preserves the old answer. The cache retains the answer, model label and time locally, independently of scan history.
+
+Use 仅看重复文件 after a content scan. At least two distinct paths in that scan must have the same digest. Quick and non-hashing scans hide this control. For older scans without a recorded flag, an indexed digest is required. Set the size cutoff before scanning. The display filter never changes which files are hashed. A path or model filter may hide the other copy. The list offers no deletion action.
 
 For a reproducible Windows comparison, build the debug file worker and the compare example, then run `python -I validation/compare.py <vault-repo> --daily`. The driver extracts pinned legacy modules into a temporary directory, builds 74 files and compares three levels, page boundaries and same-size files with different middles. Allow about 130 MiB of temporary disk space.
 

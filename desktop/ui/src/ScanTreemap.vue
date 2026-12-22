@@ -309,14 +309,13 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
     </p>
     <p v-if="filtered" class="meta">
       按当前筛选重新计算本层占比。<span v-if="store.duplicates"
-        >重复文件按本次扫描内已核对的相同内容判断。未启用内容查重时没有匹配项。</span
+        >重复文件按本次扫描内已核对的相同内容判断。未核对的文件不参与查重。</span
       >
       <button
         @click="
           store.filter = '';
           store.duplicates = false;
           store.modelsOnly = false;
-          store.large = false;
         "
       >
         清除筛选

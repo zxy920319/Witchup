@@ -320,13 +320,32 @@ fn refresh_and_review_cannot_share_a_generation() {
 }
 
 #[tauri::command]
+pub async fn space_panel(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    id: i64,
+    path: String,
+    folder: bool,
+) -> Result<model_settings::space::Panel, &'static str> {
+    if window.label() != "main" {
+        return Err("changed");
+    }
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        model_settings::space::panel(&d.dir, id, &path, folder).map_err(|_| "changed")
+    })
+    .await
+    .map_err(|_| "changed")?
+}
+#[tauri::command]
 pub async fn explain_space(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     id: i64,
     path: String,
     folder: bool,
-) -> Result<Assessment, &'static str> {
+    choice: String,
+) -> Result<model_settings::space::Record, &'static str> {
     let d = state.inner().clone();
     if window.label() != "main" {
         return Err("changed");
@@ -341,7 +360,7 @@ pub async fn explain_space(
         if !active() {
             return Err("changed");
         }
-        model_settings::space::explain(&d.dir, id, &path, folder, active, |preview| {
+        model_settings::space::explain(&d.dir, id, &path, folder, &choice, active, |preview| {
             rfd::MessageDialog::new()
                 .set_title("核对本次空间地图分析与发送内容")
                 .set_description(preview)

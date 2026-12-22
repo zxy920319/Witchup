@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 export interface Scan {
   quick?: boolean;
+  content_check?: boolean;
   ranges?: string[];
   available?: boolean;
   id: number;
@@ -114,15 +115,13 @@ export const useInventory = defineStore("inventory", () => {
     filter.value = "";
     duplicates.value = false;
     modelsOnly.value = false;
-    large.value = false;
     await load();
   }
   const files = ref<FileItem[]>([]);
   const more = ref(false);
   const error = ref("");
   const offset = ref(0);
-  const duplicates = ref(false),
-    large = ref(false);
+  const duplicates = ref(false);
   const excludedRecommendations=ref<string[]>([]), mapDirs=ref<string[]>([])
   const quickProject=ref<{id:number,index:number,path:string}>();
   const cleanDraft=ref({wanted:["files"],choices:{} as Record<string,boolean>,tickets:{} as Record<string,string>, expanded:{} as Record<string,boolean>});
@@ -132,7 +131,7 @@ export const useInventory = defineStore("inventory", () => {
   const scanMinimum = ref(0);
   const draftChoices=ref<number[][]>([]);
   const minimum = computed(() =>
-    duplicates.value ? (large.value ? 16 * 1024 * 1024 : 0) : null,
+    duplicates.value && last.value?.content_check && !last.value.quick ? 0 : null,
   );
   const filter = ref("");
   const modelsOnly = ref(false);
@@ -295,6 +294,7 @@ export const useInventory = defineStore("inventory", () => {
         if (rows.find(s => s.status === "complete" || s.status === "partial")?.id !== latest.value?.id) {selected.value = null;mapDirs.value=[];excludedRecommendations.value=[]}
         if (!next.busy && !["complete", "partial"].includes(rows[0]?.status ?? "")) dockerPending.value = false;
         history.value = rows;
+        if (!last.value?.content_check || last.value.quick) duplicates.value = false;
         if (id !== last.value?.id) {
           await load();
           return;
@@ -365,7 +365,6 @@ export const useInventory = defineStore("inventory", () => {
     modelsOnly,
     showModels,
     duplicates,
-    large,
     minimum,
     scanMinimum,
     draftChoices,quickProject,excludedRecommendations,mapDirs,cleanDraft,cleanRecent,cleanDays,withDocker,dockerPending,knownGroups,
