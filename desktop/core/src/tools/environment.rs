@@ -211,7 +211,7 @@ fn config(raw: &str) -> Result<Vec<Item>> {
 }
 type Skills = BTreeMap<String, Option<String>>;
 fn project(dir: &Path, run: i64) -> Result<([u8; 32], Skills)> {
-    let scope:Vec<u8>=store::control(dir)?.query_row("SELECT b.scope FROM baselines b JOIN scans s ON b.id=s.id JOIN scan_policy p ON p.id=s.id WHERE b.id=? AND s.status='complete' AND p.policy=3 AND s.offline=0 AND s.errors=0",[run],|r|r.get(0))?;
+    let scope:Vec<u8>=store::control(dir)?.query_row("SELECT b.scope FROM baselines b JOIN scans s ON b.id=s.id JOIN scan_policy p ON p.id=s.id WHERE b.id=? AND s.status='complete' AND p.policy IN (3,4) AND s.offline=0 AND s.errors=0",[run],|r|r.get(0))?;
     let key = Sha256::new()
         .chain_update(b"scope.environment.1")
         .chain_update(scope)

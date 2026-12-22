@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import AskIcon from "./AskIcon.vue";
+import SpaceDetails from "./SpaceDetails.vue";
+
 import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -16,8 +19,18 @@ import Docker from "./Docker.vue";
 import { useInventory } from "./inventory";
 import { suggest } from "./suggestions";
 const store = useInventory();
+const analysis = ref<{
+  path: string;
+  label?: string;
+  folder: boolean;
+  bytes: number;
+}>();
+function analyze(path: string, label: string) {
+  analysis.value = { path, label, folder: true, bytes: 0 };
+}
 const props = defineProps<{ id: number; size: (n: number | null) => string }>();
 const emit = defineEmits<{
+  settings: [];
   saved: [];
   scope: [];
   tools: [];
@@ -27,6 +40,7 @@ const emit = defineEmits<{
   models: [boolean];
 }>();
 type Group = {
+  relative: string;
   kind: string;
   path: string;
   marker: string;
@@ -370,6 +384,20 @@ async function use(indices: number[], save: boolean) {
             : kind + " · " + size(Number(value))
         }}</b>
         <small>{{ path }}</small>
+        <AskIcon
+          v-if="!store.archived"
+          @click="
+            info.git
+              ? analyze(':git:' + info.index + ':' + i, '工作树 · ' + path)
+              : (analysis = {
+                  path: [all[info.index].relative, path]
+                    .filter(Boolean)
+                    .join('\\'),
+                  folder: false,
+                  bytes: Number(value),
+                })
+          "
+        />
       </div>
       <footer v-if="!info.git">
         <button
@@ -425,7 +453,26 @@ async function use(indices: number[], save: boolean) {
   <p v-if="msg" role="status">
     {{ msg }} <button v-if="!catalog" @click="load">重试</button>
   </p>
+  <SpaceDetails
+    v-if="analysis"
+    :key="analysis.path"
+    v-bind="analysis"
+    :id="id"
+    :size="size"
+    ask
+    @close="analysis = undefined"
+    @settings="
+      analysis = undefined;
+      emit('settings');
+    "
+    @scope="
+      analysis = undefined;
+      emit('scope');
+    "
+  />
   <Docker
+    @analyze="analyze"
+    explain
     v-if="dockerOpened && !store.archived"
     v-show="tab === 'docker'"
     :auto="autoDocker"
@@ -459,6 +506,7 @@ async function use(indices: number[], save: boolean) {
         <span v-if="usage.some((u) => u.incomplete)">（部分统计）</span>
       </p>
       <div v-for="u in usage" :key="u.name" class="entry">
+        <AskIcon @click="analyze(':agent:' + u.name, u.name)" />
         <b
           >{{ u.name }} · {{ size(u.bytes) }}
           {{ u.incomplete ? " · 部分统计" : "" }}</b
@@ -471,6 +519,7 @@ async function use(indices: number[], save: boolean) {
       </div>
     </section>
     <CacheInventory
+      @analyze="analyze"
       v-if="tab === 'cache' && !store.archived"
       :rows="shown"
       :size="size"
@@ -489,16 +538,6 @@ async function use(indices: number[], save: boolean) {
         "
       >
         查看模型文件
-      </button>
-      <button
-        v-if="tab === 'models' && !store.last?.quick"
-        class="outline"
-        @click="
-          tab = 'map';
-          emit('models', true);
-        "
-      >
-        查看重复模型
       </button>
       <button
         v-if="!store.archived && tab === 'agents'"
@@ -524,8 +563,15 @@ async function use(indices: number[], save: boolean) {
         ><Search /><input
           type="search"
           v-model="query"
-          placeholder="搜索名称或目录"
-      /></label>
+          placeholder="搜索名称或目录" /></label
+      ><button
+        v-if="query"
+        class="inv-link"
+        aria-label="清除搜索"
+        @click="query = ''"
+      >
+        清除
+      </button>
       <button v-if="tab === 'cache'" @click="emit('tools')">
         查看安装清单
       </button>
@@ -627,6 +673,10 @@ async function use(indices: number[], save: boolean) {
         >
           检查项目遗留
         </button>
+        <AskIcon
+          v-if="!store.archived"
+          @click="analyze(':group:' + r.index, r.path || r.marker)"
+        />
         <strong>{{
           r.marker.includes("受保护") ? "未读取" : size(r.bytes)
         }}</strong>
@@ -651,7 +701,7 @@ async function use(indices: number[], save: boolean) {
           :disabled="busy"
           @click="use([r.index], false)"
         >
-          <FolderOpen />定位目录
+          <FolderOpen />打开文件夹
         </button>
       </div>
       <footer v-if="shown.length > 40">

@@ -153,6 +153,10 @@ fn explicit_review_sends_exact_preview_to_one_loopback_provider() -> crate::Resu
             "POST /v1/chat/completions "
         }));
         assert!(!head.to_lowercase().contains("authorization:"));
+        if protocol==Protocol::OpenAiCompatible{
+            let payload:serde_json::Value=serde_json::from_str(body)?;
+            assert_eq!(payload["response_format"]["json_schema"]["schema"]["required"],json!(["decision","evidence","limits","next"]));
+        }
         assert!(
             preview.borrow().contains(body)
                 && (if space {
@@ -251,4 +255,25 @@ fn live_codex_cpu() -> crate::Result<()> {
     )?;
     assert!(!answer.decision.is_empty());
     Ok(())
+}
+
+#[test]
+fn fenced_reply_and_failure_reasons() {
+    let ok = r#"{"decision":"工具","evidence":"名称","limits":"未知","next":"保留"}"#;
+    assert!(parse_answer(&format!("```json\r\n{ok}\r\n```")).is_ok());
+    assert!(parse_answer(&format!("{ok} trailing")).is_err());
+    assert_eq!(parse_answer("{}").err(), Some("fields"));
+    assert_eq!(parse_answer("{").err(), Some("truncated"));
+    assert_eq!(
+        parse_answer(&ok.replace("保留", &"x".repeat(501))).err(),
+        Some("fields")
+    );
+    assert_eq!(
+        decode(
+            Protocol::OpenAiCompatible,
+            br#"{"choices":[{"finish_reason":"length"}]}"#
+        )
+        .err(),
+        Some("truncated")
+    );
 }

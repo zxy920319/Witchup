@@ -18,6 +18,8 @@ const errors: Record<string, string> = {
   credential: "请在 Windows 凭据管理器核对本用途和版本的普通凭据。",
   denied: "已取消，未发送数据。",
   busy: "已有模型请求进行中。",
+  truncated: "模型回复被截断，请提高输出上限或更换模型。",
+  fields: "模型回复缺少有效字段，或单项超过 500 字。",
   invalid: "返回内容不符合解释格式。",
   provider: "未取得结果，请核对服务、凭据和超时设置。",
 };

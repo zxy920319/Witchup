@@ -749,9 +749,9 @@ async function act(action: string, id = 0) {
       :inert="locked"
       @toggle="if (($event.target as HTMLDetailsElement).open) resetPlan();"
     >
-      <summary>更多操作 · 指定目录查重、Docker 管理、工作树与依赖</summary>
+      <summary>更多操作 · Docker 管理、工作树与依赖</summary>
       <section class="quick">
-        <div class="inv-bar category">
+        <div v-if="!needsScan" class="inv-bar category">
           <input
             type="checkbox"
             aria-label="选择临时文件"
@@ -765,7 +765,7 @@ async function act(action: string, id = 0) {
             "
           />
           <div>
-            <b>测试副本与临时文件</b
+            <b>临时文件</b
             ><small>{{
               preview
                 ? selected.length +
@@ -774,16 +774,10 @@ async function act(action: string, id = 0) {
                   " 项 · " +
                   filtered.reduce((n, r) => n + r.bytes, 0).toLocaleString() +
                   " 字节"
-                : needsScan
-                  ? "先选择一个目录，查重后预览可整理的文件"
                   : "先生成预览，逐项核对"
             }}</small>
           </div>
-          <button class="inv-link" v-if="needsScan" @click="$emit('prepare')">
-            <ChevronRight />选择文件夹并查重
-          </button>
           <button
-            v-else
             class="inv-link"
             data-preview
             :disabled="busy || inventory.busy"

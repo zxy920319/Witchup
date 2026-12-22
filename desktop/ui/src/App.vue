@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import AskIcon from "./AskIcon.vue";
+import FolderButton from "./FolderButton.vue";
+
 import { Brush, Package, FileText, ScanLine } from "@lucide/vue";
 import "./inventory-view.css";
 
@@ -127,9 +130,8 @@ watch(settings, (open) => {
   if (!open) modelSettings.value = false;
 });
 
-function modelFiles(duplicate: boolean) {
+function modelFiles() {
   ranking.value = false;
-  store.duplicates = duplicate && !!store.last?.content_check && !store.last.quick;
   void store.showModels(true);
   nextTick(() =>
     document
@@ -144,7 +146,6 @@ const scanReason = computed(() => {
   if (store.archived) return "当前是历史记录";
   if (r.available === false) return "明细已失效";
   return [
-    r.quick ? "快速盘点已生成空间和分类结果" : "",
     r.status === "partial" || r.errors || r.offline
       ? "部分完成，" + r.errors + " 项读取失败，" + r.offline + " 项离线"
       : "",
@@ -156,13 +157,13 @@ async function prepareCleanup() {
   section.value = "files";
   pane.value = "scope";
   await nextTick();
-  await store.start(true, false, false, 0);
+  await store.start(false, false, false);
 }
-async function regularScan() {
+async function selectScanScope() {
   section.value = "files";
   pane.value = "disk";
   await nextTick();
-  diskPanel.value?.regular();
+
   document.querySelector(".disk-scan")?.scrollIntoView?.({ block: "start" });
 }
 const monitoring = computed(() => section.value === "monitor");
@@ -236,6 +237,22 @@ const activePane = computed(
   () => pane.value ?? (store.last ? "results" : "disk"),
 );
 const category = ref("map");
+function driveSource(range: string) {
+  const root = range.split(" · ")[1];
+  return store.history.find(
+    (s) =>
+      s.available &&
+      ["partial", "complete"].includes(s.status) &&
+      s.ranges?.some(
+        (r) => r.split(" · ").at(-1)?.toLowerCase() === root?.toLowerCase(),
+      ),
+  );
+}
+async function browseDrive(range: string) {
+  if (store.last?.id !== store.combined?.id) await store.reopen(null);
+  store.mapDirs = [range.split(" · ")[0]];
+  store.filter = "";
+}
 watch(
   [
     () => store.last?.id,
@@ -262,7 +279,7 @@ async function toolsPage() {
 const rules = ref<HTMLDialogElement>();
 const rangeSearch = ref("");
 function rangePath(raw: string) {
-  return raw.replace(/^[a-z]盘-\d+ · /i, "");
+  return raw.replace(/^[a-z]盘(?:-\d+)? · /i, "");
 }
 function rangeSummary(ranges?: string[]) {
   if (!ranges?.length) return "未记录范围";
@@ -376,12 +393,8 @@ async function connectionChanged(event?: Event) {
 }
 const excludePrivate = ref(false);
 const historyView = computed(() => section.value === "history");
-const hash = ref(localStorage.getItem("inventory.hash") === "true");
-const reconcile = ref(localStorage.getItem("inventory.reconcile") === "true");
-watch([hash, reconcile], () => {
-  localStorage.setItem("inventory.hash", String(hash.value));
-  localStorage.setItem("inventory.reconcile", String(reconcile.value));
-});
+const hash = false,
+  reconcile = false;
 const panel = ref<InstanceType<typeof DeskPanel>>();
 const size = (n: number | null) => {
   if (n === null) return "未知";
@@ -446,10 +459,13 @@ watch(
     debounce = window.setTimeout(() => store.load(), 180);
   },
 );
-watch([() => store.modelsOnly, () => store.minimum], () => {
-  clearTimeout(debounce);
-  void store.load();
-});
+watch(
+  () => store.modelsOnly,
+  () => {
+    clearTimeout(debounce);
+    void store.load();
+  },
+);
 async function showTasks(request?: string) {
   settings.value = false;
   section.value = "tasks";
@@ -768,9 +784,9 @@ onUnmounted(() => {
   <Environment
     v-else-if="section === 'environment'"
     :reason="scanReason"
-    @rescan="regularScan"
-    :id="store.last?.id ?? null"
-    :key="store.last?.id"
+    @rescan="selectScanScope"
+    :id="store.latest?.id ?? null"
+    :key="store.latest?.id"
   />
   <Processes v-else-if="section === 'processes'" :size="size" />
   <Applications v-else-if="section === 'apps'" :size="size" />
@@ -973,16 +989,7 @@ onUnmounted(() => {
         :reconcile="reconcile"
       />
       <details class="inv-options" v-if="!historyView">
-        <summary>更多扫描选项 · 内容查重与排除规则</summary>
-        <label v-if="!historyView"
-          ><input
-            type="checkbox"
-            v-model="hash"
-            :disabled="store.busy"
-          />读取文件内容以识别重复项<span
-            >仅限本次所选目录，跳过受保护文件和硬链接</span
-          ></label
-        >
+        <summary>排除规则</summary>
         <label v-if="!historyView" v-show="activePane !== 'scope'">
           <input
             type="checkbox"
@@ -992,12 +999,6 @@ onUnmounted(() => {
           />
           单次「选择文件夹」时排除私密子目录<span
             >自定义会话位置需手动选择。每次扫描重新选择，取消将放弃本次扫描。</span
-          >
-        </label>
-        <label v-if="hash && !historyView">
-          <input type="checkbox" v-model="reconcile" :disabled="store.busy" />
-          扫描后立即增量复核一次<span
-            >生成两次记录，无法确认未变化的文件会重新计算哈希</span
           >
         </label>
         <button
@@ -1018,7 +1019,7 @@ onUnmounted(() => {
       v-show="activePane === 'scope'"
       v-if="!historyView && !store.archived"
       :key="store.last?.id"
-      :scan="store.last?.id ?? null"
+      :scan="store.latest?.id ?? null"
     />
 
     <p
@@ -1027,7 +1028,9 @@ onUnmounted(() => {
     >
       上次扫描已取消。{{
         store.last
-          ? "下方保留的是第 " + store.last.id + " 次扫描的结果。"
+          ? store.last.id < 0
+            ? "已保留各盘上次的结果。"
+            : "下方保留的是第 " + store.last.id + " 次扫描的结果。"
           : "尚无可用结果。"
       }}
     </p>
@@ -1040,7 +1043,7 @@ onUnmounted(() => {
           <thead>
             <tr>
               <th>开始时间</th>
-              <th>扫描范围 · 最近 10 次保留明细</th>
+              <th>扫描范围 · 保留最近 10 次及各盘最新明细</th>
               <th>状态</th>
               <th>文件数</th>
               <th>逻辑大小</th>
@@ -1064,7 +1067,7 @@ onUnmounted(() => {
                 }}</span>
               </td>
               <td style="white-space: normal; overflow-wrap: anywhere">
-                {{ row.quick ? "快速 · " : "" }}{{ rangeSummary(row.ranges) }}
+                {{ rangeSummary(row.ranges) }}
                 <details v-if="row.ranges?.length">
                   <summary>查看范围</summary>
                   <p v-for="r in row.ranges" :key="r">{{ rangePath(r) }}</p>
@@ -1104,16 +1107,41 @@ onUnmounted(() => {
       </section>
     </template>
     <div v-else-if="store.last" v-show="activePane === 'results'">
+      <div class="drive-history" v-if="store.combined">
+        <button
+          class="outline"
+          :aria-pressed="store.last.id < 0"
+          @click="store.reopen(null)"
+        >
+          所有磁盘
+        </button>
+        <template v-for="range in store.combined.ranges" :key="range">
+          <button
+            v-if="driveSource(range)"
+            class="outline"
+            :aria-pressed="store.mapDirs[0] === range.split(' · ')[0]"
+            @click="browseDrive(range)"
+          >
+            {{ range.split(" · ")[0] }} ·
+            {{ date(driveSource(range)!.started) }}
+          </button>
+        </template>
+      </div>
       <div class="inv-bar result-head">
         <div class="scan-brief">
           <div class="range-title">
             <span>{{
-              store.archived ? "历史快照 · 只读" : "最新扫描"
+              store.archived
+                ? "历史快照 · 只读"
+                : store.last.id < 0
+                  ? "各盘最近一次扫描"
+                  : "最新扫描"
             }}</span><span>{{ rangeSummary(store.last.ranges) }}</span>
           </div>
           <small
-            >盘点开始于 {{ date(store.last.started) }} ·
-            {{ store.last.quick ? "快速盘点" : "常规扫描" }} ·
+            >{{ store.last.id < 0 ? "最近更新" : "盘点开始于" }}
+            {{ date(store.last.started) }} ·
+
             {{ labels[store.last.status] }}</small
           >
           <div class="inv-buttons">
@@ -1164,9 +1192,7 @@ onUnmounted(() => {
           排除 {{ store.last.excluded }} · 跳过链接 {{ store.last.links }} ·
           离线 {{ store.last.offline }} · 无法读取 {{ store.last.errors }}
         </p>
-        <p v-if="store.last.quick">
-          快速盘点已生成空间和分类结果。未读取文件内容，未核实分配空间。
-        </p>
+        <p v-if="store.last.quick">未读取文件内容，未核实分配空间。</p>
         <button class="primary" @click="rangeDialog?.close()">知道了</button>
       </dialog>
       <div
@@ -1175,11 +1201,7 @@ onUnmounted(() => {
         role="status"
       >
         <div>
-          {{ scanReason }}。{{
-            store.last.status === "partial"
-              ? "已读取的文件可以查看和分类。展开下方失败位置可单独重扫，工具环境需要完整常规扫描。"
-              : "核对工具环境需要完整的常规扫描。"
-          }}
+          {{ scanReason }}。已读取的文件可以查看和分类。展开失败位置可单独重扫。
           <small
             v-if="
               store.last.status === 'partial' &&
@@ -1188,13 +1210,16 @@ onUnmounted(() => {
             >已保留上次完整基线</small
           >
         </div>
-        <button class="inv-link" @click="regularScan">补充完整扫描</button>
       </div>
       <ScanCatalog
         ref="catalogPanel"
         :key="store.last.id"
         :id="store.last.id"
         :size="size"
+        @settings="
+          modelSettings = true;
+          settings = true;
+        "
         @tab="category = $event"
         @quick="section = 'cleanup'"
         @models="modelFiles"
@@ -1213,17 +1238,24 @@ onUnmounted(() => {
             <span>扫描逻辑总量</span
             ><strong>{{ size(store.last.bytes) }}</strong>
           </div>
-          <div title="按路径统计，硬链接可能重复计入">
+          <div
+            v-if="store.last.allocated != null"
+            title="按路径统计，硬链接可能重复计入"
+          >
             <span>扫描分配空间</span
             ><strong>{{ size(store.last.allocated) }}</strong>
           </div>
         </div>
+        <small v-if="store.last.id < 0"
+          >以下整次扫描分析仅针对最近扫描的范围
+          {{ rangeSummary(store.latest?.ranges) }}。</small
+        >
         <ExplainScan
-          v-if="!store.archived"
+          v-if="!store.archived && store.latest"
           :key="store.last.id"
-          :id="store.last.id"
-          :started="store.last.started"
-          :status="store.last.status"
+          :id="store.latest.id"
+          :started="store.latest.started"
+          :status="store.latest.status"
         />
         <p class="meta" v-if="store.last.mft_directories != null">
           <template v-if="store.last.mft_directories">
@@ -1255,8 +1287,10 @@ onUnmounted(() => {
         </p>
         <p class="meta">
           排除 {{ store.last.excluded }} · 链接 {{ store.last.links }} · 离线
-          {{ store.last.offline }} · 无法读取
-          {{ store.last.errors }}。分配空间按路径累计，硬链接可能重复计入。
+          {{ store.last.offline }} · 无法读取 {{ store.last.errors }}。<span
+            v-if="store.last.id < 0"
+            >跳过和错误数按来源扫描统计。</span
+          >逻辑大小按路径累计，硬链接可能重复计入。
         </p>
         <section style="overflow-x: auto">
           <div class="tools">
@@ -1268,13 +1302,6 @@ onUnmounted(() => {
             >
               {{ store.modelsOnly ? "显示全部文件" : "只看模型候选" }}
             </button>
-            <label v-if="store.last.content_check && !store.last.quick"
-              ><input
-                data-duplicates
-                type="checkbox"
-                v-model="store.duplicates"
-              />仅看重复文件</label
-            >
             <div class="search">
               <Search /><input
                 data-filter
@@ -1282,7 +1309,15 @@ onUnmounted(() => {
                 type="search"
                 placeholder="在当前目录搜索相对路径"
                 aria-label="搜索文件"
-              />
+              /><button
+                v-if="store.filter"
+                type="button"
+                class="inv-link"
+                aria-label="清除搜索"
+                @click="store.filter = ''"
+              >
+                清除
+              </button>
             </div>
           </div>
           <p v-if="store.modelsOnly" class="meta">
@@ -1296,6 +1331,7 @@ onUnmounted(() => {
             @select="selection = $event"
           />
           <SpaceDetails
+            :key="selection?.path"
             v-if="selection"
             v-bind="selection"
             :id="store.last.id"
@@ -1312,9 +1348,6 @@ onUnmounted(() => {
             "
           />
           <div class="space-files" v-show="!ranking">
-            <p v-if="store.duplicates" class="meta">
-              按本次扫描中已核对的相同内容筛选。未核对的文件不参与查重。
-            </p>
             <ModelReview
               v-if="store.modelsOnly && !store.archived"
               :key="
@@ -1335,7 +1368,7 @@ onUnmounted(() => {
                   <th>分类</th>
                   <th v-if="store.modelsOnly">标注精度</th>
                   <th>逻辑大小</th>
-                  <th>分配空间</th>
+                  <th v-if="!store.last.quick">分配空间</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -1347,19 +1380,13 @@ onUnmounted(() => {
                     </div>
                   </td>
                   <td>
-                    {{
-                      file.duplicate && !store.modelsOnly
-                        ? file.group_id
-                          ? "重复组 " + file.group_id
-                          : "内容重复"
-                        : labels[file.category]
-                    }}
+                    {{ labels[file.category] }}
                   </td>
                   <td v-if="store.modelsOnly">
                     {{ file.precision || "未知" }}
                   </td>
                   <td>{{ size(file.bytes) }}</td>
-                  <td>{{ size(file.allocated) }}</td>
+                  <td v-if="!store.last.quick">{{ size(file.allocated) }}</td>
                   <td>
                     <button
                       class="outline"
@@ -1374,18 +1401,30 @@ onUnmounted(() => {
                     >
                       详情
                     </button>
-                    <span
-                      v-if="
+                    <AskIcon
+                      v-if="!store.archived"
+                      @click="
+                        selection = {
+                          path: file.path,
+                          bytes: file.bytes,
+                          folder: false,
+                          ask: true,
+                        }
+                      "
+                    />
+                    <FolderButton
+                      :id="store.last.id"
+                      :path="file.path"
+                      :folder="false"
+                    />
+                    <FileReview
+                      :id="store.last.id"
+                      :file="file"
+                      :readonly="
+                        !!store.last.quick ||
                         store.archived ||
-                        store.last.quick ||
                         (store.last.ranges?.length ?? 0) > 1
                       "
-                      >只读 · 详情中查看原因</span
-                    ><FileReview
-                      v-else
-                      :key="store.last.id + '-' + file.entry"
-                      :file="file"
-                      :id="store.last.id"
                     />
                   </td>
                 </tr>
@@ -1419,3 +1458,16 @@ onUnmounted(() => {
   </main>
   <DeskPanel ref="panel" @tasks="showTasks" />
 </template>
+
+<style scoped>
+.drive-history {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.drive-history [aria-pressed="true"] {
+  background: #eee8fa;
+  color: #5736a4;
+}
+</style>

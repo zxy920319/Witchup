@@ -197,7 +197,7 @@ pub struct Assessment {
     pub next: String,
 }
 impl Assessment {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         [&self.decision, &self.evidence, &self.limits, &self.next]
             .into_iter()
             .all(|v| !v.trim().is_empty() && v.encode_utf16().count() <= 500)

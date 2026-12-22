@@ -813,7 +813,8 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
 async fn scans(state: State<'_, Arc<Desktop>>) -> Result<Vec<Summary>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let rows = history(&dir).map_err(|_| "无法读取本机历史".to_owned())?;
+        let mut rows = history(&dir).map_err(|_| "无法读取本机历史".to_owned())?;
+        if let Ok(Some(merged))=witchup_core::combined(&dir,&rows){rows.push(merged);}
         #[cfg(feature = "smoke")]
         if let Some(s) = rows.first().filter(|s| s.status == "interrupted") {
             smoke::INTERRUPTED_ID.store(s.id, std::sync::atomic::Ordering::Release);
@@ -924,10 +925,10 @@ async fn pick_scan(
     let Some(private) = private_roots(folder.path(), exclude_private).await else {
         return Ok(false);
     };
-    let grant = Grant::inventory(folder.path(), &state.dir, &private, hash)
+    if hash || reconcile || minimum.unwrap_or_default()!=0{return Err("扫描仅支持文件元数据".into())}
+    let grant = Grant::inventory(folder.path(), &state.dir, &private, false)
         .map_err(|_| "目录不可用或受保护。排除项必须是所选目录内的子目录。")?;
-    let grant =
-        Grant::combine(vec![grant], minimum.unwrap_or_default()).map_err(|_| "查重下限无效")?;
+    let grant=grant.quick().map_err(|_|"扫描范围不可用")?;
     begin_scan(state.inner().clone(), image, grant, reconcile, None)
 }
 async fn private_roots(root: &std::path::Path, enabled: bool) -> Option<Vec<PathBuf>> {
@@ -1514,6 +1515,7 @@ fn main() {
                 std::process::exit(witchup_core::client::task::recover(&dir));
             }
             app.manage(Arc::new(choices::Index::default()));
+            app.manage(Arc::new(choices::DetailIndex::default()));
             app.manage(Arc::new(Desktop {
                 tree_query: Mutex::default(),
                 model_query: Mutex::default(),
@@ -1790,6 +1792,7 @@ fn main() {
             cleanup::cleanup_pick,
             cleanup::cleanup_probe,
             cleanup::cleanup_hold,
+            vault::open_index_folder,
             vault::locate,
             vault::stage_copy,
             vault::review_backups,

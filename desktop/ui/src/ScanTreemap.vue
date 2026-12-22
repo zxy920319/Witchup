@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AskIcon from "./AskIcon.vue";
+
 import { ref, computed, watch, nextTick } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { HardDrive, Layers, Folder, ScanLine, CornerLeftUp } from "@lucide/vue";
@@ -28,17 +30,9 @@ const hovered = ref<Entry>();
 const total = computed(() => data.value[0]?.total ?? 0);
 const percent = (e: Entry) =>
   total.value ? ((e.bytes * 100) / total.value).toFixed(1) + "%" : "—";
-const filtered = computed(
-  () => !!(store.filter || store.modelsOnly || store.duplicates),
-);
+const filtered = computed(() => !!(store.filter || store.modelsOnly));
 const scope = computed(() =>
-  JSON.stringify([
-    props.id,
-    store.filter,
-    store.modelsOnly,
-    store.minimum,
-    store.archived,
-  ]),
+  JSON.stringify([props.id, store.filter, store.modelsOnly, store.archived]),
 );
 const cache = new Map<string, Entry[]>();
 type Position = {
@@ -104,7 +98,7 @@ function navigate(e: KeyboardEvent) {
   const a = Array.from(
     root.value!.querySelectorAll<HTMLButtonElement>(
       (e.target as HTMLElement).closest(".canvas")
-        ? ".canvas button"
+        ? ".canvas [data-tile]"
         : "[data-index]",
     ),
   );
@@ -158,7 +152,6 @@ watch(
         offset: start,
         modelsOnly: store.modelsOnly,
         filter: store.filter,
-        ...(store.minimum !== null ? { duplicateMin: store.minimum } : {}),
         ...(store.archived ? { archive: true } : {}),
       });
       if (active) {
@@ -308,13 +301,10 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
       部分完成 · 仅按已读取文件排名，未读取的项目可能更大。
     </p>
     <p v-if="filtered" class="meta">
-      按当前筛选重新计算本层占比。<span v-if="store.duplicates"
-        >重复文件按本次扫描内已核对的相同内容判断。未核对的文件不参与查重。</span
-      >
+      按当前筛选重新计算本层占比。
       <button
         @click="
           store.filter = '';
-          store.duplicates = false;
           store.modelsOnly = false;
         "
       >
@@ -354,25 +344,35 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
     </p>
     <section class="chart" v-if="data.length">
       <div class="canvas" v-if="tiles.length" :aria-busy="loading">
-        <button
+        <div
+          class="tile"
           v-for="({ entry: r, style, tiny }, i) in tiles"
           :key="i"
-          :disabled="loading"
           :style="style"
-          :aria-label="r.name + ' ' + size(r.bytes)"
-          :title="r.name + ' · ' + size(r.bytes)"
-          @focus="hovered = r"
-          @mouseenter="hovered = r"
-          :data-tile="i"
-          @click="
-            i === 12 ? rest() : open(r, '[data-tile=&quot;' + i + '&quot;]')
-          "
         >
-          <template v-if="!tiny"
-            ><b>{{ display(r.name) }}</b
-            ><span>{{ size(r.bytes) }}</span></template
+          <button
+            class="tile-open"
+            :disabled="loading"
+            :aria-label="r.name + ' ' + size(r.bytes)"
+            :title="r.name + ' · ' + size(r.bytes)"
+            @focus="hovered = r"
+            @mouseenter="hovered = r"
+            :data-tile="i"
+            @click="
+              i === 12 ? rest() : open(r, '[data-tile=&quot;' + i + '&quot;]')
+            "
           >
-        </button>
+            <template v-if="!tiny"
+              ><b>{{ display(r.name) }}</b
+              ><span>{{ size(r.bytes) }}</span></template
+            >
+          </button>
+          <AskIcon
+            v-if="!tiny && i !== 12 && !store.archived"
+            :disabled="loading"
+            @click="inspect(r, true)"
+          />
+        </div>
       </div>
       <small
         >{{
@@ -389,7 +389,7 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
       <button v-if="data.length > 12" class="outline" @click="rest">
         查看其余 {{ data[0].items - 12 }} 项
       </button>
-      <button
+      <AskIcon
         v-if="dirs.length && !store.archived"
         class="outline"
         @click="
@@ -400,9 +400,7 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
             ask: true,
           })
         "
-      >
-        这是什么？
-      </button>
+      />
     </section>
     <nav aria-label="盘点视图">
       <button :aria-pressed="!ranking" @click="ranking = false">
@@ -415,6 +413,10 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
     <SpaceRanking
       v-if="ranking && rows.length"
       :rows="rows"
+      :dirs="dirs"
+      :id="id"
+      :archived="store.archived"
+      @ask="inspect($event, true)"
       :offset="offset"
       :size="size"
       @page="
@@ -471,8 +473,24 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
   height: clamp(245px, 27vw, 350px);
   margin: 14px 0;
 }
-.canvas button {
+.tile {
   position: absolute;
+  border-radius: 7px;
+  overflow: hidden;
+}
+.tile .ask-icon {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  background: #ffffffec;
+  min-height: 26px;
+  width: 26px;
+  padding: 4px;
+}
+.canvas .tile-open {
+  background: transparent;
+  width: 100%;
+  height: 100%;
   min-height: 0;
   gap: 4px;
   overflow: hidden;
@@ -491,7 +509,7 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
 }
 .canvas b,
 .canvas span {
-  padding: 0 12px;
+  padding: 0 34px 0 12px;
   color: white;
   overflow: hidden;
   white-space: nowrap;

@@ -47,7 +47,7 @@ pub async fn scan_disks(
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
         let _guard=d.candidates.try_lock().map_err(|_|"请先完成当前本机确认")?;
-        if !visible(&window)||reconcile&&!hash{return Err("扫描设置不可用".into())}
+        if !visible(&window)||reconcile||hash{return Err("扫描设置不可用".into())}
         let image=worker_image().map_err(|_|"文件组件未验证")?;
         let mut roots=vec![];
         if !selection.is_empty(){roots.extend(saved::disks::selected(&d.dir,&selection,hash).map_err(|_|"磁盘已断开或发生变化，请刷新后重选")?.into_iter().map(|(_,g)|g));}
@@ -61,21 +61,23 @@ pub async fn scan_disks(
           if declined{return Ok(false)}
           roots.extend(batch.map_err(|_|"额外目录重叠或已失效，请重新选择")?);
         }
+        if quick==Some(false) && collection.is_none(){return Err("不支持此扫描方式".into())}
+        let full_inventory=collection.is_none();
         if let Some(kind)=collection{
           if !selection.is_empty() || !matches!(kind.as_str(),"models"|"flows") || (kind=="flows" && hash){return Err("目录类型无效".into())}
           roots=roots.into_iter().map(|g|g.collection(kind=="models")).collect();
         }
         let grant=Grant::combine(roots,minimum).map_err(|_|"请核对扫描范围，已选整盘时无需重复选择盘内目录")?;
-        let grant=if quick.unwrap_or(false){grant.quick().map_err(|_|"快速盘点不能同时查重")?}else{grant};
+        let grant=grant.quick().map_err(|_|"仅支持元数据扫描")?;
         let names=grant.ranges().join("\n");
         if !visible(&window)||!cleanup::confirm_action(&window,&format!("合并扫描以下位置？\n{names}\n{mode}。查重下限 {minimum} MiB。跳过受保护位置和链接，不会修改文件。"),windows_sys::w!("确认磁盘扫描"))||!visible(&window){return Ok(false)}
         let grant = if mft.unwrap_or(false) {
-            if selection.len()!=1 || !quick.unwrap_or(false) || grant.ranges().len()!=1 || !visible(&window){return Err("MFT 仅限单个本地磁盘的快速盘点".into())}
+            if selection.len()!=1 || !full_inventory || grant.ranges().len()!=1 || !visible(&window){return Err("MFT 仅限单个本地磁盘".into())}
             if let (Some(pin),Some(cert))=(MFT_PIN,WORKER_CERT)
                 && cleanup::confirm_action(&window,&format!("本次允许读取 {} 盘无文件名的 USN 变更记录并复用本地索引吗？无法复用时，独立组件可请求管理员权限读取整卷 NTFS 文件名、编号、属性与大小，包括私密及无访问权目录的元数据。仅在本地保存普通权限允许的盘点结果和编号。拒绝或失败则使用普通快速盘点。",selection[0].0),windows_sys::w!("可选的 MFT 盘点")) {
                 grant.allow_mft(pin,cert).map_err(|_|"MFT 范围无效")?
             } else {grant}
-        } else if quick.unwrap_or(false) && grant.ranges().len() == 1 && visible(&window)
+        } else if full_inventory && grant.ranges().len() == 1 && visible(&window)
             && cleanup::confirm_action(&window,"本次允许读取所在卷的无文件名 USN 变更记录吗？记录包含所选目录以外的文件和父目录编号。仅保存授权范围内的索引和编号。拒绝则按原范围完整盘点。",windows_sys::w!("可选的 NTFS 增量盘点")) {
             grant.allow_journal()
         } else { grant };
@@ -367,7 +369,7 @@ fn start(
         return Ok(false);
     }
     let combined = Grant::combine(grant, minimum).map_err(|_| "目录不可合并")?;
-    begin_combined(&d, image, combined, reconcile, ids.to_vec())
+    begin_combined(&d, image, combined.quick().map_err(|_|"仅支持元数据扫描")?, reconcile, ids.to_vec())
 }
 // The candidates mutex excludes removal until every saved root is tracked.
 fn begin_combined(
@@ -430,6 +432,11 @@ pub async fn batch_models(
     .map_err(|_| "读取中断")?
 }
 
+#[derive(Default)]
+pub(super) struct DetailIndex{
+    pub git:std::sync::Mutex<Option<(i64,usize,Vec<serde_json::Value>)>>,
+    pub agents:std::sync::Mutex<Vec<serde_json::Value>>,
+}
 pub(super) type Index = std::sync::Mutex<Option<(i64, Arc<witchup_core::discovery::Catalog>)>>;
 #[tauri::command]
 pub async fn discover(
@@ -464,20 +471,25 @@ pub async fn discover(
 }
 #[tauri::command]
 pub async fn agent_usage(
+    details: State<'_,Arc<DetailIndex>>,
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
 ) -> Result<Option<serde_json::Value>, ()> {
+    let details=details.inner().clone();
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
         let live=||cleanup::check(&window,&d);
         if !live()||!cleanup::confirm_action(&window,"仅本次统计用户主目录内已知 AI 工具的会话、技能、插件、工作树、日志、缓存和 MCP 配置文件数量与大小？只查看目录项，不读取正文或凭据，不保存明细。",windows_sys::w!("AI 工具目录 · 只读")) || !live(){return Ok(None)}
         let usage=witchup_core::agent_usage(&d.dir,live).map_err(|_|())?;
         if !live(){return Err(())}
-        Ok(Some(serde_json::json!(usage)))
+        let data=serde_json::json!(usage);
+        *details.agents.lock().map_err(|_|())?=data.as_array().ok_or(())?.clone();
+        Ok(Some(data))
     }).await.map_err(|_|())?
 }
 #[tauri::command]
 pub async fn group_detail(
+    details: State<'_,Arc<DetailIndex>>,
     state: State<'_, Arc<Desktop>>,
     index: State<'_, Arc<Index>>,
     window: tauri::WebviewWindow,
@@ -486,6 +498,7 @@ pub async fn group_detail(
     offset: u32,
     git: bool,
 ) -> Result<serde_json::Value, String> {
+    let details=details.inner().clone();
     let d = state.inner().clone();
     let cache = index.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
@@ -496,6 +509,11 @@ pub async fn group_detail(
             if group.marker!="Git 仓库" || !cleanup::check(&window,&d){return Err("仓库不可用".into())}
             if !cleanup::confirm_action(&window,&format!("只读查看该仓库的本地分支与工作树登记？不运行 Git，不读取工作区内容，不联网。\n{}",group.path),windows_sys::w!("查看 Git 登记")){return Err("已取消".into())}
             let rows=witchup_core::review::registrations(std::path::Path::new(&group.path)).map_err(|_|"无法读取本地 Git 登记")?;
+            let summaries=rows.iter().map(|(path,branch,locked)|serde_json::json!({
+                "Git 工作树":std::path::Path::new(path).file_name().and_then(|v|v.to_str()),
+                "分支":branch,"锁定":locked
+            })).collect();
+            *details.git.lock().map_err(|_|"登记不可用")?=Some((id,position,summaries));
             serde_json::json!(rows)
         }else{
             let rows=witchup_core::discovery::contents(&d.dir,id,group,offset).map_err(|_|"明细不可用，请核对扫描范围")?;
@@ -549,19 +567,9 @@ pub async fn use_groups(
         let data =
             serde_json::to_vec(&FolderBackup { version: 1, paths }).map_err(|_| "路径无效")?;
         let labels = parse_backup(&data)?;
-        let action = if save {
-            "保存为常用扫描范围？不会删除文件或自动授权。"
-        } else {
-            "在资源管理器中定位目录？"
-        };
-        if !cleanup::confirm_action(
-            &window,
-            &format!("{action}\n{}", labels.join("\n")),
-            windows_sys::w!("核对目录"),
-        ) || !visible(&window)
-        {
-            return Err("已取消".into());
-        }
+        if !visible(&window) || (save && (!cleanup::confirm_action(
+            &window,&format!("保存为常用扫描范围？不会删除文件或自动授权。\n{}",labels.join("\n")),
+            windows_sys::w!("核对目录")) || !visible(&window))) {return Err("已取消".into())}
         let paths = labels
             .into_iter()
             .map(std::path::PathBuf::from)
@@ -572,7 +580,7 @@ pub async fn use_groups(
         } else {
             let _grant = Grant::local(&paths[0], std::slice::from_ref(&d.dir), false)
                 .map_err(|_| "目录已变化、受保护或不可访问")?;
-            crate::vault::reveal(&std::fs::canonicalize(&paths[0]).map_err(|_| "目录已变化")?)
+            witchup_core::discovery::open_local_folder(&paths[0],crate::vault::open_directory)
                 .map_err(|_| "无法定位目录")?;
         }
         Ok(())
@@ -643,7 +651,7 @@ pub async fn scan_suggestions(
             );
             names.push(p.display().to_string())
         }
-        let grant = Grant::combine(roots, minimum).map_err(|_| "所选目录重叠或不可用")?;
+        let grant = Grant::combine(roots, minimum).and_then(Grant::quick).map_err(|_| "所选目录重叠或不可用")?;
         let mode = if hash {
             "读取文件内容查重"
         } else {

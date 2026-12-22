@@ -339,6 +339,8 @@ pub async fn space_panel(
 }
 #[tauri::command]
 pub async fn explain_space(
+    details: State<'_, Arc<crate::choices::DetailIndex>>,
+    index: State<'_, Arc<crate::choices::Index>>,
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     id: i64,
@@ -350,6 +352,8 @@ pub async fn explain_space(
     if window.label() != "main" {
         return Err("changed");
     }
+    let details = details.inner().clone();
+    let catalog = index.inner().clone();
     let generation = d.explain.rotate();
     tauri::async_runtime::spawn_blocking(move || {
         let _one = d.model_query.try_lock().map_err(|_| "busy")?;
@@ -360,7 +364,33 @@ pub async fn explain_space(
         if !active() {
             return Err("changed");
         }
-        model_settings::space::explain(&d.dir, id, &path, folder, &choice, active, |preview| {
+        let resource = || -> Option<serde_json::Value>{
+            let parts=path.split(':').collect::<Vec<_>>();
+            match parts.as_slice(){
+                ["","docker-total",generation,position]=>d.docker.summary(generation.parse().ok()?,position.parse().ok()?),
+                ["","docker",generation,position]=>d.docker.metadata(generation.parse().ok()?,position.parse().ok()?),
+                ["","cache",key @ ("pip"|"uv"|"npm"|"pnpm")]=>Some(serde_json::json!({"开发工具默认缓存":key})),
+                ["","agent",name]=>details.agents.lock().ok()?.iter().find(|row| row["name"].as_str()==Some(*name)).cloned().map(|row|serde_json::json!({"Agent 工具目录":row})),
+                ["","git",position,item]=>{
+                    let lock=details.git.lock().ok()?;
+                    let (scan,group,items)=lock.as_ref()?;
+                    if *scan!=id || *group!=position.parse::<usize>().ok()?{return None}
+                    items.get(item.parse::<usize>().ok()?).cloned()
+                }
+                ["","group",position]=>{
+                    let lock=catalog.lock().ok()?;
+                    let (scan,items)=lock.as_ref()?;
+                    if *scan!=id{return None}
+                    let g=items.groups.get(position.parse::<usize>().ok()?)?;
+                    let name=std::path::Path::new(&g.path).file_name().and_then(|v|v.to_str()).unwrap_or("扫描根目录");
+                    Some(serde_json::json!({"名称":name,"分类":g.kind,"识别依据":g.marker,"索引文件数":g.files,"逻辑字节":g.bytes,"模型数":g.models,"工作流数":g.flows}))
+                }
+                _=>None,
+            }
+        };
+        let data=if path.starts_with(':'){Some(resource().ok_or("changed")?)}else{None};
+        let valid=||active() && (data.is_none()||resource()==data);
+        model_settings::space::explain_selected(&d.dir, id, &path, folder, &choice, data.clone(),valid, |preview| {
             rfd::MessageDialog::new()
                 .set_title("核对本次空间地图分析与发送内容")
                 .set_description(preview)

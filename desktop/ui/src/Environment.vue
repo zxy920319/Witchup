@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
     </header>
     <p v-if="!id">请先在文件盘点页完成一次项目目录扫描。</p>
     <p v-if="reason" class="notice">
-      扫描 #{{ id }} · {{ reason }}。工具环境需要最新且完整的常规扫描。<button
+      扫描 #{{ id }} · {{ reason }}。工具环境需要最新且完整的目录扫描。<button
         @click="$emit('rescan')"
       >
         返回文件盘点，选择项目目录

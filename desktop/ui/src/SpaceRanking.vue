@@ -1,13 +1,20 @@
 <script setup lang="ts">
+import AskIcon from "./AskIcon.vue";
+import FolderButton from "./FolderButton.vue";
+
 import { Folder, File } from "@lucide/vue";
 import type { SpaceEntry } from "./space";
 defineProps<{
   rows: SpaceEntry[];
+  id: number;
+  dirs: string[];
+  archived: boolean;
   offset: number;
   size: (n: number | null) => string;
 }>();
 defineEmits<{
   open: [row: SpaceEntry];
+  ask: [row: SpaceEntry];
   inspect: [row: SpaceEntry];
   page: [offset: number];
 }>();
@@ -46,6 +53,12 @@ defineEmits<{
           </td>
           <td>
             <button class="outline" @click="$emit('inspect', r)">详情</button>
+            <AskIcon v-if="!archived" @click="$emit('ask', r)" />
+            <FolderButton
+              :id="id"
+              :path="[...dirs, r.name].join('\\')"
+              :folder="r.folder"
+            />
           </td>
         </tr>
       </tbody>

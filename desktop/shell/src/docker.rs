@@ -8,6 +8,22 @@ pub(super) struct Session {
     operation: Mutex<()>,
 }
 impl Session {
+    pub(super) fn summary(&self, generation: u64, index: usize) -> Option<serde_json::Value> {
+        let guard = self.loaded.lock().ok()?;
+        if self.next.load(Ordering::Acquire) != generation {
+            return None;
+        }
+        Some(serde_json::json!({"Docker 资源统计":guard.as_ref()?.totals.get(index)?}))
+    }
+    pub(super) fn metadata(&self, generation: u64, index: usize) -> Option<serde_json::Value> {
+        let guard = self.loaded.lock().ok()?;
+        if self.next.load(Ordering::Acquire) != generation {
+            return None;
+        }
+        let mut item = serde_json::to_value(guard.as_ref()?.rows.get(index)?).ok()?;
+        item.as_object_mut()?.remove("id");
+        Some(serde_json::json!({"Docker":item}))
+    }
     pub(super) fn clear(&self) {
         self.next.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut slot) = self.loaded.lock() {

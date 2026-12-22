@@ -441,8 +441,8 @@ it("passes no path or command from the webview and refuses paused starts", async
   mock.mockResolvedValueOnce(false);
   await store.start(true, true, true);
   expect(mock).toHaveBeenLastCalledWith("pick_scan", {
-    hash: true,
-    reconcile: true,
+    hash: false,
+    reconcile: false,
     excludePrivate: true,
   });
   expect(mock).toHaveBeenCalledTimes(2);
@@ -470,8 +470,8 @@ it("keeps the active partial index separate from the complete baseline and gates
   mock.mockResolvedValueOnce(false);
   await store.start(true, true);
   expect(mock).toHaveBeenLastCalledWith("pick_scan", {
-    hash: true,
-    reconcile: true,
+    hash: false,
+    reconcile: false,
     excludePrivate: false,
   });
   view.unmount();
@@ -666,7 +666,7 @@ it("uses one map and combines file filters", async () => {
   expect(view.get('[data-folders]').text()).toBe('本层排名')
   await view.get('nav[aria-label="盘点视图"] button').trigger("click");
   mock.mockResolvedValue([]);
-  await view.get("[data-duplicates]").setValue(true);
+  expect(view.find("[data-duplicates]").exists()).toBe(false);
   expect(view.text()).not.toContain("至少 16 MiB");
   await flushPromises();
   await view.get("[data-model-filter]").trigger("click");
@@ -674,7 +674,6 @@ it("uses one map and combines file filters", async () => {
   expect(mock).toHaveBeenLastCalledWith("results", {
     id: 1,
     models: true,
-    duplicateMin: 0,
     offset: 0,
     filter: "",
   });
@@ -742,7 +741,7 @@ it("filters receipts locally and decrypts only an explicitly opened result", asy
   expect(view.text()).not.toContain("private");
   view.unmount();
 });
-it("sends only snapshot and entry identifiers for file location", async () => {
+it("opens the indexed parent directory directly and handles a missing drive", async () => {
   mock
     .mockResolvedValueOnce(init)
     .mockResolvedValueOnce([summary])
@@ -750,11 +749,12 @@ it("sends only snapshot and entry identifiers for file location", async () => {
     .mockRejectedValueOnce(new Error("internal"));
   const v = mount(App);
   await flushPromises();
-  expect(v.text()).toContain("来源未知");
+  expect(v.text()).toContain("打开文件夹");
+  mock.mockRejectedValueOnce(new Error("internal"));
   await v.get("td [data-locate]").trigger("click");
   await flushPromises();
-  expect(mock).toHaveBeenLastCalledWith("locate", { id: 1, entry: 42 });
-  expect(v.text()).toContain("无法定位");
+  expect(mock).toHaveBeenLastCalledWith("open_index_folder", {id:1,path:row.path,folder:false});
+  expect(v.text()).toContain("无法打开文件夹");
   expect(v.text()).not.toContain("internal");
   v.unmount();
 });
@@ -1994,3 +1994,24 @@ it("keeps multi-folder results compact and the disk illustration reachable", asy
     expect(view.get(".inv-hero img").exists()).toBe(true);
   } finally { view.unmount(); }
 });
+
+it("selects the merged inventory, clears search after a scan and preserves individual history",async()=>{
+ const store=useInventory()
+ const c={...summary,id:1,ranges:["C:\\"],available:true}
+ const d={...summary,id:2,ranges:["D:\\"],available:true}
+ const both={...summary,id:-2,ranges:["C盘 · C:\\","D盘 · D:\\"],available:true}
+ mock.mockResolvedValueOnce(init).mockResolvedValueOnce([c]).mockResolvedValueOnce([])
+ await store.refresh()
+ store.filter="old"
+ mock.mockResolvedValueOnce({...init,sequence:init.sequence+1}).mockResolvedValueOnce([d,c,both]).mockResolvedValueOnce([])
+ await store.refresh()
+ expect(store.last?.id).toBe(-2)
+ expect(store.history.map(r=>r.id)).toEqual([2,1])
+ expect(store.filter).toBe("")
+ expect(mock).toHaveBeenLastCalledWith("results",expect.objectContaining({id:-2,filter:""}))
+ mock.mockResolvedValue([])
+ await store.reopen(1)
+ expect(store.archived).toBe(true)
+ await store.reopen(null)
+ expect(store.last?.id).toBe(-2)
+})
