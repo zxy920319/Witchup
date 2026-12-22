@@ -96,7 +96,7 @@ it("keeps the metric, range and file filter through a round trip, with one activ
   try {
     await flushPromises();
     useInventory().filter = "demo";
-    await view.findAll("aside button")[2].trigger("click");
+    await view.get("[data-monitor]").trigger("click");
     await view.get("header button").trigger("click");
     await flushPromises();
     await view.get('input[aria-label="筛选服务"]').setValue("搜索");
@@ -131,11 +131,11 @@ it("keeps the metric, range and file filter through a round trip, with one activ
     ).toHaveLength(1);
     await jump.trigger("click");
     mock.mockRejectedValueOnce(new Error("offline"));
-    await view.findAll("aside button")[3].trigger("click");
+    await view.get("[data-stop-monitor]").trigger("click");
     await flushPromises();
     expect(view.get("aside [role=alert]").text()).toContain("停止未确认");
     expect(view.find("figure").exists()).toBe(false);
-    await view.findAll("aside button")[3].trigger("click");
+    await view.get("[data-stop-monitor]").trigger("click");
     await flushPromises();
     expect(view.find("aside [role=alert]").exists()).toBe(false);
     expect(
@@ -161,7 +161,7 @@ it("refreshes after a scan and navigates to local history", async () => {
   await flushPromises();
   expect(view.text()).toContain("demo.txt");
   expect(view.text()).toContain("未知");
-  await view.findAll("aside button")[1].trigger("click");
+  await view.get("[data-history]").trigger("click");
   expect(view.text()).toContain("已完成");
   view.unmount();
 });
@@ -179,7 +179,7 @@ it("opens only the indexed history row, preserves search and restores focus afte
   try {
     await flushPromises();
     useInventory().filter = "demo";
-    await view.findAll("aside button")[1].trigger("click");
+    await view.get("[data-history]").trigger("click");
     expect(view.findAll("button[data-scan-row]")).toHaveLength(1);
     await view.get('button[data-scan-row="2"]').trigger("click");
     await flushPromises();
@@ -364,6 +364,8 @@ it("keeps same-size changes separate from unknown content", async () => {
     .mockResolvedValueOnce([row]);
   const view = mount(App);
   await flushPromises();
+  mock.mockResolvedValueOnce([]);
+  await view.get(".scan-change button").trigger("click");
   expect(view.text()).toContain("1 项内容变化");
   expect(view.text()).toContain("3 项未核对内容");
   view.unmount();
@@ -845,7 +847,7 @@ it("starts cleanup with no selection and submits only the remaining entry", asyn
         results: [row],
         cleanup_records: records,
         cleanup_pick: { number: 4, rows },
-        cleanup_hold: [2],
+        cleanup_hold: {items:[2],skipped:0,free_delta:null},
       })[name as string],
   );
   const v = mount(App);
@@ -1078,7 +1080,7 @@ it("keeps expiry manual and only submits explicitly selected low risk rows", asy
         results: [row],
         cleanup_records: { rules: [], holds },
         cleanup_pick: { number: 8, rows },
-        cleanup_hold: [],
+        cleanup_hold: {items:[],skipped:0,free_delta:null},
       })[op as string],
   );
   const v = mount(App);
@@ -1121,6 +1123,8 @@ it("keeps expiry manual and only submits explicitly selected low risk rows", asy
     permanent: true,
   });
   expect(v.find("[data-delete-low]").exists()).toBe(false);
+  expect(v.get(".cleanup-result").text()).toContain("已删除 1 个文件");
+  expect(v.get(".cleanup-result").text()).toContain("空间变化未核实");
   v.unmount();
 });
 it("cancels the requested preflight, queued work or running task without approving another", async () => {
@@ -1843,7 +1847,7 @@ it("refreshes the inbox between groups without duplicate requests or stale quota
       dialog.dispatchEvent(new Event("close"));
     };
     for (seq = 0; seq < 3; seq++) {
-      await v.findAll("aside button")[1].trigger("click");
+      await v.get("[data-history]").trigger("click");
       await useInventory().refresh();
       await v.findAll("aside button")[0].trigger("click");
       await v
@@ -1919,7 +1923,7 @@ it("reopens a historical range read-only and returns to current files", async ()
     .mockResolvedValueOnce([row]);
   const view = mount(App);
   await flushPromises();
-  await view.findAll("aside button")[1].trigger("click");
+  await view.get("[data-history]").trigger("click");
   expect(view.text()).toContain("C盘、D盘");
   mock.mockResolvedValueOnce([{ ...row, path: "previous.txt" }]);
   await view
@@ -2015,3 +2019,55 @@ it("selects the merged inventory, clears search after a scan and preserves indiv
  await store.reopen(null)
  expect(store.last?.id).toBe(-2)
 })
+
+it("keeps history under tools and folds earlier and unsuccessful scans by drive", async () => {
+  const scans = ["D", "C", "D", "C"].map((letter,i)=>({...summary,id:4-i,ranges:[letter+":\\"],available:true,status:i===3?"offline":"complete"}));
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce(scans).mockResolvedValueOnce([row]);
+  const view=mount(App);
+  await flushPromises();
+  expect(view.findAll("[data-history]")).toHaveLength(1);
+  expect(view.find("main").text()).not.toContain("扫描历史");
+  expect(view.get(".scan-change").text()).toContain("暂无对比");
+  await view.get("aside details [data-history]").trigger("click");
+  expect(view.findAll(".history-list article>div .history-line")).toHaveLength(2);
+  expect(view.findAll(".history-list details:not([open])")).toHaveLength(2);
+  expect(view.get(".history-list").text()).toContain("未完成的扫描");
+  view.unmount();
+});
+it("only queries directory changes on demand and keeps a removed directory visible",async()=>{
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce([{...summary,available:true,change:{added:1,removed:1,resized:0,delta:-12}}]).mockResolvedValueOnce([row]);
+  const view=mount(App);
+  await flushPromises();
+  expect(mock.mock.calls.some(([op])=>op==="directory_changes")).toBe(false);
+  mock.mockResolvedValueOnce([["old",-25],["new",13]]);
+  await view.get(".scan-change button").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenLastCalledWith("directory_changes",{id:1,root:""});
+  expect(view.get(".change-body").text()).toContain("−25 B");
+  expect(view.get(".change-body").text()).toContain("+13 B");
+  view.unmount();
+});
+
+it("never substitutes a combined or partial scan as a per-drive baseline",async()=>{
+ const change={added:1,removed:0,resized:1,delta:300};
+ const rows=[
+  {...summary,id:-3,ranges:["C盘 · C:\\","D盘 · D:\\"],status:"partial",available:true},
+  {...summary,id:3,ranges:["C:\\"],status:"partial",available:true,change},
+  {...summary,id:2,ranges:["C盘-1 · C:\\","D盘-2 · D:\\"],available:true,change}
+ ];
+ mock.mockResolvedValueOnce(init).mockResolvedValueOnce(rows).mockResolvedValueOnce([row]);
+ const view=mount(App);
+ await flushPromises();
+ expect(view.findAll(".scan-change")).toHaveLength(2);
+ expect(view.get(".scan-change").text()).toContain("暂无对比");
+ mock.mockResolvedValueOnce([["C盘-1",200],["D盘-2",100]]);
+ await view.get(".scan-change button").trigger("click");
+ await flushPromises();
+ expect(view.get(".change-body").text()).toContain("+100 B");
+ expect(view.get(".change-body").text()).not.toContain("C盘-1");
+ mock.mockRejectedValueOnce(new Error("expired"));
+ await view.get(".change-body button").trigger("click");
+ await flushPromises();
+ expect(view.get(".change-body").text()).toContain("已过期");
+ view.unmount();
+});

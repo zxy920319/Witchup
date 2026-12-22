@@ -604,8 +604,7 @@ const time = (n: number) =>
           </div>
         </div>
         <div class="filters">
-          <button @click="emit('inventory', true)">扫描历史</button
-          ><button
+          <button
             data-inventory
             class="outline"
             @click="emit('inventory', false)"

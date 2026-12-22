@@ -2,6 +2,9 @@
 pub mod batch;
 #[path = "checkout_removal.rs"]
 pub mod removal;
+#[path = "cleanup_space.rs"]
+mod cleanup_space;
+use cleanup_space::{Outcome, Space};
 use super::*;
 use witchup_core::cleanup::{self as api, Candidate, Preview};
 #[derive(Default)]
@@ -14,6 +17,7 @@ pub struct Session {
 }
 #[derive(Serialize)]
 pub struct List {
+    free_delta: Option<i64>,
     number: u64,
     rows: Vec<Candidate>,
 }
@@ -82,7 +86,7 @@ pub async fn quick_inventory(
             if let Some(mut preview) = s.preview.take() {
                 let from = preview.rows.len();
                 report.page = Some(preview.next_temp(&d.dir, live).map_err(|_| ())?);
-                report.files = Some(List {
+                report.files = Some(List { free_delta: None,
                     number,
                     rows: preview.rows[from..].to_vec(),
                 });
@@ -244,7 +248,7 @@ pub async fn cleanup_pick(
         if action == "preview" {
             let preview = Preview::inspect(&d.dir, &path, id).map_err(|_| "invalid root")?;
             s.number += 1;
-            let list = List {
+            let list = List { free_delta: None,
                 number: s.number,
                 rows: preview.rows.clone(),
             };
@@ -253,7 +257,7 @@ pub async fn cleanup_pick(
         }
         if action=="recover_weight"{
             let done=api::weight::recovery::recover(&d.dir,&path,id,&image()?,|msg|check(&window,&d)&&confirm_action(&window,msg,windows_sys::w!("确认模型下载与恢复")),&||check(&window,&d)).map_err(|_|"unconfirmed")?;
-            return Ok(done.then_some(List{number:s.number,rows:vec![]}))
+            return Ok(done.then_some(List{ free_delta: None,number:s.number,rows:vec![]}))
         }
         if matches!(action.as_str(),"purge"|"expire"){
             let (mode,reason)=if action=="expire"{(api::Mode::Expired,"已隔离至少 30 天")}else{(api::Mode::Held,"手动选择")};
@@ -263,8 +267,9 @@ pub async fn cleanup_pick(
                 ticket.cancel().map_err(|_|"audit")?;
                 return Ok(None)
             }
+            let space=Space::start([path.as_path()]);
             ticket.confirmed(&image()?,||check(&window,&d)).map_err(|_|"not confirmed")?;
-            return Ok(Some(List{number:s.number,rows:vec![]}))
+            return Ok(Some(List{free_delta:space.and_then(Space::delta),number:s.number,rows:vec![]}))
         }
         let records = api::records(&d.dir).map_err(|_| "unavailable")?;
         let prompt = match action.as_str() {
@@ -301,7 +306,7 @@ pub async fn cleanup_pick(
             _ => api::add(&d.dir, &path, &action),
         };
         result.map_err(|_| "rejected")?;
-        Ok(Some(List {
+        Ok(Some(List { free_delta: None,
             number: s.number,
             rows: vec![],
         }))
@@ -380,7 +385,7 @@ pub async fn cleanup_hold(
     entries: Vec<i64>,
     permanent: Option<bool>,
     progress: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<Option<Vec<i64>>, String> {
+) -> Result<Option<Outcome<i64>>, String> {
     let progress: FileProgress = progress.map(|id| id.channel_on(window.as_ref().clone()));
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -405,10 +410,13 @@ pub async fn cleanup_hold(
         let worker = image()?;
         let mut failed = Vec::new();
         let total=rows.len();
+        let mut skipped=0;
+        let space=if permanent{Space::start([preview.root()])}else{None};
         for (index,r) in rows.into_iter().enumerate() {
             file_progress(&progress,index,total);
             if !check(&window, &d) {
                 preview.cancel(&d.dir, r).map_err(|_| "audit")?;
+                skipped+=1;
                 failed.push(r.entry)
             } else {
                 let result=preview.apply_batch(&d.dir,&worker,r,confirmed_at).and_then(|id|{
@@ -422,7 +430,7 @@ pub async fn cleanup_hold(
             }
         }
         file_progress(&progress,total,total);
-        Ok(Some(failed))
+        Ok(Some(Outcome{items:failed,skipped,free_delta:space.and_then(Space::delta)}))
     })
     .await
     .map_err(|_| "interrupted")?
@@ -915,7 +923,7 @@ pub async fn space_preview(
         let preview = Preview::inspect_scope(&d.dir, root.path(), id, Some((&path, folder)))
             .map_err(|_| "scope")?;
         session.number += 1;
-        let list = List { number: session.number, rows: preview.rows.clone() };
+        let list = List { free_delta: None, number: session.number, rows: preview.rows.clone() };
         session.preview = Some(preview);
         Ok(Some(list))
     }).await.map_err(|_| "scope")?
