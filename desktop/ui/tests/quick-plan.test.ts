@@ -226,3 +226,38 @@ it("shares one preview across Git and Docker and batches manual holds", async ()
   });
   v.unmount();
 });
+
+it("requires explicit selection and combines target and checkout removal", async () => {
+  const v = mount(Quick, { props });
+  for (const id of ["files", "artifacts", "trees"])
+    await v.get('[data-want="' + id + '"]').setValue(id !== "files");
+  mock.mockResolvedValueOnce({
+    revision: 8,
+    outputs: [],
+    trees: [{ path: "a", bytes: 100, locked: false, branch: "work" }],
+    targets: [
+      { path: "target/debug", bytes: 85 * 1073741824, selectable: true },
+      { path: "target/cargo", bytes: 0, selectable: false },
+    ],
+  });
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("85.00 GiB");
+  expect(v.get("[data-target='1']").attributes("disabled")).toBeDefined();
+  expect(v.get("[data-quick-run]").attributes("disabled")).toBeDefined();
+  await v.get("[data-item='w:a']").setValue(true);
+  await v.get("[data-target='0']").setValue(true);
+  await v.get("[data-erase-trees]").setValue(true);
+  mock.mockResolvedValueOnce(null);
+  await v.get("[data-quick-run]").trigger("click");
+  await flushPromises();
+  expect(mock).toHaveBeenLastCalledWith("quick_local_trees", {
+    revision: 8,
+    indices: [0],
+    targets: [0],
+    permanent: true,
+    allowUnmerged: false,
+  });
+  expect(v.text()).toContain("已取消目录操作");
+  v.unmount();
+});

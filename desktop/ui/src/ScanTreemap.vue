@@ -15,6 +15,8 @@ const data = ref<Entry[]>([]),
   error = ref(false),
   loading = ref(false),
   retry = ref(0);
+const cache = new Map<string, Entry[]>();
+let scan = props.id;
 const hovered = ref<Entry>();
 const total = computed(() => data.value[0]?.total ?? 0);
 const percent = (e: Entry) =>
@@ -29,7 +31,18 @@ watch(
     loading.value = true;
     error.value = false;
     hovered.value = undefined;
-    data.value = [];
+    if (scan !== props.id) {
+      scan = props.id;
+      cache.clear();
+      data.value = [];
+    }
+    const key = dirs.value.join("\\");
+    const saved = cache.get(key);
+    if (saved) {
+      data.value = saved;
+      loading.value = false;
+      return;
+    }
     invoke<Entry[]>("space_map", {
       id: props.id,
       prefix: dirs.value.join("\\"),
@@ -38,10 +51,17 @@ watch(
       filter: "",
     })
       .then((rows) => {
-        if (active) data.value = rows ?? [];
+        if (active) {
+          data.value = rows ?? [];
+          if (cache.size >= 64) cache.delete(cache.keys().next().value!);
+          cache.set(key, data.value);
+        }
       })
       .catch(() => {
-        if (active) error.value = true;
+        if (active) {
+          error.value = true;
+          data.value = [];
+        }
       })
       .finally(() => {
         if (active) loading.value = false;
@@ -147,10 +167,11 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
         <CornerLeftUp />返回上级
       </button>
     </div>
-    <div class="canvas" v-if="tiles.length">
+    <div class="canvas" v-if="tiles.length" :aria-busy="loading">
       <button
         v-for="({ entry: r, style, tiny }, i) in tiles"
         :key="i"
+        :disabled="loading"
         :style="style"
         :aria-label="r.name + ' ' + size(r.bytes)"
         :title="r.name + ' · ' + size(r.bytes)"
@@ -179,6 +200,10 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
   </section>
 </template>
 <style scoped>
+.canvas[aria-busy="true"] {
+  opacity: 0.55;
+  pointer-events: none;
+}
 .measures {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

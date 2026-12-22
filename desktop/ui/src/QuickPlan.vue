@@ -58,7 +58,15 @@ type Resource = {
   size: string;
 };
 type Docker = [number, { rows: Resource[]; totals: string[][] }];
+const eraseTrees = ref(false);
+const targetIds = ref<number[]>([]);
 type Batch = {
+  targets?: {
+    path: string;
+    bytes: number;
+    partial: boolean;
+    selectable: boolean;
+  }[];
   docker?: Docker;
   revision: number;
   partial: boolean;
@@ -94,7 +102,7 @@ const groups = [
   {
     id: "artifacts",
     name: "项目构建产物",
-    help: "已知构建目录中的编译中间文件、调试符号与映射文件 · 可恢复",
+    help: "按目录删除 target 构建产物，或按时间隔离零散文件",
   },
   {
     id: "custom",
@@ -114,7 +122,7 @@ const groups = [
   {
     id: "trees",
     name: "Git 工作树",
-    help: "汇总已扫描仓库的当前登记 · 按占用排序，暂存不释放空间",
+    help: "汇总已扫描仓库的当前登记 · 按占用排序，可永久删除或暂存",
   },
   {
     id: "tools",
@@ -311,6 +319,52 @@ const chosen = computed(() =>
     g.items.filter((i) => !i.blocked && selected.value.includes(i.key)),
   ),
 );
+const targets = computed(() => batch.value?.targets ?? []);
+const targetProjects = computed(() => {
+  const projects = new Map<
+    string,
+    {
+      path: string;
+      bytes: number;
+      items: { row: (typeof targets.value)[number]; id: number }[];
+    }
+  >();
+  targets.value.forEach((row, id) => {
+    const path = row.path
+      .replace(/^\\\\\?\\/, "")
+      .replace(/\\target(?:\\.*| · 顶层文件)$/i, "");
+    const project = projects.get(path) ?? {
+      path,
+      bytes: 0,
+      items: [] as { row: typeof row; id: number }[],
+    };
+    project.bytes += row.bytes;
+    project.items.push({ row, id });
+    projects.set(path, project);
+  });
+  return [...projects.values()].sort((a, b) => b.bytes - a.bytes);
+});
+const targetSize = computed(() =>
+  targets.value.reduce((sum, r) => sum + r.bytes, 0),
+);
+const overlap = computed(() =>
+  chosen.value.some(
+    (i) =>
+      i.key.startsWith("o:") &&
+      targetIds.value.some((id) =>
+        i.label
+          .toLowerCase()
+          .replace(/^\\\\\?\\/, "")
+          .startsWith(
+            targets.value[id].path.toLowerCase().replace(/^\\\\\?\\/, "") +
+              "\\",
+          ),
+      ),
+  ),
+);
+const countSelected = computed(
+  () => chosen.value.length + targetIds.value.length,
+);
 const outputs = computed(() =>
   chosen.value.filter((i) => i.key.startsWith("o:")),
 );
@@ -354,10 +408,12 @@ function clear() {
   if (docker.value) void invoke("close_docker").catch(() => {});
   report.value = undefined;
   docker.value = undefined;
+  targetIds.value = [];
   batch.value = undefined;
   review.value = false;
   selected.value = [];
   expired.value = false;
+  eraseTrees.value = false;
   allowUnmerged.value = false;
   permanent.value = false;
   issues.value = [];
@@ -377,6 +433,7 @@ onBeforeUnmount(() => {
 });
 const whole = (id: string) => ["trees", "tools", "images"].includes(id);
 function restoreSelection() {
+  eraseTrees.value = false;
   allowUnmerged.value = false;
   permanent.value = false;
   selected.value = sections.value.flatMap((g) =>
@@ -393,11 +450,14 @@ function restoreSelection() {
 function pick(items: Item[], on: boolean) {
   let count = 0;
   for (const i of items)
-    if (!i.blocked) draft.choices[i.key] = on && count++ < 20;
+    if (!i.blocked)
+      draft.choices[i.key] =
+        on && count++ < 20 - (i.tree ? targetIds.value.length : 0);
   restoreSelection();
 }
 function toggleItem(i: Item, on: boolean) {
   draft.choices[i.key] = on;
+  eraseTrees.value = false;
   allowUnmerged.value = false;
   permanent.value = false;
   selected.value = on
@@ -580,7 +640,8 @@ async function preview(pickRepo = false) {
 async function execute() {
   if (
     !review.value ||
-    !chosen.value.length ||
+    overlap.value ||
+    !countSelected.value ||
     expired.value ||
     running.value ||
     props.disabled ||
@@ -597,7 +658,10 @@ async function execute() {
   };
   const live = () => n === epoch && !document.hidden && !expired.value;
   try {
-    if (files.value.length && live()) {
+    const local = trees.value.filter((t) => !draft.tickets[t.key]?.trim());
+    const combined =
+      permanent.value && (local.length > 0 || targetIds.value.length > 0);
+    if (!combined && files.value.length && live()) {
       const entries = files.value.map((i) => i.index);
       const blocked = await invoke<number[] | null>("cleanup_hold", {
         number: report.value!.files!.number,
@@ -637,26 +701,62 @@ async function execute() {
         return;
       }
     }
-    const local = trees.value.filter((t) => !draft.tickets[t.key]?.trim());
-    if (local.length && batch.value && live()) {
+
+    if ((local.length || targetIds.value.length) && batch.value && live()) {
       const done = await invoke<boolean[] | null>("quick_local_trees", {
         revision: batch.value.revision,
         indices: local.map((t) => t.index),
         allowUnmerged: allowUnmerged.value,
+        ...(combined
+          ? {
+              lowFiles: [
+                report.value!.files!.number,
+                files.value.map((i) => i.index),
+              ],
+            }
+          : {}),
+        ...(eraseTrees.value ? { permanent: true } : {}),
+        ...(targetIds.value.length ? { targets: targetIds.value } : {}),
       });
       if (!done) {
-        log("已取消工作树暂存");
+        log("已取消目录操作");
         return;
       }
       local.forEach((t, i) =>
         log(
           t.label +
             (done[i]
-              ? " · 已暂存"
-              : " · 未暂存，请核对修改、分支、保护及委托状态"),
+              ? eraseTrees.value
+                ? " · 已永久删除，分支已保留"
+                : " · 已暂存"
+              : " · 操作未完成，请核对修改、分支、保护及委托状态"),
         ),
       );
-      if (done.length !== local.length || done.some((v) => !v)) return;
+      targetIds.value.forEach((id, i) =>
+        log(
+          targets.value[id].path +
+            (done[local.length + i]
+              ? " · 已永久删除"
+              : " · 删除未完成，请复查目录变化或占用"),
+        ),
+      );
+      if (combined)
+        files.value.forEach((f, i) =>
+          log(
+            f.label +
+              (done[local.length + targetIds.value.length + i]
+                ? " · 已永久删除"
+                : " · 未确认删除"),
+          ),
+        );
+      if (
+        done.length !==
+          local.length +
+            targetIds.value.length +
+            (combined ? files.value.length : 0) ||
+        done.some((v) => !v)
+      )
+        return;
     }
     for (const t of trees.value.filter((t) => draft.tickets[t.key]?.trim())) {
       if (!live() || !batch.value) return;
@@ -799,7 +899,56 @@ async function execute() {
             :key="g.id"
             class="choices"
           >
-            <small v-if="!g.items.length">{{ g.empty }}</small>
+            <template v-if="g.id === 'artifacts' && targets.length">
+              <div class="summary">
+                <strong
+                  >target 占用 {{ size(targetSize)
+                  }}{{
+                    targets.some((t) => t.partial) ? "（部分统计）" : ""
+                  }}</strong
+                ><span>整目录永久删除 · 不限时间</span>
+              </div>
+              <div class="scroll">
+                <details
+                  v-for="(project, pos) in targetProjects"
+                  :key="project.path"
+                  :open="pos === 0"
+                >
+                  <summary style="padding: 12px 16px; overflow-wrap: anywhere">
+                    {{ size(project.bytes) }} · {{ project.path }}\target
+                  </summary>
+                  <label v-for="{ row, id } in project.items" :key="row.path">
+                    <input
+                      type="checkbox"
+                      v-model="targetIds"
+                      :value="id"
+                      :data-target="id"
+                      :disabled="
+                        running ||
+                        !row.selectable ||
+                        (!targetIds.includes(id) &&
+                          targetIds.length + trees.length >= 20)
+                      "
+                    />
+                    <span style="overflow-wrap: anywhere"
+                      >{{ size(row.bytes) }} ·
+                      {{ row.path.replace(/^\\\\\?\\/, "")
+                      }}<small v-if="!row.selectable">{{
+                        row.partial
+                          ? "部分统计，含受保护或不可读内容"
+                          : "仅统计，未识别为独立构建目录"
+                      }}</small></span
+                    >
+                  </label>
+                </details>
+              </div>
+              <small>以下是按时间筛选的零散文件，可能已计入目录占用。</small>
+            </template>
+            <small v-if="!g.items.length">{{
+              g.id === "artifacts" && targets.length
+                ? "没有符合时间条件的零散文件"
+                : g.empty
+            }}</small>
             <template v-else>
               <div class="summary">
                 <span
@@ -859,7 +1008,9 @@ async function execute() {
                           i.blocked ||
                           (!selected.includes(i.key) &&
                             g.items.filter((x) => selected.includes(x.key))
-                              .length >= 20)
+                              .length +
+                              (i.tree ? targetIds.length : 0) >=
+                              20)
                         "
                         @change="
                           toggleItem(
@@ -903,9 +1054,18 @@ async function execute() {
     <label v-if="trees.some((t) => !draft.tickets[t.key]?.trim())" class="hard"
       ><input
         type="checkbox"
+        v-model="eraseTrees"
+        :disabled="running"
+        data-erase-trees
+      />永久删除所选本地工作树，保留分支（不勾选则暂存，不释放空间）</label
+    >
+    <label v-if="trees.some((t) => !draft.tickets[t.key]?.trim())" class="hard"
+      ><input
+        type="checkbox"
         v-model="allowUnmerged"
         :disabled="running"
-      />允许暂存未合入 main 的干净工作树（保留分支和文件）</label
+      />包括未合入 main
+      的干净工作树（永久删除时也包括合并状态未知的分支）</label
     >
     <label v-if="canDelete" class="hard"
       ><input
@@ -917,6 +1077,9 @@ async function execute() {
     <p v-for="s in issues" :key="s" role="status">{{ s }}</p>
     <p v-for="(s, i) in results" :key="i" role="status">
       <CheckCircle v-if="s.startsWith('已处理选中')" />{{ s }}
+    </p>
+    <p v-if="overlap" class="hard">
+      已选整个目录，请取消其中重复勾选的零散文件。
     </p>
     <div class="actions">
       <div v-if="!review">
@@ -931,7 +1094,7 @@ async function execute() {
       </div>
       <div v-else>
         <b>{{
-          expired ? "预览已过期" : "已选 " + chosen.length + " 项"
+          expired ? "预览已过期" : "已选 " + countSelected + " 项"
         }}</b><small v-if="files.length"
           >{{ permanent ? "永久清除" : "可恢复隔离" }} {{ amount
           }}{{ permanent ? "" : " · 不释放空间" }}</small
@@ -941,7 +1104,11 @@ async function execute() {
           不释放空间</small
         >
 
-        <small v-if="irreversible" class="hard"
+        <small v-if="targetIds.length || eraseTrees" class="hard"
+          >永久删除所选目录 ·
+          请确认所选内容可以安全删除，删除后将无法恢复。</small
+        >
+        <small v-else-if="irreversible" class="hard"
           >缓存维护和永久移除无法撤销，实际释放量以执行结果为准。</small
         >
       </div>
@@ -968,7 +1135,7 @@ async function execute() {
         v-if="review && !expired"
         class="primary"
         data-quick-run
-        :disabled="running || disabled || !chosen.length"
+        :disabled="overlap || running || disabled || !countSelected"
         @click="execute"
       >
         {{ running ? "处理中…" : "继续确认" }}

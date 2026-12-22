@@ -8,6 +8,9 @@ const SUFFIX: &str = ".witchup-parked";
 #[path = "checkout_removal.rs"]
 mod removal;
 pub use removal::CheckoutRemoval;
+#[path = "build_target.rs"]
+mod build_target;
+pub use build_target::BuildTarget;
 struct Observation {
     seal: [u8; 32],
     admin: PathBuf,
@@ -341,15 +344,56 @@ impl<'a> TreeHold<'a> {
         live: &dyn Fn() -> bool,
         allow_unmerged: bool,
     ) -> Result<Self> {
+        Self::prepare_manual_inner(selected, repo, state, image, live, allow_unmerged, false)
+    }
+    /// A linked checkout inside .witchup/worktrees cannot be parked. Allow
+    /// direct removal only after checking both Git indexes and registration.
+    pub fn remove_registered(
+        path: &Path,
+        repo: Selection,
+        state: &'a Path,
+        image: &'a Image,
+        live: &dyn Fn() -> bool,
+        allow_unmerged: bool,
+    ) -> Result<()> {
+        let pins = local_directory(path)?;
+        let root = path.canonicalize()?;
+        let nested = root.parent() == Some(repo.root.join(".witchup/worktrees").as_path());
+        let selected = if nested {
+            if cleanup::blocked(Path::new(root.file_name().ok_or("missing")?)) {
+                return Err("protected".into());
+            }
+            Selection {
+                root,
+                _pins: pins,
+                store: None,
+            }
+        } else {
+            Selection::finished(path, true)?
+        };
+        Self::prepare_manual_inner(selected, repo, state, image, live, allow_unmerged, true)?
+            .delete_manual(live)
+    }
+    fn prepare_manual_inner(
+        selected: Selection,
+        repo: Selection,
+        state: &'a Path,
+        image: &'a Image,
+        live: &dyn Fn() -> bool,
+        allow_unmerged: bool,
+        direct: bool,
+    ) -> Result<Self> {
         let path = &selected.root;
+        let nested =
+            direct && path.parent() == Some(repo.root.join(".witchup/worktrees").as_path());
         let parked = path.with_file_name(format!(
             "{}{SUFFIX}",
             path.file_name().and_then(|v| v.to_str()).ok_or("root")?
         ));
         if !live()
-            || cleanup::blocked(path)
+            || (!nested && cleanup::blocked(path))
             || cleanup::blocked(&repo.root)
-            || path.starts_with(&repo.root)
+            || (!nested && path.starts_with(&repo.root))
             || repo.root.starts_with(path)
             || !absent(&parked)
             || path.to_string_lossy().ends_with(SUFFIX)
@@ -368,14 +412,16 @@ impl<'a> TreeHold<'a> {
         }
         let local = selected.local_delivery(&repo, state, live)?;
         let refs = repo.root.join(".git/refs/heads");
-        if (local.included != Some(true) && !(allow_unmerged && local.included == Some(false)))
-            || branch_path(&repo.root, &repo.root.join(".git"))?.strip_prefix(&refs)?
-                != Path::new("main")
+        if !(direct && allow_unmerged)
+            && ((local.included != Some(true)
+                && !(allow_unmerged && local.included == Some(false)))
+                || branch_path(&repo.root, &repo.root.join(".git"))?.strip_prefix(&refs)?
+                    != Path::new("main"))
         {
             return Err("unmerged".into());
         }
         let before = Inspect {
-            nested: false,
+            nested,
             original: path,
             repo: &repo.root,
             state,

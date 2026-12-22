@@ -1,4 +1,5 @@
 use super::*;
+use witchup_core::review::{Selection, TreeHold};
 use api::leftovers::{self, Output};
 #[derive(Clone, Serialize)]
 struct Tree {
@@ -14,6 +15,7 @@ pub(super) struct Batch {
     revision: u64,
     outputs: Vec<Output>,
     trees: Vec<Tree>,
+    targets: Vec<witchup_core::review::BuildTarget>,
     partial: bool,
     #[serde(skip)]
     at: std::time::Instant,
@@ -85,7 +87,7 @@ pub async fn quick_sources(
                 }
             }
         }
-        let repos = if trees && !pick && position.is_none() {
+        let repos = if (projects||trees) && !pick && position.is_none() {
             witchup_core::discovery::repository_hints(&d.dir).map_err(|_| ())?
         } else {
             roots.clone()
@@ -93,7 +95,7 @@ pub async fn quick_sources(
         let docker = docker.unwrap_or(false);
         let mut scopes = vec![];
         if projects {
-            scopes.push(format!("{} 个项目的构建产物", roots.len()))
+            scopes.push(format!("{} 个项目的零散构建文件，以及项目和所选范围内仓库的 target 占用（未指定项目时包含历史仓库）", roots.len()))
         }
         if trees {
             scopes.push(format!(
@@ -125,7 +127,27 @@ pub async fn quick_sources(
         {
             return Ok(None);
         }
-        let mut list = vec![];
+        let mut targets=vec![];
+ let last=std::cell::Cell::new(std::time::Instant::now());
+ let responsive=||{
+ if last.get().elapsed().as_millis()<75{return true}
+ last.set(std::time::Instant::now());live()
+ };
+ if projects{
+ let mut visited=std::collections::HashSet::new();
+ for project in roots.iter().chain(&repos){
+ if !live(){return Err(())}
+ if !project.join("target").is_dir(){continue}
+ if let Ok(key)=project.canonicalize(){
+ if !visited.insert(key.to_string_lossy().to_lowercase()){continue}
+ }
+ match witchup_core::review::BuildTarget::preview(project,&d.dir,&responsive){
+ Ok(rows)=>targets.extend(rows),Err(_)=>partial=true
+ }
+ }
+ targets.sort_by_key(|r|std::cmp::Reverse(r.bytes));
+ }
+ let mut list = vec![];
         let mut seen = std::collections::HashSet::new();
         if trees {
             for root in &repos {
@@ -172,7 +194,7 @@ pub async fn quick_sources(
         let b = Batch {
             revision: s.revision,
             outputs,
-            trees: list,
+            trees: list, targets,
             partial: partial || truncated,
             at: std::time::Instant::now(),
             generation,
@@ -295,34 +317,168 @@ pub async fn quick_local_trees(
     revision: u64,
     indices: Vec<usize>,
     allow_unmerged: bool,
+    permanent: Option<bool>,
+    targets: Option<Vec<usize>>,
+    low_files: Option<(u64, Vec<i64>)>,
 ) -> Result<Option<Vec<bool>>, ()> {
-    use witchup_core::review::{Selection, TreeHold};
+
     let d = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move||{
- let s=d.cleanup.try_lock().map_err(|_|())?;
- let batch=s.batch.as_ref().ok_or(())?;
- let live=||check(&window,&d)&&batch.valid(&d,revision);
- if !live()||indices.is_empty()||indices.len()>20{return Err(())}
- let mut paths=vec![];
- for (n,i) in indices.iter().enumerate(){
- let row=batch.trees.get(*i).filter(|t|!t.locked && t.bytes.is_some()).ok_or(())?;
- if indices[..n].contains(i){return Err(())}
- paths.push(row.path.as_str())
- }
- let warning=if allow_unmerged{"包括未合入 main 的分支，暂存后原路径不可用。"}else{"只处理已合入 main 的分支。"};
- let prompt=format!("确认以下工作树已停用，核对内容后批量暂存符合条件的目录？\n{warning}保留分支和文件，可恢复，不释放空间。跳过有改动、受保护或无法核验的目录。\n{}",paths.join("\n"));
- if !confirm_action(&window,&prompt,windows_sys::w!("确认暂存工作树"))||!live(){return Ok(None)}
- let image=image().map_err(|_|())?;
- let mut done=vec![];
- for i in indices{
- let t=&batch.trees[i];
- let run=||->witchup_core::Result<()>{
- let selected=Selection::finished(std::path::Path::new(&t.path),true)?;
- let repo=Selection::finished(std::path::Path::new(&t.main),true)?;
- TreeHold::prepare_manual(selected,repo,&d.dir,&image,&live,allow_unmerged)?.apply(&live)
- };
- done.push(live()&&run().is_ok())
- }
- Ok(Some(done))
- }).await.map_err(|_|())?
+    tauri::async_runtime::spawn_blocking(move || {
+        apply_local(
+            d,
+            window,
+            revision,
+            indices,
+            allow_unmerged,
+            permanent,
+            targets,
+            low_files,
+        )
+    })
+    .await
+    .map_err(|_| ())?
+}
+
+fn apply_local(
+    d: Arc<Desktop>,
+    window: tauri::WebviewWindow,
+    revision: u64,
+    indices: Vec<usize>,
+    allow_unmerged: bool,
+    permanent: Option<bool>,
+    targets: Option<Vec<usize>>,
+    low_files: Option<(u64, Vec<i64>)>,
+) -> Result<Option<Vec<bool>>, ()> {
+    let s = d.cleanup.try_lock().map_err(|_| ())?;
+    let batch = s.batch.as_ref().ok_or(())?;
+    let live = || check(&window, &d) && batch.valid(&d, revision);
+    let targets = targets.unwrap_or_default();
+    let erase = permanent.unwrap_or(false);
+    if !live() || indices.len() + targets.len() == 0 || indices.len() + targets.len() > 20 {
+        return Err(());
+    }
+    let mut paths = vec![];
+    for (n, i) in indices.iter().enumerate() {
+        let row = batch
+            .trees
+            .get(*i)
+            .filter(|t| !t.locked && t.bytes.is_some())
+            .ok_or(())?;
+        if indices[..n].contains(i) {
+            return Err(());
+        }
+        paths.push(row.path.as_str())
+    }
+    let tree_count = paths.len();
+    for (n, i) in targets.iter().enumerate() {
+        if targets[..n].contains(i) {
+            return Err(());
+        }
+        let row = batch.targets.get(*i).filter(|r| r.selectable).ok_or(())?;
+        paths.push(&row.path);
+    }
+    let mut files = vec![];
+    if let Some((number, entries)) = low_files {
+        if s.number != number || entries.is_empty() || entries.len() > 20 {
+            return Err(());
+        }
+        let preview = s.preview.as_ref().ok_or(())?;
+        for (n, id) in entries.iter().enumerate() {
+            if entries[..n].contains(id) {
+                return Err(());
+            }
+            let row = preview
+                .rows
+                .iter()
+                .find(|r| r.entry == *id && r.kind == "low")
+                .ok_or(())?;
+            files.push((preview, row));
+        }
+    }
+    let deleting = erase || !targets.is_empty() || !files.is_empty();
+    let mut prompt = String::new();
+    if tree_count > 0 {
+        let mode = if erase {
+            "永久删除工作树及其 Git 登记，保留分支。"
+        } else {
+            "暂存工作树，可恢复，不释放空间。"
+        };
+        let scope = if allow_unmerged {
+            "包括未合入 main 或无法确认合并状态的分支。"
+        } else {
+            "仅限已合入 main 的分支。"
+        };
+        prompt.push_str(&format!(
+            "{mode}{scope}请确认工作树已停用。\n{}\n\n",
+            paths[..tree_count].join("\n")
+        ));
+    }
+    if !targets.is_empty() {
+        prompt.push_str(&format!(
+            "永久删除以下目录及全部内容，不限时间。下次构建可能需要重新编译或下载依赖。\n{}\n\n",
+            paths[tree_count..].join("\n")
+        ))
+    }
+    if !files.is_empty() {
+        prompt.push_str(&format!(
+            "永久清除以下临时文件，不进入回收站。\n{}\n\n",
+            files
+                .iter()
+                .map(|(p, r)| p.root().join(&r.relative).display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if prompt.encode_utf16().count() > 1750 {
+        return Err(());
+    }
+    let confirmed = if deleting {
+        prompt.push_str("请确认所选内容可以安全删除，删除后将无法恢复。");
+        confirm_deletion(&window, &prompt)
+    } else {
+        confirm_action(&window, &prompt, windows_sys::w!("确认暂存工作树"))
+    };
+    if !confirmed || !live() {
+        return Ok(None);
+    }
+    let image = image().map_err(|_| ())?;
+    let mut done = vec![];
+    for i in indices {
+        let t = &batch.trees[i];
+        let run = || -> witchup_core::Result<()> {
+            let repo = Selection::finished(std::path::Path::new(&t.main), true)?;
+            let path = std::path::Path::new(&t.path);
+            if erase {
+                TreeHold::remove_registered(path, repo, &d.dir, &image, &live, allow_unmerged)
+            } else {
+                TreeHold::prepare_manual(
+                    Selection::finished(path, true)?,
+                    repo,
+                    &d.dir,
+                    &image,
+                    &live,
+                    allow_unmerged,
+                )?
+                .apply(&live)
+            }
+        };
+        done.push(live() && run().is_ok())
+    }
+    for i in targets {
+        done.push(live() && batch.targets[i].remove(&d.dir, &live).is_ok())
+    }
+    for (preview, row) in files {
+        done.push(
+            live()
+                && preview
+                    .apply(&d.dir, &image, row)
+                    .and_then(|id| {
+                        api::Disposal::review(&d.dir, preview.root(), id, api::Mode::LowRisk)?
+                            .confirmed(&image, &live)?;
+                        Ok(())
+                    })
+                    .is_ok(),
+        );
+    }
+    Ok(Some(done))
 }

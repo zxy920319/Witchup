@@ -1020,6 +1020,13 @@ fn run_selected(
                     continue;
                 }
             }
+            if let Ok(summary) = &res {
+                let dir = desktop.dir.clone();
+                let id = summary.id;
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = witchup_core::space_page(&dir, id, "", "", false, 0);
+                });
+            }
             let stopped = !remaining.is_empty() && (!grant.active() || j.quitting || j.paused);
             j.pending_roots.clear();
             if stopped || !grant.active() || res.is_err() {

@@ -356,7 +356,7 @@ pub async fn cleanup_hold(
             files
         );
         let confirmed=if permanent {
-            let warning=format!("永久清除选中的 {} 个低风险文件？\n根目录：{}\n{}\n\n共 {} 字节。将先隔离再核验清除，不进入回收站，无法撤销。",rows.len(),preview.root().display(),files,rows.iter().map(|r|r.bytes).sum::<u64>());
+            let warning=format!("永久清除选中的 {} 个低风险文件？\n根目录：{}\n{}\n\n共 {} 字节。不进入回收站。请确认所选内容可以安全删除，删除后将无法恢复。",rows.len(),preview.root().display(),files,rows.iter().map(|r|r.bytes).sum::<u64>());
             confirm_deletion(&window,&warning)
         }else{confirm(msg)};
         if !confirmed {

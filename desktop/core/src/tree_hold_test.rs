@@ -725,5 +725,38 @@ fn local_merged_roundtrip() -> Result<()> {
     )?
     .apply(&|| true)?;
     assert_eq!(fs::read(tree.join("hello.txt"))?, b"next");
+    TreeHold::prepare_manual(
+        Selection::finished(&tree, true)?,
+        Selection::finished(&repo, true)?,
+        dir,
+        &image,
+        &|| true,
+        true,
+    )?
+    .delete_manual(&|| true)?;
+    assert!(!tree.exists());
+    assert!(repo.join(".git/refs/heads/task").exists());
+    assert_eq!(crate::review::registrations(&repo)?.len(), 1);
+    let nested = repo.join(".witchup/worktrees/example");
+    git(
+        &repo,
+        &["worktree", "add", "-b", "example", nested.to_str().unwrap()],
+    );
+    let remove = || {
+        TreeHold::remove_registered(
+            &nested,
+            Selection::finished(&repo, true)?,
+            dir,
+            &image,
+            &|| true,
+            false,
+        )
+    };
+    fs::write(nested.join("hello.txt"), b"dirty")?;
+    assert!(remove().is_err());
+    fs::write(nested.join("hello.txt"), b"fixture")?;
+    remove()?;
+    assert!(!nested.exists());
+    assert!(repo.join(".git/refs/heads/example").exists());
     Ok(())
 }

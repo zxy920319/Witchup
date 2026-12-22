@@ -86,3 +86,26 @@ it("drops a pending directory result on scope change, then retries a stalled rea
   expect(v.text()).not.toContain("NaN");
   v.unmount();
 });
+
+it("returns to the cached treemap and invalidates on a new scan", async () => {
+  const MapView = (await import("../src/ScanTreemap.vue")).default;
+  call
+    .mockResolvedValueOnce([folder])
+    .mockResolvedValueOnce([file])
+    .mockResolvedValueOnce([]);
+  const v = mount(MapView, {
+    props: { id: 1, size: (n: number | null) => String(n) },
+  });
+  await vi.advanceTimersByTimeAsync(1);
+  await v.get(".canvas button").trigger("click");
+  await vi.advanceTimersByTimeAsync(1);
+  await v.get(".inv-bar button").trigger("click");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(v.text()).toContain(folder.name);
+  await v.setProps({ id: 2 });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(v.text()).not.toContain(folder.name);
+  v.unmount();
+});

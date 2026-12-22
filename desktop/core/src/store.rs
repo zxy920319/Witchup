@@ -156,6 +156,9 @@ pub(crate) fn inventory(dir: &Path) -> Result<Connection> {
  CREATE INDEX IF NOT EXISTS by_digest ON entries(run,digest);
  CREATE TABLE IF NOT EXISTS quick_journal(run INTEGER PRIMARY KEY,data BLOB NOT NULL,digest BLOB NOT NULL,listed INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS checkpoint(run INTEGER PRIMARY KEY,files INTEGER,bytes INTEGER);
+ CREATE TABLE IF NOT EXISTS space_layers(run INTEGER,prefix TEXT,page TEXT,PRIMARY KEY(run,prefix));
+ CREATE TRIGGER IF NOT EXISTS forget_layers AFTER DELETE ON checkpoint BEGIN DELETE FROM space_layers WHERE run=OLD.run; END;
+
  CREATE TABLE IF NOT EXISTS discovery_markers(run INTEGER,parent TEXT,name TEXT,kind TEXT,PRIMARY KEY(run,parent,name));
  CREATE TRIGGER IF NOT EXISTS forget_markers AFTER DELETE ON checkpoint BEGIN DELETE FROM discovery_markers WHERE run=OLD.run; END;
  CREATE TABLE IF NOT EXISTS mft_usage(run INTEGER PRIMARY KEY,used INTEGER NOT NULL);
@@ -454,6 +457,15 @@ pub(crate) fn snapshot<T>(
     archive: bool,
     read: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
 ) -> Result<T> {
+    snapshot_read(dir, id, archive, false, read)
+}
+fn snapshot_read<T>(
+    dir: &Path,
+    id: i64,
+    archive: bool,
+    cache: bool,
+    read: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+) -> Result<T> {
     let c = control(dir)?;
     let idx = inventory(dir)?;
     let valid = c
@@ -484,12 +496,126 @@ pub(crate) fn snapshot<T>(
         return Err("rebuild required".into());
     }
 
-    read(&tx)
+    let value = read(&tx)?;
+    if cache {
+        tx.commit()?;
+    }
+    Ok(value)
 }
 
 const MODEL_CATEGORIES: &str = "('model','model_partial','model_disabled','model_blob')";
 
-#[derive(Serialize, Debug)]
+// Read the covering size index once for the top layers. Only the first 51
+// individual files can make the first page (the index is ordered by size/name).
+#[derive(Default)]
+struct Layer {
+    total: u64,
+    files: Vec<SpaceEntry>,
+    children: std::collections::HashMap<String, (u64, u64)>,
+}
+impl Layer {
+    fn add(&mut self, tail: &str, n: u64) {
+        self.total += n;
+        if let Some((child, _)) = tail.split_once('\\') {
+            let value = if let Some(value) = self.children.get_mut(child) {
+                value
+            } else {
+                self.children.entry(child.into()).or_default()
+            };
+            value.0 += n;
+            value.1 += 1;
+        } else if self.files.len() < 51 {
+            self.files.push(SpaceEntry {
+                name: tail.into(),
+                folder: false,
+                files: 1,
+                bytes: n,
+                total: 0,
+            })
+        }
+    }
+    fn page(mut self) -> Vec<SpaceEntry> {
+        self.files.extend(
+            self.children
+                .into_iter()
+                .map(|(name, (bytes, files))| SpaceEntry {
+                    name,
+                    folder: true,
+                    bytes,
+                    files,
+                    total: 0,
+                }),
+        );
+        self.files.sort_unstable_by(|a, b| {
+            b.bytes
+                .cmp(&a.bytes)
+                .then(a.name.cmp(&b.name))
+                .then(a.folder.cmp(&b.folder))
+        });
+        self.files.truncate(51);
+        for e in &mut self.files {
+            e.total = self.total
+        }
+        self.files
+    }
+}
+fn map_layer(tx: &rusqlite::Transaction<'_>, id: i64, key: &str) -> Result<Vec<SpaceEntry>> {
+    if let Some(json) = tx
+        .query_row(
+            "SELECT page FROM space_layers WHERE run=? AND prefix=?",
+            params![id, key],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        return Ok(serde_json::from_str(&json)?);
+    }
+    let mut layers = std::collections::HashMap::<String, Layer>::new();
+    let mut top = Layer::default();
+    let mut stmt=tx.prepare(if key.is_empty(){
+ "SELECT path,bytes FROM entries INDEXED BY by_size WHERE run=?1 ORDER BY bytes DESC,path"
+ }else{
+ "SELECT path,bytes FROM entries WHERE run=?1 AND path>=?2 AND path<?3 ORDER BY bytes DESC,path"
+ })?;
+    let end = format!("{}]", key.trim_end_matches('\\'));
+    let mut rows = if key.is_empty() {
+        stmt.query([id])?
+    } else {
+        stmt.query(params![id, key, end])?
+    };
+    while let Some(row) = rows.next()? {
+        let path = row.get_ref(0)?.as_str()?;
+        let n = row.get::<_, u64>(1)?;
+        let tail = path.strip_prefix(key).ok_or("invalid path range")?;
+        top.add(tail, n);
+        if key.is_empty() {
+            for (i, _) in path.match_indices('\\').take(2) {
+                let prefix = &path[..=i];
+                if let Some(layer) = layers.get_mut(prefix) {
+                    layer.add(&path[i + 1..], n)
+                } else if layers.len() < 512 {
+                    let mut layer = Layer::default();
+                    layer.add(&path[i + 1..], n);
+                    layers.insert(prefix.into(), layer);
+                }
+            }
+        }
+    }
+    drop(rows);
+    let page = top.page();
+    let mut put = tx.prepare("INSERT OR REPLACE INTO space_layers VALUES(?,?,?)")?;
+    if put
+        .execute(params![id, key, serde_json::to_string(&page)?])
+        .is_ok()
+    {
+        for (prefix, layer) in layers {
+            let _ = put.execute(params![id, prefix, serde_json::to_string(&layer.page())?]);
+        }
+    }
+    Ok(page)
+}
+
+#[derive(Serialize, serde::Deserialize, Debug)]
 pub struct SpaceEntry {
     pub name: String,
     pub folder: bool,
@@ -520,6 +646,9 @@ pub fn space_page(
     };
     if filter.len() > 512 || filter.contains('\0') {
         return Err("invalid filter".into());
+    }
+    if filter.is_empty() && !models_only && offset == 0 {
+        return snapshot_read(dir, id, false, true, |tx| map_layer(tx, id, &key));
     }
     published(dir, id, |tx| {
         let mut stmt = tx.prepare(&format!(
@@ -561,6 +690,14 @@ mod tests {
         let db = inventory(dir.path())?;
         db.execute_batch(r"INSERT INTO entries VALUES (1,'a%\内\one',5,5,'model',zeroblob(32)), (1,'a%\two',5,5,'other',zeroblob(32)), (1,'abc\three',5,5,'other',randomblob(32)), (1,'four',5,5,'other',NULL), (1,'five',6,6,'other',NULL);
 INSERT INTO checkpoint VALUES(1,5,26);")?;
+        let map = space_page(dir.path(), 1, "", "", false, 0)?;
+        assert_eq!(map[0].name, "a%");
+        assert_eq!(map[0].total, 26);
+        assert_eq!(space_page(dir.path(), 1, "a%", "", false, 0)?[0].files, 1);
+        assert_eq!(
+            space_page(dir.path(), 1, "a%\\内", "", false, 0)?[0].name,
+            "one"
+        );
         let root = folders(dir.path(), 1, "", 0)?;
         assert_eq!(root.len(), 3);
         assert_eq!(
@@ -580,6 +717,11 @@ INSERT INTO checkpoint VALUES(1,5,26);")?;
         );
         assert!(folders(dir.path(), 2, "", 0).is_err());
         db.execute("DELETE FROM entries", [])?;
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM space_layers", [], |r| r
+                .get::<_, usize>(0))?,
+            0
+        );
         assert!(folders(dir.path(), 1, "", 0).is_err());
         Ok(())
     }
@@ -648,4 +790,28 @@ INSERT INTO checkpoint VALUES(1,5,26);")?;
         assert!(page(dir.path(), 1, "", 0).is_err());
         Ok(())
     }
+}
+
+#[test]
+#[ignore]
+fn profile_local_snapshot() -> Result<()> {
+    let path = std::env::var("WUMODE_BENCH_DB")?;
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.execute_batch(
+        "CREATE TEMP TABLE space_layers(run INTEGER,prefix TEXT,page TEXT,PRIMARY KEY(run,prefix))",
+    )?;
+    let tx = db.unchecked_transaction()?;
+    let id = std::env::var("WUMODE_BENCH_ID")?.parse::<i64>()?;
+    let mut k = String::new();
+    for _ in 0..3 {
+        let now = std::time::Instant::now();
+        let page = map_layer(&tx, id, &k)?;
+        eprintln!("page {:?} rows {}", now.elapsed(), page.len());
+        let now = std::time::Instant::now();
+        assert_eq!(map_layer(&tx, id, &k)?.len(), page.len());
+        eprintln!("cached {:?}", now.elapsed());
+        k.push_str(&page.iter().find(|e| e.folder).ok_or("end")?.name);
+        k.push('\\');
+    }
+    Ok(())
 }

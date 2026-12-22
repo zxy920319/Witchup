@@ -503,3 +503,46 @@ impl CheckoutRemoval {
         Ok(())
     }
 }
+
+impl TreeHold<'_> {
+    pub fn delete_manual(self, live: &dyn Fn() -> bool) -> Result<()> {
+        if self.recovery || self.execution.is_some() || !live() {
+            return Err("invalid removal".into());
+        }
+        cleanup::audited(self.state, "checkout".into(), "tree_delete", || {
+            let mut plan = self;
+            let tree = plan.selected.root.clone();
+            let admin = plan.before.admin.clone();
+            let admin_id = checkout_identity(&open(&admin, true)?)?;
+            let mut entries = Vec::new();
+            inventory(&tree, None, &mut entries, 0)?;
+            inventory(&admin, Some(&admin), &mut entries, 0)?;
+            let mut fence = plan.before.fence;
+            fence.release_tree(&tree)?;
+            fence.release_tree(&admin)?;
+            // Keep the main repository and branch tips pinned. Release only directory
+            // handles that would conflict with DELETE access on the two roots.
+            plan.selected._pins.pop();
+
+            plan.before
+                ._pins
+                .retain(|f| checkout_identity(f).ok() != Some(admin_id));
+            let handles = entries
+                .into_iter()
+                .map(Entry::pin)
+                .collect::<Result<Vec<_>>>()?;
+
+            let mut db = control(plan.state)?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if !live() || !fence.unchanged() || tx.query_row("SELECT EXISTS(SELECT 1 FROM checkout_assignments WHERE root=?1 UNION ALL SELECT 1 FROM tree_holds WHERE root=?1)",[plan.root],|r|r.get::<_,bool>(0))? {return Err("changed".into())}
+            for handle in handles {
+                delete_pinned(handle)?;
+            }
+            if !absent(&tree) || !absent(&admin) {
+                return Err("verify removal".into());
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+}
