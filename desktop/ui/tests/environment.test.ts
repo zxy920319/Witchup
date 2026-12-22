@@ -167,3 +167,38 @@ it("rejects a response labelled with another project even if the request is curr
   expect(v.text()).toContain("无法完成核对");
   v.unmount();
 });
+
+it("keeps an invalid config for correction, clears it on success and scans on request", async () => {
+  const call = vi
+    .mocked(invoke)
+    .mockReset()
+    .mockRejectedValueOnce("config_invalid")
+    .mockResolvedValueOnce({ run: 1, items: [] })
+    .mockResolvedValueOnce(true);
+  const v = mount(Environment, {
+    props: { id: 1, quick: true, ranges: ["demo"] },
+  });
+  expect(v.text()).toContain("快速扫描 · demo");
+  const input = v.get("textarea");
+  await input.setValue("{");
+  await v.get("[data-env-review]").trigger("click");
+  await flushPromises();
+  expect(input.element.value).toBe("{");
+  expect(v.text()).toContain("修正 JSON");
+  await input.setValue("{}");
+  await v.get("[data-env-review]").trigger("click");
+  await flushPromises();
+  expect(input.element.value).toBe("");
+  expect(v.text()).toContain("未发现");
+  await v
+    .findAll("button")
+    .find((b) => b.text().includes("常规扫描"))!
+    .trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith(
+    "pick_scan",
+    expect.objectContaining({ regular: true, hash: false }),
+  );
+  expect(v.emitted("refresh")).toHaveLength(1);
+  v.unmount();
+});

@@ -218,20 +218,12 @@ fn project(dir: &Path, run: i64) -> Result<([u8; 32], Skills)> {
         .finalize()
         .into();
     let skills = store::published(dir, run, |tx| {
-        let mut query=tx.prepare("SELECT path,hex(digest) FROM entries WHERE run=? AND lower(path) LIKE '%skill.md' ORDER BY path LIMIT 513")?;
+        let mut query=tx.prepare("SELECT path,hex(digest) FROM entries WHERE run=? AND (lower(path)='skill.md' OR lower(substr(path,-9))=char(92)||'skill.md') ORDER BY path LIMIT 513")?;
         let mut result = Skills::new();
         for row in query.query_map([run], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })? {
             let (name, hash) = row?;
-            let parts = name.split('\\').collect::<Vec<_>>();
-            if !parts
-                .last()
-                .is_some_and(|n| n.eq_ignore_ascii_case("skill.md"))
-                || parts.len() < 2
-            {
-                continue;
-            }
             if name.len() > 512 || result.len() >= 512 {
                 return Err("limit".into());
             }
@@ -303,7 +295,11 @@ pub fn review(dir: &Path, run: i64, raw: &str) -> Result<Environment> {
         }
         items.push(Item {
             kind: "skill",
-            name: label(path.rsplit('\\').nth(1).ok_or("missing name")?),
+            name: path
+                .rsplit('\\')
+                .nth(1)
+                .map(label)
+                .unwrap_or_else(|| "根目录 SKILL.md".into()),
             origin: display(path),
             state: "已发现",
             flags,

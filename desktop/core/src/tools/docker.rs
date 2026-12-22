@@ -74,6 +74,11 @@ pub struct Item {
     #[serde(skip)]
     stamp: Option<String>,
 }
+pub struct Maintenance {
+    pub status: &'static str,
+    pub before: Vec<[String; 4]>,
+    pub after: Option<Inventory>,
+}
 #[derive(Serialize)]
 pub struct Inventory {
     pub rows: Vec<Item>,
@@ -275,12 +280,8 @@ impl Inventory {
         active: impl Fn() -> bool,
         confirm: impl FnOnce(&str) -> bool,
     ) -> Result<&'static str> {
-        if !matches!(days, 1 | 3 | 7 | 30 | 90 | 180) {
-            return Err("invalid age".into());
-        }
-        cli(&active, |q| {
-            self.perform(q, dir, None, days, &active, confirm)
-        })
+        self.maintain(dir, None, days, active, confirm)
+            .map(|r| r.status)
     }
     pub fn apply(
         &self,
@@ -289,8 +290,22 @@ impl Inventory {
         active: impl Fn() -> bool,
         confirm: impl FnOnce(&str) -> bool,
     ) -> Result<&'static str> {
+        self.maintain(dir, index, 30, active, confirm)
+            .map(|r| r.status)
+    }
+    pub fn maintain(
+        &self,
+        dir: &Path,
+        index: Option<usize>,
+        days: u16,
+        active: impl Fn() -> bool,
+        confirm: impl FnOnce(&str) -> bool,
+    ) -> Result<Maintenance> {
+        if !matches!(days, 1 | 3 | 7 | 30 | 90 | 180) {
+            return Err("invalid age".into());
+        }
         cli(&active, |q| {
-            self.perform(q, dir, index, 30, &active, confirm)
+            self.perform(q, dir, index, days, &active, confirm)
         })
     }
     fn perform(
@@ -301,7 +316,7 @@ impl Inventory {
         days: u16,
         active: &dyn Fn() -> bool,
         confirm: impl FnOnce(&str) -> bool,
-    ) -> Result<&'static str> {
+    ) -> Result<Maintenance> {
         let valid = || active() && self.at.elapsed().as_secs() < 120;
         if !valid() || engine(q)? != self.engine {
             return Err("expired".into());
@@ -339,7 +354,11 @@ impl Inventory {
             ),
         };
         if !valid() || !confirm(&label) || !valid() {
-            return Ok("cancelled");
+            return Ok(Maintenance {
+                status: "cancelled",
+                before: vec![],
+                after: None,
+            });
         }
         let mut fresh = inspect(q)?;
         fresh.load_protection(dir)?;
@@ -401,7 +420,12 @@ impl Inventory {
             "UPDATE docker_actions SET status=? WHERE rowid=?",
             rusqlite::params![status, key],
         )?;
-        Ok(status)
+        let verified = matches!(status, "removed" | "pruned");
+        Ok(Maintenance {
+            status,
+            before: fresh.totals,
+            after: verified.then_some(after),
+        })
     }
 }
 #[cfg(test)]

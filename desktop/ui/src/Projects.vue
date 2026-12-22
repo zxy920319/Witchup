@@ -1,7 +1,20 @@
 <script setup lang="ts">
-import { computed, ref, onBeforeUnmount } from "vue";
+import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-const props = defineProps<{ scan: number | null }>();
+import DuplicateCheck from "./DuplicateCheck.vue";
+const props = defineProps<{
+  scan: number | null;
+  partial?: boolean;
+  content?: boolean;
+  scanning?: boolean;
+}>();
+const emit = defineEmits<{ refresh: []; added: [] }>();
+const hasRoot = computed(
+  () =>
+    !!data.value?.choices.some(
+      (c) => c.label && c.id.join() === root.value?.join(),
+    ),
+);
 type Revision = { id: number[]; version: number };
 type Project = Revision & { name: string; root: number[]; archived: boolean };
 type Page = {
@@ -37,6 +50,22 @@ const unchanged = computed(
     ),
 );
 let generation = 0;
+defineExpose({
+  editing: computed(() => !!rev.value),
+  updateChoices(choices: View["choices"]) {
+    if (!data.value) return;
+    data.value.choices = choices;
+    if (!hasRoot.value) reset();
+  },
+});
+watch(
+  () => props.scan,
+  () => {
+    generation++;
+    reset();
+    error.value = "";
+  },
+);
 function clear() {
   generation++;
   data.value = undefined;
@@ -44,6 +73,7 @@ function clear() {
   select();
 }
 function select(item?: Project) {
+  mode.value = "files";
   rev.value = item ? { id: item.id, version: item.version } : null;
   root.value = item?.root ?? null;
   name.value = item?.name ?? "";
@@ -54,7 +84,13 @@ function reset() {
   offset.value = 0;
   if (data.value) data.value.page = null;
 }
-async function run(kind: string, start = 0) {
+async function scanProject(id: number[]) {
+  if (
+    await invoke<boolean>("scan_choice", { id, hash: false, reconcile: false })
+  )
+    emit("refresh");
+}
+async function run(kind: string, start = 0, scanAfter = false) {
   if (busy.value || (["archive", "search"].includes(kind) && !unchanged.value))
     return;
   const seq = ++generation;
@@ -75,20 +111,49 @@ async function run(kind: string, start = 0) {
                 filter: filter.value,
                 offset: start,
                 folders: mode.value === "folders",
-                duplicates: false,
+                duplicates: mode.value === "duplicates" && !!props.content,
               },
             }
           : { kind };
   try {
+    if (kind === "add" && data.value) {
+      const ids = data.value.choices.map((c) => c.id.join());
+      const choices = await invoke<View["choices"]>("scan_choices", {
+        action: { kind: "add" },
+      });
+      if (seq !== generation || !data.value) return;
+      data.value.choices = choices;
+      emit("added");
+      root.value =
+        choices.find((c) => !ids.includes(c.id.join()))?.id ?? root.value;
+      return;
+    }
+    if (kind === "scan" && root.value) {
+      await scanProject(root.value);
+      return;
+    }
     const result = await invoke<View>("project_index", { action });
     if (seq !== generation) return;
     data.value = result;
     offset.value = start;
-    if (kind !== "search") select();
+    if (kind === "save") {
+      const saved = result.items.find(
+        (p) =>
+          !p.archived &&
+          p.root.join() === root.value?.join() &&
+          p.name === name.value &&
+          (!rev.value || p.id.join() === rev.value.id.join()),
+      );
+      select(saved);
+      if (scanAfter && saved) await scanProject(saved.root);
+    } else if (kind !== "search") select();
   } catch (e) {
     if (seq === generation) {
-      clear();
-      error.value = String(e);
+      error.value =
+        String(e) +
+        (kind === "search" || kind === "scan"
+          ? "。请单独扫描项目目录。若目录已移动或被替换，请改绑或归档。"
+          : "");
     }
   } finally {
     busy.value = false;
@@ -141,6 +206,7 @@ onBeforeUnmount(() => {
           placeholder="项目名称"
           @input="reset"
         />
+        <button @click="run('add')">添加目录</button>
         <select v-model="root" @change="reset">
           <option :value="null">选择已保存目录</option>
           <option
@@ -152,15 +218,29 @@ onBeforeUnmount(() => {
             {{ c.label || "不可读" }}
           </option>
         </select>
-        <button :disabled="!root || !name.trim()" @click="run('save')">
+        <button :disabled="!hasRoot || !name.trim()" @click="run('save')">
           {{ rev ? "更新登记" : "保存登记" }}
+        </button>
+        <button
+          :disabled="scanning || !hasRoot || !name.trim()"
+          @click="run('save', 0, true)"
+        >
+          保存并扫描
         </button>
         <button v-if="rev" :disabled="!unchanged" @click="run('archive')">
           归档
         </button>
       </div>
       <p v-if="rev && !unchanged">请先保存登记，或重新选择原项目后查询。</p>
-      <div v-if="rev && unchanged" class="tools">
+      <p v-if="rev && !hasRoot" role="alert">
+        登记目录已失效，请选择其他目录改绑并保存，或归档项目。
+      </p>
+      <p v-if="rev && unchanged && hasRoot && scan">
+        当前快照 #{{ scan
+        }}{{ partial ? " · 部分完成" : "" }}，仅可查询匹配的单项目范围。
+      </p>
+      <div v-if="rev && unchanged && hasRoot" class="tools">
+        <button :disabled="scanning" @click="run('scan')">扫描此项目</button>
         <select
           v-model="mode"
           @change="
@@ -170,19 +250,35 @@ onBeforeUnmount(() => {
         >
           <option value="files">文件</option>
           <option value="folders">子目录</option>
+          <option value="duplicates">重复项</option>
         </select>
         <input
+          v-if="mode !== 'duplicates' || content"
           v-model="filter"
           :placeholder="
             mode === 'folders' ? '目录前缀，以反斜杠结尾' : '筛选文件路径'
           "
           @input="reset"
         />
-        <button data-query :disabled="!scan" @click="run('search')">
+        <button data-query :disabled="!scan || scanning" @click="run('search')">
           查询已登记范围
         </button>
       </div>
-      <template v-if="data.page">
+      <template v-if="data.page && mode === 'duplicates' && !content && scan">
+        <p>扫描 #{{ scan }} 未保存内容摘要。可单独授权核对本项目的重复文件。</p>
+        <DuplicateCheck
+          :id="scan"
+          folder=""
+          :models="false"
+          :partial="!!partial"
+          :size="(n) => (n == null ? '未知' : n.toLocaleString() + ' 字节')"
+          @close="reset"
+        />
+      </template>
+      <template v-else-if="data.page">
+        <p v-if="!data.page.files.length && !data.page.folders.length">
+          没有匹配项
+        </p>
         <p>
           {{ data.page.device }} · 扫描 #{{ scan }}
           <span v-if="data.page.change"
@@ -193,7 +289,9 @@ onBeforeUnmount(() => {
         </p>
         <ul>
           <li v-for="r in data.page.files" :key="r.path">
-            {{ r.path }} · {{ r.bytes }} 字节
+            {{ r.path }} · {{ r.bytes }} 字节{{
+              r.duplicate ? " · 重复项" : ""
+            }}
           </li>
           <li v-for="r in data.page.folders" :key="r.name">
             {{ r.name || "目录直属文件" }} · {{ r.files }} 项 ·

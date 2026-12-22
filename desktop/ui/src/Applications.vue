@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {cacheError,cacheResult} from "./cacheFeedback";
 import { computed, ref, onBeforeUnmount, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Boxes, Search } from "@lucide/vue";
@@ -56,11 +57,9 @@ async function applyCache() {
       after: number | null;
     } | null>("cache_apply", { kind: kind.value });
     if (id !== generation) return;
-    receipt.value = !r
-      ? "已取消，未运行命令"
-      : `退出码 ${r.code ?? "未知"} · ${r.after === null ? "变化未确认" : (r.before >= r.after ? "减少 " : "增加 ") + Math.abs(r.before - r.after) + " 字节"}`;
-  } catch {
-    if (id === generation) error.value = "未确认执行结果，请重新核对缓存。";
+    receipt.value = cacheResult(r);
+  } catch (e) {
+    if (id === generation) error.value = cacheError(e);
   } finally {
     busy.value = false;
   }
@@ -77,10 +76,8 @@ async function preview() {
       kind: kind.value,
     });
     if (id === generation && result) cache.value = result;
-  } catch {
-    if (id === generation)
-      error.value =
-        "无法预览。请检查默认缓存位置、环境重定向或文件 Worker 是否可用。";
+  } catch(e) {
+    if(id===generation) error.value=cacheError(e);
   } finally {
     busy.value = false;
   }

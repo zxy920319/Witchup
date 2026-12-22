@@ -40,7 +40,7 @@ fn isolated_scope_baselines() -> Result<()> {
         (3, 1, ["kept", "added"]),
     ] {
         c.execute(
-            "INSERT INTO scans(id,status,files,bytes) VALUES(?,'complete',2,2)",
+            "INSERT INTO scans(id,status,files,bytes) VALUES(?,'complete',4,4)",
             [run],
         )?;
         c.execute("INSERT INTO scan_policy VALUES(?,3)", [run])?;
@@ -48,15 +48,24 @@ fn isolated_scope_baselines() -> Result<()> {
             "INSERT INTO baselines(id,scope) VALUES(?,?)",
             rusqlite::params![run, [marker as u8; 32]],
         )?;
+        inventory.execute(
+            "INSERT INTO entries VALUES(?,'SKILL.md',1,1,'other',NULL)",
+            [run],
+        )?;
+        inventory.execute(
+            "INSERT INTO entries VALUES(?,'notSkill.md',1,1,'other',NULL)",
+            [run],
+        )?;
         for name in names {
             inventory.execute(
                 "INSERT INTO entries VALUES(?,?,1,1,'other',randomblob(32))",
                 rusqlite::params![run, format!(r"skills\{name}\SKILL.md")],
             )?;
         }
-        inventory.execute("INSERT INTO checkpoint VALUES(?,2,2)", [run])?;
+        inventory.execute("INSERT INTO checkpoint VALUES(?,4,4)", [run])?;
         let result = review(dir, run, "")?;
-        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.items.len(), 3);
+        assert!(result.items.iter().any(|i| i.name == "根目录 SKILL.md"));
         if run == 3 {
             assert_eq!(result.added, [r"skills\added\SKILL.md"]);
             assert_eq!(result.removed, [r"skills\removed\SKILL.md"]);
@@ -64,7 +73,7 @@ fn isolated_scope_baselines() -> Result<()> {
         } else {
             assert!(!result.baseline);
             assert!(!save(dir, run, |_| false)?);
-            assert!(save(dir, run, |n| n == 2)?);
+            assert!(save(dir, run, |n| n == 3)?);
         }
     }
     assert!(review(dir, 2, "").is_err());

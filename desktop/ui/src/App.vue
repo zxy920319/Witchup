@@ -364,6 +364,7 @@ async function protection() {
   await nextTick();
   cleanupPanel.value?.protection();
 }
+const projectPanel = ref<InstanceType<typeof Projects>>();
 const savedPanel = ref<InstanceType<typeof ScanChoices>>();
 watch(savedPanel, (panel) => {
   if (panel && activePane.value === "scope") panel.show();
@@ -376,6 +377,7 @@ async function scopePanel() {
 watch(
   () => store.latest?.id,
   (id, prev) => {
+    if (activePane.value==="scope" && projectPanel.value?.editing) return;
     if (id && prev !== id && !store.state.busy) {
       pane.value = "results";
       category.value = "map";
@@ -831,7 +833,11 @@ onUnmounted(() => {
   />
   <Environment
     v-else-if="section === 'environment'"
-    :reason="scanReason"
+    :reason="store.state.failure ? '最近扫描中断，请重新扫描' : scanReason"
+    :quick="store.latest?.quick"
+    :ranges="store.latest?.ranges"
+    :scanning="store.busy"
+    @refresh="store.refresh()"
     @rescan="selectScanScope"
     :id="store.latest?.id ?? null"
     :key="store.latest?.id"
@@ -1029,7 +1035,7 @@ onUnmounted(() => {
         ref="savedPanel"
         :catalog="catalogPanel"
         :scan-id="store.last?.id"
-        @changed="diskPanel?.reconcileChoices($event)"
+        @changed="diskPanel?.reconcileChoices($event);projectPanel?.updateChoices($event)"
         :hash="hash"
         :reconcile="reconcile"
       />
@@ -1063,7 +1069,12 @@ onUnmounted(() => {
     <Projects
       v-show="activePane === 'scope'"
       v-if="!historyView && !store.archived"
-      :key="store.last?.id"
+      ref="projectPanel"
+      :scanning="store.busy"
+      @added="savedPanel?.show()"
+      :partial="store.latest?.status==='partial'"
+      :content="store.latest?.content_check"
+      @refresh="store.refresh()"
       :scan="store.latest?.id ?? null"
     />
 
