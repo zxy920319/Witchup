@@ -3,9 +3,11 @@
 use serde::Serialize;
 mod counters;
 mod listeners;
+pub mod mqtt;
 pub mod ollama;
 mod performance;
 mod services;
+pub mod timeline;
 pub mod tree;
 use counters::{Network, Volume};
 use services::Services;
@@ -83,6 +85,9 @@ pub struct Local {
     previous: Option<Cpu>,
     cached: Option<(Instant, Reading)>,
     history: VecDeque<Reading>,
+    timeline: timeline::Timeline,
+    broker: Option<mqtt::Broker>,
+    stop_host: Option<tokio::sync::oneshot::Sender<()>>,
     network: Option<Network>,
     services: services::Poll,
     performance: Option<performance::Sampler>,
@@ -137,6 +142,9 @@ impl Local {
         self.previous = None;
         self.cached = None;
         self.history.clear();
+        self.timeline = Default::default();
+        self.broker = None;
+        self.stop_host = None;
         self.network = None;
         self.services = services::Poll::default();
         self.performance = None;
@@ -341,6 +349,7 @@ impl Local {
             process_count: raw.process_count,
         };
         self.cached = Some((now, reading));
+        self.timeline.record(reading);
         self.history.push_front(reading);
         self.history.truncate(30);
         Some(reading)

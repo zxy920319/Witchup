@@ -630,7 +630,7 @@ onUnmounted(() => {
       :class="{ selected: !settings && section === 'monitor' }"
       @click="openMonitor()"
     >
-      <Activity />本机监控
+      <Activity />系统监控
     </button>
     <button
       data-stop-monitor

@@ -9,6 +9,8 @@ local-rc = []
 native-pair-test = []
 
 [dependencies]
+rumqttc = {version="0.25.1",default-features=false,features=["use-native-tls"]}
+tokio = {version="1",features=["time","macros","sync"]}
 png = "0.18"
 base64 = "0.23"
 url = "2"

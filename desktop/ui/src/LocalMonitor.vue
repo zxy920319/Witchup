@@ -8,6 +8,8 @@ import ProcessTree from "./ProcessTree.vue";
 import LocalModels from "./LocalModels.vue";
 import CpuExplanation from "./CpuExplanation.vue";
 import ServiceList, { type ServiceSnapshot } from "./ServiceList.vue";
+import SystemOverview from "./SystemOverview.vue";
+import MonitorBroker from "./MonitorBroker.vue";
 defineProps<{
   visible?: boolean;
   busy?: boolean;
@@ -86,7 +88,10 @@ const progress = computed(() => {
   return activeRequests(cards);
 });
 
-const services = ref(true),
+const brokerForm=ref<InstanceType<typeof MonitorBroker>>()
+const hostEnabled=ref(false)
+const expanded=ref(false)
+const services = ref(false),
   performanceCounters = ref(true);
 const threshold = ref(10);
 const observedAt = ref(0);
@@ -241,6 +246,8 @@ async function release(g: number) {
   }
 }
 function stop() {
+  expanded.value=false;
+  hostEnabled.value=false;
   showTasks.value = false;
   if (releasing.value !== undefined) {
     if (stopFailed.value) void release(releasing.value);
@@ -319,7 +326,7 @@ async function start() {
       } else if (generation === id) {
         generation = undefined;
         stop();
-        message.value = "本机监控已停止，趋势已清空。";
+        message.value = "本机监控已停止，订阅和趋势已清空。";
       } else early = id;
     };
     if (
@@ -327,9 +334,15 @@ async function start() {
       ["gpu", "read", "write"].includes(metric.value)
     )
       metric.value = "cpu";
+    let remote
+    try {remote=brokerForm.value?.config()}
+    catch{stop();message.value="请检查 MQTT 代理地址和状态主题，或取消勾选仅查看本机。";return}
+    hostEnabled.value=!!remote
     const g = await Promise.race([
       invoke<number | null>("start_local", {
         revoked,
+        broker:remote?.broker??null,
+        saved:remote?.saved??false,
         scope: {
           services: services.value,
           performance: performanceCounters.value,
@@ -345,7 +358,7 @@ async function start() {
     }
     if (g == null) {
       stop();
-      message.value = "窗口不可见，未开始采样。";
+      message.value = remote?"无法开启，请检查 MQTT 地址、主题与已保存配置，或取消勾选仅查看本机。":"窗口不可见，未开始采样。";
       return;
     }
     generation = g;
@@ -395,8 +408,8 @@ const time = (n: number) =>
   <main>
     <header>
       <div>
-        <h1>本机监控</h1>
-        <span>Windows · 只读系统计数 · 前台每 2 秒，关窗后每 10 秒</span>
+        <h1>系统监控</h1>
+        <span>本机每 2 秒更新 · 隐藏到托盘后每 10 秒更新</span>
       </div>
       <button data-monitor-stop class="outline" v-if="enabled" @click="stop">
         <Square />停止并清空
@@ -418,6 +431,9 @@ const time = (n: number) =>
       {{ stopStatus || message }}
     </div>
     <template v-if="latest">
+      <SystemOverview :latest="latest" :stale="stale" :visible="visible" :host="hostEnabled" :gpu="performanceCounters" />
+      <details @toggle="expanded=($event.target as HTMLDetailsElement).open">
+      <summary>本机采样详情</summary>
       <div class="stats">
         <div>
           <span>CPU 使用率</span
@@ -546,7 +562,7 @@ const time = (n: number) =>
         </div>
       </section>
       <ProcessTree
-        v-if="visible !== false && !stale && generation != null"
+        v-if="expanded && visible !== false && !stale && generation != null"
         :key="generation"
         :generation="generation"
       />
@@ -566,7 +582,7 @@ const time = (n: number) =>
         <div>
           <h2>本机模型</h2>
           <LocalModels
-            v-if="visible !== false && !stale && generation != null"
+            v-if="expanded && visible !== false && !stale && generation != null"
             :key="generation"
             :generation="generation"
             :now="observedAt"
@@ -637,6 +653,7 @@ const time = (n: number) =>
           </tbody>
         </table>
       </section>
+      </details>
     </template>
     <section v-else class="empty">
       <Activity />
@@ -649,6 +666,10 @@ const time = (n: number) =>
               : "尚未开启监控"
         }}
       </h2>
+      <span>无需连接 Hub 即可查看本机资源。</span>
+      <fieldset :disabled="enabled" class="broker"><MonitorBroker ref="brokerForm"/></fieldset>
+      <span>历史仅在本次监控期间保留，最长 24 小时。停止后清空。</span>
+      <details><summary>本机采样范围</summary>
       <span>基础监控读取 CPU、内存、进程总数、系统盘容量和物理网卡流量。</span>
       <fieldset :disabled="enabled">
         <legend>本次附加读数</legend>
@@ -671,15 +692,15 @@ const time = (n: number) =>
         >GPU
         计数按引擎汇总，不保存进程标识。不连接应用，不读取会话或网络内容。</span
       >
-      <span>树莓派未配置，不采集远端数据。</span>
+      </details>
       <span
-        >切换页面后继续采样，关窗后每 10 秒采样。仅在内存保留最近 30
-        条，停止后清空。</span
+        >切换页面或隐藏到托盘后继续采样。</span
       >
     </section>
   </main>
 </template>
 <style scoped>
+.broker{width:min(100%,680px);min-width:0;border:none}summary{cursor:pointer;color:#6142b8;padding:12px 0}
 fieldset {
   border: 1px solid #ded9e9;
   border-radius: 10px;

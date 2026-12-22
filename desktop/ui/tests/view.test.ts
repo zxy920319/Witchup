@@ -97,6 +97,7 @@ it("keeps the metric, range and file filter through a round trip, with one activ
     await flushPromises();
     useInventory().filter = "demo";
     await view.get("[data-monitor]").trigger("click");
+    await view.get("[data-services]").setValue(true);
     await view.get("header button").trigger("click");
     await flushPromises();
     await view.get('input[aria-label="筛选服务"]').setValue("搜索");

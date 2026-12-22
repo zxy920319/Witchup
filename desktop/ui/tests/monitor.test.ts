@@ -295,6 +295,7 @@ it("stops a stalled first read and drops its late reply", async () => {
 it("expires cached counters, capacity and services independently between reads", async () => {
   vi.useFakeTimers();
   const v = mount(LocalMonitor);
+  await v.get("[data-services]").setValue(true);
   const at_ms = Date.now();
   call.mockResolvedValueOnce(9).mockResolvedValueOnce([
     {
@@ -373,7 +374,7 @@ it("clears the whole trend on a mixed local generation and stops only the curren
 it("resumes the same grant and restores hidden samples without duplicate timers", async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-  const v = mount(LocalMonitor);
+  const v = mount(LocalMonitor,{props:{visible:true}});
   try {
     const first = { ...sample(5), at_ms: Date.now() };
     call.mockResolvedValueOnce(5).mockResolvedValueOnce([first]);
@@ -392,7 +393,8 @@ it("resumes the same grant and restores hidden samples without duplicate timers"
     await vi.advanceTimersByTimeAsync(2000);
     expect(v.findAll("tbody tr")).toHaveLength(2);
     expect(v.text()).toContain("77");
-    expect(call).toHaveBeenCalledTimes(4);
+    expect(call.mock.calls.filter(([cmd])=>cmd==="read_local")).toHaveLength(3);
+    expect(call.mock.calls.filter(([cmd])=>cmd==="system_timeline")).toHaveLength(1);
     expect(call).toHaveBeenLastCalledWith("read_local", { generation: 5 });
   } finally {
     hidden.mockRestore();

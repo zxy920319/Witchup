@@ -208,16 +208,29 @@ fn start_local(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
     revoked: tauri::ipc::Channel<u64>,
+    broker: Option<witchup_core::monitor::mqtt::Broker>,
+    saved: Option<bool>,
     scope: witchup_core::monitor::Scope,
 ) -> Option<u64> {
     if window.label() != "main" || !window.is_visible().ok()? || state.job.lock().ok()?.quitting {
         return None;
     }
+    let broker = match broker {
+        Some(config) if product_enabled() => Some(
+            witchup_core::monitor::mqtt::prepare(&state.dir, config, saved.unwrap_or(false))
+                .ok()?,
+        ),
+        Some(_) => return None,
+        None => None,
+    };
     // Only an explicit opt-in starts a new generation. Restoring the window
     // reads the original one, so a late stop cannot revoke a newer opt-in.
     let mut local = state.monitor.lock().ok()?;
     let mut channel = state.revoked.lock().ok()?;
     let id = local.reserve(scope)?;
+    if let Some(b) = broker {
+        local.prepare_host(b);
+    }
     *channel = Some(revoked);
     Some(id)
 }
@@ -304,6 +317,35 @@ async fn local_residents(
     }).await.map_err(|_|"offline")?
 }
 #[tauri::command]
+fn system_timeline(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    generation: u64,
+    local_after: u64,
+    hub_after: u64,
+) -> Option<witchup_core::monitor::timeline::Timeline> {
+    if window.label() != "main" || !window.is_visible().ok()? {
+        return None;
+    }
+    state
+        .monitor
+        .lock()
+        .ok()?
+        .timeline(generation, local_after, hub_after)
+}
+#[tauri::command]
+fn monitor_broker(
+    state: State<Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    action: String,
+    config: Option<witchup_core::monitor::mqtt::Broker>,
+) -> Result<Option<witchup_core::monitor::mqtt::Broker>, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) || !product_enabled() {
+        return Err(());
+    }
+    witchup_core::monitor::mqtt::preferences(&state.dir, &action, config).map_err(|_| ())
+}
+#[tauri::command]
 async fn read_local(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -318,6 +360,21 @@ async fn read_local(
     let desktop = app.state::<Arc<Desktop>>().inner().clone();
     if !desktop.monitor.lock().ok()?.confirm_read(generation) {
         return None;
+    }
+    let start = desktop.monitor.lock().ok()?.start_host(generation);
+    if let Some((broker, stop)) = start {
+        let d = Arc::downgrade(&desktop);
+        tauri::async_runtime::spawn(witchup_core::monitor::mqtt::subscribe(
+            broker,
+            stop,
+            move |sample| {
+                if let Some(d) = d.upgrade()
+                    && let Ok(mut local) = d.monitor.lock()
+                {
+                    local.update_host(generation, sample);
+                }
+            },
+        ));
     }
     let worker = desktop.clone();
     let history = tauri::async_runtime::spawn_blocking(move || {
@@ -1849,6 +1906,8 @@ fn main() {
             applications::app_settings,
             start_local,
             read_local,
+            system_timeline,
+            monitor_broker,
             local_residents,
             explain_cpu,
             cancel_cpu,

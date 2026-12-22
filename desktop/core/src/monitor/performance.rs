@@ -6,11 +6,11 @@ use windows_sys::Win32::System::Performance::*;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Sample {
-    at_ms: u64,
+    pub(super) at_ms: u64,
     read_bps: Option<f64>,
     write_bps: Option<f64>,
     dedicated_bytes: Option<f64>,
-    busiest_gpu_percent: Option<f64>,
+    pub(super) busiest_gpu_percent: Option<f64>,
 }
 
 // Keep query handles on one thread. Never queue another measurement while
