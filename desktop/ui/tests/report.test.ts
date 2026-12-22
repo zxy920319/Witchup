@@ -171,3 +171,66 @@ it("opens only the matching scan and shows the true catch-up interval", async ()
   expect(v.text()).toContain("明细暂不可用");
   v.unmount();
 });
+
+it("sends only explicitly selected roots, lifetime and disk overrides", async () => {
+  const choices = ["First", "Second", "New"].map((label, i) => ({
+    label,
+    id: Array(16).fill(i + 1),
+  }));
+  const call = vi
+    .mocked(invoke)
+    .mockReset()
+    .mockResolvedValue({
+      choices,
+      rows: [],
+      plan: { roots: [], alerts: false },
+    });
+  const v = mount(Report, { props: { size: String } });
+  await flushPromises();
+  expect(v.get("[data-arm]").attributes("disabled")).toBeDefined();
+  await v.findAll("[data-root]")[0].setValue(true);
+  await v.findAll("[data-root]")[1].setValue(true);
+  await v.findAll("[data-threshold]")[1].setValue("0");
+  await v.get("[data-persistent]").setValue(true);
+  await v.findAll('input[type="checkbox"]')[3].setValue(true);
+  await v.get("details button").trigger("click");
+  await v.get("[data-arm]").trigger("click");
+  expect(call).toHaveBeenLastCalledWith("patrol", {
+    period: "day",
+    action: expect.objectContaining({
+      roots: [
+        { id: choices[0].id, threshold: 30 },
+        { id: choices[1].id, threshold: 0 },
+      ],
+      persistent: true,
+      volumes: [{ letter: "C", limit: 20, rapid: 30, delta: 50 }],
+    }),
+  });
+  v.unmount();
+});
+it("offers snooze and ignore only for live alerts", async () => {
+  const call = vi
+    .mocked(invoke)
+    .mockReset()
+    .mockResolvedValue({
+      choices: [],
+      rows: [],
+      plan: { roots: [], alerts: true },
+    });
+  const v = mount(Report, { props: { size: String, hasAlert: true } });
+  await flushPromises();
+  await v.findAll(".ops button")[0].trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("patrol", {
+    period: "day",
+    action: { kind: "later" },
+  });
+  await v.findAll(".ops button")[1].trigger("click");
+  expect(call).toHaveBeenLastCalledWith("patrol", {
+    period: "day",
+    action: { kind: "ignore" },
+  });
+  await v.setProps({ snoozed: true });
+  expect(v.find(".ops").exists()).toBe(false);
+  v.unmount();
+});

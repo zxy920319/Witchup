@@ -854,6 +854,41 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     let Some(w) = app.get_webview_window("main") else {
         return Ok(73);
     };
+    if std::env::args_os().skip(1).eq(["--patrol-smoke"]) {
+        let d=app.state::<Arc<Desktop>>();
+        if d.dir != tmp.path().join("state"){return Ok(164)}
+        let roots=[tmp.path().join("first"),tmp.path().join("second")];
+        for root in &roots {
+            std::fs::create_dir(root)?;
+            std::fs::write(root.join("example.txt"),"baseline")?;
+        }
+        let ids=witchup_core::saved::remember_all(&d.dir,&roots)?;
+        use witchup_core::reports::plan::{self,Config,Rule};
+        let cfg=Config{roots:ids.iter().map(|id|Rule{id:*id,threshold:1}).collect(),persistent:true,limit:20,delta:50,..Default::default()};
+        plan::persist(&d.dir,Some(&cfg))?;
+        {
+            let mut j=d.job.lock().unwrap();
+            j.patrol.config=plan::restore(&d.dir)?.ok_or("restore")?;
+            j.sequence+=1;
+        }
+        for n in 1..=2{
+            reports::tick(d.inner());
+            if !until(||d.job.lock().unwrap().grant.is_none()) || history(&d.dir)?.len()!=n {return Ok(165+n as i32)}
+        }
+        reports::tick(d.inner());
+        if d.job.lock().unwrap().grant.is_some() || history(&d.dir)?.len()!=2 {return Ok(168)}
+        thread::sleep(Duration::from_secs(1));
+        std::fs::File::create(roots[0].join("growth.bin"))?.set_len(1<<30)?;
+        d.job.lock().unwrap().patrol.fixture(ids[0]);
+        reports::tick(d.inner());
+        if !until(||d.job.lock().unwrap().grant.is_none()) || history(&d.dir)?.len()!=3 {return Ok(169)}
+        if !until(||{
+            let _=w.eval(r#"if(!location.hash && document.querySelector('[data-monitor]')){document.querySelector('[data-monitor]').click();location.hash='monitor'}else if(location.hash==='#monitor' && document.querySelector('.patrol-growth') && document.querySelector('[role=switch][aria-checked=true]')){document.querySelector('.patrol-growth .actions button').click();location.hash='files'}else if(location.hash==='#files' && document.querySelector('.patrol-growth .file')?.textContent.includes('growth.bin')){document.querySelector('[role=switch][aria-checked=true]').click();location.hash='stop'}else if(location.hash==='#stop' && document.querySelector('[role=switch][aria-checked=false]'))location.hash='verified'"#);
+            w.url().is_ok_and(|s|s.fragment()==Some("verified"))
+        }){return Ok(170)}
+        if plan::restore(&d.dir)?.is_some() || history(&d.dir)?.len()!=3{return Ok(171)}
+        return Ok(0)
+    }
     if std::env::args_os().skip(1).eq(["--backup-review-smoke"]) {
         return Ok(if backup_review_only(&w)? { 0 } else { 98 });
     }
@@ -1433,7 +1468,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }
     let trial = witchup_core::saved::remember(&state.dir, &root)?;
     let count = history(&state.dir)?.len();
-    state.job.lock().unwrap().patrol.root = Some(trial);
+    state.job.lock().unwrap().patrol.fixture(trial);
     reports::tick(state.inner());
     if !until(|| state.job.lock().unwrap().grant.is_none())
         || history(&state.dir)?.len() != count + 1

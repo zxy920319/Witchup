@@ -589,6 +589,15 @@ function visibilityChanged() {
   store.invalidateSnapshot();
   if (!document.hidden) void store.refresh(true);
 }
+const visibleGrowth = computed(() => store.stale ? [] : store.state.patrol_growth ?? []);
+const patrolAlert = computed(() => !store.stale && !store.state.patrol_snoozed &&
+  (store.state.capacity_notice || visibleGrowth.value.length || store.state.patrol_trends?.length));
+function openPatrol() {
+  settings.value=false;
+  section.value="report";
+  void store.refresh();
+  nextTick(()=>document.querySelector<HTMLElement>(".patrol-growth, [data-patrol-title]")?.scrollIntoView?.({block:"start"}));
+}
 function trayScan() {
   if (!document.querySelector("dialog[open]")) void store.start(false, false);
 }
@@ -598,6 +607,7 @@ onMounted(() => {
   if (offline.value) void connectionChanged();
   document.addEventListener("visibilitychange", visibilityChanged);
   window.addEventListener("witchup-tray-scan", trayScan);
+  window.addEventListener("witchup-patrol", openPatrol);
   void tick();
   window.addEventListener("keydown", keys);
 });
@@ -610,6 +620,7 @@ onUnmounted(() => {
   clearTimeout(debounce);
   window.removeEventListener("keydown", keys);
   window.removeEventListener("witchup-tray-scan", trayScan);
+  window.removeEventListener("witchup-patrol", openPatrol);
 });
 </script>
 <template>
@@ -697,7 +708,7 @@ onUnmounted(() => {
         @click="section = 'report'"
       >
         <Clock3 />自动巡检与空间异常提醒<span
-          v-if="store.state.capacity_notice || store.state.patrol_growth"
+          v-if="patrolAlert"
           role="alert"
         >
           · 空间提醒</span
@@ -809,11 +820,16 @@ onUnmounted(() => {
         :enabled="store.state.patrol_enabled"
         :stale="store.stale || store.state.sequence < 0"
         :paused="store.state.paused"
-        :notice="store.state.capacity_notice"
+         :notice="store.state.capacity_notice"
+        :has-alert="!!patrolAlert"
+        :snoozed="store.state.patrol_snoozed"
+        :persistent-active="store.state.patrol_persistent"
+        :message="store.state.patrol_message"
+        :trends="store.state.patrol_trends"
         @refresh="store.refresh()"
         @details="section = 'report'"
       >
-        <PatrolGrowth v-if="!store.stale && store.state.patrol_growth" :alert="store.state.patrol_growth" :history="store.history" :size="size" />
+        <PatrolGrowth v-for="alert in visibleGrowth" :key="alert.scan" :alert="alert" @cleanup="section = 'cleanup'" :history="store.history" :size="size" />
       </Report>
     </template>
   </LocalMonitor>
@@ -823,10 +839,15 @@ onUnmounted(() => {
   <Report
     v-else-if="section === 'report'"
     :size="size"
-    :notice="store.state.capacity_notice"
+     :notice="store.state.capacity_notice"
+        :has-alert="!!patrolAlert"
+        :snoozed="store.state.patrol_snoozed"
+        :persistent-active="store.state.patrol_persistent"
+        :message="store.state.patrol_message"
+        :trends="store.state.patrol_trends"
     @refresh="store.refresh()"
   >
-    <PatrolGrowth v-if="!store.stale && store.state.patrol_growth" :alert="store.state.patrol_growth" :history="store.history" :size="size" />
+    <PatrolGrowth v-for="alert in visibleGrowth" :key="alert.scan" :alert="alert" @cleanup="section = 'cleanup'" :history="store.history" :size="size" />
   </Report>
   <Environment
     v-else-if="section === 'environment'"
@@ -939,12 +960,10 @@ onUnmounted(() => {
       <progress />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
       {{ size(store.state.progress?.bytes || 0) }}
     </div>
-    <PatrolGrowth
-      v-if="!store.stale && store.state.patrol_growth"
-      :alert="store.state.patrol_growth"
-      :history="store.history"
-      :size="size"
-    />
+    <div v-if="patrolAlert" class="notice" role="status">
+      {{ store.state.capacity_notice || "巡检发现目录增长" }}
+      <button class="inv-link" @click="openPatrol">查看变化和处理选项</button>
+    </div>
     <nav class="inv-tabs" v-if="!historyView" aria-label="文件盘点">
       <button
         v-if="store.last"

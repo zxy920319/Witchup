@@ -12,13 +12,17 @@ pub struct Growth {
     pub level: u8,
 }
 
-fn level(before: u64, added: u64) -> u8 {
+fn level(before: u64, added: u64, threshold: u32) -> u8 {
+    if threshold == 0 {
+        return 0;
+    }
     const G: u64 = 1 << 30;
-    if added >= 100 * G {
+    if added >= u64::from(threshold.max(100)) * G {
         3
-    } else if added >= 30 * G {
+    } else if added >= u64::from(threshold) * G {
         2
-    } else if added >= 10 * G && u128::from(added) * 10 >= u128::from(before) * 3 {
+    } else if threshold == 30 && added >= 10 * G && u128::from(added) * 10 >= u128::from(before) * 3
+    {
         1
     } else {
         0
@@ -28,6 +32,9 @@ fn level(before: u64, added: u64) -> u8 {
 // Use the same policy and valid baseline as the inventory comparison.
 // A missing delta means that the underlying index was not comparable.
 pub fn growth(dir: &Path, scan: i64) -> Result<Option<Growth>> {
+    growth_with_threshold(dir, scan, 30)
+}
+pub fn growth_with_threshold(dir: &Path, scan: i64, threshold: u32) -> Result<Option<Growth>> {
     let c = control(dir)?;
     let pair = c
         .query_row(
@@ -59,7 +66,7 @@ pub fn growth(dir: &Path, scan: i64) -> Result<Option<Growth>> {
         return Ok(None);
     }
     let bytes = delta as u64;
-    let level = level(before, bytes);
+    let level = level(before, bytes, threshold);
     Ok((level > 0).then_some(Growth {
         scan,
         previous,
@@ -75,11 +82,14 @@ mod tests {
     const G: u64 = 1 << 30;
     #[test]
     fn growth_thresholds() {
-        assert_eq!(level(0, 9 * G), 0);
-        assert_eq!(level(50 * G, 15 * G - 1), 0);
-        assert_eq!(level(50 * G, 15 * G), 1);
-        assert_eq!(level(800 * G, 30 * G), 2);
-        assert_eq!(level(800 * G, 100 * G), 3);
+        assert_eq!(level(0, 200 * G, 0), 0);
+        assert_eq!(level(0, 100 * G, 200), 0);
+        assert_eq!(level(0, 200 * G, 200), 3);
+        assert_eq!(level(0, 9 * G, 30), 0);
+        assert_eq!(level(50 * G, 15 * G - 1, 30), 0);
+        assert_eq!(level(50 * G, 15 * G, 30), 1);
+        assert_eq!(level(800 * G, 30 * G, 30), 2);
+        assert_eq!(level(800 * G, 100 * G, 30), 3);
     }
     #[test]
     fn only_verified_same_scope_reports_actual_elapsed_time() -> Result<()> {

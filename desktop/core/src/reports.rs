@@ -32,8 +32,9 @@ pub fn due(
 }
 mod capacity;
 mod growth;
+pub mod plan;
 pub use capacity::{CAPACITY_INTERVAL, Capacity, capacity};
-pub use growth::{Growth, growth};
+pub use growth::{Growth, growth, growth_with_threshold};
 #[derive(Serialize, serde::Deserialize, Copy, Clone)]
 #[serde(rename_all = "lowercase")]
 pub enum Period {
