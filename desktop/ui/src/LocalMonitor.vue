@@ -414,6 +414,7 @@ const time = (n: number) =>
         <Activity />开启本次监控
       </button>
     </header>
+    <slot name="patrol" />
     <div role="alert" v-if="stopStatus || message" class="alert">
       {{ stopStatus || message }}
     </div>

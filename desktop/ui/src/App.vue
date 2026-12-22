@@ -2,6 +2,7 @@
 import AskIcon from "./AskIcon.vue";
 import ScanHistory from "./ScanHistory.vue";
 import ScanChanges from "./ScanChanges.vue";
+import PatrolGrowth from "./PatrolGrowth.vue";
 import FolderButton from "./FolderButton.vue";
 
 import { Brush, Package, FileText, ScanLine } from "@lucide/vue";
@@ -695,11 +696,11 @@ onUnmounted(() => {
         :class="{ selected: !settings && section === 'report' }"
         @click="section = 'report'"
       >
-        <Clock3 />巡检与报告<span
-          v-if="store.state.capacity_notice"
+        <Clock3 />自动巡检与空间异常提醒<span
+          v-if="store.state.capacity_notice || store.state.patrol_growth"
           role="alert"
         >
-          · 容量提醒</span
+          · 空间提醒</span
         >
       </button>
       <button
@@ -799,7 +800,23 @@ onUnmounted(() => {
     :phase="store.stale ? undefined : store.state.proposal?.phase"
     :native="store.state.proposal?.native"
     :last="store.last"
-  />
+  >
+    <template #patrol>
+      <Report
+        v-if="monitoring"
+        compact
+        :size="size"
+        :enabled="store.state.patrol_enabled"
+        :stale="store.stale || store.state.sequence < 0"
+        :paused="store.state.paused"
+        :notice="store.state.capacity_notice"
+        @refresh="store.refresh()"
+        @details="section = 'report'"
+      >
+        <PatrolGrowth v-if="!store.stale && store.state.patrol_growth" :alert="store.state.patrol_growth" :history="store.history" :size="size" />
+      </Report>
+    </template>
+  </LocalMonitor>
   <Observer v-if="section === 'observe'" /><LocalEdits
     v-else-if="section === 'edits'"
   />
@@ -807,7 +824,10 @@ onUnmounted(() => {
     v-else-if="section === 'report'"
     :size="size"
     :notice="store.state.capacity_notice"
-  />
+    @refresh="store.refresh()"
+  >
+    <PatrolGrowth v-if="!store.stale && store.state.patrol_growth" :alert="store.state.patrol_growth" :history="store.history" :size="size" />
+  </Report>
   <Environment
     v-else-if="section === 'environment'"
     :reason="scanReason"
@@ -919,6 +939,12 @@ onUnmounted(() => {
       <progress />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
       {{ size(store.state.progress?.bytes || 0) }}
     </div>
+    <PatrolGrowth
+      v-if="!store.stale && store.state.patrol_growth"
+      :alert="store.state.patrol_growth"
+      :history="store.history"
+      :size="size"
+    />
     <nav class="inv-tabs" v-if="!historyView" aria-label="文件盘点">
       <button
         v-if="store.last"

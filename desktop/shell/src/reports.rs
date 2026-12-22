@@ -7,11 +7,12 @@ use witchup_core::{
 pub(super) struct Plan {
     pub root: Option<[u8; 16]>,
     hour: u8,
-    alerts: bool,
+    pub(super) alerts: bool,
+    pub(super) growth: Option<reports::Growth>,
     limit: u32,
     delta: u32,
     pub(super) notice: Option<String>,
-    message: Option<&'static str>,
+    pub(super) message: Option<&'static str>,
     #[serde(skip)]
     next: u64,
     #[serde(skip)]
@@ -46,12 +47,15 @@ pub(super) fn tick(d: &Arc<Desktop>) {
     if plan.alerts && now >= plan.next {
         let alert = reports::capacity(&d.dir, now as i64, plan.limit, plan.delta);
         let mut j = d.job.lock().unwrap();
-        j.patrol.next = now + 600;
+        j.patrol.next = alert
+            .as_ref()
+            .map(|(_, next)| *next)
+            .unwrap_or(now + reports::CAPACITY_INTERVAL);
         j.sequence += 1;
         match alert {
-            Ok(reports::Capacity::Notice(s)) => j.patrol.notice = Some(s),
-            Ok(reports::Capacity::Clear) => j.patrol.notice = None,
-            Err(_) => j.patrol.notice = Some("无法读取 C 盘容量".into()),
+            Ok((reports::Capacity::Notice(s), _)) => j.patrol.notice = Some(s),
+            Ok((reports::Capacity::Clear, _)) => j.patrol.notice = None,
+            Err(_) => j.patrol.notice = Some("无法读取本地磁盘容量".into()),
             _ => {}
         }
     }
@@ -70,6 +74,7 @@ pub(super) fn tick(d: &Arc<Desktop>) {
         }
         Ok(false) => {}
         Err(_) => {
+            j.sequence += 1;
             j.patrol.root = None;
             j.patrol.message = Some("无法启动，定时授权已停止。请重新核对目录和组件。")
         }
@@ -166,11 +171,14 @@ fn run(
                     .and_then(|c| c.label)
                     .ok_or("目录失效")?;
                 note.push_str(&format!(
-                    "每日 {hour} 点后首次空闲时，仅扫描以下目录的元数据，不查重。\n{path}\n"
+                    "每日 {hour} 点后首次空闲时，仅扫描以下目录的元数据，不查重。与同范围完整记录对比并在应用内提示异常增长。\n{path}\n"
                 ));
             }
             if alerts {
-                note.push_str(&format!("每十分钟读取 C 盘可用空间，保留一天样本。低于 {limit} GiB 或一天减少至少 {delta} GiB 时在应用内提醒。"))
+                if limit == 20 {
+                    note.push_str("剩余不足 50 GiB 时先提示关注。");
+                }
+                note.push_str(&format!("每小时检查所有本地固定磁盘的可用空间，保留一天样本。低于 {limit} GiB、约一小时减少至少 30 GiB 或一天内减少至少 {delta} GiB 时在应用内提醒。"))
             }
             if cleanup::confirm_action(w, &note, windows_sys::w!("确认本次巡检授权")) && visible()
             {
@@ -183,6 +191,7 @@ fn run(
                     delta,
                     ..Plan::default()
                 };
+                j.sequence += 1;
                 result = Some("本次运行已授权")
             }
         }

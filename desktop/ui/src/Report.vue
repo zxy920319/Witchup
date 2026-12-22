@@ -1,7 +1,25 @@
 <script setup lang="ts">
 import { computed, ref, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-defineProps<{ size: (n: number) => string; notice?: string | null }>();
+const props = defineProps<{
+  size: (n: number) => string;
+  notice?: string | null;
+  compact?: boolean;
+  enabled?: boolean;
+  stale?: boolean;
+  paused?: boolean;
+}>();
+const emit = defineEmits<{ refresh: []; details: [] }>();
+const configuring = ref(false);
+function toggle() {
+  if (busy.value || props.stale) return;
+  if (props.enabled) void load("stop");
+  else {
+    configuring.value = !configuring.value;
+    if (configuring.value) void load();
+    else error.value = "";
+  }
+}
 type Row = {
   period: string;
   days: number;
@@ -33,9 +51,9 @@ const data = ref<View>(),
   error = ref(""),
   period = ref("day"),
   root = ref<number[] | null>(null),
-  alerts = ref(false),
-  limit = ref(100),
-  delta = ref(20),
+  alerts = ref(!!props.compact),
+  limit = ref(20),
+  delta = ref(50),
   hour = ref(10);
 const max = computed(() =>
   Math.max(1, ...(data.value?.rows ?? []).map((r) => r.bytes)),
@@ -54,8 +72,8 @@ async function load(kind = "read") {
           root: root.value,
           hour: hour.value,
           alerts: alerts.value,
-          limit: alerts.value ? limit.value : 100,
-          delta: alerts.value ? delta.value : 20,
+          limit: alerts.value ? limit.value : 20,
+          delta: alerts.value ? delta.value : 50,
         }
       : kind === "export"
         ? { kind, scan: data.value?.rows.at(-1)?.scan }
@@ -66,23 +84,65 @@ async function load(kind = "read") {
     data.value = undefined;
     error.value = String(e);
   } finally {
+    if (kind === "enable" || kind === "stop") {
+      emit("refresh");
+      if (data.value) configuring.value = false;
+    }
     busy.value = false;
   }
 }
-onMounted(() => load());
+onMounted(() => {
+  if (!props.compact) void load();
+});
 </script>
 <template>
-  <main>
-    <header>
+  <component
+    :is="compact ? 'div' : 'main'"
+    :class="{ 'patrol-panel': compact }"
+  >
+    <div v-if="compact" class="patrol-row">
       <div>
-        <h1>巡检与报告</h1>
+        <strong>自动巡检</strong>
+        <span>{{
+          stale
+            ? "状态待确认"
+            : enabled
+              ? paused
+                ? "已开启 · 已暂停"
+                : "已开启"
+              : "已关闭"
+        }}</span>
+        <p>按授权范围每日扫描目录或每小时检查磁盘容量。退出后需重新授权。</p>
+      </div>
+      <button class="inv-link" :disabled="busy" @click="emit('details')">
+        巡检与报告
+      </button>
+      <button
+        type="button"
+        class="patrol-switch"
+        role="switch"
+        aria-label="自动巡检"
+        :aria-checked="!!enabled"
+        :disabled="busy || stale"
+        :aria-expanded="configuring"
+        @click="toggle"
+      >
+        <span />
+      </button>
+    </div>
+    <header v-else>
+      <div>
+        <h1>自动巡检与空间异常提醒</h1>
         <span>本机时间 · 退出后须重新授权</span>
       </div>
       <button :disabled="busy" @click="load()">刷新</button>
     </header>
+    <slot />
     <p v-if="notice" role="alert">{{ notice }}</p>
-    <p role="status">{{ error || data?.result || data?.plan.message }}</p>
-    <template v-if="data">
+    <p role="status">
+      {{ error || data?.result || (!compact ? data?.plan.message : "") }}
+    </p>
+    <template v-if="data && (!compact || (configuring && !enabled))">
       <section>
         <template v-if="active"
           ><strong
@@ -119,7 +179,10 @@ onMounted(() => load());
             >起始小时
             <input v-model.number="hour" type="number" min="0" max="23"
           /></label>
-          <label><input v-model="alerts" type="checkbox" /> C 盘容量提醒</label>
+          <label
+            ><input v-model="alerts" type="checkbox" />
+            本地固定磁盘容量提醒</label
+          >
           <template v-if="alerts">
             <label
               >剩余不足（GiB）<input
@@ -136,10 +199,14 @@ onMounted(() => load());
                 data-delta
             /></label>
           </template>
+          <button v-if="compact" :disabled="busy" @click="configuring = false">
+            取消
+          </button>
           <button
             data-arm
             :disabled="
               busy ||
+              stale ||
               (!root && !alerts) ||
               (alerts &&
                 ![limit, delta].every(
@@ -152,69 +219,140 @@ onMounted(() => load());
           </button>
         </template>
         <p>
-          从文件盘点页保存目录。错过时间会在当天空闲时补扫元数据。启用容量提醒后每十分钟核对一次，应用内提醒间隔超过一小时。
+          从文件盘点页保存目录。错过时间会在当天空闲时补扫元数据。
+          <template v-if="active ? data.plan.alerts : alerts">
+            启用容量提醒后每小时检查一次，约一小时减少 30 GiB 也会提醒。
+            <template v-if="(active ? data.plan.limit : limit) === 20"
+              >剩余不足 50 GiB 时先提示关注。</template
+            >
+            同级容量提醒 24 小时内不重复，风险升级时立即提示。
+          </template>
         </p>
       </section>
-      <nav>
-        <select v-model="period" :disabled="busy" data-period @change="load()">
-          <option value="day">日报</option>
-          <option value="week">周报</option>
-          <option value="month">月报</option>
-        </select>
-        <button
-          data-export
-          :disabled="busy || !data.rows.length"
-          @click="load('export')"
+      <template v-if="!compact">
+        <nav>
+          <select
+            v-model="period"
+            :disabled="busy"
+            data-period
+            @change="load()"
+          >
+            <option value="day">日报</option>
+            <option value="week">周报</option>
+            <option value="month">月报</option>
+          </select>
+          <button
+            data-export
+            :disabled="busy || !data.rows.length"
+            @click="load('export')"
+          >
+            导出 Markdown 并定位
+          </button>
+        </nav>
+        <p v-if="!data.rows.length">暂无完整扫描记录。</p>
+        <template v-else>
+          <p>最新完整范围 · 每期最后一次样本 · 差量相对上次有效基线</p>
+          <div class="periods">
+            <table>
+              <thead>
+                <tr>
+                  <th>周期起点</th>
+                  <th>记录天数</th>
+                  <th>文件数</th>
+                  <th>逻辑大小</th>
+                  <th>差量</th>
+                  <th>排除 / 链接 / 错误 / 离线</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in data.rows" :key="r.period">
+                  <td>
+                    {{ r.period }}<br /><small>扫描 #{{ r.scan }}</small>
+                  </td>
+                  <td>{{ r.days }}</td>
+                  <td>{{ r.files }}</td>
+                  <td>
+                    <meter :min="0" :max="max" :value="r.bytes" />
+                    {{ size(r.bytes) }}
+                  </td>
+                  <td>
+                    {{
+                      r.delta === null
+                        ? "未知"
+                        : (r.delta < 0 ? "−" : "+") + size(Math.abs(r.delta))
+                    }}
+                  </td>
+                  <td>
+                    {{ r.excluded }} / {{ r.links }} / {{ r.errors }} /
+                    {{ r.offline }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div></template
         >
-          导出 Markdown 并定位
-        </button>
-      </nav>
-      <p v-if="!data.rows.length">暂无完整扫描记录。</p>
-      <template v-else>
-        <p>最新完整范围 · 每期最后一次样本 · 差量相对上次有效基线</p>
-        <div class="periods">
-          <table>
-            <thead>
-              <tr>
-                <th>周期起点</th>
-                <th>记录天数</th>
-                <th>文件数</th>
-                <th>逻辑大小</th>
-                <th>差量</th>
-                <th>排除 / 链接 / 错误 / 离线</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="r in data.rows" :key="r.period">
-                <td>
-                  {{ r.period }}<br /><small>扫描 #{{ r.scan }}</small>
-                </td>
-                <td>{{ r.days }}</td>
-                <td>{{ r.files }}</td>
-                <td>
-                  <meter :min="0" :max="max" :value="r.bytes" />
-                  {{ size(r.bytes) }}
-                </td>
-                <td>
-                  {{
-                    r.delta === null
-                      ? "未知"
-                      : (r.delta < 0 ? "−" : "+") + size(Math.abs(r.delta))
-                  }}
-                </td>
-                <td>
-                  {{ r.excluded }} / {{ r.links }} / {{ r.errors }} /
-                  {{ r.offline }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div></template
-      >
+      </template>
     </template>
-  </main>
+  </component>
 </template>
 <style scoped>
+.patrol-panel {
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px solid #879a9b50;
+  border-radius: 12px;
+}
+.patrol-row {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.patrol-row > div {
+  flex: 1 1 240px;
+}
+.patrol-row strong {
+  margin-right: 10px;
+}
+.patrol-row p,
+.patrol-row span {
+  font-size: 13px;
+  opacity: 0.8;
+  margin: 4px 0 0;
+}
+.patrol-row .patrol-switch {
+  display: flex;
+  justify-content: flex-start;
+  padding: 3px;
+  width: 44px;
+  height: 26px;
+  min-height: 0;
+  border: none;
+  background: #687678;
+  border-radius: 16px;
+}
+.patrol-switch[aria-checked="true"] {
+  background: #087968;
+}
+.patrol-switch span {
+  display: block;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border-radius: 50%;
+  background: white;
+  opacity: 1;
+}
+.patrol-switch[aria-checked="true"] span {
+  transform: translateX(18px);
+}
+.patrol-switch:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+.patrol-panel section {
+  margin-top: 12px;
+}
 section,
 nav {
   display: flex;

@@ -758,6 +758,8 @@ fn end_subscription(state: &Desktop, expected: Option<u64>, notify: bool) -> Res
 struct View {
     scan_generation: Option<u64>,
     capacity_notice: Option<String>,
+    patrol_enabled: bool,
+    patrol_growth: Option<witchup_core::reports::Growth>,
     remaining_roots: usize,
     model_batch: Option<u64>,
     batch: Vec<proposal::batch::Row>,
@@ -795,6 +797,8 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         remaining_roots: job.pending_roots.len(),
         model_batch: (job.grant.is_none() && job.model_lists.len() > 1).then_some(job.scan_job.id),
         capacity_notice: job.patrol.notice.clone(),
+        patrol_enabled: job.patrol.root.is_some() || job.patrol.alerts,
+        patrol_growth: job.patrol.growth.clone(),
         batch,
         proposal: job.card.as_ref().map(proposal::Card::for_view),
         handoff_check: job.handoff_check,
@@ -1019,6 +1023,14 @@ fn run_selected(
             } else {
                 scan(&desktop.dir, &image, &grant, progress)
             };
+            // Query outside the job lock. Recheck authorization before publishing.
+            let check_growth = {
+                let j = desktop.job.lock().unwrap();
+                j.saved_root.is_some() && j.saved_root == j.patrol.root
+            };
+            let growth = res.as_ref().ok()
+                .filter(|s| check_growth && s.status == "complete" && !s.quick && grant.active())
+                .map(|s| witchup_core::reports::growth(&desktop.dir, s.id));
             let model_list = if collecting {
                 res.as_ref().ok().and_then(|s| {
                     witchup_core::saved::ModelList::capture(&desktop.dir, &grant, s).ok()
@@ -1027,6 +1039,15 @@ fn run_selected(
                 None
             };
             let mut j = desktop.job.lock().unwrap();
+            if let Some(result) = growth
+                && j.saved_root.is_some() && j.saved_root == j.patrol.root
+                && grant.active() && !j.quitting
+            {
+                match result {
+                    Ok(alert) => j.patrol.growth = alert,
+                    Err(_) => j.patrol.message = Some("无法核对目录增长，请查看扫描历史。"),
+                }
+            }
             if let (Some(id), Some(list)) = (j.saved_root, model_list) {
                 j.model_lists.push((id, list))
             } else {

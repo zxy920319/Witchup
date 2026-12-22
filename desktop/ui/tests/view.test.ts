@@ -2056,3 +2056,37 @@ it("never substitutes a combined or partial scan as a per-drive baseline",async(
  expect(view.get(".change-body").text()).toContain("已过期");
  view.unmount();
 });
+
+it("controls patrol in system monitoring without starting CPU monitoring", async () => {
+  let enabled = false, sequence = 1;
+  mock.mockImplementation(async (op, args) => {
+    if (op === "snapshot") return { ...init, sequence, patrol_enabled: enabled };
+    if (op === "scans") return [];
+    if (op === "patrol") {
+      if (args.action.kind !== "read") {
+        enabled = args.action.kind === "enable";
+        sequence++;
+      }
+      return { rows: [], choices: [], plan: { alerts: enabled, root: null } };
+    }
+  });
+  const view = mount(App);
+  try {
+    await flushPromises();
+    await view.get("[data-monitor]").trigger("click");
+    const toggle = view.get('[role="switch"][aria-label="自动巡检"]');
+    expect(toggle.attributes("aria-checked")).toBe("false");
+    await toggle.trigger("click");
+    await flushPromises();
+    await view.get("[data-arm]").trigger("click");
+    await flushPromises();
+    expect(toggle.attributes("aria-checked")).toBe("true");
+    await toggle.trigger("click");
+    await flushPromises();
+    expect(toggle.attributes("aria-checked")).toBe("false");
+    expect(view.find("[data-monitor-start]").exists()).toBe(true);
+    expect(mock.mock.calls.filter(([op]) => op === "patrol").map(([,args]) => args.action.kind)).toEqual(["read", "enable", "stop"]);
+  } finally {
+    view.unmount();
+  }
+});
