@@ -343,3 +343,179 @@ fn reconciliation_dispatches_only_for_misses() -> Result<()> {
     assert_eq!(miss.change.unwrap().same_size.unwrap().changed, 1);
     Ok(())
 }
+
+fn duplicate_check(
+    dir: &std::path::Path,
+    q: &witchup_core::duplicates::Filter,
+) -> Result<witchup_core::duplicates::Report> {
+    witchup_core::duplicates::check(dir, &image(), q, Default::default(), |_| true, |_| {})?
+        .ok_or("cancelled".into())
+}
+#[test]
+fn quick_duplicate_check_reads_only_scoped_equal_sizes_and_revalidates() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use witchup_core::duplicates::{Filter, check};
+    let db = tempfile::tempdir()?;
+    let dir = db.path();
+    recover(dir)?;
+    let root = tempfile::tempdir()?;
+    let base = root.path();
+    for folder in ["A", "B", "AB", "excluded"] {
+        fs::create_dir(base.join(folder))?;
+    }
+    for (name, byte) in [
+        ("A/one.gguf", 1),
+        ("A/two.gguf", 1),
+        ("B/one.gguf", 2),
+        ("AB/copy.bin", 1),
+        ("excluded/private.gguf", 1),
+    ] {
+        fs::write(base.join(name), vec![byte; 1 << 20])?;
+    }
+    fs::write(base.join("A/unique.gguf"), vec![1; 8 << 20])?;
+    fs::write(base.join("B/big.dat"), vec![2; 16 << 20])?;
+    fs::write(base.join("A/empty"), b"")?;
+    for name in ["A/x.txt", "A/y.txt"] {
+        fs::write(base.join(name), b"same")?;
+    }
+    fs::write(base.join("A/linked"), b"keep")?;
+    fs::hard_link(base.join("A/linked"), base.join("B/link"))?;
+    let grant = || Grant::inventory(base, dir, &[base.join("excluded")], false)?.quick();
+    let first = scan(dir, &image(), &grant()?, |_| {})?;
+    let mut q = Filter {
+        id: first.id,
+        models: true,
+        minimum: 1,
+        folder: String::new(),
+    };
+    let worker = image();
+    assert!(
+        check(
+            dir,
+            &worker,
+            &q,
+            Default::default(),
+            |text| {
+                assert!(text.contains("模型候选"));
+                false
+            },
+            |_| panic!()
+        )?
+        .is_none()
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let cancelled = check(
+        dir,
+        &worker,
+        &q,
+        stop.clone(),
+        |_| true,
+        |_| stop.store(true, Ordering::Release),
+    );
+    assert!(!matches!(cancelled, Ok(Some(_))));
+    assert_eq!(history(dir)?.len(), 1);
+    let report = duplicate_check(dir, &q)?;
+    let page = report.page(dir, 0)?;
+    println!(
+        "quick={} bytes, model candidates={:?}",
+        first.bytes, page.stats
+    );
+    assert_eq!(
+        (
+            page.stats.eligible,
+            page.stats.checked,
+            page.stats.read_bytes
+        ),
+        (4, 3, 3 << 20)
+    );
+    assert_eq!((page.stats.groups, page.stats.matched), (1, 2));
+    assert!(page.rows.iter().all(|m| m.path.starts_with("A\\")));
+    let file = &page.rows[0];
+    report.locate(dir, file.entry, |p| {
+        assert_eq!(p, base.join(&file.path).canonicalize()?);
+        Ok(())
+    })?;
+    q.folder = "A".into();
+    q.models = false;
+    q.minimum = 0;
+    let folder = duplicate_check(dir, &q)?.page(dir, 0)?;
+    assert_eq!((folder.stats.matched, folder.stats.skipped), (4, 1));
+    q.folder.clear();
+    let all = duplicate_check(dir, &q)?.page(dir, 0)?;
+    assert_eq!((all.stats.matched, all.stats.skipped), (5, 2));
+    assert_eq!(all.rows[0].copies, 3);
+    fs::remove_file(base.join(&file.path))?;
+    fs::write(base.join(&file.path), vec![0; 1 << 20])?;
+    assert!(report.locate(dir, file.entry, |_| panic!()).is_err());
+    fs::remove_file(base.join("B/one.gguf"))?;
+    let next = duplicate_check(dir, &q)?.page(dir, 0)?;
+    assert_eq!(next.stats.skipped, 3);
+    scan(dir, &worker, &grant()?, |_| {})?;
+    assert!(report.page(dir, 0).is_err());
+    assert!(duplicate_check(dir, &q).is_err());
+    Ok(())
+}
+#[test]
+fn duplicate_check_paginates_across_roots_without_mutating_the_scan() -> Result<()> {
+    let db = tempfile::tempdir()?;
+    let dir = db.path();
+    recover(dir)?;
+    let a = tempfile::tempdir()?;
+    duplicate_pages(db.path(), a.path(), tempfile::tempdir()?.path())
+}
+
+#[test]
+#[ignore = "requires TEMP and the build tree on different volumes"]
+fn duplicate_check_cross_drive() -> Result<()> {
+    let db = tempfile::tempdir()?;
+    recover(db.path())?;
+    let a = tempfile::tempdir()?;
+    let b = tempfile::tempdir_in(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .canonicalize()?,
+    )?;
+    assert_ne!(
+        a.path().canonicalize()?.components().next(),
+        b.path().canonicalize()?.components().next()
+    );
+    duplicate_pages(db.path(), a.path(), b.path())
+}
+
+fn duplicate_pages(dir: &std::path::Path, a: &std::path::Path, b: &std::path::Path) -> Result<()> {
+    use witchup_core::duplicates::Filter;
+    for i in 0..53 {
+        fs::write(
+            if i % 2 == 0 { a } else { b }.join(format!("{i}.txt")),
+            b"group",
+        )?;
+    }
+    let grant = Grant::combine(
+        vec![
+            Grant::local(a, &[dir.into()], false)?,
+            Grant::local(b, &[dir.into()], false)?,
+        ],
+        0,
+    )?
+    .quick()?;
+    let s = scan(dir, &image(), &grant, |_| {})?;
+    let report = duplicate_check(
+        dir,
+        &Filter {
+            id: s.id,
+            models: false,
+            folder: String::new(),
+            minimum: 0,
+        },
+    )?;
+    let first = report.page(dir, 0)?;
+    let second = report.page(dir, 50)?;
+    assert_eq!((first.rows.len(), second.rows.len()), (50, 3));
+    assert_eq!(first.rows[0].group, second.rows[2].group);
+    assert_eq!(second.rows[2].copies, 53);
+    assert!(!history(dir)?[0].content_check);
+    Ok(())
+}

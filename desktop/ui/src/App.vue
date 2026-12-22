@@ -27,6 +27,7 @@ import {
   Cpu,
   Boxes,
   FolderSync,
+  CopyCheck,
   ListChecks,
   HardDrive,
   History,
@@ -44,6 +45,7 @@ import {
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
 import ScanTreemap from "./ScanTreemap.vue";
+import DuplicateCheck from "./DuplicateCheck.vue";
 import SpaceDetails from "./SpaceDetails.vue";
 import type { SpaceSelection } from "./space";
 import AccessSettings from "./AccessSettings.vue";
@@ -239,6 +241,7 @@ const activePane = computed(
   () => pane.value ?? (store.last ? "results" : "disk"),
 );
 const category = ref("map");
+const duplicatePanel = ref(false);
 function driveSource(range: string) {
   const root = range.split(" · ")[1];
   return store.history.find(
@@ -265,6 +268,7 @@ watch(
   ],
   () => {
     selection.value = undefined;
+    duplicatePanel.value = false;
   },
 );
 const catalogPanel = ref<InstanceType<typeof ScanCatalog>>();
@@ -1308,6 +1312,15 @@ onUnmounted(() => {
                 >
                   <ListFilter />只看模型候选
                 </button>
+                <button
+                  v-if="!store.archived && store.last.available !== false"
+                  class="model-filter"
+                  data-check-files
+                  :aria-expanded="duplicatePanel"
+                  @click="duplicatePanel = !duplicatePanel"
+                >
+                  <CopyCheck />查重复文件
+                </button>
                 <div class="search">
                   <Search /><input
                     data-filter
@@ -1326,6 +1339,17 @@ onUnmounted(() => {
                   </button>
                 </div>
               </div>
+            </template>
+            <template #duplicates>
+              <DuplicateCheck
+                v-if="duplicatePanel && !store.archived"
+                :id="store.last.id"
+                :folder="store.mapDirs.join('\\')"
+                :models="store.modelsOnly"
+                :partial="store.last.status === 'partial'"
+                :size="size"
+                @close="duplicatePanel = false"
+              />
             </template>
             <template #counts>
               <details class="scan-counts">

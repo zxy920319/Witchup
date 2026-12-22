@@ -448,6 +448,7 @@ pub mod mft;
 pub mod observer;
 pub mod projects;
 mod quick;
+pub mod duplicates;
 pub mod saved;
 #[derive(Clone)]
 pub struct Grant {
@@ -704,6 +705,28 @@ impl Grant {
             return Err(io::Error::from_raw_os_error(1167).into());
         }
         Ok(())
+    }
+    fn index_scope(&self) -> Result<Vec<u8>> {
+        self.check_root()?;
+        let mut scope = self.scope()?;
+        if !self.extra.is_empty() || self.collection.is_some() {
+            let mut h = Sha256::new();
+            h.update(b"multi-root-v1");
+            for g in self.roots() {
+                g.check_root()?;
+                h.update(g.scope()?);
+                h.update([match g.collection {
+                    None => 0,
+                    Some(true) => 1,
+                    Some(false) => 2,
+                }]);
+            }
+            scope = h.finalize().to_vec();
+        }
+        if self.quick {
+            scope.extend_from_slice(b"quick-v1");
+        }
+        Ok(scope)
     }
     fn scope(&self) -> Result<Vec<u8>> {
         self.scope_for(self.pins.last().ok_or("missing scope pin")?)
@@ -1163,25 +1186,7 @@ fn run_scan(
     c.execute("INSERT INTO scans(status) VALUES('pending')", [])?;
     let id = c.last_insert_rowid();
     let result = (|| -> Result<Summary> {
-        grant.check_root()?;
-        let mut scope = grant.scope()?;
-        if !grant.extra.is_empty() || grant.collection.is_some() {
-            let mut h = Sha256::new();
-            h.update(b"multi-root-v1");
-            for g in grant.roots() {
-                g.check_root()?;
-                h.update(g.scope()?);
-                h.update([match g.collection {
-                    None => 0,
-                    Some(true) => 1,
-                    Some(false) => 2,
-                }]);
-            }
-            scope = h.finalize().to_vec();
-        }
-        if grant.quick {
-            scope.extend_from_slice(b"quick-v1");
-        }
+        let scope = grant.index_scope()?;
         let sealed = crate::coordinator::local_data(
             crate::store::range_key(id),
             &serde_json::to_vec(&grant.ranges())?,
@@ -1300,6 +1305,7 @@ fn run_scan(
             "INSERT INTO scan_content_check VALUES(?,?)",
             params![id, summary.content_check],
         )?;
+        duplicates::remember(&publication, id, grant)?;
         let ch = summary.change.as_ref();
         publication.execute(
             "INSERT INTO baselines VALUES(?,?,?,?,?,?)",

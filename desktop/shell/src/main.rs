@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod install;
+mod duplicates;
 use serde::Serialize;
 use std::{
     path::PathBuf,
@@ -50,6 +51,7 @@ mod vault;
 
 #[derive(Default)]
 struct Job {
+    duplicate: Option<duplicates::Run>,
     client_revoked: bool,
     binding_epoch: u64,
     inspecting: bool,
@@ -81,6 +83,7 @@ struct Job {
     failure: bool,
 }
 struct Desktop {
+    duplicate_report: Mutex<Option<(String, witchup_core::duplicates::Report)>>,
     tree_query: Mutex<()>,
     model_query: Mutex<()>,
     cpu_request: Mutex<Option<(u64, u32)>>,
@@ -150,6 +153,7 @@ impl Job {
         if self.quitting
             || self.paused
             || self.draining()
+            || self.duplicate.is_some()
             || self.grant.is_some()
             || self.copy_stop.is_some()
         {
@@ -180,7 +184,7 @@ impl Job {
     }
 
     fn pending_work(&self) -> bool {
-        self.grant.is_some() || self.copy_stop.is_some() || self.delegated()
+        self.duplicate.is_some() || self.grant.is_some() || self.copy_stop.is_some() || self.delegated()
     }
 
     fn exit_notice(&self) -> Option<&'static str> {
@@ -463,7 +467,7 @@ fn augment_activity(state: &Desktop, activity: &mut witchup_core::update::Activi
     activity.holds |= state.cleanup.try_lock().is_err();
     if let Ok(job) = state.job.try_lock() {
         use witchup_core::tools::proposal::Phase;
-        activity.scans |= job.grant.is_some();
+        activity.scans |= job.grant.is_some() || job.duplicate.is_some();
         activity.transfers |= job.copy_stop.is_some();
         activity.delegations |= job.batch.iter().any(|slot| slot.busy());
         activity.unknown |= job.quitting || job.inspecting || job.pairing_busy;
@@ -1067,6 +1071,7 @@ fn run_selected(
 }
 fn stop(d: &Desktop) {
     let mut j = d.job.lock().unwrap();
+    if let Some(run) = &j.duplicate { run.stop(); }
     if let Some(generation) = j.active_scan() {
         j.cancel_scan(generation);
     }
@@ -1200,6 +1205,7 @@ fn tray_action(app: &AppHandle, action: &str) {
             }
             j.paused = !j.paused;
             if j.paused {
+                if let Some(run) = &j.duplicate { run.stop(); }
                 let _ = witchup_core::tools::proposal::completion::pause(&d.dir);
                 d.local_task.stop();
             }
@@ -1517,6 +1523,7 @@ fn main() {
             app.manage(Arc::new(choices::Index::default()));
             app.manage(Arc::new(choices::DetailIndex::default()));
             app.manage(Arc::new(Desktop {
+                duplicate_report: Mutex::default(),
                 tree_query: Mutex::default(),
                 model_query: Mutex::default(),
                 cpu_request: Mutex::default(),
@@ -1776,6 +1783,9 @@ fn main() {
             scans,
             results,
             map_file,
+            duplicates::check_duplicates,
+            duplicates::duplicate_progress,
+            duplicates::duplicate_result,
             space_map,
             cleanup::cleanup_discard,
             cleanup::cleanup_operation,

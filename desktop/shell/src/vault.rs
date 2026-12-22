@@ -423,6 +423,7 @@ fn begin_copy(
             || j.draining()
             || j.quitting
             || j.copy_stop.is_some()
+            || j.duplicate.is_some()
             || j.grant.is_some()
             || j.pairing_busy
             || j.delegated()

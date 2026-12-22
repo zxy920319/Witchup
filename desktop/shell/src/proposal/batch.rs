@@ -83,6 +83,7 @@ pub fn load(d: Arc<Desktop>) {
                 dir: d.dir.clone(),
                 job: Mutex::default(),
                 monitor: Mutex::default(),
+                duplicate_report: Mutex::default(),
                 tree_query: Mutex::default(),
                 model_query: Mutex::default(),
                 cpu_request: Mutex::default(),

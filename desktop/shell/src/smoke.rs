@@ -866,14 +866,28 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         for (path,mib) in [("root.bin",10),("A/big.bin",60),("B/sub/mid.bin",30)]{
             std::fs::File::create(root.join(path))?.set_len(mib<<20)?;
         }
-        let grant=Grant::local(&root,std::slice::from_ref(&desktop.dir),false)?;
-        let run=scan(&desktop.dir,&worker_image()?,&grant,|_|{})?;
+        for (path,data) in [("A/one.gguf","same"),("A/two.gguf","same"),("A/sub/one.gguf","diff")] {
+            let file=root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file,data)?;
+        }
+        let grant=Grant::local(&root,std::slice::from_ref(&desktop.dir),false)?.quick()?;
+        scan(&desktop.dir,&worker_image()?,&grant,|_|{})?;
         desktop.job.lock().unwrap().sequence+=1;
         let script=r#"(()=>{
         const get=s=>document.querySelector(s),row=()=>get('.space [data-index]');
         if(!location.hash&&get('.measures')?.innerText.includes('60.0%')&&row()?.textContent.trim()==='A'){
           location.hash='enter';row().click()
         }else if(location.hash==='#enter'&&row()?.textContent.trim()==='big.bin'){
+          location.hash='check';get('[data-check-files]').click()
+        }else if(location.hash==='#check'&&get('[data-start-check]')&&get('select[aria-label="查重范围"]')?.value==='A'){
+          location.hash='deny';get('[data-start-check]').click()
+        }else if(location.hash==='#deny'&&get('.duplicates')?.textContent.includes('已取消')){
+          location.hash='verify';get('[data-start-check]').click()
+        }else if(location.hash==='#verify'&&document.querySelectorAll('.duplicates .member').length===2&&
+          get('.duplicates .groups').innerText.includes('two.gguf')&&!get('.duplicates .groups').innerText.includes('sub')){
+          location.hash='close';get('[aria-label="收起查重"]').click()
+        }else if(location.hash==='#close'&&!get('[data-start-check]')){
           location.hash='selected';row().click()
         }else if(location.hash==='#selected'&&get('dialog[open] [data-locate]')&&
           get('dialog[open] select[aria-label="分析模型"]')?.options.length===2&&!get('[data-duplicates]')){
@@ -886,8 +900,27 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         })()"#;
         if !until(||{
             let _=w.eval(script);
-            w.url().is_ok_and(|s|s.fragment()==Some("returned"))
+            // Only answer this synthetic window's owned duplicate-check prompt.
+            use windows_sys::Win32::UI::WindowsAndMessaging::*;
+            let url=w.url().ok();
+            let phase=url.as_ref().and_then(|u|u.fragment());
+            if matches!(phase, Some("deny"|"verify")) && let Ok(owner)=w.hwnd() {
+                unsafe {
+                    let dialog=GetLastActivePopup(owner.0);
+                    let mut title=[0u16;64];
+                    let n=GetWindowTextW(dialog,title.as_mut_ptr(),64);
+                    if n>0 && GetWindow(dialog,GW_OWNER)==owner.0
+                        && String::from_utf16_lossy(&title[..n as usize])=="确认本次内容查重" {
+                        let answer=if phase==Some("deny"){IDNO}else{IDYES};
+                        PostMessageW(dialog,WM_COMMAND,answer as usize,0);
+                    }
+                }
+            }
+            phase==Some("returned")
         }){return Ok(151)}
+        // Preserve the regular scan location-stamp regression after quick inventory.
+        let grant=Grant::local(&root,std::slice::from_ref(&desktop.dir),false)?;
+        let run=scan(&desktop.dir,&worker_image()?,&grant,|_|{})?;
         let item=witchup_core::map_file(&desktop.dir,run.id,r"A\big.bin")?;
         let expected=std::fs::canonicalize(root.join("A/big.bin"))?;
         grant.locate(&desktop.dir,run.id,item.entry,|path|{
