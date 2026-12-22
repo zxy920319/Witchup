@@ -91,12 +91,22 @@ fn explicit_review_sends_exact_preview_to_one_loopback_provider() -> crate::Resu
                 "INSERT INTO scans(id,status,files,bytes) VALUES(1,'complete',1,26)",
             )?;
             crate::store::inventory(d)?.execute_batch(r"INSERT INTO entries VALUES (1,'private\target\debug\secret.txt',26,26,'other',NULL);INSERT INTO checkpoint VALUES(1,1,26);")?;
+            let panel = || super::super::space::panel(d, 1, r"private\target", true);
+            crate::store::control(d)?
+                .execute_batch("INSERT INTO baselines(id,scope) VALUES(1,x'1234')")?;
+            let other = TcpListener::bind("127.0.0.1:0")?;
+            super::super::update(d, Use::Explain, 1, Some(settings(&other, protocol)))?;
+            let choices = panel()?.choices;
+            assert_eq!(choices.len(), 2);
+            let choice = &choices[1].id; // Select the catalog route, never change the override.
+            assert!(panel()?.cached.is_none());
             let ask = |yes| {
                 super::super::space::explain(
                     d,
                     1,
                     r"private\target",
                     true,
+                    choice,
                     || true,
                     |s| {
                         *preview.borrow_mut() = s.into();
@@ -105,7 +115,23 @@ fn explicit_review_sends_exact_preview_to_one_loopback_provider() -> crate::Resu
                 )
             };
             assert_eq!(ask(false).err(), Some("denied"));
-            ask(true)?
+            let result = ask(true)?;
+            assert_eq!(ask(false).err(), Some("denied"));
+            let cached = panel()?.cached.unwrap();
+            assert_eq!(cached.answer.decision, "ok");
+            assert_eq!(super::super::read(d, Use::Explain)?.revision, 2);
+            assert!(!serde_json::to_value(&cached)?["stale"].as_bool().unwrap());
+            crate::store::control(d)?.execute_batch("INSERT INTO scans(id,status,files,bytes) VALUES(2,'complete',1,27); INSERT INTO baselines(id,scope) VALUES(2,x'1234')")?;
+            crate::store::inventory(d)?.execute_batch(r"INSERT INTO entries VALUES (2,'private\target\debug\secret.txt',27,27,'other',NULL);INSERT INTO checkpoint VALUES(2,1,27);")?;
+            let reopened = || super::super::space::panel(d, 2, r"private\target", true);
+            assert_eq!(
+                serde_json::to_value(reopened()?.cached.unwrap())?["stale"],
+                true
+            );
+            crate::store::control(d)?
+                .execute_batch("UPDATE baselines SET scope=x'5678' WHERE id=2")?;
+            assert!(reopened()?.cached.is_none());
+            result.answer
         } else {
             explain(
                 dir.path(),

@@ -6,6 +6,7 @@ use std::path::Path;
 #[derive(Default, Serialize, Clone, Debug)]
 pub struct Summary {
     pub quick: bool,
+    pub content_check: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub journal_directories: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,6 +138,7 @@ pub(crate) fn control(dir: &Path) -> Result<Connection> {
  CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY AUTOINCREMENT,started INTEGER DEFAULT(unixepoch()),
  status TEXT NOT NULL,pid INTEGER,birth INTEGER,files INTEGER DEFAULT 0,bytes INTEGER DEFAULT 0,allocated INTEGER,
  excluded INTEGER DEFAULT 0,links INTEGER DEFAULT 0,offline INTEGER DEFAULT 0,errors INTEGER DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS scan_content_check(id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS scan_policy(id INTEGER PRIMARY KEY,policy INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS scan_reuse(id INTEGER PRIMARY KEY,checked INTEGER NOT NULL,reused INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS baselines(id INTEGER PRIMARY KEY,scope BLOB NOT NULL,
@@ -184,8 +186,8 @@ pub(crate) fn range_key(id: i64) -> [u8; 32] {
 pub fn history(dir: &Path) -> Result<Vec<Summary>> {
     let c = control(dir)?;
     let idx = inventory(dir)?;
-    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified,coalesce(checked,0),coalesce(reused,0),sealed,coalesce(policy=4,0)
-        FROM scans LEFT JOIN scan_policy USING(id) LEFT JOIN scan_ranges USING(id) LEFT JOIN scan_reuse USING(id) LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
+    let mut stmt=c.prepare("SELECT id,status,files,bytes,allocated,excluded,links,offline,errors,started,added,removed,resized,delta,changed,unverified,coalesce(checked,0),coalesce(reused,0),sealed,coalesce(policy=4,0),enabled
+        FROM scans LEFT JOIN scan_content_check USING(id) LEFT JOIN scan_policy USING(id) LEFT JOIN scan_ranges USING(id) LEFT JOIN scan_reuse USING(id) LEFT JOIN baselines USING(id) LEFT JOIN same_size_deltas USING(id) ORDER BY id DESC LIMIT 50")?;
     Ok(stmt
         .query_map([], |r| {
             Ok(Summary {
@@ -213,6 +215,14 @@ pub fn history(dir: &Path) -> Result<Vec<Summary>> {
                 offline: r.get(7)?,
                 errors: r.get(8)?,
                 quick: r.get(19)?,
+                content_check: !r.get::<_, bool>(19)? && match r.get::<_, Option<bool>>(20)? {
+                    Some(enabled) => enabled,
+                    None => idx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM entries WHERE run=? AND digest IS NOT NULL)",
+                        [r.get::<_, i64>(0)?],
+                        |row| row.get(0),
+                    )?,
+                },
                 available: idx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM checkpoint WHERE run=? AND files=? AND bytes=?)",
                     params![

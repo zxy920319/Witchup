@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, computed } from "vue";
+import { nextTick, ref, onMounted, onBeforeUnmount, computed } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useInventory } from "./inventory";
 import Cleanup from "./Cleanup.vue";
@@ -22,7 +22,56 @@ const pending = ref(false),
   note = ref(""),
   failure = ref(""),
   fileError = ref("");
-const answer = ref<Record<string, string>>();
+type Analysis = {
+  answer: Record<string, string>;
+  model: string;
+  generated: number;
+  stale: boolean;
+};
+type Choice = { id: string; label: string };
+const answer = ref<Analysis>();
+const choices = ref<Choice[]>([]);
+const choice = ref("");
+const loading = ref(false);
+const preferenceKey = "space-map.model";
+function remember() {
+  try {
+    localStorage.setItem(preferenceKey, choice.value);
+  } catch {
+    /* Storage may be disabled. */
+  }
+}
+async function loadPanel() {
+  loading.value = true;
+  failure.value = "";
+  try {
+    const panel = await invoke<{ choices: Choice[]; cached: Analysis | null }>(
+      "space_panel",
+      args,
+    );
+    if (!live) return;
+    choices.value = panel.choices;
+    answer.value = panel.cached ?? undefined;
+    let last = "";
+    try {
+      last = localStorage.getItem(preferenceKey) ?? "";
+    } catch {
+      /* Use configured default. */
+    }
+    choice.value =
+      choices.value.find((c) => c.id === last)?.id ??
+      choices.value[0]?.id ??
+      "";
+  } catch {
+    failure.value = "load";
+  } finally {
+    loading.value = false;
+    if (props.ask && live) {
+      await nextTick();
+      dialog.value?.querySelector("select")?.focus();
+    }
+  }
+}
 const list = ref<Preview>();
 const candidates = computed(() => list.value?.rows);
 const reviewing = ref(false);
@@ -48,7 +97,9 @@ const labels = {
   next: "建议怎么做",
 };
 const errors: Record<string, string> = {
-  settings: "尚未配置可用的分析模型。",
+  load: "无法读取上次分析和模型列表。",
+  cache: "本次分析未能保存，请稍后重试。",
+  settings: "模型配置已变化，请刷新模型列表。",
   route: "请检查模型地址、协议及连接方式。",
   busy: "模型正在处理其他请求，请稍后重试。",
   denied: "已取消，未发送数据。",
@@ -60,7 +111,7 @@ const errors: Record<string, string> = {
 let live = true;
 onMounted(async () => {
   dialog.value?.showModal();
-  if (props.ask && !store.archived) void ask();
+  if (!store.archived) void loadPanel();
   if (!props.folder && !restricted.value) {
     try {
       item.value = await invoke("map_file", { id: props.id, path: props.path });
@@ -76,12 +127,14 @@ onBeforeUnmount(() => {
   dialog.value?.close();
 });
 async function ask() {
-  if (pending.value) return;
+  if (pending.value || !choice.value || loading.value) return;
   pending.value = true;
   failure.value = "";
-  answer.value = undefined;
   try {
-    const a = await invoke<Record<string, string>>("explain_space", args);
+    const a = await invoke<Analysis>("explain_space", {
+      ...args,
+      choice: choice.value,
+    });
     if (live) answer.value = a;
   } catch (e) {
     failure.value = String(e);
@@ -135,17 +188,35 @@ async function preview() {
         仅统计已读取的文件，可能不完整。
       </p>
       <div class="tools">
-        <button v-if="!store.archived" :disabled="pending" @click="ask">
-          {{
-            pending
-              ? "等待确认或回复…"
-              : answer
-                ? "重新分析"
-                : failure
-                  ? "重试分析"
-                  : "这是什么？"
-          }}
-        </button>
+        <template v-if="!store.archived">
+          <span v-if="loading" role="status">正在读取本地分析…</span>
+          <template v-else-if="choices.length">
+            <select
+              aria-label="分析模型"
+              v-model="choice"
+              :disabled="pending"
+              @change="remember"
+            >
+              <option v-for="c in choices" :key="c.id" :value="c.id">
+                {{ c.label }}
+              </option>
+            </select>
+            <button :disabled="pending" @click="ask">
+              {{
+                pending
+                  ? "等待确认或回复…"
+                  : answer
+                    ? "重新分析"
+                    : failure
+                      ? "重试分析"
+                      : "这是什么？"
+              }}
+            </button>
+          </template>
+          <button v-else-if="!failure" @click="emit('settings')">
+            配置分析模型
+          </button>
+        </template>
         <button
           v-if="!restricted"
           class="outline"
@@ -156,20 +227,30 @@ async function preview() {
         </button>
       </div>
       <small v-if="!store.archived"
-        >仅在确认后发送所选项名称、索引统计和常见子目录标记。分析整个所选项，不含正文。关闭无法撤回已发送的内容。</small
+        >分析结果保存在本机。仅在确认后发送所选项名称、索引统计和常见子目录标记。分析整个所选项，不含正文。关闭无法撤回已发送的内容。</small
       >
       <p role="status" v-if="failure">
         {{ errors[failure] ?? errors.provider }}
-        <button v-if="failure !== 'denied'" @click="emit('settings')">
-          AI 与模型设置
+        <button
+          v-if="failure === 'settings' || failure === 'load'"
+          @click="loadPanel"
+        >
+          刷新模型列表
         </button>
       </p>
-      <dl v-if="answer">
-        <template v-for="(label, key) in labels" :key="key"
-          ><dt>{{ label }}</dt>
-          <dd>{{ answer[key] }}</dd></template
+      <template v-if="answer">
+        <small
+          >上次分析 · {{ new Date(answer.generated * 1000).toLocaleString() }} ·
+          {{ answer.model }}</small
         >
-      </dl>
+        <p v-if="answer.stale" role="status">扫描信息已变化，建议重新分析。</p>
+        <dl>
+          <template v-for="(label, key) in labels" :key="key"
+            ><dt>{{ label }}</dt>
+            <dd>{{ answer.answer[key] }}</dd></template
+          >
+        </dl>
+      </template>
       <p v-if="restricted">
         {{
           restricted
@@ -212,6 +293,11 @@ async function preview() {
   </dialog>
 </template>
 <style scoped>
+select {
+  min-width: 0;
+  max-width: min(100%, 340px);
+  text-overflow: ellipsis;
+}
 dialog {
   width: min(720px, 90vw);
   max-height: 82vh;

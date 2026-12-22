@@ -1746,6 +1746,7 @@ fn main() {
             environment::environment_action,
             explain::ticket_review,
             explain::explain_local,
+            explain::space_panel,
             explain::explain_space,
             cleanup::space_preview,
             explain::close_explanation,

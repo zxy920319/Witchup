@@ -1220,6 +1220,7 @@ fn run_scan(
             started: c.query_row("SELECT started FROM scans WHERE id=?", [id], |r| r.get(0))?,
             allocated: (!grant.quick).then_some(0),
             quick: grant.quick,
+            content_check: grant.hash && !grant.quick,
             ..Default::default()
         };
         progress(&summary, worker.as_ref());
@@ -1293,6 +1294,10 @@ fn run_scan(
         publication.execute(
             "INSERT INTO scan_policy(id,policy) VALUES(?,?)",
             [id, if grant.quick { 4 } else { 3 }],
+        )?;
+        publication.execute(
+            "INSERT INTO scan_content_check VALUES(?,?)",
+            params![id, summary.content_check],
         )?;
         let ch = summary.change.as_ref();
         publication.execute(
@@ -1415,6 +1420,7 @@ fn vault_cross_drive_reopen() -> Result<()> {
     let history = crate::history(dir)?;
     assert_eq!(history.len(), 2);
     assert!(history[1].available);
+    assert!(history[1].content_check);
     assert_eq!(history[1].ranges.len(), 2);
     assert_eq!(dup(first.id)?.len(), 2);
     assert!(crate::store::published(dir, first.id, |_| Ok(())).is_err());

@@ -84,7 +84,13 @@ it("discards stale requests, retries stalled reads, handles empty and zero byte 
   s.filter = "gguf";
   s.modelsOnly = true;
   s.duplicates = true;
-  s.large = true;
+  s.history = [
+    {
+      id: 2,
+      status: "complete",
+      content_check: true,
+    } as (typeof s.history)[number],
+  ];
   await v.setProps({ id: 2 });
   await tick();
   done([folder]);
@@ -95,7 +101,7 @@ it("discards stale requests, retries stalled reads, handles empty and zero byte 
     prefix: "",
     filter: "gguf",
     modelsOnly: true,
-    duplicateMin: 16777216,
+    duplicateMin: 0,
     offset: 0,
   });
   await v.get("[role=alert] button").trigger("click");
@@ -127,44 +133,77 @@ it("invalidates cached layers after rescanning and supports arrow keys", async (
   expect(v.text()).not.toContain(folder.name);
   v.unmount();
 });
-it("only asks on demand, routes to settings, retries without switching and scopes preview", async () => {
-  const v = mount(Details, {
-    props: {
-      ...props,
-      path: "demo\\target",
-      folder: true,
-      bytes: 12,
-      ask: false,
-    },
-  });
-  expect(call).not.toHaveBeenCalled();
+const details = {
+  ...props,
+  path: "demo\\target",
+  folder: true,
+  bytes: 12,
+  ask: true,
+};
+const choices = [
+  { id: "a", label: "Codex" },
+  { id: "b", label: "Ollama" },
+];
+const cached = {
+  model: "Codex",
+  generated: 123456,
+  stale: true,
+  answer: {
+    decision: "构建输出",
+    limits: "需重建",
+    evidence: "debug",
+    next: "先核对",
+  },
+};
+it("restores analysis, switches locally, preserves it on failure and replaces only on success", async () => {
   call
-    .mockRejectedValueOnce("settings")
+    .mockResolvedValueOnce({ choices, cached })
+    .mockRejectedValueOnce("denied")
     .mockResolvedValueOnce({
-      decision: "构建输出",
-      limits: "需重建",
-      evidence: "debug",
-      next: "先核对",
-    })
-    .mockResolvedValueOnce({ number: 7, rows: [] });
+      ...cached,
+      model: "Ollama",
+      stale: false,
+      answer: { ...cached.answer, decision: "更新结果" },
+    });
+  const v = mount(Details, { props: details });
+  await tick();
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(v.text()).toContain("构建输出");
+  expect(v.text()).toContain("扫描信息已变化");
+  await v.get("select").setValue("b");
+  expect(call).toHaveBeenCalledTimes(1);
   await v.get(".tools button").trigger("click");
   await tick();
-  expect(v.text()).toContain("AI 与模型设置");
+  expect(call).toHaveBeenLastCalledWith("explain_space", {
+    id: 1,
+    path: details.path,
+    folder: true,
+    choice: "b",
+  });
+  expect(v.text()).toContain("构建输出");
   await v.get(".tools button").trigger("click");
+  await tick();
+  expect(v.text()).toContain("更新结果");
+  expect(v.text()).not.toContain("扫描信息已变化");
+  v.unmount();
+  call.mockResolvedValueOnce({ choices, cached: null });
+  const next = mount(Details, { props: details });
+  await tick();
+  expect(next.get("select").element.value).toBe("b");
+  expect(next.text()).toContain("这是什么？");
+  next.unmount();
+  localStorage.clear();
+});
+it("offers settings only without a configured model and shows offline results", async () => {
+  call.mockResolvedValueOnce({ choices: [], cached });
+  const v = mount(Details, { props: details });
   await tick();
   expect(v.text()).toContain("构建输出");
-  await v.get(".tools button:last-child").trigger("click");
-  await tick();
-  expect(call.mock.calls).toEqual(
-    ["explain_space", "explain_space", "space_preview"].map((c) => [
-      c,
-      { id: 1, path: "demo\\target", folder: true },
-    ]),
-  );
-  expect(v.text()).toContain("无符合条件");
+  await v.get(".tools button").trigger("click");
+  expect(v.emitted("settings")).toHaveLength(1);
+  expect(call).toHaveBeenCalledTimes(1);
   v.unmount();
 });
-
 it("passes only scoped candidates into cleanup with no default picks or permanent action", async () => {
   const v = mount(Details, {
     props: { ...props, path: "A", folder: true, bytes: 5, ask: false },

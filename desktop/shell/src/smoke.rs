@@ -855,6 +855,11 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if reveal || std::env::args_os().skip(1).eq(["--space-smoke"]) {
         let desktop=app.state::<Arc<Desktop>>();
         if !desktop.dir.starts_with(tmp.path()){return Ok(139)}
+        // Pure configuration readback. Neither model is contacted.
+        for (purpose,protocol) in [(model_settings::Use::Explain,"ollama"),(model_settings::Use::Default,"open_ai_compatible")] {
+            let pref=serde_json::from_value(serde_json::json!({"protocol":protocol,"endpoint":"http://127.0.0.1:11434","model":protocol,"timeout_seconds":30,"credential":"anonymous"}))?;
+            model_settings::update(&desktop.dir,purpose,0,Some(pref))?;
+        }
         let root=tmp.path().join("space");
         std::fs::create_dir_all(root.join("B/sub"))?;
         std::fs::create_dir(root.join("A"))?;
@@ -870,7 +875,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
           location.hash='enter';row().click()
         }else if(location.hash==='#enter'&&row()?.textContent.trim()==='big.bin'){
           location.hash='selected';row().click()
-        }else if(location.hash==='#selected'&&get('dialog[open] [data-locate]')){
+        }else if(location.hash==='#selected'&&get('dialog[open] [data-locate]')&&
+          get('dialog[open] select[aria-label="分析模型"]')?.options.length===2&&!get('[data-duplicates]')){
           location.hash='detail';get('dialog[open] header button').click()
         }else if(location.hash==='#detail'&&!get('dialog[open]')){
           location.hash='up';get('[data-up]').click()

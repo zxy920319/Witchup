@@ -650,10 +650,15 @@ it("filters model candidates before pagination and labels filename precision", a
   view.unmount();
 });
 
+it.each([{quick:true,content_check:true},{quick:false,content_check:false},{}])("hides unavailable duplicate filters %o",async flags=>{
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce([{...summary,...flags}]).mockResolvedValueOnce([row]);
+  const view=mount(App);await flushPromises();
+  expect(view.find("[data-duplicates]").exists()).toBe(false);view.unmount();
+});
 it("uses one map and combines file filters", async () => {
   mock
     .mockResolvedValueOnce(init)
-    .mockResolvedValueOnce([summary])
+    .mockResolvedValueOnce([{...summary,content_check:true}])
     .mockResolvedValueOnce([row]);
   const view = mount(App);
   await flushPromises();
@@ -662,6 +667,7 @@ it("uses one map and combines file filters", async () => {
   await view.get('nav[aria-label="盘点视图"] button').trigger("click");
   mock.mockResolvedValue([]);
   await view.get("[data-duplicates]").setValue(true);
+  expect(view.text()).not.toContain("至少 16 MiB");
   await flushPromises();
   await view.get("[data-model-filter]").trigger("click");
   await flushPromises();

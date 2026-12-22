@@ -129,7 +129,7 @@ watch(settings, (open) => {
 
 function modelFiles(duplicate: boolean) {
   ranking.value = false;
-  store.duplicates = duplicate;
+  store.duplicates = duplicate && !!store.last?.content_check && !store.last.quick;
   void store.showModels(true);
   nextTick(() =>
     document
@@ -1268,15 +1268,12 @@ onUnmounted(() => {
             >
               {{ store.modelsOnly ? "显示全部文件" : "只看模型候选" }}
             </button>
-            <label
+            <label v-if="store.last.content_check && !store.last.quick"
               ><input
                 data-duplicates
                 type="checkbox"
                 v-model="store.duplicates"
               />仅看重复文件</label
-            >
-            <label v-if="store.duplicates"
-              ><input type="checkbox" v-model="store.large" />至少 16 MiB</label
             >
             <div class="search">
               <Search /><input
@@ -1316,7 +1313,7 @@ onUnmounted(() => {
           />
           <div class="space-files" v-show="!ranking">
             <p v-if="store.duplicates" class="meta">
-              按本次扫描中已核对的相同内容筛选。未启用内容检测时没有匹配项。
+              按本次扫描中已核对的相同内容筛选。未核对的文件不参与查重。
             </p>
             <ModelReview
               v-if="store.modelsOnly && !store.archived"

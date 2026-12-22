@@ -28,6 +28,7 @@ fn space_map_uses_literal_directories_and_totals_before_pagination() -> Result<(
     }
     let grant = || Grant::local(root.path(), &[], false);
     let first = scan(dir, &image(), &grant()?, |_| {})?;
+    assert!(!history(dir)?[0].content_check);
     let query = |prefix: &str, filter: &str, models: bool, offset| {
         witchup_core::space_page(dir, first.id, prefix, filter, models, offset)
     };
@@ -138,6 +139,7 @@ fn same_size_changes_require_two_real_digests() -> Result<()> {
     }
     fs::hard_link(root.join("shared"), root.join("alias"))?;
     assert!(run(true)?.change.is_none());
+    assert!(history(state)?[0].content_check);
     for name in ["changed", "protected.db", "shared"] {
         fs::write(root.join(name), b"new")?;
     }
