@@ -36,6 +36,14 @@ Open 本次任务活动 on a delegated request to see up to 32 phase changes for
 
 The [native session and result contract](HARNESS-DECISION.md) describes the local approval boundary and the current one-turn verification scope.
 
+## Automatic patrol and space alerts
+
+Open 系统监控 → 自动巡检 to select saved folders or enable hourly free-space checks on local fixed disks. The switch is independent of CPU monitoring. Confirm the scope in the native dialog. A session ends on exit. Selecting 持续授权 saves the approved IDs and thresholds with Windows user protection and restores them on the next normal launch. It does not configure Windows sign-in startup. New folders require confirmation. Turning the switch off revokes the plan and keeps scan history.
+
+The host waits for five idle minutes, defers during high load, full-screen games and low battery, and checks when 24 hours have elapsed since the last matching complete scan. A disk alert can bring forward a check of authorized folders on that disk. The worker reads metadata only. Logical growth can differ from physical disk consumption. The comparison uses the true time between snapshots. A threshold of zero records history without folder growth notifications. Reports remain available under 更多本机工具 → 自动巡检与空间异常提醒.
+
+For a disposable Windows integration check build the UI, the debug file worker and the desktop with the smoke feature. Run the smoke binary with `--patrol-smoke` to reload a two-directory permission, execute isolated scans, check a 1 GiB growth entry through the WebView, disable patrol and verify retained history. This does not install a shortcut or verify Windows toast delivery. Verify those separately on a signed installation.
+
 ## Build and test
 
 Use Windows x64, MSVC, Windows SDK, WebView2, Rust stable with Cargo, Node and npm. From the repository root in PowerShell, build the Worker before the desktop host. The host embeds the SHA-256 of that local build. Rebuild the shell whenever the Worker changes.

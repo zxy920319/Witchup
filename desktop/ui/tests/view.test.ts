@@ -2091,3 +2091,20 @@ it("controls patrol in system monitoring without starting CPU monitoring", async
     view.unmount();
   }
 });
+
+it("routes a tray or notification activation to the patrol report without enabling it", async () => {
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") return {...init,patrol_enabled:true,capacity_notice:"D 盘容量紧张"};
+    if (op === "scans") return [];
+    if (op === "patrol") return {choices:[],rows:[],plan:{roots:[],alerts:true,volumes:[]}};
+  });
+  const view=mount(App);
+  try {
+    await flushPromises();
+    window.dispatchEvent(new Event("witchup-patrol"));
+    await flushPromises();
+    expect(view.get("[data-patrol-title]").text()).toContain("自动巡检");
+    expect(view.text()).toContain("D 盘容量紧张");
+    expect(mock.mock.calls.filter(([op])=>op==="patrol").map(([,args])=>args.action.kind)).toEqual(["read"]);
+  } finally {view.unmount();}
+});

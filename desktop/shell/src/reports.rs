@@ -62,6 +62,29 @@ pub(super) fn evaluate(dir: &std::path::Path, rule: Rule, scan: i64) -> Outcome 
     })();
     Outcome(rule, result)
 }
+struct Decision {
+    due: i64,
+    start: bool,
+    delayed: bool,
+}
+impl Plan {
+    fn schedule(&self, t: i64, hour: u8, last: Option<i64>, idle: bool, urgent: bool) -> Decision {
+        let baseline = last.unwrap_or(self.config.since.min(t));
+        let due = if urgent {
+            t
+        } else if last.is_none() {
+            baseline
+        } else {
+            baseline + DAY
+        };
+        let start = idle && t >= due && (urgent || hour >= self.config.hour);
+        Decision {
+            due,
+            start,
+            delayed: !start && t - baseline >= 2 * DAY,
+        }
+    }
+}
 impl Plan {
     pub(super) fn rule(&self, id: Option<Id>) -> Option<Rule> {
         self.config.roots.iter().find(|r| Some(r.id) == id).cloned()
@@ -71,6 +94,8 @@ impl Plan {
         self.growth.remove(&id);
         self.trend.remove(&id);
         self.retry.remove(&id);
+        self.early.retain(|root| *root != id);
+        self.due = None;
         self.message = Some("已移除关联巡检目录。".into());
         if !self.config.enabled() {
             *self = Self::default();
@@ -85,6 +110,8 @@ impl Plan {
             return;
         };
         self.retry.remove(&rule.id);
+        self.early.retain(|id| *id != rule.id);
+        self.due = None;
         self.check_at = 0;
         self.growth.remove(&rule.id);
         if let Some(g) = alert {
@@ -182,7 +209,7 @@ pub fn timer(app: AppHandle, d: Arc<Desktop>) {
             if on {
                 tick_ready(&d, directories && idle.ready())
             }
-            let (active, level) = {
+            let (active, level, summary) = {
                 let mut j = d.job.lock().unwrap();
                 let active = j.patrol.has_alert();
                 let paused = j.paused;
@@ -194,7 +221,23 @@ pub fn timer(app: AppHandle, d: Arc<Desktop>) {
                 if level > 0 {
                     j.sequence += 1
                 }
-                (active && !j.patrol.snoozed(), level)
+                let summary = if level >= 2 {
+                    let p = &j.patrol;
+                    if let Some(g) = p.growth.values().max_by_key(|g| g.bytes) {
+                        format!(
+                            "{} 个目录异常，最大增量 {:.1} GiB。点击查看变化。",
+                            p.growth.len(),
+                            g.bytes as f64 / 1073741824.
+                        )
+                    } else {
+                        p.notice
+                            .clone()
+                            .unwrap_or_else(|| "点击查看巡检结果和空间变化".into())
+                    }
+                } else {
+                    String::new()
+                };
+                (active && !j.patrol.snoozed(), level, summary)
             };
             if badge != active
                 && let Some(tray) = app.tray_by_id("witchup")
@@ -210,7 +253,7 @@ pub fn timer(app: AppHandle, d: Arc<Desktop>) {
                 displayed = None;
             }
             if level >= 2 {
-                match native::toast(&app, level) {
+                match native::toast(&app, level, &summary) {
                     Ok(t) => displayed = Some(t),
                     Err(_) => {
                         let mut j = d.job.lock().unwrap();
@@ -317,6 +360,15 @@ fn tick_ready(d: &Arc<Desktop>, idle: bool) {
         plan = p.clone();
         j.sequence += 1;
     }
+    if !plan.activated
+        && plan.early.is_empty()
+        && plan
+            .due
+            .is_some_and(|target| target > t && target <= t + DAY)
+        && plan.retry.is_empty()
+    {
+        return;
+    }
     if plan.config.roots.is_empty() || (plan.check_at > t && plan.check_at <= t + 300) {
         return;
     }
@@ -328,9 +380,17 @@ fn tick_ready(d: &Arc<Desktop>, idle: bool) {
         j.patrol.check_at = t + 60;
     }
     let Ok(choices) = saved::list(&d.dir) else {
+        let mut j = d.job.lock().unwrap();
+        j.patrol.message = Some("暂时无法读取常用目录，稍后重试。".into());
+        j.sequence += 1;
         return;
     };
     let mut delayed = false;
+    let local_hour = unsafe {
+        let mut clock = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut clock);
+        clock.wHour as u8
+    };
     let mut due = None::<i64>;
     for rule in &plan.config.roots {
         let id = rule.id;
@@ -354,18 +414,10 @@ fn tick_ready(d: &Arc<Desktop>, idle: bool) {
         let Ok(last) = plan::last_success(&d.dir, id, t) else {
             continue;
         };
-        let age = t - last.unwrap_or(plan.config.since);
-        let target = if urgent {
-            t
-        } else {
-            last.map_or(plan.config.since, |s| s + DAY)
-        };
-        due = Some(due.map_or(target, |other| other.min(target)));
-        if !plan.activated && !urgent && last.is_some() && age < DAY {
-            continue;
-        }
-        if !idle && !plan.activated {
-            delayed |= age >= 2 * DAY;
+        let decision = plan.schedule(t, local_hour, last, idle, urgent);
+        due = Some(due.map_or(decision.due, |other| other.min(decision.due)));
+        if !decision.start && !plan.activated {
+            delayed |= decision.delayed;
             continue;
         }
         let start = || -> witchup_core::Result<()> {
@@ -389,6 +441,9 @@ fn tick_ready(d: &Arc<Desktop>, idle: bool) {
         j.patrol.check_at = 0;
         j.patrol.early.retain(|x| *x != id);
         j.patrol.due = None;
+        if success && !j.patrol.running {
+            return;
+        }
         j.patrol.retry.insert(id, t + 3600);
         j.patrol.message = Some(
             if success {
@@ -406,7 +461,13 @@ fn tick_ready(d: &Arc<Desktop>, idle: bool) {
         j.patrol.due = due;
         j.sequence += 1;
     }
-    if delayed {
+    if delayed
+        && !j
+            .patrol
+            .message
+            .as_deref()
+            .is_some_and(|s| s.contains("48 小时"))
+    {
         j.patrol.message = Some("巡检已延迟超过 48 小时，等待空闲或手动扫描。".into());
         j.sequence += 1;
     }
@@ -528,6 +589,7 @@ fn run(
                 return Err("提醒已失效".into());
             }
             if matches!(action, Action::Later) {
+                j.patrol.pending = 0;
                 j.patrol.snooze = now() + 3600;
                 result = Some("一小时后再次提醒");
             } else {
@@ -573,9 +635,10 @@ fn run(
                 delta,
                 persistent,
                 since: now(),
+                hour,
             };
             config.validate().map_err(|_| "巡检范围或阈值无效")?;
-            if hour > 23 || std::env::args_os().len() != 1 {
+            if std::env::args_os().len() != 1 && !std::env::args_os().skip(1).eq(["--settings"]) {
                 return Err("请从普通桌面入口设置有效巡检".into());
             }
             if d.job.lock().unwrap().patrol.config.enabled() {
@@ -589,6 +652,9 @@ fn run(
             let choices = saved::list(&d.dir).map_err(|_| "无法读取目录")?;
             let mut paths = Vec::<String>::new();
             if !config.roots.is_empty() {
+                if hour > 0 {
+                    note.push_str(&format!("常规扫描最早从本机时间 {hour} 点开始。\n"));
+                }
                 note.push_str(
                     "每日空闲时仅扫描下列目录元数据，不查重、不删除。磁盘异常时可提前检查。\n",
                 );
@@ -722,6 +788,20 @@ fn interactive_report_selection() -> witchup_core::Result<()> {
 #[cfg(test)]
 mod patrol_tests {
     use super::*;
+    #[test]
+    fn idle_missed_manual_retry_and_early_scan() {
+        let mut p = Plan::default();
+        p.config.hour = 8;
+        assert!(p.schedule(0, 8, None, true, false).start);
+        assert!(!p.schedule(DAY - 1, 12, Some(0), true, false).start);
+        assert!(p.schedule(DAY, 8, Some(0), true, false).start);
+        assert!(!p.schedule(DAY, 7, Some(0), true, false).start);
+        assert!(!p.schedule(DAY, 10, Some(DAY - 5), true, false).start);
+        assert!(p.schedule(2 * DAY, 10, Some(0), false, false).delayed);
+        assert!(p.schedule(3 * DAY, 10, Some(0), true, false).start);
+        assert!(p.schedule(3600, 2, Some(0), true, true).start);
+        assert!(!p.schedule(3600, 2, Some(0), false, true).start);
+    }
     #[test]
     fn one_notification_until_escalation_or_snooze_expiry() {
         let mut p = Plan {

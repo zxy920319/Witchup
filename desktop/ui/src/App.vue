@@ -841,7 +841,7 @@ onUnmounted(() => {
         :enabled="store.state.patrol_enabled"
         :stale="store.stale || store.state.sequence < 0"
         :paused="store.state.paused"
-         :notice="store.state.capacity_notice"
+        :notice="store.state.capacity_notice"
         :has-alert="!!patrolAlert"
         :snoozed="store.state.patrol_snoozed"
         :persistent-active="store.state.patrol_persistent"
@@ -860,12 +860,12 @@ onUnmounted(() => {
   <Report
     v-else-if="section === 'report'"
     :size="size"
-     :notice="store.state.capacity_notice"
-        :has-alert="!!patrolAlert"
-        :snoozed="store.state.patrol_snoozed"
-        :persistent-active="store.state.patrol_persistent"
-        :message="store.state.patrol_message"
-        :trends="store.state.patrol_trends"
+    :notice="store.state.capacity_notice"
+    :has-alert="!!patrolAlert"
+    :snoozed="store.state.patrol_snoozed"
+    :persistent-active="store.state.patrol_persistent"
+    :message="store.state.patrol_message"
+    :trends="store.state.patrol_trends"
     @refresh="store.refresh()"
   >
     <PatrolGrowth v-for="alert in visibleGrowth" :key="alert.scan" :alert="alert" @cleanup="section = 'cleanup'" :history="store.history" :size="size" />

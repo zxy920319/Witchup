@@ -46,6 +46,7 @@ type View = {
   plan: {
     roots: Rule[];
     next?: number;
+    hour?: number;
     persistent: boolean;
     volumes: Volume[];
     alerts: boolean;
@@ -55,6 +56,7 @@ type View = {
   };
   result: string | null;
 };
+let initialized = false;
 const data = ref<View>(),
   busy = ref(false),
   error = ref(""),
@@ -63,6 +65,7 @@ const data = ref<View>(),
   thresholds = ref<Record<string, number>>({}),
   volumes = ref<Volume[]>([]),
   persistent = ref(false),
+  hour = ref(0),
   alerts = ref(!!props.compact),
   limit = ref(20),
   delta = ref(50);
@@ -118,7 +121,7 @@ async function load(kind = "read") {
       ? {
           kind,
           root: null,
-          hour: 10,
+          hour: roots.value.length ? hour.value : 0,
           ...(roots.value.length ? { roots: roots.value } : {}),
           ...(persistent.value ? { persistent: true } : {}),
           ...(alerts.value && volumes.value.length
@@ -133,15 +136,40 @@ async function load(kind = "read") {
         : { kind };
   try {
     data.value = await invoke<View>("patrol", { action, period: period.value });
+    const plan = data.value.plan;
+    if (active.value) {
+      selected.value = (plan.roots ?? []).map((r) => r.id.join());
+      for (const rule of plan.roots ?? [])
+        thresholds.value[rule.id.join()] = rule.threshold;
+      persistent.value = !!plan.persistent;
+      alerts.value = plan.alerts;
+      limit.value = plan.limit ?? 20;
+      delta.value = plan.delta ?? 50;
+      hour.value = plan.hour ?? 0;
+      volumes.value = (plan.volumes ?? []).map((v) => ({ ...v }));
+      nextLetter.value = letters.value[0] ?? "";
+    } else if (!initialized && props.compact) {
+      // Initial suggestions only. Never implicitly add a newly saved directory to an existing plan.
+      const choices = data.value.choices.filter((c) => c.label);
+      const path = (s: string) => s.toLowerCase().replace(/\\+$/, "") + "\\";
+      selected.value = choices
+        .filter(
+          (c) =>
+            !choices.some(
+              (o) => o !== c && path(c.label!).startsWith(path(o.label!)),
+            ),
+        )
+        .map((c) => c.id.join());
+    }
+    initialized = true;
     for (const choice of data.value.choices)
       thresholds.value[choice.id.join()] ??= 30;
   } catch (e) {
-    data.value = undefined;
     error.value = String(e);
   } finally {
     if (kind !== "read" && kind !== "export") {
       emit("refresh");
-      if (data.value) configuring.value = false;
+      if (data.value && !error.value) configuring.value = false;
     }
     busy.value = false;
   }
@@ -222,6 +250,7 @@ onMounted(() => {
               ? "持续授权 · 下次启动自动恢复"
               : "本次授权 · 退出后停止"
           }}</strong>
+          <p v-if="data.plan.hour">每天 {{ data.plan.hour }} 点后空闲时巡检</p>
           <div class="scope" v-for="r in data.plan.roots" :key="r.id.join()">
             <span>{{
               data.choices.find((c) => c.id.join() === r.id.join())?.label ||
@@ -243,6 +272,7 @@ onMounted(() => {
             下次容量检查最早在
             {{ new Date(data.plan.next * 1000).toLocaleString("zh-CN") }}
           </p>
+          <p>需调整范围或阈值时，先停止巡检，再修改并重新授权。</p>
           <button data-stop :disabled="busy" @click="load('stop')">
             停止巡检和提醒
           </button>
@@ -271,6 +301,15 @@ onMounted(() => {
                   data-threshold
               /></label>
             </div>
+            <label v-if="selected.length"
+              >常规巡检时间
+              <select v-model.number="hour">
+                <option :value="0">空闲时自动安排</option>
+                <option v-for="h in 23" :key="h" :value="h">
+                  每天 {{ h }} 点后空闲时
+                </option>
+              </select>
+            </label>
             <p v-if="selected.length">
               0 表示只记录。默认增长 30 GiB 提醒，增长 10 GiB 且超过或等于 30%
               时在应用内提示。满 100 GiB 为严重增长。

@@ -1,4 +1,4 @@
-//! Session permission is held by the native host. Persist only last-run guards and aggregate counts.
+//! Only explicitly confirmed recurring plans survive exit. Live scan grants never do.
 use crate::{Result, store::control};
 use rusqlite::{Connection, params};
 use serde::Serialize;

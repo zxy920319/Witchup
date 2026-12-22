@@ -32,6 +32,8 @@ pub struct Config {
     pub delta: u32,
     pub persistent: bool,
     pub since: i64,
+    #[serde(default)]
+    pub hour: u8,
 }
 impl Config {
     pub fn enabled(&self) -> bool {
@@ -44,6 +46,7 @@ impl Config {
             || self.limit == 0
             || self.delta == 0
             || self.since < 0
+            || self.hour > 23
             || self
                 .roots
                 .iter()

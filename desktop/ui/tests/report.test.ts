@@ -68,7 +68,7 @@ it("confirms custom disk thresholds and rejects zero", async () => {
     action: {
       kind: "enable",
       root: null,
-      hour: 10,
+      hour: 0,
       alerts: true,
       limit: 110,
       delta: 3,
@@ -108,7 +108,7 @@ it("uses the live patrol switch independently of real-time monitoring", async ()
     action: {
       kind: "enable",
       root: null,
-      hour: 10,
+      hour: 0,
       alerts: true,
       limit: 20,
       delta: 50,
@@ -232,5 +232,32 @@ it("offers snooze and ignore only for live alerts", async () => {
   });
   await v.setProps({ snoozed: true });
   expect(v.find(".ops").exists()).toBe(false);
+  v.unmount();
+});
+it("suggests the parent once and keeps recurrence opt-in", async () => {
+  const choices = ["D:/Work", "D:/Work/cache", "D:/Other"].map((label, i) => ({
+    label: label.replaceAll("/", "\\"),
+    id: Array(16).fill(i + 1),
+  }));
+  const call = vi
+    .mocked(invoke)
+    .mockReset()
+    .mockResolvedValue({
+      choices,
+      rows: [],
+      plan: { roots: [], alerts: false },
+    });
+  const v = mount(Report, { props: { compact: true, size: String } });
+  await v.get("[role=switch]").trigger("click");
+  await flushPromises();
+  await v.get("[data-arm]").trigger("click");
+  const request = call.mock.calls.at(-1)?.[1] as {
+    action: { persistent?: boolean; roots: { id: number[] }[] };
+  };
+  expect(request.action.persistent).toBeFalsy();
+  expect(request.action.roots.map((r) => r.id)).toEqual([
+    choices[0].id,
+    choices[2].id,
+  ]);
   v.unmount();
 });

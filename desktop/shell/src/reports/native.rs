@@ -78,7 +78,11 @@ pub fn show_report(app: &AppHandle) {
         let _ = window.eval("window.dispatchEvent(new Event('witchup-patrol'))");
     }
 }
-pub fn toast(app: &AppHandle, level: u8) -> windows::core::Result<ToastNotification> {
+pub fn toast(
+    app: &AppHandle,
+    level: u8,
+    summary: &str,
+) -> windows::core::Result<ToastNotification> {
     let doc = XmlDocument::new()?;
     let title = if level >= 3 {
         "磁盘空间严重异常"
@@ -86,7 +90,14 @@ pub fn toast(app: &AppHandle, level: u8) -> windows::core::Result<ToastNotificat
         "空间变化提醒"
     };
     // Never put local paths on the lock screen.
-    doc.LoadXml(&HSTRING::from(format!(r#"<toast><visual><binding template="ToastGeneric"><text>{title}</text><text>点击查看巡检结果和空间变化</text></binding></visual></toast>"#)))?;
+    let body = summary
+        .chars()
+        .take(150)
+        .collect::<String>()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    doc.LoadXml(&HSTRING::from(format!(r#"<toast><visual><binding template="ToastGeneric"><text>{title}</text><text>{body}</text></binding></visual></toast>"#)))?;
     let toast = ToastNotification::CreateToastNotification(&doc)?;
     toast.SetTag(&HSTRING::from("patrol"))?;
     let handle = app.clone();
