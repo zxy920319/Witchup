@@ -294,6 +294,16 @@ const drives=computed(()=>(store.combined?.ranges??[]).flatMap(range=>{
 }));
 const currentDrive=computed(()=>store.last?.id===store.combined?.id?drives.value.find(d=>d.name===store.mapDirs[0]):undefined);
 const shownScan=computed(()=>currentDrive.value?.scan??store.last);
+const scanCaption = computed(() => {
+  const scan = shownScan.value;
+  if (historyView.value) return "按磁盘查看最近结果，展开可查看早期记录";
+  if (!scan) return "选择要检查的范围，自动发现以后需要关注的位置。";
+  const time = scanTime(scan.started, clockNow.value);
+  if (store.archived) return "历史快照 · 盘点开始于 " + time;
+  if (historyPoint.value?.id === scan.id) return "盘点开始于 " + time;
+  if (currentDrive.value) return currentDrive.value.name + " · 上次扫描 " + time;
+  return (scan.id < 0 ? "最近更新 · " : "上次扫描 · ") + time;
+});
 const resultIssue=computed(()=>{
   const scan=shownScan.value;
   if (!scan || store.archived) return "";
@@ -939,13 +949,7 @@ onUnmounted(() => {
     <header>
       <div>
         <h1>{{ historyView ? "扫描历史" : "文件盘点" }}</h1>
-        <span :title="!historyView && shownScan ? date(shownScan.started):undefined">{{
-          historyView
-            ? "按磁盘查看最近结果，展开可查看早期记录"
-            : shownScan
-              ? (store.archived?"历史快照 · 盘点开始于 ":historyPoint?.id===shownScan.id?"盘点开始于 ":currentDrive?currentDrive.name+" · ":store.last?.id && store.last.id<0?"各盘最近扫描 · 最近更新 ":"上次扫描 · ") + scanTime(shownScan.started,clockNow)
-              : "选择要检查的范围，自动发现以后需要关注的位置。"
-        }}</span>
+        <span :title="!historyView && shownScan ? date(shownScan.started) : undefined">{{ scanCaption }}</span>
       </div>
       <button
         v-if="store.state.busy"
@@ -1198,8 +1202,8 @@ onUnmounted(() => {
           <button class="inv-link" @click="rules?.showModal()">AI 目录发现范围</button>
         </details>
       </div>
-      <details class="changes-summary">
-        <summary>查看空间变化和扫描统计</summary>
+      <details class="changes-summary" :key="currentDrive?.name ?? store.last.id">
+        <summary>空间变化与扫描统计</summary>
       <ScanChanges
         v-if="store.last.id > 0"
         :key="store.last.id"
@@ -1217,6 +1221,10 @@ onUnmounted(() => {
           :roots="roots"
         />
       </template>
+        <p v-if="shownScan">
+          {{store.last.id < 0?"来源扫描 · ":""}}排除 {{ shownScan.excluded }} · 跳过链接 {{ shownScan.links }} · 离线 {{ shownScan.offline }} · 无法读取 {{ shownScan.errors }}
+        </p>
+        <small>逻辑大小按路径累计，硬链接可能重复计入。</small>
         <p v-if="!currentDrive">扫描文件总数 {{store.last.files.toLocaleString()}} · 扫描逻辑总量 {{size(store.last.bytes)}} <span v-if="store.last.allocated!=null"> · 扫描分配空间 {{size(store.last.allocated)}}</span></p>
       </details>
       <dialog
@@ -1321,22 +1329,6 @@ onUnmounted(() => {
                 :size="size"
                 @close="duplicatePanel = false"
               />
-            </template>
-            <template #counts>
-              <details class="scan-counts">
-                <summary>扫描统计</summary>
-                <p>
-                  排除 {{ shownScan?.excluded.toLocaleString() }} · 跳过链接
-                  {{ shownScan?.links.toLocaleString() }} · 离线
-                  {{ shownScan?.offline.toLocaleString() }} · 无法读取
-                  {{ shownScan?.errors.toLocaleString() }}
-                </p>
-                <p>
-                  <span v-if="store.last.id < 0"
-                    >跳过和错误数按来源扫描统计。</span
-                  >逻辑大小按路径累计，硬链接可能重复计入。
-                </p>
-              </details>
             </template>
           </ScanTreemap>
           <details class="scan-extra" v-if="!store.archived && store.latest"><summary>分析最近一次扫描</summary>
@@ -1501,12 +1493,15 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+main.inventory-view:has(.inv-tabs){padding-top:24px}
+main.inventory-view:has(.inv-tabs)>header{margin-bottom:10px;min-height:60px}
+main.inventory-view .inv-tabs{margin-bottom:14px}
 .result-summary,.drive-history{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .result-summary{font-size:14px;gap:12px;color:#625b72}
 .drive-history{background:#ece8f5;padding:4px;border-radius:12px;gap:2px;max-width:100%}
 .drive-history button{min-width:46px;justify-content:center;padding:6px 12px;color:#42395b;gap:5px}
-.drive-history button:hover{background:#fff9}
-.drive-history [aria-pressed="true"] {background:#6242b5;color:white}
+.drive-history button[aria-pressed=false]:hover{background:#fff9}
+.drive-history button[aria-pressed="true"] {background:#6242b5;color:white}
 .drive-history i{width:7px;height:7px;background:#f39227;border-radius:50%}
 .changes-summary,.result-more,.scan-extra{font-size:14px;color:#574b72}
 .changes-summary{margin:8px 0 12px}

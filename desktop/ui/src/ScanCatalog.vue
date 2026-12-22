@@ -458,7 +458,7 @@ async function use(indices: number[], save: boolean) {
       {{ label }}
     </button>
   </nav>
-  <p v-if="loading" role="status">正在根据扫描记录归纳常用目录…</p>
+  <p v-if="loading && tab!=='map'" role="status">正在根据扫描记录归纳常用目录…</p>
   <p v-if="msg" role="status">
     {{ msg }} <button v-if="!catalog" @click="load">重试</button>
   </p>
@@ -732,19 +732,6 @@ async function use(indices: number[], save: boolean) {
       </footer>
     </section>
   </template>
-  <p
-    v-if="tab === 'map' && catalog && all.some((r) => r.kind !== 'folders')"
-    class="notice"
-  >
-    已归纳
-    {{ all.filter((r) => r.kind !== "folders").length }}
-    个分类位置。<template v-if="!store.archived"
-      >已按类别整理下次扫描建议，不会删除内容。
-      <button class="outline" @click="emit('scope')">
-        查看推荐目录
-      </button></template
-    >
-  </p>
 </template>
 <style scoped>
 .catalog,

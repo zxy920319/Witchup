@@ -89,6 +89,17 @@ const scanCount = computed(
   () => outerRows.value.length + accepted.value.length,
 );
 const emit = defineEmits<{ changed: [Choice[]]; started: [] }>();
+watch(
+  [selected, chosen],
+  () => {
+    if (!busy.value) {
+      message.value = "";
+      error.value = "";
+      failed.value = [];
+    }
+  },
+  { flush: "sync" },
+);
 function skipFailed() {
   const invalid = new Set(failed.value.map(pathKey));
   chosen.value = chosen.value.filter((p) => !invalid.has(pathKey(p)));
@@ -332,7 +343,8 @@ onBeforeUnmount(() => {
     <summary>常用目录</summary>
     <div class="inv-bar">
       <h2>
-        我的常用目录 <small>{{ rows.length }}</small>
+        我的常用目录
+        <span class="folder-count" v-if="rows.length">{{ rows.length }}</span>
       </h2>
       <div class="inv-buttons">
         <button
@@ -367,8 +379,12 @@ onBeforeUnmount(() => {
         </details>
       </div>
     </div>
-    <p v-if="!rows.length && !busy" class="scope-note">
-      添加常用文件夹，或从下方推荐中选择。只想扫一次？勾选后直接开始扫描。
+    <p v-if="!rows.length" class="scope-note">
+      {{
+        suggested.length
+          ? "勾选推荐目录后，可以直接扫描，也可以加入常用目录。"
+          : "添加常用文件夹，或通过全盘扫描发现更多目录。"
+      }}
     </p>
     <section class="choice-list" v-show="rows.length">
       <div class="inv-bar">
@@ -465,7 +481,7 @@ onBeforeUnmount(() => {
     <section v-if="suggested.length" class="recommended">
       <div class="inv-bar">
         <h3>
-          为你推荐 <small>{{ suggested.length }}</small>
+          为你推荐 <span class="folder-count">{{ suggested.length }}</span>
         </h3>
         <button
           class="inv-link"
@@ -804,6 +820,23 @@ details[data-scan-choices] > summary {
 }
 .folder-actions summary {
   margin: 0;
+}
+.folder-count {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 6px;
+  padding: 1px 8px;
+  color: #6344a6;
+  background: #f0ebfb;
+  border-radius: 12px;
+  font:
+    600 13px/1.5 "Segoe UI",
+    sans-serif;
+}
+.choice label small,
+.recommend-list label span small {
+  padding: 0;
+  margin: 3px 0 0;
 }
 .recommended h3 {
   margin: 0;
