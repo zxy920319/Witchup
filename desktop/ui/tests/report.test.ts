@@ -29,7 +29,8 @@ it("never arms on viewing or changing period, binds the export to the displayed 
   const v = mount(Report, { props: { size: String } });
   await flushPromises();
   expect(v.text()).toContain("暂无");
-  expect(v.get("[data-arm]").attributes("disabled")).toBeDefined();
+  expect(v.get("[data-arm]").attributes("disabled")).toBeUndefined();
+  expect(v.get(".advanced").attributes("open")).toBeUndefined();
   await v.get("[data-period]").setValue("month");
   await flushPromises();
   expect(v.get("meter").attributes("value")).toBe("100");
@@ -85,23 +86,23 @@ it("uses the live patrol switch independently of real-time monitoring", async ()
   });
   const control = v.get('[role="switch"]');
   expect(call).not.toHaveBeenCalled();
+  call
+    .mockResolvedValueOnce(base)
+    .mockResolvedValueOnce({ ...base, result: "已取消" });
   await control.trigger("click");
   await flushPromises();
-  expect(call).toHaveBeenLastCalledWith("patrol", {
-    action: { kind: "read" },
-    period: "day",
-  });
+  expect(call.mock.calls.map(([, args]) => args)).toEqual([
+    { period: "day", action: { kind: "read" } },
+    { period: "day", action: expect.objectContaining({ kind: "enable" }) },
+  ]);
+  expect(v.find("[data-arm]").exists()).toBe(false);
   expect(v.text()).toContain("每小时");
   expect(control.attributes("aria-checked")).toBe("false");
-  call.mockResolvedValueOnce({ ...base, result: "已取消" });
-  await v.get("[data-arm]").trigger("click");
-  await flushPromises();
-  expect(control.attributes("aria-checked")).toBe("false");
   expect(v.text()).toContain("已取消");
+  call
+    .mockResolvedValueOnce(base)
+    .mockResolvedValueOnce({ ...base, plan: { alerts: true, root: null } });
   await control.trigger("click");
-  await flushPromises();
-  call.mockResolvedValueOnce({ ...base, plan: { alerts: true, root: null } });
-  await v.get("[data-arm]").trigger("click");
   await flushPromises();
   expect(call).toHaveBeenLastCalledWith("patrol", {
     period: "day",
@@ -187,12 +188,14 @@ it("sends only explicitly selected roots, lifetime and disk overrides", async ()
     });
   const v = mount(Report, { props: { size: String } });
   await flushPromises();
+  await v.get("[data-disks]").setValue(false);
+  for (const root of v.findAll("[data-root]")) await root.setValue(false);
   expect(v.get("[data-arm]").attributes("disabled")).toBeDefined();
   await v.findAll("[data-root]")[0].setValue(true);
   await v.findAll("[data-root]")[1].setValue(true);
   await v.findAll("[data-threshold]")[1].setValue("0");
   await v.get("[data-persistent]").setValue(true);
-  await v.findAll('input[type="checkbox"]')[3].setValue(true);
+  await v.get("[data-disks]").setValue(true);
   await v.get("details button").trigger("click");
   await v.get("[data-arm]").trigger("click");
   expect(call).toHaveBeenLastCalledWith("patrol", {
@@ -250,7 +253,6 @@ it("suggests the parent once and keeps recurrence opt-in", async () => {
   const v = mount(Report, { props: { compact: true, size: String } });
   await v.get("[role=switch]").trigger("click");
   await flushPromises();
-  await v.get("[data-arm]").trigger("click");
   const request = call.mock.calls.at(-1)?.[1] as {
     action: { persistent?: boolean; roots: { id: number[] }[] };
   };
@@ -260,4 +262,32 @@ it("suggests the parent once and keeps recurrence opt-in", async () => {
     choices[2].id,
   ]);
   v.unmount();
+});
+
+it("does not start after navigation, a stale snapshot or a failed read", async () => {
+  for (const mode of ["unmount", "stale", "error"]) {
+    const call = vi.mocked(invoke).mockReset();
+    let finish!: (data: unknown) => void;
+    call.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const view = mount(Report, { props: { compact: true, size: String } });
+    const control = view.get("[role=switch]");
+    await control.trigger("click");
+    expect(control.attributes("disabled")).toBeDefined();
+    await control.trigger("click");
+    if (mode === "unmount") view.unmount();
+    if (mode === "stale") await view.setProps({ stale: true });
+    finish(
+      mode === "error"
+        ? Promise.reject("读取失败")
+        : { choices: [], rows: [], plan: { alerts: false } },
+    );
+    await flushPromises();
+    expect(call).toHaveBeenCalledTimes(1);
+    if (mode === "error") expect(view.text()).toContain("读取失败");
+    if (mode !== "unmount") view.unmount();
+  }
 });

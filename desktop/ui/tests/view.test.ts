@@ -2079,8 +2079,7 @@ it("controls patrol in system monitoring without starting CPU monitoring", async
     expect(toggle.attributes("aria-checked")).toBe("false");
     await toggle.trigger("click");
     await flushPromises();
-    await view.get("[data-arm]").trigger("click");
-    await flushPromises();
+    expect(view.find("[data-arm]").exists()).toBe(false);
     expect(toggle.attributes("aria-checked")).toBe("true");
     await toggle.trigger("click");
     await flushPromises();

@@ -1483,7 +1483,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     witchup_core::saved::forget(&state.dir, trial)?;
     w.eval("document.querySelector('[data-report]')?.click()")?;
     if !until(|| {
-        let _=w.eval("if(document.querySelector('[data-arm]')?.disabled&&document.querySelector('main meter'))location.hash='patrol-ready'");
+        let _=w.eval("if(document.querySelector('[data-arm]')&&!document.querySelector('.advanced')?.open&&document.querySelector('main meter'))location.hash='patrol-ready'");
         w.url().is_ok_and(|s| s.fragment() == Some("patrol-ready"))
     }) {
         return Ok(117);

@@ -645,18 +645,18 @@ fn run(
                 return Err("请先停止原计划".into());
             }
             let mut note = String::from(if persistent {
-                "持续授权：以后正常启动 WuMode 时自动恢复，关闭开关即可撤销。\n"
+                "下次打开 WuMode 会继续巡检。随时可以关闭。\n"
             } else {
-                "仅本次运行有效，退出即停止。\n"
+                "退出 WuMode 后停止巡检。\n"
             });
             let choices = saved::list(&d.dir).map_err(|_| "无法读取目录")?;
             let mut paths = Vec::<String>::new();
             if !config.roots.is_empty() {
                 if hour > 0 {
-                    note.push_str(&format!("常规扫描最早从本机时间 {hour} 点开始。\n"));
+                    note.push_str(&format!("每天最早从 {hour} 点开始。\n"));
                 }
                 note.push_str(
-                    "每日空闲时仅扫描下列目录元数据，不查重、不删除。磁盘异常时可提前检查。\n",
+                    "每天空闲时检查以下文件夹，只看文件信息。磁盘空间异常时可能提前检查。\n",
                 );
             }
             for rule in &config.roots {
@@ -684,7 +684,7 @@ fn run(
                 ));
             }
             if alerts {
-                note.push_str(&format!("每小时检查所有本地固定磁盘，保留一天容量样本。默认剩余不足 {limit} GiB、约一小时减少 30 GiB 或一天减少 {delta} GiB 提醒。\n"));
+                note.push_str(&format!("每小时检查本机所有固定磁盘，保留一天的空间记录。\n默认在以下情况提醒你：\n  • 剩余空间不足 {limit} GiB\n  • 一小时用掉约 30 GiB，或一天用掉 {delta} GiB\n"));
                 for v in &config.volumes {
                     note.push_str(&format!(
                         "{} 盘：剩余不足 {}，一小时减少 {}，一天减少 {} GiB。\n",
@@ -692,7 +692,7 @@ fn run(
                     ));
                 }
             }
-            note.push_str("异常时显示应用内或 Windows 通知。");
+            note.push_str("只在 WuMode 或 Windows 中提醒，不会删除文件。");
             let mut page = String::new();
             for line in note.lines() {
                 if page.encode_utf16().count() + line.encode_utf16().count() > 1750 {
@@ -703,7 +703,7 @@ fn run(
                             windows_sys::w!("核对巡检范围 · 继续确认"),
                         )
                     {
-                        return Err("已取消，未保存巡检授权".into());
+                        return Err("已取消，自动巡检仍处于关闭状态".into());
                     }
                     page.clear();
                 }
@@ -711,7 +711,7 @@ fn run(
                 page.push('\n');
             }
             if visible()
-                && cleanup::confirm_action(w, &page, windows_sys::w!("确认自动巡检授权"))
+                && cleanup::confirm_action(w, &page, windows_sys::w!("开启自动巡检？"))
                 && visible()
             {
                 for r in &config.roots {
@@ -725,15 +725,12 @@ fn run(
                 let mut j = d.job.lock().unwrap();
                 j.patrol = Plan {
                     config,
-                    message: Some("已启用，将在空闲 5 分钟后检查到期目录。".into()),
                     ..Default::default()
                 };
                 j.sequence += 1;
-                result = Some(if persistent {
-                    "已启用持续巡检"
-                } else {
-                    "本次运行已授权"
-                });
+                result = Some("已开启自动巡检");
+            } else {
+                result = Some("已取消，自动巡检仍处于关闭状态");
             }
         }
         Action::Export { scan } => {

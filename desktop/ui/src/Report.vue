@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, onMounted } from "vue";
+import { computed, ref, onMounted, onBeforeUnmount } from "vue";
+import { HardDrive, ChevronRight } from "@lucide/vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{
   size: (n: number) => string;
@@ -15,15 +16,22 @@ const props = defineProps<{
   paused?: boolean;
 }>();
 const emit = defineEmits<{ refresh: []; details: [] }>();
-const configuring = ref(false);
-function toggle() {
+let mounted = true;
+onBeforeUnmount(() => {
+  mounted = false;
+});
+async function toggle() {
   if (busy.value || props.stale) return;
-  if (props.enabled) void load("stop");
-  else {
-    configuring.value = !configuring.value;
-    if (configuring.value) void load();
-    else error.value = "";
+  if (props.enabled) return load("stop");
+  // The host shows the exact scope before applying it. Never reuse an old plan.
+  await load();
+  if (!mounted || error.value || props.stale || props.enabled || !data.value)
+    return;
+  if (active.value) {
+    emit("refresh");
+    return;
   }
+  await load("enable");
 }
 type Row = {
   period: string;
@@ -66,7 +74,7 @@ const data = ref<View>(),
   volumes = ref<Volume[]>([]),
   persistent = ref(false),
   hour = ref(0),
-  alerts = ref(!!props.compact),
+  alerts = ref(true),
   limit = ref(20),
   delta = ref(50);
 const roots = computed(() =>
@@ -148,7 +156,14 @@ async function load(kind = "read") {
       hour.value = plan.hour ?? 0;
       volumes.value = (plan.volumes ?? []).map((v) => ({ ...v }));
       nextLetter.value = letters.value[0] ?? "";
-    } else if (!initialized && props.compact) {
+    } else if (props.compact || !initialized) {
+      persistent.value = false;
+      alerts.value = true;
+      hour.value = 0;
+      volumes.value = [];
+      limit.value = 20;
+      delta.value = 50;
+      thresholds.value = {};
       // Initial suggestions only. Never implicitly add a newly saved directory to an existing plan.
       const choices = data.value.choices.filter((c) => c.label);
       const path = (s: string) => s.toLowerCase().replace(/\\+$/, "") + "\\";
@@ -169,7 +184,6 @@ async function load(kind = "read") {
   } finally {
     if (kind !== "read" && kind !== "export") {
       emit("refresh");
-      if (data.value && !error.value) configuring.value = false;
     }
     busy.value = false;
   }
@@ -184,25 +198,21 @@ onMounted(() => {
     :class="{ 'patrol-panel': compact }"
   >
     <div v-if="compact" class="patrol-row">
-      <div>
-        <strong>自动巡检</strong>
-        <span>{{
-          stale
-            ? "状态待确认"
-            : enabled
-              ? paused
-                ? "已开启 · 已暂停"
-                : "已开启"
-              : "已关闭"
-        }}</span>
+      <div class="disk-icon"><HardDrive :size="21" aria-hidden="true" /></div>
+      <div class="patrol-copy">
+        <h2>自动巡检</h2>
         <p>
-          每天检查所选目录，每小时检查磁盘容量。{{
-            persistentActive ? "下次启动自动恢复。" : "可选择本次或持续授权。"
+          {{
+            enabled
+              ? persistentActive
+                ? "下次打开 WuMode 会继续巡检。"
+                : "退出 WuMode 后停止巡检。"
+              : "每小时检查磁盘，每天检查已保存的常用目录。空间不足或占用突增时提醒你。"
           }}
         </p>
       </div>
-      <button class="inv-link" :disabled="busy" @click="emit('details')">
-        巡检与报告
+      <button class="patrol-details" :disabled="busy" @click="emit('details')">
+        设置与报告 <ChevronRight :size="16" aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -210,17 +220,28 @@ onMounted(() => {
         role="switch"
         aria-label="自动巡检"
         :aria-checked="!!enabled"
+        :aria-busy="busy"
         :disabled="busy || stale"
-        :aria-expanded="configuring"
         @click="toggle"
       >
-        <span />
+        {{
+          stale
+            ? "待确认"
+            : busy
+              ? "处理中…"
+              : enabled
+                ? paused
+                  ? "已暂停"
+                  : "已开启"
+                : "已关闭"
+        }}
+        <i aria-hidden="true"></i>
       </button>
     </div>
     <header v-else>
       <div>
         <h1 data-patrol-title>自动巡检与空间异常提醒</h1>
-        <span>仅盘点文件属性，清理操作由你决定</span>
+        <span>只查看文件信息，不会删除文件。</span>
       </div>
       <button :disabled="busy" @click="load()">刷新</button>
     </header>
@@ -235,20 +256,28 @@ onMounted(() => {
     <p v-if="snoozed">提醒已暂缓一小时</p>
     <p v-if="message">{{ message }}</p>
     <p v-if="notice && !snoozed" role="alert">{{ notice }}</p>
-    <p role="status">
+    <p
+      v-if="
+        error ||
+        (!compact && data?.result) ||
+        (compact && !enabled && !active && data?.result) ||
+        (!compact && !message && data?.plan.message)
+      "
+      role="status"
+    >
       {{
         error ||
         data?.result ||
         (!compact && !message ? data?.plan.message : "")
       }}
     </p>
-    <template v-if="data && (!compact || (configuring && !enabled))">
+    <template v-if="data && !compact">
       <section>
         <template v-if="active">
           <strong>{{
             data.plan.persistent
-              ? "持续授权 · 下次启动自动恢复"
-              : "本次授权 · 退出后停止"
+              ? "下次打开 WuMode 时继续巡检"
+              : "退出 WuMode 后停止巡检"
           }}</strong>
           <p v-if="data.plan.hour">每天 {{ data.plan.hour }} 点后空闲时巡检</p>
           <div class="scope" v-for="r in data.plan.roots" :key="r.id.join()">
@@ -272,139 +301,158 @@ onMounted(() => {
             下次容量检查最早在
             {{ new Date(data.plan.next * 1000).toLocaleString("zh-CN") }}
           </p>
-          <p>需调整范围或阈值时，先停止巡检，再修改并重新授权。</p>
+          <p>想换文件夹或调整提醒条件？先关闭巡检，再修改设置。</p>
           <button data-stop :disabled="busy" @click="load('stop')">
-            停止巡检和提醒
+            关闭自动巡检
           </button>
         </template>
         <template v-else>
-          <fieldset>
-            <legend>常用目录 · 每 24 小时检查一次</legend>
-            <p v-if="!data.choices.length">
-              还没有常用目录，可先只启用容量提醒。
-            </p>
-            <div class="scope" v-for="c in data.choices" :key="c.id.join()">
-              <label
-                ><input
-                  type="checkbox"
-                  v-model="selected"
-                  :value="c.id.join()"
-                  :disabled="!c.label"
-                  data-root
-                />{{ c.label || "目录不可用" }}</label
-              >
-              <label v-if="selected.includes(c.id.join())"
-                >增长提醒（GiB）<input
-                  type="number"
-                  min="0"
-                  v-model.number="thresholds[c.id.join()]"
-                  data-threshold
-              /></label>
-            </div>
-            <label v-if="selected.length"
-              >常规巡检时间
-              <select v-model.number="hour">
-                <option :value="0">空闲时自动安排</option>
-                <option v-for="h in 23" :key="h" :value="h">
-                  每天 {{ h }} 点后空闲时
-                </option>
-              </select>
-            </label>
-            <p v-if="selected.length">
-              0 表示只记录。默认增长 30 GiB 提醒，增长 10 GiB 且超过或等于 30%
-              时在应用内提示。满 100 GiB 为严重增长。
-            </p>
-          </fieldset>
-          <label
-            ><input v-model="alerts" type="checkbox" />
-            本地固定磁盘容量提醒</label
-          >
-          <template v-if="alerts">
+          <div class="setup">
+            <h2>检查哪些位置？</h2>
             <label
-              >剩余不足（GiB）<input
-                type="number"
-                v-model.number="limit"
-                min="1"
-                data-limit
-            /></label>
-            <label
-              >一天减少至少（GiB）<input
-                type="number"
-                v-model.number="delta"
-                min="1"
-                data-delta
-            /></label>
-            <details>
-              <summary>按盘符设置阈值</summary>
-              <div v-for="(v, i) in volumes" :key="v.letter" class="ops">
-                <strong>{{ v.letter }} 盘</strong>
+              ><input
+                v-model="alerts"
+                type="checkbox"
+                data-disks
+              />每小时检查本机磁盘的剩余空间</label
+            >
+            <fieldset>
+              <legend>每天检查这些文件夹</legend>
+              <p v-if="!data.choices.some((c) => c.label)">
+                还没有常用目录。可以先检查磁盘，想跟踪文件夹时，在「文件盘点」里保存常用目录。
+              </p>
+              <div class="scope" v-for="c in data.choices" :key="c.id.join()">
                 <label
-                  >剩余不足<input
-                    type="number"
-                    min="1"
-                    v-model.number="v.limit"
-                /></label>
-                <label
-                  >一小时减少<input
-                    type="number"
-                    min="1"
-                    v-model.number="v.rapid"
-                /></label>
-                <label
-                  >一天减少<input
-                    type="number"
-                    min="1"
-                    v-model.number="v.delta"
-                /></label>
-                <button
-                  @click="
-                    volumes.splice(i, 1);
-                    nextLetter = v.letter;
-                  "
+                  ><input
+                    type="checkbox"
+                    v-model="selected"
+                    :value="c.id.join()"
+                    :disabled="!c.label"
+                    data-root
+                  />{{ c.label || "目录不可用" }}</label
                 >
-                  恢复默认
-                </button>
               </div>
-              <div class="ops" v-if="letters.length">
-                <select v-model="nextLetter" aria-label="盘符">
-                  <option v-for="l in letters" :key="l" :value="l">
-                    {{ l }} 盘
+            </fieldset>
+            <label class="persist"
+              ><input
+                type="checkbox"
+                v-model="persistent"
+                data-persistent
+              />下次打开 WuMode 时继续巡检</label
+            >
+            <details class="advanced">
+              <summary>调整检查时间和提醒条件</summary>
+              <div
+                class="scope"
+                v-for="c in data.choices.filter(
+                  (c) => c.label && selected.includes(c.id.join()),
+                )"
+                :key="c.id.join()"
+              >
+                <label
+                  >{{ c.label }} · 增长多少时提醒（GiB）<input
+                    type="number"
+                    min="0"
+                    v-model.number="thresholds[c.id.join()]"
+                    data-threshold
+                /></label>
+              </div>
+              <label v-if="selected.length"
+                >常规巡检时间
+                <select v-model.number="hour">
+                  <option :value="0">空闲时自动安排</option>
+                  <option v-for="h in 23" :key="h" :value="h">
+                    每天 {{ h }} 点后空闲时
                   </option>
                 </select>
-                <button @click="addVolume">添加规则</button
-                ><small>仅用于本地固定磁盘，单位 GiB</small>
-              </div>
+              </label>
+              <p v-if="selected.length">
+                0 表示只记录。默认增长 30 GiB 提醒，增长 10 GiB 且超过或等于 30%
+                时在应用内提示。满 100 GiB 为严重增长。
+              </p>
+              <template v-if="alerts">
+                <label
+                  >剩余不足（GiB）<input
+                    type="number"
+                    v-model.number="limit"
+                    min="1"
+                    data-limit
+                /></label>
+                <label
+                  >一天减少至少（GiB）<input
+                    type="number"
+                    v-model.number="delta"
+                    min="1"
+                    data-delta
+                /></label>
+                <details>
+                  <summary>为不同磁盘单独设置提醒</summary>
+                  <div v-for="(v, i) in volumes" :key="v.letter" class="ops">
+                    <strong>{{ v.letter }} 盘</strong>
+                    <label
+                      >剩余不足<input
+                        type="number"
+                        min="1"
+                        v-model.number="v.limit"
+                    /></label>
+                    <label
+                      >一小时减少<input
+                        type="number"
+                        min="1"
+                        v-model.number="v.rapid"
+                    /></label>
+                    <label
+                      >一天减少<input
+                        type="number"
+                        min="1"
+                        v-model.number="v.delta"
+                    /></label>
+                    <button
+                      @click="
+                        volumes.splice(i, 1);
+                        nextLetter = v.letter;
+                      "
+                    >
+                      恢复默认
+                    </button>
+                  </div>
+                  <div class="ops" v-if="letters.length">
+                    <select v-model="nextLetter" aria-label="盘符">
+                      <option v-for="l in letters" :key="l" :value="l">
+                        {{ l }} 盘
+                      </option>
+                    </select>
+                    <button @click="addVolume">添加规则</button
+                    ><small>仅用于本地固定磁盘，单位 GiB</small>
+                  </div>
+                </details>
+              </template>
+              <p>
+                电脑空闲 5
+                分钟后检查到期的文件夹。忙碌、全屏游戏或电量低时会延后。
+              </p>
+              <p v-if="alerts">
+                一小时内可用空间减少约 30 GiB
+                也会提醒。同级提醒一天只发一次，情况变严重时立即提醒。
+              </p>
             </details>
-          </template>
-          <label class="persist"
-            ><input
-              type="checkbox"
-              v-model="persistent"
-              data-persistent
-            />持续授权，下次启动 WuMode 时自动恢复</label
-          >
-          <button v-if="compact" :disabled="busy" @click="configuring = false">
-            取消
-          </button>
-          <button
-            data-arm
-            :disabled="busy || stale || invalid"
-            @click="load('enable')"
-          >
-            {{ persistent ? "确认持续授权" : "确认本次授权" }}
-          </button>
-        </template>
-        <p>
-          从文件盘点页保存目录。到期后空闲 5
-          分钟再检查，忙碌、全屏游戏或低电量时延后。
-          <template v-if="active ? data.plan.alerts : alerts">
-            启用容量提醒后每小时检查一次，约一小时减少 30 GiB 也会提醒。
-            <template v-if="(active ? data.plan.limit : limit) === 20"
-              >剩余不足 50 GiB 时先提示关注。</template
+            <p v-if="invalid" role="alert">
+              {{
+                !roots.length && !alerts
+                  ? "请至少选择一个检查位置。"
+                  : "请检查提醒数值。磁盘需填正整数，文件夹可以填 0。"
+              }}
+            </p>
+            <button
+              class="arm"
+              data-arm
+              :disabled="busy || stale || invalid"
+              @click="load('enable')"
             >
-            同级容量提醒 24 小时内不重复，风险升级时立即提示。
-          </template>
-        </p>
+              开启自动巡检
+            </button>
+          </div>
+        </template>
       </section>
       <template v-if="!compact">
         <nav>
@@ -510,61 +558,145 @@ summary {
 }
 
 .patrol-panel {
-  margin: 14px 0;
-  padding: 14px 16px;
-  border: 1px solid #879a9b50;
-  border-radius: 12px;
+  margin: 16px 0;
+  padding: 16px 20px;
+  background: #fff;
+  border: 1px solid #e3deed;
+  border-radius: 14px;
+}
+.patrol-row,
+.patrol-details,
+.patrol-switch {
+  display: flex;
+  align-items: center;
+  gap: 14px;
 }
 .patrol-row {
-  display: flex;
-  gap: 16px;
-  align-items: center;
   flex-wrap: wrap;
 }
-.patrol-row > div {
-  flex: 1 1 240px;
+.disk-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  color: #6442b7;
+  background: #f1edfc;
 }
-.patrol-row strong {
-  margin-right: 10px;
+.patrol-copy {
+  flex: 1 1 270px;
 }
-.patrol-row p,
-.patrol-row span {
+.patrol-copy h2,
+.setup h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.patrol-copy p {
   font-size: 13px;
-  opacity: 0.8;
-  margin: 4px 0 0;
+  line-height: 1.6;
+  color: #625b72;
+  margin: 3px 0 0;
+}
+.patrol-row .patrol-details {
+  color: #6241b6;
+  gap: 3px;
+  font-size: 14px;
+  padding: 8px;
 }
 .patrol-row .patrol-switch {
-  display: flex;
-  justify-content: flex-start;
-  padding: 3px;
-  width: 44px;
-  height: 26px;
-  min-height: 0;
-  border: none;
-  background: #687678;
-  border-radius: 16px;
+  gap: 10px;
+  padding: 8px 6px;
+  min-height: 46px;
+  color: #625b72;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  margin-left: auto;
 }
-.patrol-switch[aria-checked="true"] {
-  background: #087968;
-}
-.patrol-switch span {
+.patrol-switch i {
   display: block;
+  position: relative;
+  width: 48px;
+  height: 28px;
+  border-radius: 20px;
+  background: #787485;
+}
+.patrol-switch i::after {
+  content: "";
+  position: absolute;
+  inset: 4px auto auto 4px;
   width: 20px;
   height: 20px;
-  margin: 0;
   border-radius: 50%;
   background: white;
-  opacity: 1;
+  box-shadow: 0 1px 3px #241f4266;
 }
-.patrol-switch[aria-checked="true"] span {
-  transform: translateX(18px);
+.patrol-switch[aria-checked="true"] i {
+  background: #6744bf;
 }
-.patrol-switch:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 3px;
+.patrol-switch[aria-checked="true"] i::after {
+  transform: translateX(20px);
 }
-.patrol-panel section {
-  margin-top: 12px;
+.patrol-switch[aria-busy="true"] {
+  cursor: wait;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .patrol-switch i {
+    transition: background 0.16s;
+  }
+  .patrol-switch i::after {
+    transition: transform 0.16s ease-out;
+  }
+}
+.setup {
+  width: 100%;
+  display: grid;
+  gap: 14px;
+}
+.setup label {
+  cursor: pointer;
+  min-height: 32px;
+  overflow-wrap: anywhere;
+}
+.setup input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  accent-color: #6744bf;
+}
+.setup p {
+  margin: 4px 0;
+  color: #625b72;
+  font-size: 14px;
+}
+.setup fieldset {
+  margin: 0;
+  padding: 10px 14px;
+  border-color: #e3deed;
+}
+.setup .advanced {
+  border-top: 1px solid #e3deed;
+  padding-top: 12px;
+}
+.advanced summary {
+  color: #6341b7;
+  font-weight: 600;
+  padding: 5px 0;
+}
+.advanced label {
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.setup .arm {
+  justify-self: start;
+  background: #6442b7;
+  color: white;
+  padding: 10px 22px;
+}
+.setup .arm:hover {
+  background: #50319e;
 }
 section,
 nav {

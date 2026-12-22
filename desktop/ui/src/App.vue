@@ -728,7 +728,7 @@ onUnmounted(() => {
         :class="{ selected: !settings && section === 'report' }"
         @click="section = 'report'"
       >
-        <Clock3 />自动巡检与空间异常提醒<span
+        <Clock3 />巡检与报告<span
           v-if="patrolAlert"
           role="alert"
         >
@@ -862,6 +862,7 @@ onUnmounted(() => {
   <Report
     v-else-if="section === 'report'"
     :size="size"
+    :stale="store.stale || store.state.sequence < 0"
     :notice="store.state.capacity_notice"
     :has-alert="!!patrolAlert"
     :snoozed="store.state.patrol_snoozed"
