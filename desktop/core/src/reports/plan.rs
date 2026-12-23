@@ -34,6 +34,13 @@ pub struct Config {
     pub since: i64,
     #[serde(default)]
     pub hour: u8,
+    #[serde(default)]
+    pub worktrees: Vec<crate::worktrees::patrol::Policy>,
+    // Directory-only consent never authorizes local branch deletion.
+    #[serde(default, rename="recycle", alias="recycle_verified", alias="recycle_local_merged", skip_serializing)]
+    pub legacy_recycle: bool,
+    #[serde(default,rename="workspace_recycle_v1")]
+    pub recycle: bool,
 }
 impl Config {
     pub fn enabled(&self) -> bool {
@@ -98,6 +105,12 @@ pub fn restore(dir: &Path) -> Result<Option<Config>> {
     cfg.validate()?;
     if !cfg.persistent {
         return Err("not persistent".into());
+    }
+    // A previous per-repository opt-in must never authorize all saved folders.
+    if cfg.legacy_recycle || !cfg.worktrees.is_empty() {
+        cfg.legacy_recycle=false;
+        cfg.worktrees.clear();
+        cfg.recycle=false;
     }
     let had_roots = !cfg.roots.is_empty();
     let choices = saved::list(dir)?;

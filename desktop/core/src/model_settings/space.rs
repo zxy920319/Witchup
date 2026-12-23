@@ -147,7 +147,7 @@ pub struct Panel {
 }
 
 // Bind selection to a configured route. The webview never supplies endpoints or slots.
-fn routes(dir: &Path) -> crate::Result<Vec<(Choice, Saved)>> {
+pub(super) fn routes(dir: &Path) -> crate::Result<Vec<(Choice, Saved)>> {
     let mut list = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut add = |source: &str, saved: Saved| -> crate::Result<()> {

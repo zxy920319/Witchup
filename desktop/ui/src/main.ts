@@ -3,4 +3,8 @@ import { createPinia } from "pinia";
 import App from "./App.vue";
 import "./style.css";
 import "./workspace.css";
-createApp(App).use(createPinia()).mount("#app");
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import Worktrees from "./Worktrees.vue";
+createApp(getCurrentWindow().label === "worktrees" ? Worktrees : App)
+  .use(createPinia())
+  .mount("#app");

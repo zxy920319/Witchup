@@ -2,6 +2,7 @@
 pub mod assistant;
 pub mod cpu;
 pub mod space;
+pub mod workspace;
 use crate::{Result, explanation::Protocol, store};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};

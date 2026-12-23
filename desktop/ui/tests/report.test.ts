@@ -3,6 +3,7 @@ import { it, expect, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
 import PatrolGrowth from "../src/PatrolGrowth.vue";
+import Worktrees from "../src/Worktrees.vue";
 import Report from "../src/Report.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 it("never arms on viewing or changing period, binds the export to the displayed scan", async () => {
@@ -68,7 +69,7 @@ it.each([{ choices: [] }, { choices: [{ label: null }] }])(
     v.unmount();
   },
 );
-it("offers only a switch and leaves scope and rules to the host", async () => {
+it("keeps recycling disabled until patrol is active", async () => {
   const call = vi.mocked(invoke).mockReset().mockResolvedValue(saved);
   const v = mount(Report, {
     props: {
@@ -79,7 +80,9 @@ it("offers only a switch and leaves scope and rules to the host", async () => {
     },
   });
   await flushPromises();
-  expect(v.findAll("button")).toHaveLength(1);
+  const recycle = v.get('[aria-label="Workspace 自动删除"]');
+  expect(recycle.attributes("disabled")).toBeDefined();
+  expect(recycle.attributes("aria-checked")).toBe("false");
   const control = v.get("[role=switch]");
   expect(v.find("input,select,details").exists()).toBe(false);
   expect(v.text()).toContain("每小时");
@@ -91,7 +94,13 @@ it("offers only a switch and leaves scope and rules to the host", async () => {
     period: "day",
     action: { kind: "enable" },
   });
+  call.mockResolvedValueOnce({
+    enabled: false,
+    rows: [],
+    history: [],
+  });
   await v.setProps({ enabled: true });
+  await flushPromises();
   call.mockRejectedValueOnce("请稍后重试");
   await control.trigger("click");
   await flushPromises();
@@ -209,5 +218,80 @@ it("blocks stale and duplicate clicks", async () => {
   expect(call).toHaveBeenCalledTimes(1);
   done(saved);
   await flushPromises();
+  v.unmount();
+});
+
+it("keeps a single recycling switch and a deletion history even after patrol stops", async () => {
+  const call = vi
+    .mocked(invoke)
+    .mockReset()
+    .mockResolvedValue({ enabled: false });
+  const v = mount(Report, {
+    props: {
+      compact: true,
+      folders: saved.choices,
+      size: String,
+      enabled: true,
+    },
+  });
+  await flushPromises();
+  const toggle = v.get('[aria-label="Workspace 自动删除"]');
+  expect(v.findAll('[role="switch"]')).toHaveLength(2);
+  expect(v.text()).not.toMatch(/预览|立即巡检|选择仓库/);
+  expect(v.text()).toContain("所有常用目录");
+  call.mockResolvedValueOnce({enabled:false,tokens:[]}).mockResolvedValueOnce({ enabled: true });
+  await toggle.trigger("click");
+  await flushPromises();
+  expect(toggle.attributes("aria-checked")).toBe("true");
+  await v.setProps({ paused: true });
+  expect(toggle.text()).toContain("已暂停");
+  await v.setProps({ paused: false });
+  await toggle.trigger("click");
+  await flushPromises();
+  await v.setProps({ enabled: false });
+  expect(toggle.attributes("disabled")).toBeDefined();
+  await v.get(".tree-link").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "window",
+    values: [],
+  });
+  call.mockResolvedValueOnce({
+    rules: [],
+    items: [],
+    notes: [],
+    history: [
+      {
+        time: 1234,
+        path: "D:/work/feature",
+        repo: "D:/repo",
+        branch: "topic",
+        branchDeleted: true,
+        bytes: 100,
+      },
+      {
+        time: 123,
+        path: "D:/work/old",
+        repo: "D:/repo",
+        branch: "old",
+        bytes: 1,
+      },
+    ],
+  });
+  const manager = mount(Worktrees);
+  await flushPromises();
+  await manager.findAll("nav button").at(-1)!.trigger("click");
+  for (const text of [
+    "D:/work/feature",
+    "已删除本地分支 topic",
+    "已保留本地分支 old",
+    "D:/repo",
+  ])
+    expect(manager.text()).toContain(text);
+  expect(v.text()).toContain("远端分支始终保留");
+  expect(
+    call.mock.calls.map((c) => (c[1] as { action: string }).action),
+  ).toEqual(["read", "read", "enable", "disable", "window", "read"]);
+  manager.unmount();
   v.unmount();
 });

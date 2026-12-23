@@ -91,6 +91,7 @@ impl Plan {
     }
     pub(super) fn remove(&mut self, id: Id) {
         self.config.roots.retain(|r| r.id != id);
+        if self.config.roots.is_empty() { self.config.recycle = false; }
         self.growth.remove(&id);
         self.trend.remove(&id);
         self.retry.remove(&id);
@@ -172,6 +173,9 @@ impl Plan {
     }
 }
 
+fn worktree_due(next:&mut i64, now:i64, run:impl FnOnce()->bool){
+    if now>=*next && run(){*next=now.saturating_add(3600)}
+}
 pub fn timer(app: AppHandle, d: Arc<Desktop>) {
     {
         let mut j = d.job.lock().unwrap();
@@ -190,6 +194,8 @@ pub fn timer(app: AppHandle, d: Arc<Desktop>) {
         let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
         let mut idle = native::Idle::default();
         let mut displayed = None;
+        let mut next_worktree = 0i64;
+        let mut tree_notice=None;
         let mut badge = false;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(15));
@@ -207,7 +213,9 @@ pub fn timer(app: AppHandle, d: Arc<Desktop>) {
                 idle = native::Idle::default();
             }
             if on {
-                tick_ready(&d, directories && idle.ready())
+                tick_ready(&d, directories && idle.ready());
+                worktree_due(&mut next_worktree,now(),||crate::worktree_patrol::schedule(&d,&mut tree_notice));
+                crate::worktree_patrol::NEXT.store(next_worktree,std::sync::atomic::Ordering::Relaxed);
             }
             let (active, level, summary) = {
                 let mut j = d.job.lock().unwrap();
@@ -251,6 +259,12 @@ pub fn timer(app: AppHandle, d: Arc<Desktop>) {
             }
             if !active {
                 displayed = None;
+            }
+            if on && !native::quiet() && let Some(message)=tree_notice.take(){
+                if let Ok(t)=native::toast(&app, 1, &message){displayed=Some(t)}
+                let mut j=d.job.lock().unwrap();
+                j.patrol.message=Some(message);
+                j.sequence+=1;
             }
             if level >= 2 {
                 match native::toast(&app, level, &summary) {
@@ -751,6 +765,20 @@ fn interactive_report_selection() -> witchup_core::Result<()> {
 }
 #[cfg(test)]
 mod patrol_tests {
+    #[test]
+    fn worktree_startup_hourly_pause_retry_and_restart(){
+        let mut next=0;
+        worktree_due(&mut next,100,||true);
+        assert_eq!(next,3700);
+        worktree_due(&mut next,3699,||panic!("duplicate"));
+        worktree_due(&mut next,3700,||false);
+        assert_eq!(next,3700);
+        worktree_due(&mut next,3715,||true);
+        assert_eq!(next,7315);
+        next=0;
+        worktree_due(&mut next,3720,||true);
+        assert_eq!(next,7320);
+    }
     use super::*;
     #[test]
     fn automatic_plan_requires_folders_and_avoids_duplicate_scans() {

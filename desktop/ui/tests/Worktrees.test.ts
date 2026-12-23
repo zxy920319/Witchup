@@ -1,0 +1,373 @@
+// @vitest-environment jsdom
+import { it, expect, vi, beforeEach } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+import { invoke } from "@tauri-apps/api/core";
+import Worktrees from "../src/Worktrees.vue";
+import Report from "../src/Report.vue";
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const call = vi.mocked(invoke);
+const item = {
+  repo: "Project",
+  branch: "topic",
+  target: "develop",
+  head: "abc",
+  reason: "含忽略文件",
+  pending: true,
+  facts: { files: 93, bytes: 1024, types: [["png", 93]] },
+};
+const data = {
+  items: ["a", "b"].map((token) => ({ ...item, path: "D:/" + token, token })),
+  rules: [{ id: "p1", path: "D:/keep" }],
+  notes: ["已保护"],
+  history: [
+    {
+      repo: "repo",
+      path: "D:/removed",
+      branch: "feature",
+      time: 123,
+      bytes: 3145728,
+      freed: 0,
+      branchDeleted: false,
+      branchReason: "仅净差异相同",
+    },
+  ],
+};
+beforeEach(() => {
+  localStorage.clear();
+  call
+    .mockReset()
+    .mockImplementation(
+      async (_cmd, args) =>
+        ((args as any)?.action === "models"
+          ? [{ id: "local", label: "local", status: "本机", name: "local" }]
+          : data) as any,
+    );
+});
+async function screen() {
+  const w = mount(Worktrees);
+  await flushPromises();
+  return {
+    w,
+    async click(text: string) {
+      await w
+        .findAll("button")
+        .find((b) => b.text().includes(text))!
+        .trigger("click");
+      await flushPromises();
+    },
+  };
+}
+it("opens independent management while patrol stays disabled", async () => {
+  const w = mount(Report, {
+    props: { compact: true, enabled: false, size: String },
+  });
+  expect(
+    w.get('[aria-label="Workspace 自动删除"]').attributes("disabled"),
+  ).toBeDefined();
+  await w.get(".tree-link").trigger("click");
+  expect(call).toHaveBeenCalledWith("worktree_manager", {
+    action: "window",
+    values: [],
+  });
+});
+it("adds manual or selected folders and releases without scanning", async () => {
+  const { w, click } = await screen();
+  await click("受保护");
+  await w.get("form input").setValue("D:/test");
+  await w.get("form").trigger("submit");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "protect",
+    values: ["D:/test"],
+  });
+  call.mockResolvedValueOnce("D:/chosen");
+  await click("选择文件夹");
+  expect((w.get("form input").element as HTMLInputElement).value).toBe(
+    "D:/chosen",
+  );
+  await click("解除保护");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "release",
+    values: ["p1"],
+  });
+});
+it("selects a group and sends only identifiers on hold", async () => {
+  const { w, click } = await screen();
+  expect(w.text()).toContain("png × 93");
+  await click("选择此组");
+  await click("暂时保留");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "hold",
+    values: ["a", "b"],
+  });
+  await click("选择此组");
+  await click("批量保护");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "protect",
+    values: ["D:/a", "D:/b"],
+  });
+});
+it("renders local advice as text and never treats it as an action", async () => {
+  const { w } = await screen();
+  call.mockResolvedValueOnce({
+    model: "local",
+    answer: {
+      decision: "<b>模型</b>",
+      limits: "风险",
+      evidence: "图片",
+      next: "先核对",
+    },
+  });
+  await w.get(".ask-icon").trigger("click");
+  await flushPromises();
+  expect(w.get("aside").text()).toContain("<b>模型</b>");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "ask",
+    model: "local",
+    values: ["a"],
+  });
+  call.mockRejectedValueOnce("模型不可用");
+  await w.findAll(".ask-icon")[1].trigger("click");
+  await flushPromises();
+  expect(w.get('[role="alert"]').text()).toContain("不可用");
+  expect(w.findAll("article")).toHaveLength(2);
+});
+it("shows retained branch, reasons and volume delta", async () => {
+  const { w, click } = await screen();
+  await click("回收记录");
+  for (const t of ["已保留本地分支", "仅净差异相同", "3.0 MiB", "+0 B"])
+    expect(w.text()).toContain(t);
+});
+
+it("reviews a 90-tree batch without 90 dialogs", async () => {
+  const items = Array.from({ length: 90 }, (_, n) => ({
+    ...item,
+    path: "D:/batch/" + n,
+    token: String(n),
+    facts: {
+      ...item.facts,
+      local: 93,
+      localBytes: 1024,
+      localTypes: { png: 93 },
+    },
+  }));
+  call.mockResolvedValueOnce({ ...data, items });
+  const { w, click } = await screen();
+  expect(w.text()).toContain("未跟踪（含忽略文件）");
+  await click("选择此组");
+  await click("批量保护");
+  expect(
+    call.mock.calls.filter(([, a]) => (a as any)?.action !== "models"),
+  ).toHaveLength(2);
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "protect",
+    values: items.map((r) => r.path),
+  });
+});
+
+it("selects a saved folder before adding protection", async () => {
+  call.mockResolvedValueOnce({ ...data, folders: ["D:/saved"] });
+  const { w, click } = await screen();
+  await click("受保护");
+  await w.get(".filter").setValue("sav");
+  await w.get(".folder button").trigger("click");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "protect",
+    values: ["D:/saved"],
+  });
+});
+it("counts only verified eligible rows, separates pending operations and skips", async () => {
+  call.mockResolvedValueOnce({
+    ...data,
+    items: [
+      { ...data.items[0], pending: false, eligible: true },
+      data.items[1],
+    ],
+    history: [{ ...data.history[0], pending: true }],
+    summary: {
+      time: 1000,
+      roots: 64,
+      skipped: 0,
+      repos: 12,
+      removed: 0,
+      execute: false,
+    },
+  });
+  const { w, click } = await screen();
+  expect(w.get(".metrics").text()).toContain("1.0 KiB");
+  await click("全部目录");
+  expect(w.text()).toContain("已保护");
+  await click("回收记录");
+  expect(w.text()).toContain("结果待核对");
+  expect(w.findAll("article")).toHaveLength(0);
+});
+it("requests local group advice only for this project", async () => {
+  const { w, click } = await screen();
+  call.mockResolvedValueOnce({
+    model: "local",
+    answer: {
+      decision: "建议核查",
+      limits: "未知",
+      evidence: "图片",
+      next: "保留",
+    },
+  });
+  await click("AI 分析这个项目");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "ask",
+    model: "local",
+    values: ["a", "b"],
+  });
+  expect(w.get("aside").text()).toContain("建议核查");
+});
+it("batch protects selected saved directories", async () => {
+  call.mockResolvedValueOnce({ ...data, folders: ["D:/a", "D:/b", "D:/c"] });
+  const { w, click } = await screen();
+  await click("受保护");
+  const boxes = w.findAll(".folder input");
+  await boxes[0].setValue(true);
+  await boxes[1].setValue(true);
+  await click("保护所选");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "protect",
+    values: ["D:/a", "D:/b"],
+  });
+});
+
+it("keeps artifact cleanup separate from confirmed worktree removal", async () => {
+  call.mockResolvedValue({
+    ...data,
+    items: [{ ...data.items[0], outputs: ["target"] }],
+  });
+  const { w, click } = await screen();
+  call.mockResolvedValueOnce(null);
+  await click("删除工作树");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "remove",
+    values: ["a"],
+  });
+  expect(w.text()).toContain("已取消");
+  await click("仅清理构建产物");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "outputs",
+    values: ["a"],
+  });
+});
+
+it("uses the chosen installed model and never sends it to a deletion action", async () => {
+  call.mockResolvedValueOnce(data).mockResolvedValueOnce([
+    { id: "local-a", label: "Ollama", status: "本机" },
+    { id: "local-b", label: "Codex · OpenAI", status: "确认后发送给 OpenAI" },
+  ]);
+  const { w, click } = await screen();
+  expect(w.text()).toContain("Beta");
+  await w.get("select").setValue("local-b");
+  expect(w.text()).toContain("确认后发送给 OpenAI");
+  call.mockResolvedValueOnce({
+    model: "local-b",
+    answer: {
+      decision: "检查",
+      limits: "未知",
+      evidence: "项目",
+      next: "保留",
+    },
+  });
+  await click("AI 分析这个项目");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "ask",
+    model: "local-b",
+    values: ["a", "b"],
+  });
+  await click("保护此目录");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "protect",
+    values: ["D:/a"],
+  });
+  localStorage.clear();
+});
+
+it("cleans only selected eligible tokens while automatic cleanup is off", async () => {
+  const items = [
+    { ...data.items[0], pending: false, eligible: true },
+    { ...data.items[1], pending: false, eligible: true, kind: "开发工具缓存" },
+    { ...data.items[0], token: "manual", path: "D:/manual" },
+  ];
+  call.mockResolvedValueOnce({ ...data, items, enabled: false });
+  const { w, click } = await screen();
+  expect(w.text()).toContain("预计可释放");
+  expect(w.text()).toContain("已选 2 项");
+  expect(w.text()).not.toContain("Beta");
+  await w.get('[aria-label="选择全部开发缓存"]').setValue(false);
+  call.mockResolvedValueOnce(null);
+  await click("立即清理");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "clean",
+    values: ["a"],
+  });
+  expect(w.text()).toContain("已取消");
+  await click("待确认");
+  expect(w.text()).toContain("Beta");
+  expect(w.findAll("article")).toHaveLength(1);
+  w.unmount();
+});
+it("reports completed batches and skips without counting failures or expired bytes", async () => {
+  const record = {
+    ...data.history[0],
+    task: "new",
+    time: Math.floor(Date.now() / 1000),
+    manual: true,
+  };
+  call.mockResolvedValueOnce({
+    ...data,
+    items: [],
+    enabled: true,
+    history: [
+      record,
+      { ...record, skipped: true, reason: "目录变化" },
+      { ...record, pending: true },
+      ...data.history,
+    ],
+  });
+  const { w, click } = await screen();
+  expect(w.get(".metrics").text()).toContain("近 30 天已回收");
+  expect(w.get(".metrics").text()).toContain("3.0 MiB");
+  await click("回收记录");
+  expect(w.text()).toContain("手动清理");
+  expect(w.text()).toContain("1 个跳过");
+  expect(w.text()).toContain("目录变化");
+  expect(w.findAll(".batch")).toHaveLength(2);
+  w.unmount();
+});
+it("offers explicit approval for pending selections separately", async () => {
+  const { w, click } = await screen();
+  await click("选择此组");
+  call.mockResolvedValueOnce(null);
+  await click("删除所选");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "discard",
+    values: ["a", "b"],
+  });
+  w.unmount();
+});
+it("does not include existing cleanup in the default enable action", async () => {
+  call.mockResolvedValue({ enabled: false, tokens: ["x"], bytes: 42 });
+  const w = mount(Report, {
+    props: { compact: true, enabled: true, size: String },
+  });
+  await flushPromises();
+  await w.get('[aria-label="Workspace 自动删除"]').trigger("click");
+  await flushPromises();
+  expect(
+    (w.get(".enable-preview input").element as HTMLInputElement).checked,
+  ).toBe(false);
+  call.mockResolvedValueOnce({ enabled: true });
+  await w.get(".enable-preview button:last-child").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("worktree_patrol", {
+    action: "enable",
+  });
+  expect(call.mock.calls.some(([, v]) => (v as any).action === "clean")).toBe(
+    false,
+  );
+  w.unmount();
+});

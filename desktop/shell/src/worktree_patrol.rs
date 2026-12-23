@@ -1,0 +1,912 @@
+use super::*;
+use witchup_core::worktrees::patrol::review;
+include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
+use serde_json::{Value, json};
+use std::path::Path;
+use witchup_core::{
+    reports::plan::{self, Config},
+    saved,
+    worktrees::patrol::{self, Policy},
+};
+
+fn label(p: &Path) -> String {
+    p.to_string_lossy().trim_start_matches(r"\\?\").to_string()
+}
+pub(super) static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static PROGRESS: Mutex<Option<Value>> = Mutex::new(None);
+struct Scanning;
+impl Drop for Scanning {
+    fn drop(&mut self) {
+        *PROGRESS.lock().unwrap() = None;
+    }
+}
+fn inspect(d: &Desktop, config: &Config, execute: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let live = || {
+        let j = d.job.lock().unwrap();
+        d.local_task.idle()
+            && !j.quitting
+            && !j.paused
+            && j.patrol.config == *config
+            && (!execute || j.patrol.config.recycle)
+    };
+    let Ok(mut choices) = saved::list(&d.dir) else {
+        return vec!["无法读取常用目录，已跳过".into()];
+    };
+    choices.sort_by_key(|c| c.label.as_ref().map(String::len));
+    let _scanning = Scanning;
+    let mut seen = Vec::new();
+    let mut authorized = Vec::new();
+    let mut scopes = Vec::<PathBuf>::new();
+    let total = choices.len();
+    let mut skipped_roots = 0;
+    for choice in choices {
+        if !live() {
+            lines.push("已暂停或设置变化".into());
+            break;
+        }
+        let mut scope = PathBuf::new();
+        let Ok(_grant) = saved::authorize(&d.dir, choice.id, false, |path| {
+            scope = path.into();
+            true
+        }) else {
+            skipped_roots += 1;
+            lines.push("常用目录授权已变化，已跳过".into());
+            continue;
+        };
+        let Ok(scope) = scope.canonicalize() else {
+            skipped_roots += 1;
+            lines.push("目录不可用".into());
+            continue;
+        };
+        authorized.push((choice.id, scope, _grant));
+    }
+    let roots = authorized
+        .iter()
+        .map(|(_, scope, _)| scope.clone())
+        .collect::<Vec<_>>();
+    for (index, (id, scope, _grant)) in authorized.iter().enumerate() {
+        if !live() {
+            break;
+        }
+        *PROGRESS.lock().unwrap() = Some(
+            json!({"done":index,"total":roots.len(),"repos":seen.len(),"folder":scope.file_name().unwrap_or_default().to_string_lossy()}),
+        );
+        if scopes.iter().any(|parent| scope.starts_with(parent)) {
+            continue;
+        }
+        let (repos, skipped) = match patrol::discover(&scope, live) {
+            Ok(v) => v,
+            Err(e) => {
+                lines.push(e);
+                continue;
+            }
+        };
+        if skipped > 0 {
+            lines.push(format!("{} · 跳过 {skipped} 个不可读目录", label(&scope)));
+        }
+        for repo in repos {
+            if !live() {
+                break;
+            }
+            let policy = match Policy::detect(*id, scope, &repo) {
+                Ok(p) => p,
+                Err(e) => {
+                    if review::unresolved(&d.dir, scope, &repo, &e).is_ok() {
+                        seen.push(repo.clone())
+                    } else {
+                        lines.push(format!("{} · 登记不可读取", label(&repo)));
+                    }
+                    lines.push(format!("{} · {e}", label(&repo)));
+                    continue;
+                }
+            };
+            lines.push(format!("{} → {}", label(&repo), policy.target));
+            match patrol::run_scoped(&d.dir, &policy, scope, execute, GH_PIN, &roots, true, live) {
+                Ok(rows) => {
+                    seen.push(repo);
+                    lines.extend(rows)
+                }
+                Err(e) => lines.push(format!("保留 · {e}")),
+            }
+        }
+        scopes.push(scope.clone());
+    }
+    if live() {
+        *PROGRESS.lock().unwrap() = Some(
+            json!({"done":total,"total":total,"repos":seen.len(),"folder":"临时副本与开发缓存"}),
+        );
+        match review::workspace::scan(&d.dir, &roots, execute, live) {
+            Ok(more) => lines.extend(more),
+            Err(e) => lines.push(format!("未完成 Workspace 检查 · {e}")),
+        }
+    }
+    if live() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let removed = lines.iter().filter(|s| s.contains(" · 已移除，")).count();
+        let summary = json!({"time":now,"repos":seen.len(),"roots":total,"skipped":skipped_roots,"removed":removed,"execute":execute});
+        if review::finish_scan(&d.dir, &seen, summary).is_err() {
+            lines.push("扫描汇总保存失败".into())
+        }
+    } else {
+        lines.push("未完成，请检查巡检是否暂停或设置是否变化".into())
+    }
+    if lines.is_empty() {
+        lines.push("常用目录中未发现 Git 主仓库".into());
+    }
+    lines
+}
+fn perform(d: &Desktop, cfg: &Config) -> Vec<String> {
+    let mut rows = inspect(d, cfg, cfg.recycle);
+    let when = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    rows.insert(0, format!("@{when}"));
+    if patrol::log(&d.dir, Some(&rows)).is_err() {
+        rows.push("未能记录本次巡检".into())
+    }
+    rows
+}
+pub(super) fn schedule(d: &Arc<Desktop>, notice: &mut Option<String>) -> bool {
+    let Ok(_lock) = d.candidates.try_lock() else {
+        return false;
+    };
+    let cfg = d.job.lock().unwrap().patrol.config.clone();
+    if !cfg.enabled() || cfg.roots.is_empty() {
+        return false;
+    }
+    if d.job.lock().unwrap().paused {
+        return false;
+    }
+    let rows = patrol::cleanup_task(false, || perform(d, &cfg));
+    let removed = rows.iter().filter(|s| s.contains(" · 已移除，")).count();
+    let pending = review::new_alerts(&d.dir).unwrap_or_default();
+    if pending > 0 || removed > 0 {
+        *notice = Some(format!(
+            "本次回收 {removed} 个工作目录，新增 {pending} 个待确认项。请在常用目录中打开 Workspace 管理。"
+        ));
+    }
+    true
+}
+fn selectable(v: &Value, pending: bool) -> bool {
+    v[if pending { "pending" } else { "eligible" }] == true
+        && v["protected"] != true
+        && v["held"] != true
+        && v["active"] != true
+        && v["registration"] != true
+        && (pending || v["pending"] != true)
+}
+fn selected_rows(panel: &Value, tokens: &[String], pending: bool) -> Result<Vec<Value>, String> {
+    let mut seen = std::collections::HashSet::new();
+    if tokens.is_empty() {
+        return Err("请选择目录".into());
+    }
+    let items = panel["items"].as_array().ok_or("没有可用的扫描结果")?;
+    tokens
+        .iter()
+        .map(|t| {
+            let v = items
+                .iter()
+                .find(|r| r["token"] == *t && selectable(r, pending))
+                .ok_or("选择已变化，刷新后重试")?;
+            if !seen.insert(
+                v["path"]
+                    .as_str()
+                    .ok_or("目录失效")?
+                    .replace('/', "\\")
+                    .to_lowercase(),
+            ) {
+                return Err("重复目录".into());
+            }
+            Ok(v.clone())
+        })
+        .collect()
+}
+fn run_selection(
+    d: &Desktop,
+    rows: &[Value],
+    pending: bool,
+    visible: &impl Fn() -> bool,
+) -> witchup_core::Result<Value> {
+    let state = &d.dir;
+    let live = || {
+        let j = d.job.lock().unwrap();
+        visible() && !j.paused && !j.quitting && d.local_task.idle()
+    };
+    let _progress = Scanning;
+    let mut removed = 0;
+    let mut bytes = 0u64;
+    let mut skips = vec![];
+    let mut scopes = vec![];
+    for c in saved::list(state)? {
+        let mut path = PathBuf::new();
+        if let Ok(pin) = saved::authorize(state, c.id, false, |root| {
+            path = root.into();
+            true
+        }) {
+            scopes.push((path.canonicalize()?, c.id, pin));
+        }
+    }
+    scopes.sort_by_key(|(p, _, _)| p.components().count());
+    for (i, row) in rows.iter().enumerate() {
+        let path = row["path"].as_str().ok_or("目录失效")?;
+        let token = row["token"].as_str().ok_or("快照失效")?;
+        *PROGRESS.lock().unwrap() =
+            Some(json!({"done":i,"total":rows.len(),"folder":path,"cleaning":true}));
+        let attempt = || -> witchup_core::Result<()> {
+            if !live() {
+                return Err("已暂停或任务占用".into());
+            }
+            let dir = Path::new(path).canonicalize()?;
+            let repo = Path::new(row["repo"].as_str().ok_or("项目失效")?).canonicalize()?;
+            // Reauthorize the current saved root for every item. Keep the grant
+            // pinned across removal and reject a selected root or its ancestor.
+            if scopes.iter().any(|(root, _, _)| root.starts_with(&dir)) {
+                return Err("常用目录本身及其父目录不可清理".into());
+            }
+            let (scope, id, _) = scopes
+                .iter()
+                .find(|(root, _, _)| dir.starts_with(root) && (pending || repo.starts_with(root)))
+                .ok_or("目录不在授权范围内")?;
+            let _current = saved::authorize(state, *id, false, |p| {
+                Path::new(p).canonicalize().is_ok_and(|v| v == *scope)
+            })?;
+            if pending {
+                let current = review::current(state, token)?;
+                if !selectable(&current, true) {
+                    return Err("已保护或已保留".into());
+                }
+                if !review::manual(state, token, false, live, |_| {
+                    live() && review::current(state, token).is_ok_and(|v| selectable(&v, true))
+                })? {
+                    return Err("已取消".into());
+                }
+            } else if row["kind"].is_string() {
+                review::workspace::selected(state, row, &live)?;
+            } else {
+                let policy = Policy::detect(*id, scope, &repo)?;
+                patrol::selected_git(state, &policy, scope, GH_PIN, row, live)?;
+            }
+            Ok(())
+        };
+        match attempt() {
+            Ok(()) => {
+                removed += 1;
+                bytes += row["facts"]["bytes"].as_u64().unwrap_or_default();
+            }
+            Err(e) => {
+                let reason = e.to_string();
+                patrol::skipped(state, path, &reason)?;
+                skips.push(json!({"path":path,"reason":reason}));
+            }
+        }
+    }
+    Ok(json!({"removed":removed,"bytes":bytes,"skips":skips}))
+}
+fn batch(
+    d: &Desktop,
+    w: &tauri::WebviewWindow,
+    tokens: &[String],
+    pending: bool,
+) -> Result<Value, String> {
+    let _lock = d
+        .candidates
+        .try_lock()
+        .map_err(|_| "巡检正在运行，完成后再试")?;
+    let visible = || product_enabled() && w.is_visible().unwrap_or(false);
+    let panel = review::panel(&d.dir).map_err(|e| e.to_string())?;
+    let rows = selected_rows(&panel, tokens, pending)?;
+    if d.job.lock().unwrap().paused || !d.local_task.idle() {
+        return Err("巡检已暂停或有任务正在运行".into());
+    }
+    let count = rows.len();
+    let git = rows.iter().filter(|v| v["kind"].is_null()).count();
+    let copies = rows.iter().filter(|v| v["kind"] == "临时项目副本").count();
+    let bytes = rows
+        .iter()
+        .filter_map(|v| v["facts"]["bytes"].as_u64())
+        .sum::<u64>();
+    let warning = if pending {
+        if rows.iter().any(|r| r["facts"].is_null()) {
+            return Err("存在未核实的目录，请逐项确认".into());
+        }
+        format!(
+            "可能永久丢失未提交或独有文件。保留 Git 分支。请逐项核对以下路径，路径过多时请分批选择。\n{}",
+            rows.iter()
+                .filter_map(|r| r["path"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    } else {
+        "仅删除已勾选且复核通过的目录及符合条件的已合并本地分支。远端分支、待确认项及受保护目录保留。".into()
+    };
+    let amount = if bytes >= 1073741824 {
+        format!("{:.1} GiB", bytes as f64 / 1073741824.)
+    } else {
+        format!("{:.2} MiB", bytes as f64 / 1048576.)
+    };
+    let message = format!(
+        "永久删除 {count} 个目录，合计约 {amount}？\nGit 工作树 {git} 个，临时副本 {copies} 个，开发缓存 {} 个。\n{warning}\n操作无法撤销。",
+        count - git - copies
+    );
+    if message.encode_utf16().count() > 1800 {
+        return Err("请减少选择数量，以便完整核对路径".into());
+    }
+    if !visible() || !cleanup::confirm_action(w, &message, windows_sys::w!("确认永久删除？"))
+    {
+        return Ok(Value::Null);
+    }
+    patrol::cleanup_task(true, || run_selection(d, &rows, pending, &visible))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn worktree_patrol(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    action: String,
+) -> Result<Value, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || run(&d, &window, &action))
+        .await
+        .map_err(|_| "工作树检查中断")?
+}
+fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, String> {
+    let visible = || product_enabled() && w.label() == "main" && w.is_visible().unwrap_or(false);
+    if !visible() {
+        return Err("窗口不可用".into());
+    }
+    let mut cfg = d.job.lock().unwrap().patrol.config.clone();
+    let original = cfg.clone();
+    match action {
+        "read" => {}
+        "history" => {
+            return Ok(
+                json!({"enabled":cfg.recycle,"history":patrol::history(&d.dir).map_err(|_|"无法读取删除记录")?}),
+            );
+        }
+        "disable" => cfg.recycle = false,
+        "enable" => {
+            if !cfg.enabled() || cfg.roots.is_empty() || d.job.lock().unwrap().paused {
+                return Err("请先开启自动巡检".into());
+            }
+            if !visible()
+                || !cleanup::confirm_action(
+                    w,
+                    "每小时巡检全部常用目录（包括新增目录）。永久删除已确认合并满 24 小时、没有后续工作的工作树及其中的任务产物，清理符合条件的本地分支，保留远端。还会清理闲置超过 24 小时的可核实临时副本和开发缓存、超过 7 天的临时浏览器环境。请先保护仍有用途的目录。AI 不参与自动决定。",
+                    windows_sys::w!("开启 Workspace 自动删除？"),
+                )
+            {
+                return Err("已取消".into());
+            }
+            cfg.recycle = true;
+        }
+        _ => return Err("不支持的操作".into()),
+    }
+    if cfg != original {
+        let mut j = d.job.lock().unwrap();
+        if j.patrol.config != original || j.quitting || !visible() {
+            return Err("设置已变化，请刷新".into());
+        }
+        plan::persist(&d.dir, Some(&cfg)).map_err(|_| "保存失败")?;
+        j.patrol.config = cfg.clone();
+        j.sequence += 1;
+    }
+    let mut out = json!({"enabled":cfg.recycle});
+    if action == "read" {
+        let v = review::panel(&d.dir).map_err(|e| e.to_string())?;
+        let eligible = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| selectable(r, false))
+            .collect::<Vec<_>>();
+        out["tokens"] = json!(eligible.iter().map(|r| &r["token"]).collect::<Vec<_>>());
+        out["bytes"] = json!(
+            eligible
+                .iter()
+                .filter_map(|r| r["facts"]["bytes"].as_u64())
+                .sum::<u64>()
+        );
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn worktree_manager(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    action: String,
+    values: Vec<String>,
+    model: Option<String>,
+) -> Result<Value, String> {
+    let d = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let visible = || product_enabled() && window.is_visible().unwrap_or(false);
+        if !visible() {
+            return Err("窗口不可用".into());
+        }
+        if action == "window" && window.label() == "main" {
+            let app = window.app_handle();
+            if let Some(w) = app.get_webview_window("worktrees") {
+                w.show()
+                    .and_then(|_| w.unminimize())
+                    .and_then(|_| w.set_focus())
+                    .map_err(|_| "无法显示窗口")?;
+            } else {
+                tauri::WebviewWindowBuilder::new(
+                    app,
+                    "worktrees",
+                    tauri::WebviewUrl::App("index.html".into()),
+                )
+                .title("Workspace 管理 · WuMode")
+                .inner_size(960., 700.)
+                .min_inner_size(720., 500.)
+                .build()
+                .map_err(|_| "无法创建窗口")?;
+            }
+            return Ok(Value::Null);
+        }
+        if window.label()=="main" && action=="clean" && d.job.lock().unwrap().patrol.config.recycle {
+            return batch(&d,&window,&values,false)
+        }
+        if window.label() != "worktrees" {
+            return Err("请打开管理窗口".into());
+        }
+        let state = &d.dir;
+        let first = || values.first().ok_or("请选择目录");
+        let err = |e: Box<dyn std::error::Error + Send + Sync>| e.to_string();
+        let mut notes = vec![];
+        let mut outcome=Value::Null;
+        match action.as_str() {
+            "progress" => return Ok(PROGRESS.lock().unwrap().clone().unwrap_or_else(||{let j=d.job.lock().unwrap();json!({"enabled":j.patrol.config.recycle,"paused":j.paused,"next":NEXT.load(std::sync::atomic::Ordering::Relaxed)})})),
+            "clean"|"discard"=>{
+                outcome=batch(&d,&window,&values,action=="discard")?;
+                if outcome.is_null(){return Ok(Value::Null)}
+            }
+            "read" => {}
+            "scan" => {
+                let _lock = d
+                    .candidates
+                    .try_lock()
+                    .map_err(|_| "巡检正在运行，请稍后刷新")?;
+                let cfg = d.job.lock().unwrap().patrol.config.clone();
+                if d.job.lock().unwrap().paused || !d.local_task.idle() {
+                    return Err("巡检暂停或本机任务占用，请稍后重试".into());
+                }
+                notes = inspect(&d, &cfg, false);
+                if notes.iter().any(|l| l.starts_with("未完成")) {
+                    return Err("扫描中断，请恢复巡检后重试".into());
+                }
+                patrol::log(state, Some(&notes)).map_err(err)?;
+            }
+            "pick" => {
+                return Ok(json!(
+                    rfd::FileDialog::new()
+                        .set_title("选择要保护的文件夹")
+                        .pick_folder()
+                ));
+            }
+            "protect" => review::protect(state, &values).map_err(err)?,
+            "release" => review::release(state, first()?).map_err(err)?,
+            "hold" => review::hold(state, &values).map_err(err)?,
+            "remove" | "outputs" => {
+                let _lock = d
+                    .candidates
+                    .try_lock()
+                    .map_err(|_| "巡检正在运行，请稍后再试")?;
+                let row = review::open_item(state, first()?).map_err(err)?;
+                let dir = Path::new(row["path"].as_str().ok_or("路径不可用")?)
+                    .canonicalize()
+                    .map_err(|_| "目录不可用")?;
+                // A saved root can be this very checkout. Grant pins disallow DELETE,
+                // so verify the saved identity without keeping our own handle open.
+                let authorized = || {
+                    saved::list(state).is_ok_and(|choices| {
+                        choices.into_iter().any(|choice| {
+                            saved::authorize(state, choice.id, false, |root| {
+                                Path::new(root)
+                                    .canonicalize()
+                                    .is_ok_and(|r| dir.starts_with(r))
+                            })
+                            .is_ok()
+                        })
+                    })
+                };
+                if !authorized() {
+                    return Err("请核对常用目录授权".into());
+                }
+                let only = action == "outputs";
+                let copy = row["kind"].is_string();
+                let mut revoked = false;
+                let done = patrol::cleanup_task(true,||review::manual(
+                    state,
+                    first()?,
+                    only,
+                    || visible() && d.local_task.idle() && !d.job.lock().unwrap().paused,
+                    |preview| {
+                        let result = rfd::MessageDialog::new()
+                            .set_title(if only {
+                                "仅清理构建产物"
+                            } else {
+                                if copy {
+                                    "删除整个临时副本？"
+                                } else {
+                                    "删除整个工作树？"
+                                }
+                            })
+                            .set_description(preview)
+                            .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                                if only {
+                                    "清理产物".into()
+                                } else {
+                                    if copy {
+                                        "永久删除副本".into()
+                                    } else {
+                                        "永久删除工作树".into()
+                                    }
+                                },
+                                "取消".into(),
+                            ))
+                            .show();
+                        let confirmed = result == rfd::MessageDialogResult::Ok
+                            || result
+                                == rfd::MessageDialogResult::Custom(if only {
+                                    "清理产物".into()
+                                } else {
+                                    if copy {
+                                        "永久删除副本".into()
+                                    } else {
+                                        "永久删除工作树".into()
+                                    }
+                                });
+                        revoked = confirmed && !authorized();
+                        confirmed && !revoked
+                    },
+                ))
+                .map_err(err)?;
+                if revoked {
+                    return Err("常用目录授权已变化，未删除".into());
+                }
+                if !done {
+                    return Ok(Value::Null);
+                }
+                if only {
+                    let cfg = d.job.lock().unwrap().patrol.config.clone();
+                    notes = inspect(&d, &cfg, false);
+                }
+            }
+            "open" => {
+                let row = review::open_item(state, first()?).map_err(err)?;
+                let path = Path::new(row["path"].as_str().ok_or("目录失效")?)
+                    .canonicalize()
+                    .map_err(|_| "目录已移动")?;
+                vault::open_directory(Path::new(&label(&path))).map_err(err)?;
+                return Ok(Value::Null);
+            }
+            "models" => {
+                return witchup_core::model_settings::workspace::choices(state)
+                    .map(|v| json!(v))
+                    .map_err(err);
+            }
+            "ask" => {
+                if model.as_deref().is_none_or(str::is_empty){return Err("请先选择分析模型".into())}
+                let _one = d.model_query.try_lock().map_err(|_| "模型正在使用中")?;
+                return review::explain_with_model(state, &values, model, visible, |preview| {
+                    rfd::MessageDialog::new()
+                        .set_title("这是什么？ · 确认发送给所选 AI")
+                        .set_description(preview)
+                        .set_buttons(rfd::MessageButtons::OkCancel)
+                        .show()
+                        == rfd::MessageDialogResult::Ok
+                });
+            }
+            _ => return Err("未知操作".into()),
+        }
+        let mut panel = review::panel(state).map_err(err)?;
+        panel["folders"] = json!(
+            saved::list(state)
+                .map_err(|_| "无法读取常用目录")?
+                .into_iter()
+                .filter_map(|c| c.label)
+                .collect::<Vec<_>>()
+        );
+        panel["enabled"] = json!(d.job.lock().unwrap().patrol.config.recycle);
+        panel["history"] = json!(patrol::activity(state).map_err(err)?);
+        panel["outcome"]=outcome;
+        panel["paused"]=json!(d.job.lock().unwrap().paused);
+        panel["next"]=json!(NEXT.load(std::sync::atomic::Ordering::Relaxed));
+        panel["notes"] = json!(if notes.is_empty() {
+            patrol::log(state, None).map_err(err)?
+        } else {
+            notes
+        });
+        Ok(panel)
+    })
+    .await
+    .map_err(|_| "管理窗口操作中断")?
+}
+
+#[test]
+fn desktop_patrol_reopens_without_duplicate_removal() -> witchup_core::Result<()> {
+    checkout_case(false, false)
+}
+#[test]
+fn selected_git_with_automation_off() -> witchup_core::Result<()> {
+    checkout_case(true, false)
+}
+#[test]
+fn pending_git_needs_a_separate_batch_and_keeps_branch() -> witchup_core::Result<()> {
+    checkout_case(true, true)
+}
+#[cfg(test)]
+fn checkout_case(selected: bool, pending: bool) -> witchup_core::Result<()> {
+    use std::{
+        fs,
+        os::windows::fs::OpenOptionsExt,
+        time::{Duration, SystemTime},
+    };
+    fn age(p: &Path) -> std::io::Result<()> {
+        if p.is_dir() {
+            for f in fs::read_dir(p)? {
+                age(&f?.path())?
+            }
+        }
+        fs::File::options()
+            .access_mode(0x100)
+            .custom_flags(0x02000000)
+            .open(p)?
+            .set_modified(SystemTime::now() - Duration::from_secs(1200))
+    }
+    let tmp = tempfile::tempdir()?;
+    let scope = tmp.path().join("projects");
+    let state = tmp.path().join("data");
+    fs::create_dir(&scope)?;
+    fs::create_dir(&state)?;
+    let repo = scope.join("repo");
+    let tree = scope.join("task");
+    let git = |dir: &Path, args: &[&str]| {
+        let r = std::process::Command::new("git")
+            .current_dir(dir)
+            .env("GIT_COMMITTER_DATE", "1700000000 +0000")
+            .env("GIT_AUTHOR_DATE", "1700000000 +0000")
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "{args:?} {:?}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+    };
+    git(&scope, &["init", "-b", "main", "repo"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "base"]);
+    git(&repo, &["worktree", "add", "-b", "topic", "../task"]);
+    fs::write(tree.join("test.txt"), "fixture")?;
+    git(&tree, &["add", "."]);
+    git(&tree, &["commit", "-m", "test"]);
+    git(&repo, &["merge", "--ff-only", "topic"]);
+    if pending {
+        fs::write(tree.join("local.py"), "local")?;
+    }
+    age(&tree)?;
+    age(&repo.join(".git/worktrees"))?;
+    let id = saved::remember(&state, &scope)?;
+    let mut cfg = Config {
+        roots: vec![plan::Rule { id, threshold: 30 }],
+        alerts: true,
+        persistent: true,
+        limit: 20,
+        delta: 50,
+        ..Default::default()
+    };
+    let open = || -> witchup_core::Result<Arc<Desktop>> {
+        let d = Arc::new(Desktop::local(state.clone()));
+        d.job.lock().unwrap().patrol.config = plan::restore(&state)?.unwrap();
+        Ok(d)
+    };
+    let mut notice = None;
+    plan::persist(&state, Some(&cfg))?;
+    if selected {
+        git(&repo, &["config", "gitflow.branch.develop", "main"]);
+        let d = open()?;
+        inspect(&d, &cfg, false);
+        let v = review::panel(&state)?;
+        let row = &v["items"][0];
+        assert_eq!(
+            row[if pending { "pending" } else { "eligible" }],
+            true,
+            "{row}"
+        );
+        let tokens = [row["token"].as_str().unwrap().to_string()];
+        assert!(selected_rows(&v, &tokens, !pending).is_err());
+        let rows = selected_rows(&v, &tokens, pending)?;
+        let res = patrol::cleanup_task(true, || run_selection(&d, &rows, pending, &|| true))?;
+        if pending {
+            git(&repo, &["rev-parse", "--verify", "refs/heads/topic"]);
+        }
+        assert_eq!(res["removed"], 1, "{res}");
+        assert!(!tree.exists() && repo.join("test.txt").is_file());
+        assert_eq!(patrol::history(&state)?[0]["manual"], true);
+        return Ok(());
+    }
+    assert!(schedule(&open()?, &mut notice));
+    assert!(tree.exists());
+    cfg.recycle = true;
+    plan::persist(&state, Some(&cfg))?;
+    let d = open()?;
+    d.job.lock().unwrap().paused = true;
+    schedule(&d, &mut notice);
+    assert!(tree.exists());
+    d.job.lock().unwrap().paused = false;
+    git(
+        &repo,
+        &["remote", "add", "origin", "https://example.invalid/repo"],
+    );
+    schedule(&d, &mut notice);
+    assert!(tree.exists());
+    git(&repo, &["remote", "remove", "origin"]);
+    git(&repo, &["config", "gitflow.branch.develop", "main"]);
+    assert!(schedule(&d, &mut notice));
+    assert!(!tree.exists(), "{:?}", patrol::log(&state, None)?);
+    assert!(notice.unwrap().contains("回收 1"));
+    drop(d);
+    assert!(schedule(&open()?, &mut None));
+    assert_eq!(patrol::history(&state)?.len(), 1);
+    assert!(repo.join("test.txt").is_file());
+    Ok(())
+}
+
+#[test]
+fn workspace_preview_manual_scan_and_two_patrols() -> witchup_core::Result<()> {
+    use std::{
+        fs,
+        os::windows::fs::OpenOptionsExt,
+        time::{Duration, SystemTime},
+    };
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("data");
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&state)?;
+    fs::create_dir(&repo)?;
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["init", "-b", "main"])
+            .output()?
+            .status
+            .success()
+    );
+    let cache = repo.join("__pycache__");
+    fs::create_dir(&cache)?;
+    let file = cache.join("demo.pyc");
+    fs::write(&file, [0u8; 4096])?;
+    for p in [&file, &cache] {
+        fs::File::options()
+            .access_mode(0x100)
+            .custom_flags(0x02000000)
+            .open(p)?
+            .set_modified(SystemTime::now() - Duration::from_secs(172800))?;
+    }
+    let id = saved::remember(&state, &repo)?;
+    let d = Arc::new(Desktop::local(state.clone()));
+    let mut cfg = Config {
+        roots: vec![plan::Rule { id, threshold: 30 }],
+        alerts: true,
+        persistent: true,
+        limit: 20,
+        delta: 50,
+        ..Default::default()
+    };
+    d.job.lock().unwrap().patrol.config = cfg.clone();
+    let check = |label: &str, expected| -> witchup_core::Result<()> {
+        let v = review::panel(&state)?;
+        let bytes = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["eligible"] == true)
+            .map(|r| r["facts"]["bytes"].as_u64().unwrap())
+            .sum::<u64>();
+        let result = (
+            bytes,
+            v["summary"]["removed"].as_u64().unwrap(),
+            patrol::history(&state)?.len(),
+            cache.exists(),
+        );
+        println!("{label} {result:?}");
+        assert_eq!(result, expected);
+        Ok(())
+    };
+    assert!(schedule(&d, &mut None));
+    check("preview", (4096, 0, 0, true))?;
+    cfg.recycle = true;
+    d.job.lock().unwrap().patrol.config = cfg.clone();
+    check("enabled", (4096, 0, 0, true))?;
+    inspect(&d, &cfg, false);
+    check("manual", (4096, 0, 0, true))?;
+    assert!(schedule(&d, &mut None));
+    check("automatic", (0, 1, 1, false))?;
+    assert!(schedule(&d, &mut None));
+    check("next", (0, 0, 1, false))?;
+    Ok(())
+}
+
+#[test]
+fn manual_cleanup_revalidates_and_never_widens_selection() -> witchup_core::Result<()> {
+    use std::{
+        fs,
+        os::windows::fs::OpenOptionsExt,
+        time::{Duration, SystemTime},
+    };
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("data");
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&state)?;
+    fs::create_dir(&repo)?;
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["init", "-b", "main"])
+            .output()?
+            .status
+            .success()
+    );
+    for n in ["good", "changed", "unselected", "protected"] {
+        let dir = repo.join(n).join("__pycache__");
+        fs::create_dir_all(&dir)?;
+        let file = dir.join("test.pyc");
+        fs::write(&file, b"test")?;
+        for p in [&file, &dir] {
+            fs::File::options()
+                .access_mode(0x100)
+                .custom_flags(0x02000000)
+                .open(p)?
+                .set_modified(SystemTime::now() - Duration::from_secs(172800))?;
+        }
+    }
+    saved::remember(&state, &repo)?;
+    let d = Arc::new(Desktop::local(state.clone()));
+    review::workspace::scan(&state, &[repo.clone()], false, || true)?;
+    let panel = review::panel(&state)?;
+    let tokens = panel["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| !v["path"].as_str().unwrap().contains("unselected"))
+        .map(|v| v["token"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(tokens.len(), 3);
+    assert!(selected_rows(&panel, &tokens, true).is_err());
+    assert!(selected_rows(&panel, &[tokens[0].clone(), tokens[0].clone()], false).is_err());
+    let rows = selected_rows(&panel, &tokens, false)?;
+    fs::write(repo.join("changed/__pycache__/new.py"), b"keep")?;
+    review::protect(&state, &[label(&repo.join("protected"))])?;
+    let result = patrol::cleanup_task(true, || run_selection(&d, &rows, false, &|| true))?;
+    assert_eq!(result["removed"], 1, "{result}");
+    assert_eq!(result["skips"].as_array().unwrap().len(), 2);
+    assert!(!repo.join("good/__pycache__").exists());
+    for n in ["changed", "unselected", "protected"] {
+        assert!(repo.join(n).join("__pycache__/test.pyc").exists())
+    }
+    let history = patrol::activity(&state)?;
+    assert_eq!(history.len(), 3);
+    assert!(
+        history.iter().all(|v| v["task"].is_string()
+            && v["task"] == history[0]["task"]
+            && v["manual"] == true)
+    );
+    assert_eq!(patrol::history(&state)?.len(), 1);
+    Ok(())
+}

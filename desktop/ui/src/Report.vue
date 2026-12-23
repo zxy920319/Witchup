@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, onMounted } from "vue";
-import { HardDrive } from "@lucide/vue";
+import { computed, ref, watch, onMounted } from "vue";
+import { HardDrive, GitBranch } from "@lucide/vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{
   size: (n: number) => string;
@@ -81,6 +81,81 @@ async function load(
 onMounted(() => {
   if (!props.compact) void load();
 });
+type TreeState = { enabled: boolean; tokens?: string[]; bytes?: number };
+const enablePreview = ref<TreeState>();
+const cleanNow = ref(false);
+const cleanMessage = ref("");
+async function requestEnable() {
+  cleanNow.value = false;
+  await manageTrees("read");
+  if (!treeError.value && trees.value && !trees.value.enabled) {
+    if (trees.value.tokens?.length) enablePreview.value = trees.value;
+    else await manageTrees("enable");
+  }
+}
+async function acceptEnable() {
+  const tokens = enablePreview.value?.tokens || [];
+  enablePreview.value = undefined;
+  await manageTrees("enable");
+  if (!trees.value?.enabled || !cleanNow.value || !tokens.length) return;
+  checking.value = true;
+  cleanMessage.value = "自动删除已开启，正在复核清理清单…";
+  try {
+    const result = await invoke<{ removed: number; skips: unknown[] } | null>(
+      "worktree_manager",
+      { action: "clean", values: tokens },
+    );
+    cleanMessage.value = result
+      ? "已清理 " +
+        result.removed +
+        " 个目录，跳过 " +
+        result.skips.length +
+        " 个。"
+      : "已取消本次清理，自动删除仍处于开启状态。";
+  } catch (e) {
+    cleanMessage.value = "自动删除已开启。此次清理未完成，" + String(e);
+  } finally {
+    checking.value = false;
+  }
+}
+const trees = ref<TreeState>();
+const checking = ref(false);
+const treeError = ref("");
+async function openTrees() {
+  treeError.value = "";
+  try {
+    await invoke("worktree_manager", { action: "window", values: [] });
+  } catch (e) {
+    treeError.value = String(e);
+  }
+}
+async function manageTrees(action: "read" | "enable" | "disable") {
+  if (checking.value || !running.value) return;
+  checking.value = true;
+  treeError.value = "";
+  try {
+    cleanMessage.value = "";
+    const next = await invoke<TreeState>("worktree_patrol", { action });
+    if (running.value) trees.value = next;
+  } catch (e) {
+    treeError.value = String(e);
+  } finally {
+    checking.value = false;
+  }
+}
+watch(
+  running,
+  (on) => {
+    if (!props.compact) return;
+    if (on) void manageTrees("read");
+    else {
+      enablePreview.value = undefined;
+      trees.value = undefined;
+      treeError.value = "";
+    }
+  },
+  { immediate: true },
+);
 </script>
 <template>
   <component
@@ -90,7 +165,7 @@ onMounted(() => {
     <header v-if="!compact">
       <div>
         <h1 data-patrol-title>自动巡检与空间异常提醒</h1>
-        <span>只查看文件信息，不会删除文件。</span>
+        <span>空间巡检只读。Workspace 自动删除需单独授权。</span>
       </div>
       <button :disabled="busy" @click="load()">刷新</button>
     </header>
@@ -145,6 +220,80 @@ onMounted(() => {
     <p v-if="!compact && data && !hasFolders && !running && !error">
       在「文件盘点」保存常用目录后，就能开启自动巡检。
     </p>
+    <template v-if="compact">
+      <div class="patrol-row worktree-row">
+        <div class="disk-icon"><GitBranch :size="21" aria-hidden="true" /></div>
+        <div class="patrol-copy">
+          <h2>Workspace 自动删除</h2>
+          <p id="tree-hint">
+            每小时巡检所有常用目录，回收已合并满 24
+            小时且没有后续工作的工作树和符合条件的本地分支。也会清理已核实的临时副本与开发缓存。受保护的目录和远端分支始终保留。{{
+              !running ? "请先开启自动巡检。" : ""
+            }}
+          </p>
+          <button
+            type="button"
+            class="tree-link"
+            :disabled="checking"
+            @click="openTrees"
+          >
+            Workspace 管理与回收记录 →
+          </button>
+        </div>
+        <button
+          type="button"
+          class="patrol-switch"
+          role="switch"
+          aria-label="Workspace 自动删除"
+          :aria-checked="!!running && !!trees?.enabled"
+          aria-describedby="tree-hint"
+          :disabled="
+            !running ||
+            blocked ||
+            checking ||
+            (!trees && !treeError) ||
+            (paused && !trees?.enabled)
+          "
+          @click="
+            !trees
+              ? manageTrees('read')
+              : trees.enabled
+                ? manageTrees('disable')
+                : requestEnable()
+          "
+        >
+          {{
+            !running
+              ? "已关闭"
+              : !trees && treeError
+                ? "重试"
+                : trees?.enabled
+                  ? paused
+                    ? "已暂停"
+                    : "已开启"
+                  : "已关闭"
+          }}
+          <i aria-hidden="true"></i>
+        </button>
+      </div>
+      <div v-if="enablePreview && running" class="enable-preview">
+        <b>开启 Workspace 自动删除？</b>
+        <p>
+          上次扫描有 {{ enablePreview.tokens?.length || 0 }} 个可清理目录，约
+          {{ size(enablePreview.bytes || 0) }}。默认从下次巡检开始处理。
+        </p>
+        <label
+          ><input type="checkbox" v-model="cleanNow" />
+          现在同时清理这些目录</label
+        >
+        <div>
+          <button @click="enablePreview = undefined">取消</button>
+          <button :disabled="checking" @click="acceptEnable">继续开启</button>
+        </div>
+      </div>
+      <p v-if="cleanMessage" role="status">{{ cleanMessage }}</p>
+      <p v-if="treeError" role="alert">{{ treeError }}</p>
+    </template>
     <template v-if="!snoozed">
       <slot />
       <p v-for="line in trends" :key="line">{{ line }}</p>
@@ -226,6 +375,17 @@ onMounted(() => {
   </component>
 </template>
 <style scoped>
+.enable-preview {
+  padding: 16px;
+  background: #f6f3fc;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.enable-preview div {
+  margin-top: 12px;
+  display: flex;
+  gap: 12px;
+}
 .ops {
   display: flex;
   align-items: center;
@@ -235,10 +395,7 @@ onMounted(() => {
 }
 .patrol-panel {
   margin: 16px 0;
-  padding: 16px 20px;
-  background: #fff;
-  border: 1px solid #e3deed;
-  border-radius: 14px;
+  padding: 4px 0;
 }
 .patrol-row,
 .patrol-switch {
@@ -342,5 +499,57 @@ select {
 }
 meter {
   accent-color: teal;
+}
+.worktree-row {
+  margin-top: 22px;
+  align-items: flex-start;
+}
+.patrol-row .patrol-switch,
+.patrol-panel .tree-link {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+}
+.patrol-panel .tree-link {
+  display: inline-flex;
+  color: #6442b7;
+  font-size: 13px;
+  font-weight: 500;
+  min-height: 0;
+  padding: 4px 0;
+  margin-top: 3px;
+}
+.tree-link:hover {
+  text-decoration: underline;
+}
+.tree-list {
+  font-size: 13px;
+  color: #625b72;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow: auto;
+  margin: 4px 0 0 56px;
+}
+.removal {
+  display: grid;
+  gap: 3px;
+  padding: 8px 0;
+}
+.removal strong {
+  color: #322a40;
+}
+@media (max-width: 640px) {
+  .patrol-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: start;
+  }
+  .disk-icon {
+    display: none;
+  }
+  .tree-list {
+    margin-left: 0;
+  }
 }
 </style>

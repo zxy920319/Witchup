@@ -8,6 +8,9 @@ pub(super) struct Scope {
     current: Mutex<Option<(u64, bool, TaskTree)>>,
 }
 impl Scope {
+    pub(super) fn idle(&self) -> bool {
+        self.current.try_lock().is_ok_and(|task| task.is_none())
+    }
     pub fn stop(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut slot) = self.current.try_lock() {

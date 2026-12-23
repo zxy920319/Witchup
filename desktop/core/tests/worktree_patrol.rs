@@ -1,0 +1,936 @@
+#![cfg(windows)]
+use std::{
+    cell::Cell,
+    fs::{self, File},
+    os::windows::fs::OpenOptionsExt,
+    path::Path,
+    process::Command,
+    time::{Duration, SystemTime},
+};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+use witchup_core::{
+    reports::plan,
+    worktrees::patrol::{self, Policy},
+};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_COMMITTER_DATE", "1700000000 +0000")
+        .env("GIT_AUTHOR_DATE", "1700000000 +0000")
+        .env("GIT_CONFIG_GLOBAL", "NUL")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8(o.stdout).unwrap().trim().into()
+}
+
+// Backdate only synthetic fixtures so production's ten-minute gate runs unchanged.
+fn age(p: &Path) {
+    if p.is_dir() {
+        for child in fs::read_dir(p).unwrap() {
+            age(&child.unwrap().path());
+        }
+    }
+    File::options()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(p)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(1200))
+        .unwrap();
+}
+
+#[test]
+fn recycle_merged_checkouts() {
+    for target in ["main", "master", "develop", "release/next"] {
+        for mode in ["--ff-only", "--no-ff"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let repo = root.join("primary");
+            let tree = root.join("work tree");
+            let state = root.join("state");
+            fs::create_dir(&state).unwrap();
+            git(root, &["init", "-b", target, "primary"]);
+            git(&repo, &["commit", "--allow-empty", "-m", "base"]);
+            git(&repo, &["worktree", "add", "-b", "topic", "../work tree"]);
+            git(&repo, &["config", "gitflow.branch.develop", target]);
+            let path = tree.join("file");
+            fs::write(&path, "content").unwrap();
+            git(&tree, &["add", "."]);
+            git(&tree, &["commit", "-m", "feature"]);
+            let head = git(&tree, &["rev-parse", "HEAD"]);
+            git(
+                root,
+                &["clone", "--bare", "--no-local", "primary", "remote.git"],
+            );
+            git(&repo, &["update-ref", "refs/remotes/fixture/topic", &head]);
+            let policy = Policy::detect([1; 16], root, &repo).unwrap();
+            let run = |execute| {
+                patrol::run(&state, &policy, root, execute, || true)
+                    .unwrap()
+                    .join("\n")
+            };
+            assert!(run(true).contains("尚未合入"));
+            git(&repo, &["merge", mode, "--no-edit", "topic"]);
+            assert!(!plan::Config::default().recycle);
+            assert!(run(false).contains("等待巡检复核"));
+            assert!(tree.exists());
+            let admin = repo.join(".git/worktrees");
+            if target == "main" && mode == "--ff-only" {
+                let reason = run(true);
+                assert!(reason.contains("近期"), "{reason}");
+                age(&tree);
+                age(&admin);
+                let handle = File::open(&path).unwrap();
+                let reason = run(true);
+                assert!(reason.contains("占用"), "{reason}");
+                drop(handle);
+                fs::create_dir(repo.join(".witchup")).unwrap();
+                let marker = repo.join(".witchup/project.yaml");
+                fs::write(&marker, "project_slug: test").unwrap();
+                assert!(run(false).contains("等待巡检复核"));
+                fs::remove_file(marker).unwrap();
+                let count = Cell::new(0);
+                let rows = patrol::run(&state, &policy, root, true, || {
+                    count.set(count.get() + 1);
+                    if count.get() == 2 {
+                        fs::write(&path, "changed").unwrap();
+                    }
+                    true
+                })
+                .unwrap();
+                assert!(rows[0].contains("复查"), "{rows:?}");
+                assert_eq!(fs::read_to_string(&path).unwrap(), "changed");
+                patrol::log(&state, Some(&rows)).unwrap();
+                assert_eq!(patrol::log(&state, None).unwrap(), rows);
+                fs::write(&path, "content").unwrap();
+            }
+            age(&tree);
+            age(&admin);
+            let result = run(true);
+            assert!(result.contains("已移除"), "{target} {mode} {result}");
+            assert!(!tree.exists());
+            let log = patrol::history(&state).unwrap();
+            assert_eq!(log.len(), 1);
+            assert_eq!(log[0]["branch"], "topic");
+            assert!(log[0]["path"].as_str().unwrap().ends_with("work tree"));
+            assert!(repo.join("file").exists());
+            assert_eq!(log[0]["branchDeleted"], true, "{result}");
+            assert_eq!(log[0]["head"], head);
+            assert!(git(&repo, &["branch", "--list", "topic"]).is_empty());
+            assert_eq!(
+                git(&repo, &["rev-parse", "refs/remotes/fixture/topic"]),
+                head
+            );
+            assert_eq!(
+                git(&root.join("remote.git"), &["rev-parse", "refs/heads/topic"]),
+                head
+            );
+            assert_eq!(git(&repo, &["merge-base", &head, target]), head);
+            assert_eq!(
+                git(&repo, &["worktree", "list", "--porcelain"])
+                    .matches("worktree ")
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn saved_consent_round_trip() -> witchup_core::Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let dir = state.path();
+    git(root.path(), &["init", "-b", "develop"]);
+    git(root.path(), &["commit", "--allow-empty", "-m", "base"]);
+    let id = witchup_core::saved::remember(dir, root.path())?;
+    let mut cfg = plan::Config {
+        roots: vec![plan::Rule { id, threshold: 30 }],
+        limit: 20,
+        delta: 50,
+        persistent: true,
+        ..Default::default()
+    };
+    let mut old = serde_json::to_value(&cfg)?;
+    old.as_object_mut()
+        .unwrap()
+        .remove("recycle_reviewed_targets");
+    old["recycle_local_merged"] = serde_json::json!(true);
+    assert!(!serde_json::from_value::<plan::Config>(old.clone())?.recycle);
+    old.as_object_mut().unwrap().remove("recycle_local_merged");
+    old["recycle_verified"] = serde_json::json!(true);
+    assert!(!serde_json::from_value::<plan::Config>(old.clone())?.recycle);
+    old.as_object_mut().unwrap().remove("recycle_verified");
+    old.as_object_mut().unwrap().remove("worktrees");
+    assert_eq!(serde_json::from_value::<plan::Config>(old)?, cfg);
+    cfg.worktrees.push(Policy::register(
+        id,
+        root.path(),
+        root.path(),
+        "develop".into(),
+    )?);
+    cfg.recycle = true;
+    plan::persist(dir, Some(&cfg))?;
+    cfg.worktrees.clear();
+    cfg.recycle = false;
+    assert_eq!(plan::restore(dir)?, Some(cfg.clone()));
+    for enabled in [false, true, false] {
+        cfg.recycle = enabled;
+        plan::persist(dir, Some(&cfg))?;
+        assert_eq!(plan::restore(dir)?, Some(cfg.clone()));
+    }
+    Ok(())
+}
+
+#[test]
+fn discovery_uses_each_repositories_defaults() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for b in ["main", "develop", "master"] {
+        let dir = root.join("projects").join(b);
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-b", b]);
+        git(&dir, &["commit", "--allow-empty", "-m", "base"]);
+        assert_eq!(Policy::detect([2; 16], root, &dir).unwrap().target, b);
+    }
+    let repo = root.join("projects/main");
+    git(&repo, &["worktree", "add", "-b", "topic", "../linked"]);
+    let (all, n) = patrol::discover(root, || true).unwrap();
+    assert_eq!((all.len(), n), (3, 0));
+    git(&repo, &["branch", "develop"]);
+    let detect = || Policy::detect([2; 16], root, &repo);
+    assert!(detect().is_err());
+    git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+    );
+    git(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+        ],
+    );
+    assert_eq!(detect().unwrap().target, "develop");
+    git(&repo, &["config", "gitflow.branch.develop", "main"]);
+    assert_eq!(detect().unwrap().target, "main");
+    git(&repo, &["config", "gitflow.branch.develop", "missing"]);
+    assert!(detect().is_err());
+    assert!(patrol::discover(root, || false).is_err());
+}
+
+#[test]
+fn remove_verified_rewrites_and_redundant_dependencies() {
+    for mode in ["squash", "rebase"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let repo = root.join("primary");
+        let work = root.join("work");
+        let state = root.join("state");
+        fs::create_dir(&state).unwrap();
+        git(root, &["init", "-b", "main", "primary"]);
+        for name in ["package.json", "package-lock.json"] {
+            fs::write(repo.join(name), "{}").unwrap();
+        }
+        fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "base"]);
+        git(&repo, &["worktree", "add", "-b", "topic", "../work"]);
+        for name in ["alpha", "beta"] {
+            fs::write(work.join(name), name).unwrap();
+            git(&work, &["add", "."]);
+            git(&work, &["commit", "-m", name]);
+        }
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        fs::write(repo.join("other"), "other").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "other"]);
+        if mode == "squash" {
+            git(&repo, &["merge", "--squash", "topic"]);
+            git(&repo, &["commit", "-m", "combined"]);
+        } else {
+            git(&repo, &["branch", "copy", "topic"]);
+            git(&repo, &["rebase", "main", "copy"]);
+            git(&repo, &["switch", "main"]);
+            git(&repo, &["merge", "--ff-only", "copy"]);
+        }
+        let policy = Policy::detect([1; 16], root, &repo).unwrap();
+        let run = || {
+            patrol::run(&state, &policy, root, true, || true)
+                .unwrap()
+                .join("\n")
+        };
+        for dir in [&work, &repo] {
+            let dep = dir.join("node_modules/example");
+            fs::create_dir_all(&dep).unwrap();
+            fs::write(dep.join("index.js"), "same").unwrap();
+        }
+        let secret = work.join("node_modules/custom.env");
+        fs::write(&secret, "unique").unwrap();
+        age(&work);
+        age(&repo.join(".git/worktrees"));
+        let held = run();
+        assert!(held.contains("忽略"), "{held}");
+        assert!(secret.exists());
+        fs::remove_file(secret).unwrap();
+        age(&work);
+        let result = run();
+        assert!(result.contains("已移除"), "{mode} {result}");
+        assert_eq!(git(&repo, &["rev-parse", "topic"]), head);
+        assert_eq!(patrol::history(&state).unwrap()[0]["branchDeleted"], false);
+        assert!(repo.join("node_modules/example/index.js").exists());
+    }
+}
+
+fn fixture() -> (
+    tempfile::TempDir,
+    Policy,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let repo = root.join("primary");
+    let tree = root.join("work tree");
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    git(root, &["init", "-b", "main", "primary"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "base"]);
+    git(&repo, &["worktree", "add", "-b", "models", "../work tree"]);
+    fs::write(tree.join("asset.blend"), "fixture").unwrap();
+    git(&tree, &["add", "."]);
+    git(&tree, &["commit", "-m", "model"]);
+    let p = Policy::detect([2; 16], root, &repo).unwrap();
+    (tmp, p, tree, state)
+}
+#[test]
+fn protections_pause_recheck_and_retry() {
+    use patrol::review::*;
+    let (tmp, p, tree, state) = fixture();
+    git(&p.repo, &["merge", "--ff-only", "models"]);
+    let sub = tree.join("assets");
+    fs::create_dir(&sub).unwrap();
+    age(&tree);
+    age(&p.repo.join(".git/worktrees"));
+    let run = || {
+        patrol::run(&state, &p, tmp.path(), true, || true)
+            .unwrap()
+            .join("")
+    };
+    for path in [tmp.path(), tree.as_path(), sub.as_path()] {
+        protect(&state, &[path.display().to_string()]).unwrap();
+        assert!(run().contains("已保护"));
+        let r = panel(&state).unwrap();
+        assert_eq!(r["items"][0]["protected"], true);
+        release(&state, r["rules"][0]["id"].as_str().unwrap()).unwrap();
+        assert!(tree.exists());
+    }
+    assert!(patrol::run(&state, &p, tmp.path(), true, || false).is_err());
+    let calls = Cell::new(0);
+    let rows = patrol::run(&state, &p, tmp.path(), true, || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 3 {
+            protect(&state, &[tree.display().to_string()]).unwrap()
+        }
+        true
+    })
+    .unwrap();
+    assert!(rows.join("").contains("已保护"), "{rows:?}");
+    assert!(tree.exists());
+    release(
+        &state,
+        panel(&state).unwrap()["rules"][0]["id"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert!(run().contains("已移除"));
+    assert!(!run().contains("已移除"));
+    assert_eq!(patrol::history(&state).unwrap().len(), 1);
+}
+#[test]
+fn unique_assets_hold_and_reassess() {
+    use patrol::review::*;
+    let (tmp, p, tree, state) = fixture();
+    fs::write(tree.join(".gitignore"), "*.png\n").unwrap();
+    git(&tree, &["add", "."]);
+    git(&tree, &["commit", "-m", "ignore"]);
+    git(&p.repo, &["merge", "--ff-only", "models"]);
+    let scan = || {
+        patrol::run(&state, &p, tmp.path(), true, || true).unwrap();
+        panel(&state).unwrap()
+    };
+    for i in 0..93 {
+        fs::write(tree.join(format!("{i}.png")), "local").unwrap()
+    }
+    age(&tree);
+    age(&p.repo.join(".git/worktrees"));
+    let data = scan();
+    let item = &data["items"][0];
+    assert_eq!(item["pending"], true, "{data}");
+    assert_eq!(item["facts"]["local"], 93);
+    assert_eq!(item["facts"]["types"][0], serde_json::json!(["png", 93]));
+    assert_eq!(new_alerts(&state).unwrap(), 1);
+    assert_eq!(new_alerts(&state).unwrap(), 0);
+    let token = item["token"].as_str().unwrap().to_string();
+    hold(&state, &[token.clone()]).unwrap();
+    assert_eq!(scan()["items"][0]["held"], true);
+    fs::write(tree.join("new.blend"), "unique").unwrap();
+    assert!(current(&state, &token).is_err());
+    age(&tree);
+    assert_eq!(scan()["items"][0]["pending"], true);
+    assert!(tree.exists());
+}
+#[test]
+#[ignore = "uses an installed local Ollama model on synthetic metadata"]
+fn installed_local_explanation() {
+    let (tmp, p, tree, state) = fixture();
+    age(&tree);
+    patrol::run(&state, &p, tmp.path(), false, || true).unwrap();
+    let data = patrol::review::panel(&state).unwrap();
+    let answer = patrol::review::explain(
+        &state,
+        data["items"][0]["token"].as_str().unwrap(),
+        || true,
+        |s| s.contains("blend") && s.contains("最近提交") && !s.contains(tree.to_str().unwrap()),
+    )
+    .unwrap();
+    println!("{answer}");
+    assert!(tree.exists());
+    assert!(patrol::history(&state).unwrap().is_empty());
+}
+
+#[test]
+fn explicit_feature_base_only() {
+    let (tmp, p, tree, state) = fixture();
+    git(&p.repo, &["switch", "-c", "feature/assets"]);
+    git(&p.repo, &["config", "gitflow.branch.develop", "main"]);
+    git(
+        &p.repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "batch-1",
+            "../batch",
+            "feature/assets",
+        ],
+    );
+    let batch = tmp.path().join("batch");
+    fs::write(batch.join("file"), "content").unwrap();
+    git(&batch, &["add", "."]);
+    git(&batch, &["commit", "-m", "batch"]);
+    git(&p.repo, &["merge", "--no-ff", "--no-edit", "batch-1"]);
+    git(&p.repo, &["merge", "--no-ff", "--no-edit", "models"]);
+    age(&tree);
+    age(&batch);
+    age(&p.repo.join(".git/worktrees"));
+    let r = patrol::run(&state, &p, tmp.path(), true, || true).unwrap();
+    assert!(tree.exists(), "unproven base");
+    assert!(!batch.exists(), "{r:?}");
+    assert_eq!(git(&p.repo, &["branch", "--list", "batch-1"]), "");
+    assert!(p.repo.join("file").exists());
+    assert_eq!(
+        git(&p.repo, &["branch", "--show-current"]),
+        "feature/assets"
+    );
+}
+
+#[test]
+fn crash_after_git_remove_keeps_branch_and_intent() {
+    const CHILD: &str = "WUMODE_SYNTHETIC_CRASH_WORKTREE";
+    if let Some(base) = std::env::var_os(CHILD) {
+        let root = Path::new(&base);
+        assert_eq!(
+            fs::read_to_string(root.join("test-only")).unwrap(),
+            "interruption fixture"
+        );
+        let p = Policy::detect([2; 16], root, &root.join("primary")).unwrap();
+        let _ = patrol::run(&root.join("state"), &p, root, true, || {
+            if !root.join("work tree").exists() {
+                std::process::exit(73)
+            }
+            true
+        });
+        panic!("fixture did not reach branch removal");
+    }
+    let (tmp, p, tree, state) = fixture();
+    fs::write(tmp.path().join("test-only"), "interruption fixture").unwrap();
+    git(&p.repo, &["merge", "--ff-only", "models"]);
+    age(&tree);
+    age(&p.repo.join(".git/worktrees"));
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "crash_after_git_remove_keeps_branch_and_intent"])
+        .env(CHILD, tmp.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73));
+    assert!(!tree.exists());
+    patrol::run(&state, &p, tmp.path(), true, || true).unwrap();
+    let history = patrol::history(&state).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["pending"], true);
+    assert_eq!(
+        git(
+            &p.repo,
+            &["branch", "--list", "--format=%(refname:short)", "models"]
+        ),
+        "models"
+    );
+}
+#[test]
+fn external_interpreter_holds_checkout() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let (tmp, p, tree, state) = fixture();
+    git(&p.repo, &["merge", "--ff-only", "models"]);
+    age(&tree);
+    age(&p.repo.join(".git/worktrees"));
+    let mut child = Command::new("python")
+        .args([
+            "-I",
+            "-c",
+            "import sys; print('ready',flush=True);sys.stdin.readline()",
+        ])
+        .current_dir(&tree)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "ready");
+    let r = patrol::run(&state, &p, tmp.path(), true, || true);
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert!(tree.join("asset.blend").exists(), "{r:?}");
+    assert_eq!(
+        git(
+            &p.repo,
+            &["branch", "--list", "--format=%(refname:short)", "models"]
+        ),
+        "models"
+    );
+}
+#[test]
+fn moved_checkout_and_reused_path_are_protected() {
+    use patrol::review::*;
+    let (tmp, p, tree, state) = fixture();
+    protect(&state, &[tree.display().to_string()]).unwrap();
+    git(&p.repo, &["worktree", "move", "../work tree", "../moved"]);
+    git(&p.repo, &["worktree", "add", "-b", "other", "../work tree"]);
+    patrol::run(&state, &p, tmp.path(), false, || true).unwrap();
+    let data = panel(&state).unwrap();
+    let a = data["items"].as_array().unwrap();
+    assert_eq!(a.len(), 2);
+    assert!(a.iter().all(|r| r["protected"] == true), "{data}");
+}
+
+#[test]
+fn uncertain_target_and_outside_registration_do_not_grant_deletion() {
+    let (tmp, p, tree, state) = fixture();
+    git(&p.repo, &["branch", "develop"]);
+    let reason = Policy::detect([2; 16], tmp.path(), &p.repo).unwrap_err();
+    age(&tree);
+    patrol::review::unresolved(&state, tmp.path(), &p.repo, &reason).unwrap();
+    let items = patrol::review::panel(&state).unwrap();
+    assert_eq!(items["items"][0]["pending"], true, "{items}");
+    patrol::review::unresolved(&state, &p.repo, &p.repo, &reason).unwrap();
+    let items = patrol::review::panel(&state).unwrap();
+    let row = &items["items"][0];
+    assert_eq!(row["registration"], true);
+    assert!(row["facts"].is_null());
+    assert!(patrol::review::current(&state, row["token"].as_str().unwrap()).is_err());
+    assert!(tree.exists());
+}
+
+#[test]
+fn scoped_assessment_and_two_roots_never_widen_deletion() {
+    let (tmp, p, tree, state) = fixture();
+    git(&p.repo, &["merge", "--ff-only", "models"]);
+    age(&tree);
+    age(&p.repo.join(".git/worktrees"));
+    patrol::run_scoped(&state, &p, tmp.path(), false, None, &[], true, || true).unwrap();
+    let items = patrol::review::panel(&state).unwrap();
+    assert_eq!(items["items"][0]["eligible"], true, "{items}");
+    assert!(tree.exists());
+    assert!(patrol::history(&state).unwrap().is_empty());
+    let roots = [tree.canonicalize().unwrap()];
+    patrol::run_scoped(&state, &p, &p.repo, true, None, &roots, true, || true).unwrap();
+    let items = patrol::review::panel(&state).unwrap();
+    assert!(
+        items["items"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("另一个常用目录"),
+        "{items}"
+    );
+    assert_eq!(items["items"][0]["eligible"], false);
+    assert!(tree.exists());
+    patrol::review::finish_scan(&state, &[], serde_json::json!({"time":1})).unwrap();
+    assert_eq!(
+        patrol::review::panel(&state).unwrap()["items"],
+        serde_json::json!([])
+    );
+}
+#[test]
+fn missing_origin_head_uses_unique_tracking_pair() {
+    let (tmp, p, tree, state) = fixture();
+    git(
+        &p.repo,
+        &["remote", "add", "origin", "https://example.invalid/repo"],
+    );
+    git(
+        &p.repo,
+        &["update-ref", "refs/remotes/origin/main", "models"],
+    );
+    git(
+        &p.repo,
+        &["branch", "--set-upstream-to=origin/main", "main"],
+    );
+    git(&p.repo, &["switch", "-c", "other"]);
+    let policy = Policy::detect([2; 16], tmp.path(), &p.repo).unwrap();
+    assert_eq!(policy.target, "main");
+    fs::write(tree.join(".gitignore"), "textures/\n").unwrap();
+    age(&tree);
+    patrol::run_scoped(&state, &policy, tmp.path(), false, None, &[], true, || true).unwrap();
+    let item = patrol::review::panel(&state).unwrap();
+    assert!(
+        item["items"][0]["merge"]
+            .as_str()
+            .unwrap()
+            .contains("origin/main")
+    );
+    assert_ne!(item["items"][0]["eligible"], true);
+    git(&p.repo, &["branch", "develop"]);
+    assert!(Policy::detect([2; 16], tmp.path(), &p.repo).is_err());
+}
+#[test]
+#[ignore = "uses only synthetic project metadata and local Ollama"]
+fn installed_project_advice() {
+    let (tmp, p, tree, state) = fixture();
+    git(
+        &p.repo,
+        &["worktree", "add", "-b", "codex/wi059-art", "../art"],
+    );
+    let other = tmp.path().join("art");
+    fs::write(other.join("README.md"), "private document body").unwrap();
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-m", "add textures"]);
+    age(&tree);
+    age(&other);
+    patrol::run(&state, &p, tmp.path(), false, || true).unwrap();
+    let data = patrol::review::panel(&state).unwrap();
+    let tokens: Vec<_> = data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["token"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(tokens.len(), 2);
+    let answer = patrol::review::explain_group(
+        &state,
+        &tokens,
+        || true,
+        |s| {
+            s.contains("WI-059")
+                && s.contains("README.md")
+                && s.contains("add textures")
+                && !s.contains("private document body")
+        },
+    )
+    .unwrap();
+    assert!(answer["answer"]["limits"].is_string());
+    assert!(other.exists() && tree.exists());
+    assert!(patrol::history(&state).unwrap().is_empty());
+}
+
+#[test]
+fn generated_only_auto_and_manual_review() {
+    use patrol::review::*;
+    for auto in [true, false] {
+        let (tmp, p, tree, state) = fixture();
+        for (name, data) in [
+            (".gitignore", "target/\ndist/\nnode_modules/\n*.png\n"),
+            ("package.json", r#"{"scripts":{"build":"vite build"}}"#),
+            ("package-lock.json", "{}"),
+            ("Cargo.toml", "[workspace]"),
+            ("README.md", "ok"),
+            ("script.py", "ok"),
+        ] {
+            fs::write(tree.join(name), data).unwrap();
+        }
+        git(&tree, &["add", "."]);
+        git(&tree, &["commit", "-m", "project"]);
+        if auto {
+            git(&p.repo, &["merge", "--ff-only", "models"]);
+        }
+        for name in [
+            "target/CACHEDIR.TAG",
+            "target/debug/example.exe",
+            "node_modules/demo/package.json",
+            "dist/index.js",
+        ] {
+            let file = tree.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "{}").unwrap();
+        }
+        if !auto {
+            fs::write(tree.join("logo.png"), "unique").unwrap();
+        } else {
+            fs::write(tree.join("dist/unique.py"), "local only").unwrap();
+            age(&tree);
+            age(&p.repo.join(".git/worktrees"));
+            patrol::run(&state, &p, tmp.path(), true, || true).unwrap();
+            assert!(tree.join("dist/unique.py").exists());
+            fs::remove_file(tree.join("dist/unique.py")).unwrap();
+        }
+        age(&tree);
+        age(&p.repo.join(".git/worktrees"));
+        let run = || {
+            patrol::run(&state, &p, tmp.path(), auto, || true)
+                .unwrap()
+                .join("")
+        };
+        let result = run();
+        if auto {
+            assert!(!tree.exists(), "{result}");
+            continue;
+        }
+        let row = panel(&state).unwrap()["items"][0].clone();
+        assert_eq!(row["outputs"].as_array().unwrap().len(), 3, "{row}");
+        let token = row["token"].as_str().unwrap();
+        assert!(!manual(&state, token, false, || true, |_| false).unwrap());
+        assert!(manual(&state, token, true, || true, |_| true).unwrap());
+        assert!(
+            tree.join("logo.png").exists()
+                && tree.join("script.py").exists()
+                && !tree.join("target").exists()
+        );
+        age(&tree);
+        run();
+        let data = panel(&state).unwrap();
+        let id = data["items"][0]["token"].as_str().unwrap();
+        assert!(
+            manual(
+                &state,
+                id,
+                false,
+                || true,
+                |_| {
+                    fs::write(tree.join("extra.md"), "new").unwrap();
+                    true
+                }
+            )
+            .is_err()
+        );
+        assert!(tree.exists());
+        age(&tree);
+        run();
+        let data = panel(&state).unwrap();
+        assert!(
+            manual(
+                &state,
+                data["items"][0]["token"].as_str().unwrap(),
+                false,
+                || true,
+                |msg| msg.contains("logo.png")
+            )
+            .unwrap()
+        );
+        assert!(!tree.exists());
+        assert_eq!(patrol::history(&state).unwrap()[0]["manual"], true);
+        git(&p.repo, &["rev-parse", "models"]);
+    }
+}
+
+fn old_workspace(p: &Path) {
+    if p.is_dir() {
+        for f in fs::read_dir(p).unwrap() {
+            old_workspace(&f.unwrap().path());
+        }
+    }
+    File::options()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(p)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(9 * 86400))
+        .unwrap();
+}
+#[test]
+fn workspace_copies_caches_and_manual_decision() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    let repo = &p.repo;
+    for (name, content) in [
+        (".gitignore", "target/\nartifacts/\n__pycache__/\n"),
+        ("Cargo.toml", "[workspace]"),
+        ("Cargo.lock", "lock"),
+        ("README.md", "known\n"),
+        ("verify.cjs", "--user-data-dir browser-profile"),
+    ] {
+        fs::write(repo.join(name), content).unwrap();
+    }
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-m", "project"]);
+    let copy = repo.join("target/example-check");
+    let unknown = repo.join("target/custom-check");
+    for f in [&copy, &unknown] {
+        fs::create_dir_all(f).unwrap();
+        for name in ["Cargo.toml", "Cargo.lock", "README.md"] {
+            fs::copy(repo.join(name), f.join(name)).unwrap();
+        }
+    }
+    fs::write(copy.join("README.md"), "known\r\n").unwrap();
+    let active = repo.join("artifacts/candidate-123");
+    fs::create_dir_all(&active).unwrap();
+    for name in ["Cargo.toml", "Cargo.lock", "README.md"] {
+        fs::copy(repo.join(name), active.join(name)).unwrap();
+    }
+    fs::write(
+        repo.join("artifacts/candidate.json"),
+        serde_json::json!({"candidate":active}).to_string(),
+    )
+    .unwrap();
+    old_workspace(&active);
+    fs::write(unknown.join("local.py"), "local").unwrap();
+    let cache = repo.join("__pycache__");
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("tool.pyc"), "cache").unwrap();
+    let browser = repo.join("artifacts/browser-profile");
+    fs::create_dir_all(browser.join("Default")).unwrap();
+    fs::write(browser.join("Local State"), "{}").unwrap();
+    let build = copy.join("target/debug/incremental");
+    fs::create_dir_all(&build).unwrap();
+    fs::write(copy.join("target/.rustc_info.json"), "{}").unwrap();
+    fs::write(build.join("cache.bin"), "cache").unwrap();
+    let roots = vec![repo.clone(), repo.clone()];
+    let scan = |execute| workspace::scan(&state, &roots, execute, || true).unwrap();
+    scan(false);
+    assert!(
+        panel(&state).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for d in [&copy, &unknown, &cache, &browser] {
+        old_workspace(d)
+    }
+    scan(false);
+    let v = panel(&state).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 4, "{v}");
+    assert_eq!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["eligible"] == true)
+            .count(),
+        3,
+        "{v}"
+    );
+    protect(
+        &state,
+        &[cache
+            .display()
+            .to_string()
+            .trim_start_matches(r"\\?\")
+            .to_string()],
+    )
+    .unwrap();
+    let res = scan(true);
+    assert!(!copy.exists() && !browser.exists(), "{res:?}");
+    assert!(active.exists() && unknown.exists() && cache.exists());
+    let v = panel(&state).unwrap();
+    let t = v["items"][0]["token"].as_str().unwrap();
+    assert!(manual(&state, t, true, || true, |_| true).is_err());
+    assert!(!manual(&state, t, false, || true, |_| false).unwrap());
+    assert!(
+        manual(
+            &state,
+            t,
+            false,
+            || true,
+            |_| {
+                fs::write(unknown.join("new"), "new").unwrap();
+                true
+            }
+        )
+        .is_err()
+    );
+    assert!(unknown.join("new").exists());
+    old_workspace(&unknown);
+    scan(false);
+    let v = panel(&state).unwrap();
+    assert!(
+        manual(
+            &state,
+            v["items"][0]["token"].as_str().unwrap(),
+            false,
+            || true,
+            |_| true
+        )
+        .unwrap()
+    );
+    assert!(!unknown.exists());
+    assert_eq!(patrol::history(&state).unwrap().len(), 3);
+}
+#[test]
+fn fresh_merge_cools_down_even_with_old_files() {
+    let (tmp, p, tree, state) = fixture();
+    let r = Command::new("git")
+        .current_dir(&p.repo)
+        .args(["merge", "--ff-only", "models"])
+        .output()
+        .unwrap();
+    assert!(r.status.success());
+    age(&tree);
+    age(&p.repo.join(".git/worktrees"));
+    let notes = patrol::run(&state, &p, tmp.path(), true, || true).unwrap();
+    assert!(tree.exists() && notes.join("").contains("24"), "{notes:?}");
+}
+
+#[test]
+fn recorded_merges_still_hold_reverted_paths_and_nested_secrets() {
+    for case in ["revert", "secret"] {
+        let (tmp, p, tree, state) = fixture();
+        git(&p.repo, &["merge", "--ff-only", "models"]);
+        if case == "revert" {
+            git(&p.repo, &["revert", "--no-edit", "HEAD"]);
+        } else {
+            fs::write(p.repo.join(".git/info/exclude"), "tmp/\n").unwrap();
+            fs::create_dir(tree.join("tmp")).unwrap();
+            fs::write(tree.join("tmp/.env.local"), "fixture").unwrap();
+        }
+        age(&tree);
+        age(&p.repo.join(".git/worktrees"));
+        let notes = patrol::run(&state, &p, tmp.path(), true, || true).unwrap();
+        assert!(tree.join("asset.blend").is_file(), "{notes:?}");
+        assert_eq!(
+            git(&p.repo, &["rev-parse", "models"]),
+            git(&tree, &["rev-parse", "HEAD"])
+        );
+        assert!(patrol::history(&state).unwrap().is_empty());
+        assert_eq!(
+            patrol::review::panel(&state).unwrap()["items"][0]["pending"],
+            true,
+            "{notes:?}"
+        );
+    }
+}

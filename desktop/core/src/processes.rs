@@ -505,3 +505,33 @@ mod tests {
         );
     }
 }
+
+// Only use image paths, creation times and TCP ownership. Never inspect command lines.
+pub(crate) fn checkout_busy(root:&Path)->Result<Option<String>> {
+    let mut ports=BTreeMap::<u32,BTreeSet<u16>>::new();
+    for family in [2,23]{add_listeners(&mut ports,listeners(family)?);}
+    let prefix=root.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase();
+    let mut found=Vec::new();
+    for &pid in parents()?.keys(){
+        if pid<=4 {continue;}
+        let Some(h)=handle(pid,false) else {continue};
+        let Some(path)=image(h.0) else {continue};
+        if !Path::new(&path.trim_start_matches(r"\\?\").to_lowercase()).starts_with(&prefix){continue;}
+        let born=birth(h.0).ok_or("unknown process")?;
+        let now=handle(pid,false).ok_or("changed process")?;
+        if birth(now.0)!=Some(born){return Err("changed process".into());}
+        let detail=ports.get(&pid).map(|p|format!("，监听端口 {p:?}")).unwrap_or_default();
+        found.push(format!("进程 {pid} 正在使用工作树{detail}"));
+    }
+    Ok((!found.is_empty()).then(||found.join("、")))
+}
+
+#[test]
+fn checkout_tcp_owner()->Result<()>{
+    let listener=std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port=listener.local_addr()?.port();
+    let exe=std::env::current_exe()?;
+    let reason=checkout_busy(exe.parent().unwrap())?.ok_or("owner missing")?;
+    assert!(reason.contains(&port.to_string()),"{reason}");
+    Ok(())
+}
