@@ -68,7 +68,7 @@ it.each([{ choices: [] }, { choices: [{ label: null }] }])(
     v.unmount();
   },
 );
-it("offers only a switch and leaves scope and rules to the host", async () => {
+it("keeps recycling disabled until patrol is active", async () => {
   const call = vi.mocked(invoke).mockReset().mockResolvedValue(saved);
   const v = mount(Report, {
     props: {
@@ -79,7 +79,9 @@ it("offers only a switch and leaves scope and rules to the host", async () => {
     },
   });
   await flushPromises();
-  expect(v.findAll("button")).toHaveLength(1);
+  const recycle = v.get('[aria-label="自动删除 Worktree"]');
+  expect(recycle.attributes("disabled")).toBeDefined();
+  expect(recycle.attributes("aria-checked")).toBe("false");
   const control = v.get("[role=switch]");
   expect(v.find("input,select,details").exists()).toBe(false);
   expect(v.text()).toContain("每小时");
@@ -91,7 +93,14 @@ it("offers only a switch and leaves scope and rules to the host", async () => {
     period: "day",
     action: { kind: "enable" },
   });
+  call.mockResolvedValueOnce({
+    enabled: false,
+    projects: [],
+    rows: [],
+    history: [],
+  });
   await v.setProps({ enabled: true });
+  await flushPromises();
   call.mockRejectedValueOnce("请稍后重试");
   await control.trigger("click");
   await flushPromises();
@@ -209,5 +218,80 @@ it("blocks stale and duplicate clicks", async () => {
   expect(call).toHaveBeenCalledTimes(1);
   done(saved);
   await flushPromises();
+  v.unmount();
+});
+
+it("previews without arming, respects pause and only runs after explicit enable", async () => {
+  const state = {
+    enabled: false,
+    projects: [] as { repo: string; target: string }[],
+    rows: [] as string[],
+    history: [] as string[],
+  };
+  const call = vi.mocked(invoke).mockReset().mockResolvedValue(state);
+  const v = mount(Report, {
+    props: {
+      compact: true,
+      folders: saved.choices,
+      size: String,
+      enabled: true,
+    },
+  });
+  await flushPromises();
+  const toggle = v.get('[aria-label="自动删除 Worktree"]');
+  const click = async (label: string) => {
+    await v
+      .findAll("button")
+      .find((b) => b.text() === label)!
+      .trigger("click");
+    await flushPromises();
+  };
+  await toggle.trigger("click");
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(call).toHaveBeenCalledWith(
+    "worktree_patrol",
+    expect.objectContaining({ action: "read" }),
+  );
+  await v.get("input").setValue("release/next");
+  const project = {
+    ...state,
+    projects: [{ repo: "D:/Work/repo", target: "release/next" }],
+  };
+  call.mockResolvedValueOnce(project);
+  await click("选择仓库");
+  expect(call).toHaveBeenLastCalledWith(
+    "worktree_patrol",
+    expect.objectContaining({ action: "add", target: "release/next" }),
+  );
+  call.mockResolvedValueOnce({
+    ...project,
+    rows: ["topic · 等待巡检复核", "busy · 已锁定"],
+  });
+  await click("只读预览");
+  expect(v.text()).toContain("topic · 等待巡检复核");
+  expect(v.text()).toContain("busy · 已锁定");
+  expect(v.text()).not.toContain("立即巡检回收");
+  call.mockResolvedValueOnce({ ...project, enabled: true });
+  await toggle.trigger("click");
+  await flushPromises();
+  expect(toggle.attributes("aria-checked")).toBe("true");
+  await v.setProps({ paused: true });
+  expect(v.get("fieldset").attributes("disabled")).toBeDefined();
+  expect(toggle.text()).toContain("已暂停");
+  await v.setProps({ paused: false });
+  call.mockResolvedValueOnce({
+    ...project,
+    enabled: true,
+    history: ["topic · 已移除，保留分支"],
+  });
+  await click("立即巡检回收");
+  expect(v.get("details").text()).toContain("保留分支");
+  call.mockResolvedValueOnce(project);
+  await toggle.trigger("click");
+  await flushPromises();
+  expect(toggle.attributes("aria-checked")).toBe("false");
+  expect(
+    call.mock.calls.map((c) => (c[1] as { action: string }).action),
+  ).toEqual(["read", "add", "preview", "enable", "now", "disable"]);
   v.unmount();
 });

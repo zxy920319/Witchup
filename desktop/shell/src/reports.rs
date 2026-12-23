@@ -91,6 +91,8 @@ impl Plan {
     }
     pub(super) fn remove(&mut self, id: Id) {
         self.config.roots.retain(|r| r.id != id);
+        self.config.worktrees.retain(|p| p.root != id);
+        if self.config.worktrees.is_empty() { self.config.recycle=false; }
         self.growth.remove(&id);
         self.trend.remove(&id);
         self.retry.remove(&id);
@@ -190,6 +192,7 @@ pub fn timer(app: AppHandle, d: Arc<Desktop>) {
         let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
         let mut idle = native::Idle::default();
         let mut displayed = None;
+        let mut next_worktree = 0i64;
         let mut badge = false;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(15));
@@ -207,7 +210,10 @@ pub fn timer(app: AppHandle, d: Arc<Desktop>) {
                 idle = native::Idle::default();
             }
             if on {
-                tick_ready(&d, directories && idle.ready())
+                tick_ready(&d, directories && idle.ready());
+                if now() >= next_worktree && crate::worktree_patrol::schedule(&d) {
+                    next_worktree=now()+3600;
+                }
             }
             let (active, level, summary) = {
                 let mut j = d.job.lock().unwrap();

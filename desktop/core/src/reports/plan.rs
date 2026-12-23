@@ -34,6 +34,10 @@ pub struct Config {
     pub since: i64,
     #[serde(default)]
     pub hour: u8,
+    #[serde(default)]
+    pub worktrees: Vec<crate::worktrees::patrol::Policy>,
+    #[serde(default)]
+    pub recycle: bool,
 }
 impl Config {
     pub fn enabled(&self) -> bool {

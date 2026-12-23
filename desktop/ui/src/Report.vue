@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted } from "vue";
+import { computed, ref, watch, onMounted } from "vue";
 import { HardDrive } from "@lucide/vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{
@@ -81,6 +81,51 @@ async function load(
 onMounted(() => {
   if (!props.compact) void load();
 });
+type TreeState = {
+  enabled: boolean;
+  projects: { repo: string; target: string }[];
+  rows: string[];
+  history: string[];
+};
+const trees = ref<TreeState>();
+const target = ref("main");
+const checking = ref(false);
+const treeError = ref("");
+const expanded = ref(false);
+const lineText = (line: string) =>
+  /^@\d+$/.test(line)
+    ? new Date(Number(line.slice(1)) * 1000).toLocaleString()
+    : line;
+async function manageTrees(action: string, index?: number) {
+  if (checking.value || !running.value) return;
+  checking.value = true;
+  treeError.value = "";
+  try {
+    const next = await invoke<TreeState>("worktree_patrol", {
+      action,
+      target: target.value,
+      index,
+    });
+    if (running.value) trees.value = next;
+  } catch (e) {
+    treeError.value = String(e);
+  } finally {
+    checking.value = false;
+  }
+}
+watch(
+  running,
+  (on) => {
+    if (!props.compact) return;
+    if (on) void manageTrees("read");
+    else {
+      trees.value = undefined;
+      treeError.value = "";
+      expanded.value = false;
+    }
+  },
+  { immediate: true },
+);
 </script>
 <template>
   <component
@@ -90,7 +135,7 @@ onMounted(() => {
     <header v-if="!compact">
       <div>
         <h1 data-patrol-title>自动巡检与空间异常提醒</h1>
-        <span>只查看文件信息，不会删除文件。</span>
+        <span>空间巡检只读。工作树自动删除需单独授权。</span>
       </div>
       <button :disabled="busy" @click="load()">刷新</button>
     </header>
@@ -145,6 +190,119 @@ onMounted(() => {
     <p v-if="!compact && data && !hasFolders && !running && !error">
       在「文件盘点」保存常用目录后，就能开启自动巡检。
     </p>
+    <section v-if="compact" class="trees">
+      <div class="patrol-row">
+        <div class="patrol-copy">
+          <h2>自动删除 Worktree</h2>
+          <p id="tree-hint">
+            {{
+              !running
+                ? "先开启自动巡检，再选择 Git 仓库。"
+                : "每小时回收已合入指定本地分支的空闲工作树，保留分支。Hub 项目按工单流程处理。"
+            }}
+          </p>
+        </div>
+        <button
+          type="button"
+          class="patrol-switch"
+          role="switch"
+          aria-label="自动删除 Worktree"
+          :aria-checked="!!trees?.enabled"
+          aria-describedby="tree-hint"
+          :disabled="!running || blocked || checking || paused || !trees"
+          @click="
+            trees?.enabled
+              ? manageTrees('disable')
+              : trees?.projects.length
+                ? manageTrees('enable')
+                : (expanded = true)
+          "
+        >
+          {{
+            checking
+              ? "检查中…"
+              : trees?.enabled
+                ? paused
+                  ? "已暂停"
+                  : "已开启"
+                : "已关闭"
+          }}
+          <i aria-hidden="true"></i>
+        </button>
+      </div>
+      <template v-if="running">
+        <button
+          type="button"
+          class="tree-link"
+          :aria-expanded="expanded"
+          @click="expanded = !expanded"
+        >
+          {{ expanded ? "收起" : "管理仓库与回收记录" }} ·
+          {{ trees?.projects.length ?? 0 }}
+        </button>
+        <button v-if="treeError" @click="manageTrees('read')">重试</button>
+        <p v-if="treeError" role="alert">{{ treeError }}</p>
+        <div v-if="expanded && trees" class="tree-details">
+          <fieldset :disabled="checking || blocked || paused">
+            <label
+              >本地集成分支
+              <input
+                v-model.trim="target"
+                placeholder="main / master / develop"
+                maxlength="220"
+            /></label>
+            <button
+              type="button"
+              :disabled="!target"
+              @click="manageTrees('add')"
+            >
+              选择仓库
+            </button>
+            <p>
+              从常用目录选择可信主仓库。新添加或更改分支后需重新开启。只检查授权目录内的工作树。
+            </p>
+            <div
+              v-for="(project, i) in trees.projects"
+              :key="project.repo"
+              class="tree-project"
+            >
+              <span
+                >{{ project.repo }} →
+                <strong>{{ project.target }}</strong></span
+              >
+              <button type="button" @click="manageTrees('forget', i)">
+                取消托管
+              </button>
+            </div>
+            <button
+              v-if="trees.projects.length"
+              type="button"
+              @click="manageTrees('preview')"
+            >
+              只读预览
+            </button>
+            <button
+              v-if="trees.enabled"
+              type="button"
+              @click="manageTrees('now')"
+            >
+              立即巡检回收
+            </button>
+          </fieldset>
+          <div class="tree-list" v-if="trees.rows.length" aria-live="polite">
+            <p v-for="(line, i) in trees.rows" :key="i">{{ lineText(line) }}</p>
+          </div>
+          <details v-if="trees.history.length">
+            <summary>最近巡检记录</summary>
+            <div class="tree-list">
+              <p v-for="(line, i) in trees.history" :key="i">
+                {{ lineText(line) }}
+              </p>
+            </div>
+          </details>
+        </div>
+      </template>
+    </section>
     <template v-if="!snoozed">
       <slot />
       <p v-for="line in trends" :key="line">{{ line }}</p>
@@ -342,5 +500,63 @@ select {
 }
 meter {
   accent-color: teal;
+}
+.trees {
+  border-top: 1px solid #e3deed;
+  margin-top: 14px;
+  padding: 14px 0 0 56px;
+}
+.tree-link {
+  color: #6442b7;
+  background: none;
+  border: none;
+  padding: 6px 0;
+}
+.tree-details {
+  margin-top: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.tree-details fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.tree-details input {
+  width: 145px;
+  border: 1px solid #c9c4d2;
+  border-radius: 6px;
+  padding: 7px;
+}
+.tree-details button {
+  margin: 4px 6px;
+}
+.tree-details summary {
+  cursor: pointer;
+  padding: 10px 0;
+}
+.tree-project {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.tree-project button {
+  flex-shrink: 0;
+}
+.tree-list {
+  background: #f7f6fb;
+  border-radius: 8px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 6px 12px;
+}
+.tree-list p {
+  margin: 6px 0;
+}
+@media (max-width: 900px) {
+  .trees {
+    padding-left: 0;
+  }
 }
 </style>

@@ -43,6 +43,7 @@ mod processes;
 mod projects;
 mod proposal;
 mod reports;
+mod worktree_patrol;
 mod resident;
 mod service;
 #[cfg(feature = "smoke")]
@@ -1958,6 +1959,7 @@ fn main() {
             proposal::selected_answer,
             pick_scan,
             reports::patrol,
+            worktree_patrol::worktree_patrol,
             startup::login_target, startup::login_entry,
             startup::uri_entry,
             service::local_status,
