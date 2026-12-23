@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted } from "vue";
-import { HardDrive } from "@lucide/vue";
+import { HardDrive, GitBranch } from "@lucide/vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{
   size: (n: number) => string;
@@ -81,33 +81,36 @@ async function load(
 onMounted(() => {
   if (!props.compact) void load();
 });
-type TreeState = {
-  enabled: boolean;
-  rows: string[];
-  history: string[];
+type Removal = {
+  time: number;
+  repo: string;
+  path: string;
+  branch: string;
+  bytes: number;
 };
+type TreeState = { enabled: boolean; history?: Removal[] };
 const trees = ref<TreeState>();
 const checking = ref(false);
 const treeError = ref("");
 const expanded = ref(false);
-const lineText = (line: string) =>
-  /^@\d+$/.test(line)
-    ? new Date(Number(line.slice(1)) * 1000).toLocaleString()
-    : line;
-async function manageTrees(action: string) {
-  if (checking.value || !running.value) return;
+const history = ref<Removal[]>([]);
+async function manageTrees(action: "read" | "history" | "enable" | "disable") {
+  if (checking.value || (action !== "history" && !running.value)) return;
   checking.value = true;
   treeError.value = "";
   try {
-    const next = await invoke<TreeState>("worktree_patrol", {
-      action,
-    });
+    const next = await invoke<TreeState>("worktree_patrol", { action });
+    if (action === "history") history.value = next.history ?? [];
     if (running.value) trees.value = next;
   } catch (e) {
     treeError.value = String(e);
   } finally {
     checking.value = false;
   }
+}
+function toggleHistory() {
+  expanded.value = !expanded.value;
+  if (expanded.value) void manageTrees("history");
 }
 watch(
   running,
@@ -186,82 +189,73 @@ watch(
     <p v-if="!compact && data && !hasFolders && !running && !error">
       在「文件盘点」保存常用目录后，就能开启自动巡检。
     </p>
-    <section v-if="compact" class="trees">
-      <div class="patrol-row">
+    <template v-if="compact">
+      <div class="patrol-row worktree-row">
+        <div class="disk-icon"><GitBranch :size="21" aria-hidden="true" /></div>
         <div class="patrol-copy">
           <h2>自动删除 Worktree</h2>
           <p id="tree-hint">
-            {{
-              !running
-                ? "开启自动巡检后，自动识别所有常用目录中的仓库和集成分支。"
-                : "每小时检查所有常用目录，按各仓库的集成分支回收已合入的空闲工作树，保留分支。"
-            }}
+            每小时检查所有常用目录，自动删除已合并、没有本地改动且无人使用的临时工作目录，释放磁盘空间。主目录和
+            Git 分支都会保留。{{ !running ? "请先开启自动巡检。" : "" }}
           </p>
+          <button
+            type="button"
+            class="tree-link"
+            :aria-expanded="expanded"
+            :disabled="checking"
+            @click="toggleHistory"
+          >
+            {{ expanded ? "收起记录" : "删除记录" }}
+          </button>
         </div>
         <button
           type="button"
           class="patrol-switch"
           role="switch"
           aria-label="自动删除 Worktree"
-          :aria-checked="!!trees?.enabled"
+          :aria-checked="!!running && !!trees?.enabled"
           aria-describedby="tree-hint"
-          :disabled="!running || blocked || checking || paused || !trees"
-          @click="manageTrees(trees?.enabled ? 'disable' : 'enable')"
+          :disabled="
+            !running ||
+            blocked ||
+            checking ||
+            (!trees && !treeError) ||
+            (paused && !trees?.enabled)
+          "
+          @click="
+            manageTrees(!trees ? 'read' : trees.enabled ? 'disable' : 'enable')
+          "
         >
           {{
-            checking
-              ? "检查中…"
-              : trees?.enabled
-                ? paused
-                  ? "已暂停"
-                  : "已开启"
-                : "已关闭"
+            !running
+              ? "已关闭"
+              : !trees && treeError
+                ? "重试"
+                : trees?.enabled
+                  ? paused
+                    ? "已暂停"
+                    : "已开启"
+                  : "已关闭"
           }}
           <i aria-hidden="true"></i>
         </button>
       </div>
-      <template v-if="running">
-        <button
-          type="button"
-          class="tree-link"
-          :aria-expanded="expanded"
-          @click="expanded = !expanded"
-        >
-          {{ expanded ? "收起" : "预览与回收记录" }}
-        </button>
-        <button v-if="treeError" @click="manageTrees('read')">重试</button>
-        <p v-if="treeError" role="alert">{{ treeError }}</p>
-        <div v-if="expanded && trees" class="tree-details">
-          <fieldset :disabled="checking || blocked || paused">
-            <p>
-              自动识别每个仓库的本地集成分支。无法确定目标、存在占用或有 Hub
-              标记时保留工作树。
-            </p>
-            <button type="button" @click="manageTrees('preview')">
-              只读预览
-            </button>
-            <button
-              v-if="trees.enabled"
-              type="button"
-              @click="manageTrees('now')"
-            >
-              立即巡检回收
-            </button>
-          </fieldset>
-          <div class="tree-list" v-if="trees.rows.length" aria-live="polite">
-            <p v-for="(line, i) in trees.rows" :key="i">{{ lineText(line) }}</p>
-          </div>
-          <details v-if="trees.history.length">
-            <summary>最近巡检记录</summary>
-            <div class="tree-list">
-              <p v-for="(line, i) in trees.history" :key="i">
-                {{ lineText(line) }}
-              </p>
-            </div>
-          </details>
+      <p v-if="treeError" role="alert">{{ treeError }}</p>
+      <div v-if="expanded" class="tree-list" aria-live="polite">
+        <p v-if="checking">正在读取记录…</p>
+        <p v-else-if="!history.length && !treeError">
+          还没有自动删除的工作目录。
+        </p>
+        <div v-for="(item, i) in history" :key="i" class="removal">
+          <strong>{{ item.path }}</strong>
+          <span
+            >{{ new Date(item.time * 1000).toLocaleString() }} ·
+            {{ size(item.bytes) }} · 已保留分支 {{ item.branch }}</span
+          >
+          <span>主仓库 {{ item.repo }}</span>
         </div>
-      </template>
-    </section>
+      </div>
+    </template>
     <template v-if="!snoozed">
       <slot />
       <p v-for="line in trends" :key="line">{{ line }}</p>
@@ -352,10 +346,7 @@ watch(
 }
 .patrol-panel {
   margin: 16px 0;
-  padding: 16px 20px;
-  background: #fff;
-  border: 1px solid #e3deed;
-  border-radius: 14px;
+  padding: 4px 0;
 }
 .patrol-row,
 .patrol-switch {
@@ -460,48 +451,56 @@ select {
 meter {
   accent-color: teal;
 }
-.trees {
-  border-top: 1px solid #e3deed;
-  margin-top: 14px;
-  padding: 14px 0 0 56px;
+.worktree-row {
+  margin-top: 22px;
+  align-items: flex-start;
 }
-.tree-link {
-  color: #6442b7;
-  background: none;
-  border: none;
-  padding: 6px 0;
-}
-.tree-details {
-  margin-top: 10px;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.tree-details fieldset {
+.patrol-row .patrol-switch,
+.patrol-panel .tree-link {
+  background: transparent;
   border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
+  box-shadow: none;
+  border-radius: 0;
 }
-.tree-details button {
-  margin: 4px 6px;
+.patrol-panel .tree-link {
+  display: inline-flex;
+  color: #6442b7;
+  font-size: 13px;
+  font-weight: 500;
+  min-height: 0;
+  padding: 4px 0;
+  margin-top: 3px;
 }
-.tree-details summary {
-  cursor: pointer;
-  padding: 10px 0;
+.tree-link:hover {
+  text-decoration: underline;
 }
 .tree-list {
-  background: #f7f6fb;
-  border-radius: 8px;
-  max-height: 220px;
+  font-size: 13px;
+  color: #625b72;
+  overflow-wrap: anywhere;
+  max-height: 260px;
   overflow: auto;
-  padding: 6px 12px;
+  margin: 4px 0 0 56px;
 }
-.tree-list p {
-  margin: 6px 0;
+.removal {
+  display: grid;
+  gap: 3px;
+  padding: 8px 0;
 }
-@media (max-width: 900px) {
-  .trees {
-    padding-left: 0;
+.removal strong {
+  color: #322a40;
+}
+@media (max-width: 640px) {
+  .patrol-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: start;
+  }
+  .disk-icon {
+    display: none;
+  }
+  .tree-list {
+    margin-left: 0;
   }
 }
 </style>

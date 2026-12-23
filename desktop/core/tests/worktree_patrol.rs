@@ -116,6 +116,10 @@ fn recycle_merged_checkouts() {
             let result = run(true);
             assert!(result.contains("已移除"), "{target} {mode} {result}");
             assert!(!tree.exists());
+            let log = patrol::history(&state).unwrap();
+            assert_eq!(log.len(), 1);
+            assert_eq!(log[0]["branch"], "topic");
+            assert!(log[0]["path"].as_str().unwrap().ends_with("work tree"));
             assert!(repo.join("file").exists());
             assert_eq!(git(&repo, &["rev-parse", "refs/heads/topic"]), head);
             assert_eq!(
@@ -144,7 +148,7 @@ fn saved_consent_round_trip() -> witchup_core::Result<()> {
         ..Default::default()
     };
     let mut old = serde_json::to_value(&cfg)?;
-    old.as_object_mut().unwrap().remove("recycle");
+    old.as_object_mut().unwrap().remove("recycle_verified");
     old.as_object_mut().unwrap().remove("worktrees");
     assert_eq!(serde_json::from_value::<plan::Config>(old)?, cfg);
     cfg.worktrees.push(Policy::register(
@@ -202,4 +206,66 @@ fn discovery_uses_each_repositories_defaults() {
     git(&repo, &["config", "gitflow.branch.develop", "missing"]);
     assert!(detect().is_err());
     assert!(patrol::discover(root, || false).is_err());
+}
+
+#[test]
+fn remove_verified_rewrites_and_redundant_dependencies() {
+    for mode in ["squash", "rebase"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let repo = root.join("primary");
+        let work = root.join("work");
+        let state = root.join("state");
+        fs::create_dir(&state).unwrap();
+        git(root, &["init", "-b", "main", "primary"]);
+        for name in ["package.json", "package-lock.json"] {
+            fs::write(repo.join(name), "{}").unwrap();
+        }
+        fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "base"]);
+        git(&repo, &["worktree", "add", "-b", "topic", "../work"]);
+        for name in ["alpha", "beta"] {
+            fs::write(work.join(name), name).unwrap();
+            git(&work, &["add", "."]);
+            git(&work, &["commit", "-m", name]);
+        }
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        fs::write(repo.join("other"), "other").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "other"]);
+        if mode == "squash" {
+            git(&repo, &["merge", "--squash", "topic"]);
+            git(&repo, &["commit", "-m", "combined"]);
+        } else {
+            git(&repo, &["branch", "copy", "topic"]);
+            git(&repo, &["rebase", "main", "copy"]);
+            git(&repo, &["switch", "main"]);
+            git(&repo, &["merge", "--ff-only", "copy"]);
+        }
+        let policy = Policy::detect([1; 16], root, &repo).unwrap();
+        let run = || {
+            patrol::run(&state, &policy, root, true, || true)
+                .unwrap()
+                .join("\n")
+        };
+        for dir in [&work, &repo] {
+            let dep = dir.join("node_modules/example");
+            fs::create_dir_all(&dep).unwrap();
+            fs::write(dep.join("index.js"), "same").unwrap();
+        }
+        let secret = work.join("node_modules/custom.env");
+        fs::write(&secret, "unique").unwrap();
+        age(&work);
+        age(&repo.join(".git/worktrees"));
+        let held = run();
+        assert!(held.contains("忽略"), "{held}");
+        assert!(secret.exists());
+        fs::remove_file(secret).unwrap();
+        age(&work);
+        let result = run();
+        assert!(result.contains("已移除"), "{mode} {result}");
+        assert_eq!(git(&repo, &["rev-parse", "topic"]), head);
+        assert!(repo.join("node_modules/example/index.js").exists());
+    }
 }

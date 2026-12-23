@@ -266,6 +266,9 @@ impl PullRequest {
         Ok(remote)
     }
     pub fn lookup(&self, pin: [u8; 32], live: impl Fn() -> bool) -> Result<RemoteEvidence> {
+        Self::with_api(pin,&live,|get| self.check(get))
+    }
+    pub(crate) fn with_api<T>(pin:[u8;32],live:&dyn Fn()->bool,query:impl FnOnce(&dyn Fn(&str,&str)->Result<String>)->Result<T>)->Result<T>{
         if !cfg!(debug_assertions) || !live() {
             return Err("disabled".into());
         }
@@ -346,7 +349,7 @@ impl PullRequest {
             }
             Ok(output.trim().to_owned())
         };
-        self.check(get)
+        query(&get)
     }
     fn check(&self, get: impl Fn(&str, &str) -> Result<String>) -> Result<RemoteEvidence> {
         let prefix = format!("repos/{}", self.repo);

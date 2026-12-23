@@ -1,4 +1,5 @@
 use super::*;
+include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
 use serde_json::{Value, json};
 use std::path::Path;
 use witchup_core::{
@@ -14,7 +15,8 @@ fn inspect(d: &Desktop, config: &Config, execute: bool) -> Vec<String> {
     let mut lines = Vec::new();
     let live = || {
         let j = d.job.lock().unwrap();
-        !j.quitting
+        d.local_task.idle()
+            && !j.quitting
             && !j.paused
             && j.patrol.config == *config
             && (!execute || j.patrol.config.recycle)
@@ -66,7 +68,7 @@ fn inspect(d: &Desktop, config: &Config, execute: bool) -> Vec<String> {
                 }
             };
             lines.push(format!("{} → {}", label(&repo), policy.target));
-            match patrol::run(&d.dir, &policy, &scope, execute, live) {
+            match patrol::run_checked(&d.dir, &policy, &scope, execute, GH_PIN, live) {
                 Ok(rows) => lines.extend(rows),
                 Err(e) => lines.push(format!("保留 · {e}")),
             }
@@ -117,39 +119,31 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, Str
     if !visible() {
         return Err("窗口不可用".into());
     }
-    let _guard = d
-        .candidates
-        .try_lock()
-        .map_err(|_| "正在巡检，请稍后重试")?;
     let mut cfg = d.job.lock().unwrap().patrol.config.clone();
     let original = cfg.clone();
-    let mut rows = Vec::new();
-    if action != "read" && !cfg.enabled() {
-        return Err("请先开启自动巡检".into());
-    }
-    let confirm = |msg: &str| {
-        visible() && cleanup::confirm_action(w, msg, windows_sys::w!("工作树自动回收")) && visible()
-    };
     match action {
         "read" => {}
+        "history" => {
+            return Ok(
+                json!({"enabled":cfg.recycle,"history":patrol::history(&d.dir).map_err(|_|"无法读取删除记录")?}),
+            );
+        }
         "disable" => cfg.recycle = false,
-        "enable" | "now" => {
-            if cfg.roots.is_empty() || action == "now" && !cfg.recycle {
-                return Err("请先开启常用目录巡检和回收".into());
+        "enable" => {
+            if !cfg.enabled() || cfg.roots.is_empty() || d.job.lock().unwrap().paused {
+                return Err("请先开启自动巡检".into());
             }
-            let mode = if action == "now" {
-                "立即执行一次"
-            } else {
-                "开启后按小时执行，重启后继续"
-            };
-            if !confirm(&format!(
-                "{mode}\n将自动检查全部常用目录，包括以后添加的目录和仓库。请确保这些目录中的仓库可信。\n按各仓库自动识别的本地集成分支，永久移除范围内已合入、空闲且干净的附加工作树，保留分支。无法确定目标或有 Hub 标记时跳过。"
-            )) {
+            if !visible()
+                || !cleanup::confirm_action(
+                    w,
+                    "开启后每小时检查全部常用目录（包括新增目录），永久删除已合并且空闲的临时工作目录，包括可重建的依赖。保留主目录和分支。仅在可信目录中启用。需要时会向 GitHub 和已关联的 Hub 核对交付状态。",
+                    windows_sys::w!("开启自动删除 Worktree？"),
+                )
+            {
                 return Err("已取消".into());
             }
             cfg.recycle = true;
         }
-        "preview" => rows = inspect(d, &cfg, false),
         _ => return Err("不支持的操作".into()),
     }
     if cfg != original {
@@ -161,10 +155,5 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, Str
         j.patrol.config = cfg.clone();
         j.sequence += 1;
     }
-    if action == "now" {
-        rows = perform(d, &cfg)
-    }
-    Ok(
-        json!({"enabled":cfg.recycle,"rows":rows,"history":patrol::log(&d.dir,None).unwrap_or_default()}),
-    )
+    Ok(json!({"enabled":cfg.recycle}))
 }

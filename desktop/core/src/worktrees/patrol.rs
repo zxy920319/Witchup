@@ -174,13 +174,6 @@ pub fn discover(scope: &Path, live: impl Fn() -> bool) -> R<(Vec<PathBuf>, usize
 
 impl Policy {
     pub fn detect(root: Id, folder: &Path, repo: &Path) -> R<Self> {
-        if repo
-            .join(".witchup/project.yaml")
-            .try_exists()
-            .unwrap_or(true)
-        {
-            return Err("Hub 项目按工单流程处理".into());
-        }
         Self::register(root, folder, repo, target(repo)?).map_err(|_| "集成分支在本地不可用".into())
     }
     pub fn register(root: Id, folder: &Path, repo: &Path, target: String) -> R<Self> {
@@ -252,7 +245,47 @@ fn idle(dir: &Path, root: &Path, grace: Duration, budget: &mut usize) -> R<u64> 
     }
     Ok(total)
 }
+
+fn resources(state: &Path, dir: &Path, live: &impl Fn() -> bool) -> R<()> {
+    if !live() {
+        return Err("已暂停".into());
+    }
+    let pins = crate::scan::local_directory(dir).map_err(|_| "目录身份未知")?;
+    crate::coordinator::Ledger::require_idle(state, &pins)
+        .map_err(|_| "AI 任务仍在使用工作树或状态未知")?;
+    if let Some(reason) =
+        crate::processes::checkout_busy(dir).map_err(|_| "本机进程或端口状态未知")?
+    {
+        return Err(reason);
+    }
+    if crate::tools::docker::checkout_mounted(dir, live).map_err(|_| "Docker 挂载状态未知")? {
+        return Err("Docker 容器仍在挂载工作树".into());
+    }
+    Ok(())
+}
+
+fn removals(state: &Path) -> crate::Result<rusqlite::Connection> {
+    let db = control(state)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tree_removals(id INTEGER PRIMARY KEY,body BLOB NOT NULL)",
+    )?;
+    Ok(db)
+}
+pub fn history(state: &Path) -> crate::Result<Vec<Value>> {
+    let db = removals(state)?;
+    let mut stmt = db.prepare("SELECT body FROM tree_removals ORDER BY id DESC LIMIT 500")?;
+    let mut out = Vec::new();
+    for bytes in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
+        out.push(serde_json::from_slice(&local_data(
+            SECRET, &bytes?, false,
+        )?)?);
+    }
+    Ok(out)
+}
+
 fn candidate(
+    pin: Option<[u8; 32]>,
+    state: &Path,
     p: &Policy,
     scope: &Path,
     prior: &Value,
@@ -269,18 +302,6 @@ fn candidate(
     {
         return Err("越界".into());
     }
-    if p.repo
-        .join(".witchup/project.yaml")
-        .try_exists()
-        .unwrap_or(true)
-        || dir
-            .join(".witchup/project.yaml")
-            .try_exists()
-            .unwrap_or(true)
-        || dir.starts_with(p.repo.join(".witchup"))
-    {
-        return Err("Hub 项目由原有工单交付流程核验".into());
-    }
     let admin = PathBuf::from(row["identity"][1].as_str().ok_or("登记未知")?);
     if admin.parent() != Some(p.repo.join(".git/worktrees").as_path()) {
         return Err("登记不匹配".into());
@@ -296,10 +317,16 @@ fn candidate(
     if !live() {
         return Err("已暂停".into());
     }
+    resources(state, &dir, live)?;
+    let authority = delivery::check(p, &dir, scan, row, pin, live)?;
     p.validate(scope)?;
     if target(&p.repo)? != p.target {
         return Err("集成分支已变化".into());
     }
+    if delivery::check(p, &dir, scan, row, pin, live)? != authority {
+        return Err("交付或远端已变化".into());
+    }
+    resources(state, &dir, live)?;
     let check = preview(&p.repo, &p.target, scope, prior.clone())?;
     if check["tip"] != scan["tip"]
         || !check["rows"].as_array().is_some_and(|a| a.contains(row))
@@ -307,10 +334,22 @@ fn candidate(
     {
         return Err("复查时状态改变".into());
     }
-    if idle(&dir, &dir, grace, &mut 200000)? != size || !live() {
+    for f in ["HEAD", "logs/HEAD", "index"] {
+        let path = admin.join(f);
+        if path.try_exists().map_err(|_| "活动未知")? && recent(&path, grace)? {
+            return Err("复查时仍有 Git 活动".into());
+        }
+    }
+    let db = removals(state).map_err(|_| "无法保存删除记录")?;
+    let entry = json!({"repo":p.repo.to_string_lossy().trim_start_matches(r"\\?\"),"branch":row["branch"].as_str().ok_or("分支未知")?.trim_start_matches("refs/heads/"),"path":raw,"bytes":size,"time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()});
+    let body =
+        local_data(SECRET, entry.to_string().as_bytes(), true).map_err(|_| "无法加密记录")?;
+    if idle(&dir, &dir, grace, &mut 200000)? != size || key(&dir)? != id || !live() {
         return Err("目录变化或已暂停".into());
     }
     git(&p.repo, &["worktree", "remove", "--", raw]).map_err(|_| "Git 拒绝移除，稍后复查")?;
+    db.execute("INSERT INTO tree_removals(body) VALUES(?)", [body])
+        .map_err(|_| "已移除，但未能写入历史")?;
     let branch = row["branch"].as_str().ok_or("分支未知")?;
     if dir.try_exists().unwrap_or(true)
         || row["head"] != git(&p.repo, &["rev-parse", "--verify", branch])?
@@ -350,6 +389,16 @@ pub fn run(
     execute: bool,
     live: impl Fn() -> bool,
 ) -> crate::Result<Vec<String>> {
+    run_checked(state, p, scope, execute, None, live)
+}
+pub fn run_checked(
+    state: &Path,
+    p: &Policy,
+    scope: &Path,
+    execute: bool,
+    pin: Option<[u8; 32]>,
+    live: impl Fn() -> bool,
+) -> crate::Result<Vec<String>> {
     use rusqlite::OptionalExtension;
     p.validate(scope)?;
     let db = control(state)?;
@@ -379,8 +428,15 @@ pub fn run(
             .as_str()
             .unwrap_or_else(|| row["path"].as_str().unwrap_or("?"))
             .trim_start_matches("refs/heads/");
-        let msg = if execute && code == "git-candidate" {
+        let msg = if execute
+            && (code == "git-candidate"
+                || code == "not-integrated"
+                    && pin.is_some()
+                    && delivery::origin(&p.repo).ok().flatten().is_some())
+        {
             match candidate(
+                pin,
+                state,
                 p,
                 scope,
                 &prior,

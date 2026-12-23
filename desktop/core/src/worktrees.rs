@@ -161,7 +161,7 @@ impl Scan<'_> {
                 "--ignore-submodules=none",
             ],
         )?;
-        if !status.is_empty() {
+        if !status.is_empty() && !integration::rebuildable(&dir, self.root, &status) {
             return Ok(if status.starts_with("!!") {
                 "ignored-content"
             } else {
@@ -178,8 +178,14 @@ impl Scan<'_> {
             let delta = changes(d, &base, head)?;
             let remaining = changes(d, head, tip)?;
             if !delta.is_empty() && delta.iter().all(|p| !remaining.contains(p)) {
+                if let Some(proof) = integration::rewrite(d, &dir, branch, &base, head, tip)? {
+                    out["proof"] = json!(proof);
+                    out["base"] = json!(base);
+                    return Ok("git-candidate");
+                }
                 return Ok("content-equivalent-review");
             }
+            out["base"] = json!(base);
             return Ok("not-integrated");
         }
         // Only trust an earlier observation when the exact tip was already independent.
@@ -260,6 +266,7 @@ impl Scan<'_> {
         {
             return Ok("refs-changed");
         }
+        out["base"] = json!(start);
         Ok("git-candidate")
     }
 }
@@ -289,6 +296,8 @@ fn simulated_resource_and_delivery_gates() {
     }
 }
 
+mod delivery;
+mod integration;
 pub mod patrol;
 pub fn preview(repo: &Path, branch: &str, scope: &Path, prior: Value) -> R<Value> {
     let root = real(repo)?;

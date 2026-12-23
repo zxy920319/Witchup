@@ -220,13 +220,11 @@ it("blocks stale and duplicate clicks", async () => {
   v.unmount();
 });
 
-it("previews without arming, respects pause and only runs after explicit enable", async () => {
-  const state = {
-    enabled: false,
-    rows: [] as string[],
-    history: [] as string[],
-  };
-  const call = vi.mocked(invoke).mockReset().mockResolvedValue(state);
+it("keeps a single recycling switch and a deletion history even after patrol stops", async () => {
+  const call = vi
+    .mocked(invoke)
+    .mockReset()
+    .mockResolvedValue({ enabled: false });
   const v = mount(Report, {
     props: {
       compact: true,
@@ -237,48 +235,39 @@ it("previews without arming, respects pause and only runs after explicit enable"
   });
   await flushPromises();
   const toggle = v.get('[aria-label="自动删除 Worktree"]');
-  const click = async (label: string) => {
-    await v
-      .findAll("button")
-      .find((b) => b.text() === label)!
-      .trigger("click");
-    await flushPromises();
-  };
-  expect(v.find("input").exists()).toBe(false);
+  expect(v.findAll('[role="switch"]')).toHaveLength(2);
+  expect(v.text()).not.toMatch(/预览|立即巡检|选择仓库/);
   expect(v.text()).toContain("所有常用目录");
-  await click("预览与回收记录");
-  expect(call).toHaveBeenCalledTimes(1);
-  expect(call).toHaveBeenCalledWith("worktree_patrol", { action: "read" });
-  const project = state;
-  call.mockResolvedValueOnce({
-    ...project,
-    rows: ["topic · 等待巡检复核", "busy · 已锁定"],
-  });
-  await click("只读预览");
-  expect(v.text()).toContain("topic · 等待巡检复核");
-  expect(v.text()).toContain("busy · 已锁定");
-  expect(v.text()).not.toContain("立即巡检回收");
-  call.mockResolvedValueOnce({ ...project, enabled: true });
+  call.mockResolvedValueOnce({ enabled: true });
   await toggle.trigger("click");
   await flushPromises();
   expect(toggle.attributes("aria-checked")).toBe("true");
   await v.setProps({ paused: true });
-  expect(v.get("fieldset").attributes("disabled")).toBeDefined();
   expect(toggle.text()).toContain("已暂停");
   await v.setProps({ paused: false });
-  call.mockResolvedValueOnce({
-    ...project,
-    enabled: true,
-    history: ["topic · 已移除，保留分支"],
-  });
-  await click("立即巡检回收");
-  expect(v.get("details").text()).toContain("保留分支");
-  call.mockResolvedValueOnce(project);
   await toggle.trigger("click");
   await flushPromises();
-  expect(toggle.attributes("aria-checked")).toBe("false");
+  await v.setProps({ enabled: false });
+  expect(toggle.attributes("disabled")).toBeDefined();
+  call.mockResolvedValueOnce({
+    enabled: false,
+    history: [
+      {
+        time: 1234,
+        path: "D:/work/feature",
+        repo: "D:/repo",
+        branch: "topic",
+        bytes: 100,
+      },
+    ],
+  });
+  await v.get(".tree-link").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("D:/work/feature");
+  expect(v.text()).toContain("已保留分支 topic");
+  expect(v.text()).toContain("D:/repo");
   expect(
     call.mock.calls.map((c) => (c[1] as { action: string }).action),
-  ).toEqual(["read", "preview", "enable", "now", "disable"]);
+  ).toEqual(["read", "enable", "disable", "history"]);
   v.unmount();
 });

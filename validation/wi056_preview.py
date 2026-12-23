@@ -50,18 +50,26 @@ def run(test):
         git(d,"worktree","add","-qb","feature/login",str(w))
         if case not in ("new","idle"):
             commit(w,"feature")
-        if case in ("merge","squash","rebase","idle"):
+        if case in ("merge","squash","rebase","idle","equivalent","squash-extra","squash-revert"):
             commit(d,"other")
-        if case=="squash":
+        if case in ("squash","squash-extra","squash-revert"):
             commit(w,"second")
         prior=root/"previous.json"
         if case in ("ff","merge","reverted","reuse","same-name","no-log"):
             pre, r=scan(root,d,branch)
             assert r["reason"]=="not-integrated",r
             prior.write_text(json.dumps(pre),encoding="utf-8")
-        if case=="squash":
+        if case in ("squash","squash-extra","squash-revert"):
             git(d,"merge","--squash","feature/login")
             git(d,"commit","-qm","combined")
+            if case=="squash-extra":
+                commit(w,"after")
+            if case=="squash-revert":
+                git(d,"revert","--no-edit","HEAD")
+        elif case=="equivalent":
+            (d/"feature").write_bytes((w/"feature").read_bytes())
+            git(d,"add","feature")
+            git(d,"commit","-qm","independent recreation")
         elif case=="rebase":
             git(d,"branch","copy","feature/login")
             git(d,"rebase",branch,"copy")
@@ -125,11 +133,12 @@ def run(test):
 cases=[(b,k,"git-candidate") for b in ("main","master","develop","release/next") for k in ("ff","merge")]
 for k,v in {
     "new":"contained-no-work-proof","idle":"contained-no-work-proof",
+    "equivalent":"content-equivalent-review","squash-extra":"not-integrated","squash-revert":"not-integrated",
     "dirty":"local-changes","staged":"local-changes","untracked":"local-changes",
     "ignored":"ignored-content","hidden":"hidden-index-entry","locked":"locked",
     "unmerged":"not-integrated","extra":"not-integrated","detached":"detached",
-    "reverted":"landed-paths-changed","squash":"content-equivalent-review",
-    "rebase":"content-equivalent-review","reuse":"contained-no-work-proof",
+    "reverted":"landed-paths-changed","squash":"git-candidate",
+    "rebase":"git-candidate","reuse":"contained-no-work-proof",
     "no-log":"git-candidate","cold-no-log":"contained-no-work-proof","outside":"outside-scope",
     "same-name":"contained-no-work-proof","reopened":"contained-no-work-proof"
 }.items():

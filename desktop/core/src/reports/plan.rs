@@ -36,7 +36,10 @@ pub struct Config {
     pub hour: u8,
     #[serde(default)]
     pub worktrees: Vec<crate::worktrees::patrol::Policy>,
-    #[serde(default)]
+    // Previous builds lacked remote and dependency checks. Never extend that grant.
+    #[serde(default,rename="recycle",skip_serializing)]
+    pub legacy_recycle: bool,
+    #[serde(default,rename="recycle_verified")]
     pub recycle: bool,
 }
 impl Config {
@@ -104,7 +107,8 @@ pub fn restore(dir: &Path) -> Result<Option<Config>> {
         return Err("not persistent".into());
     }
     // A previous per-repository opt-in must never authorize all saved folders.
-    if !cfg.worktrees.is_empty() {
+    if cfg.legacy_recycle || !cfg.worktrees.is_empty() {
+        cfg.legacy_recycle=false;
         cfg.worktrees.clear();
         cfg.recycle=false;
     }
