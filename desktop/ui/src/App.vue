@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProjectStar from "./ProjectStar.vue";
 import AskIcon from "./AskIcon.vue";
 import ScanHistory from "./ScanHistory.vue";
 import ScanChanges from "./ScanChanges.vue";
@@ -840,6 +841,7 @@ onUnmounted(() => {
     <button class="panel-link" @click="panel?.open('inbox')">需处理</button>
     <button @click="panel?.open('help')">快捷键 · F1</button>
 
+    <ProjectStar />
     <button @click="invoke('quit_desktop')">退出 WuMode / Quit</button>
   </aside>
   <AccessSettings
