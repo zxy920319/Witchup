@@ -29,6 +29,12 @@ export function stage(r: Run) {
       return r.turn
         ? "开发中 · 第 " + r.turn + " 轮"
         : "正在检查工单 · ticket-rubric";
+    case "paused":
+      return "已暂停 · 在 Hub 原票继续";
+    case "stopped":
+      return "已停止 · 保留本机修改";
+    case "retryable":
+      return "可恢复 · 在 Hub 原票继续";
     case "needs_input":
       return "需要你处理 · 请在 Hub 原票回答";
     case "waiting":
@@ -55,8 +61,11 @@ export const useDevelopment = defineStore("development", () => {
     busy = ref(false);
   const active = computed(() => rows.value.filter(running));
   const pending = computed(() => rows.value.filter(attention));
+  let nextSync = 0;
   async function refresh(sync = false) {
     if (busy.value || document.hidden) return;
+    if (!sync && Date.now() >= nextSync && rows.value.some(r => ["failed","stopped","review","pending","retryable"].includes(r.phase))) sync = true;
+    if (sync) nextSync = Date.now() + 60000;
     busy.value = true;
     try {
       const result = await invoke<Run[]>("development_history", { sync });

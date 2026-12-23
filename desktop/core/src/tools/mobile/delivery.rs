@@ -83,20 +83,29 @@ pub(super) fn draft(
     tree: &TaskTree,
     ctx: &Value,
     info: &Value,
+    save: impl FnMut(&str) -> Result<()>,
     active: &impl Fn() -> bool,
 ) -> Result<Value> {
-    draft_with(b, tree, ctx, info, active, |image, args, cwd, input| {
-        adapter(image, args, cwd, input, active)
-    })
+    draft_with(
+        b,
+        tree,
+        ctx,
+        info,
+        save,
+        active,
+        |image, args, cwd, input| adapter(image, args, cwd, input, active),
+    )
 }
 fn draft_with(
     b: &Binding,
     tree: &TaskTree,
     ctx: &Value,
     info: &Value,
+    save: impl FnMut(&str) -> Result<()>,
     active: &impl Fn() -> bool,
     run: impl Fn(&str, &[&str], &Path, &[u8]) -> Result<Vec<u8>>,
 ) -> Result<Value> {
+    let mut save = save;
     let a: Value = serde_json::from_str(field(info, "answer")?)?;
     let ticket = &ctx["context"]["ticket"];
     let evidence = evidence(ticket, &a)?;
@@ -149,28 +158,6 @@ fn draft_with(
         return Err("repository changed".into());
     }
     tree.check(active)?;
-    let mut args = vec!["--literal-pathspecs", "add", "-A", "--"];
-    args.extend(files.iter().map(String::as_str));
-    git(root, &args)?;
-    let names = git(
-        root,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--cached",
-            "--no-renames",
-            "--name-only",
-            "HEAD",
-        ],
-    )?;
-    if names.lines().ne(files.iter().map(String::as_str))
-        || !git(root, &["diff", "--name-only"])?.is_empty()
-        || !git(root, &["ls-files", "--others", "--exclude-standard"])?.is_empty()
-    {
-        return Err("unreviewed changes".into());
-    }
-    git(root, &["diff", "--cached", "--check"])?;
     let title = format!(
         "{} · {}",
         field(ctx, "ticket_key")?,
@@ -179,21 +166,55 @@ fn draft_with(
             .take(120)
             .collect::<String>()
     );
-    tree.check(active)?;
-    git(
-        root,
-        &[
-            "-c",
-            "user.name=WuMode",
-            "-c",
-            "user.email=wumode@users.noreply.github.com",
-            "commit",
-            "--no-gpg-sign",
-            "-m",
-            &title,
-        ],
-    )?;
-    let head = git(root, &["rev-parse", "HEAD"])?;
+    let head = if let Some(saved) = info["publishHead"].as_str() {
+        if git(root, &["rev-parse", "HEAD"])? != saved
+            || !git(root, &["status", "--porcelain"])?.is_empty()
+        {
+            return Err("delivery changed".into());
+        }
+        saved.to_owned()
+    } else {
+        let mut args = vec!["--literal-pathspecs", "add", "-A", "--"];
+        args.extend(files.iter().map(String::as_str));
+        git(root, &args)?;
+        let names = git(
+            root,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--cached",
+                "--no-renames",
+                "--name-only",
+                "HEAD",
+            ],
+        )?;
+        if names.lines().ne(files.iter().map(String::as_str))
+            || !git(root, &["diff", "--name-only"])?.is_empty()
+            || !git(root, &["ls-files", "--others", "--exclude-standard"])?.is_empty()
+        {
+            return Err("unreviewed changes".into());
+        }
+        git(root, &["diff", "--cached", "--check"])?;
+
+        tree.check(active)?;
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=WuMode",
+                "-c",
+                "user.email=wumode@users.noreply.github.com",
+                "commit",
+                "--no-gpg-sign",
+                "-m",
+                &title,
+            ],
+        )?;
+        let head = git(root, &["rev-parse", "HEAD"])?;
+        save(&head)?;
+        head
+    };
     // Push from a clean bare repository. Never inherit remote rewrites, hooks or helpers from the task.
     let bare = tmp.path().join("publish.git");
     git(tmp.path(), &["init", "--bare", "publish.git"])?;
@@ -210,28 +231,77 @@ fn draft_with(
         ),
     )?;
     let reference = format!("refs/heads/{branch}");
-    run(
-        GIT,
-        &[
-            "-c",
-            "core.hooksPath=NUL",
-            "-c",
-            "credential.helper=!'C:/Program Files/GitHub CLI/gh.exe' auth git-credential",
-            "push",
-            &format!("--force-with-lease={reference}:"),
-            "--",
-            &b.remote,
-            &format!("{head}:{reference}"),
-        ],
-        &bare,
-        &[],
-    )?;
-    let pr = github(
+    // A lost push receipt is resolved by reading the exact remote ref.
+    let exists = if info["publishHead"].is_string() {
+        let refs = github(
+            &format!("repos/{repo}/git/matching-refs/heads/{branch}"),
+            None,
+        )?;
+        let found = refs
+            .as_array()
+            .ok_or("branch lookup")?
+            .iter()
+            .find(|r| r["ref"] == reference);
+        if found.is_some_and(|r| r["object"]["sha"] != head) {
+            return Err("remote changed".into());
+        }
+        found.is_some()
+    } else {
+        false
+    };
+    if !exists {
+        let push_result = run(
+            GIT,
+            &[
+                "-c",
+                "core.hooksPath=NUL",
+                "-c",
+                "credential.helper=!'C:/Program Files/GitHub CLI/gh.exe' auth git-credential",
+                "push",
+                &format!("--force-with-lease={reference}:"),
+                "--",
+                &b.remote,
+                &format!("{head}:{reference}"),
+            ],
+            &bare,
+            &[],
+        );
+        if push_result.is_err() {
+            let remote = github(&format!("repos/{repo}/git/ref/heads/{branch}"), None)?;
+            if remote["object"]["sha"] != head {
+                return Err("unconfirmed remote".into());
+            }
+        }
+    }
+    let find = || -> Result<Option<Value>> {
+        let owner = repo.split('/').next().ok_or("repository")?;
+        let path = format!(
+            "repos/{repo}/pulls?state=all&head={owner}:{}",
+            branch.replace('/', "%2F")
+        );
+        let rows = github(&path, None)?;
+        match rows.as_array().ok_or("PR lookup")?.as_slice() {
+            [] => Ok(None),
+            [one]
+                if one["head"]["sha"] == head
+                    && one["head"]["ref"] == branch
+                    && one["state"] == "open" =>
+            {
+                Ok(Some(one.clone()))
+            }
+            _ => Err("conflicting PR".into()),
+        }
+    };
+    let pr = if let Some(existing) = find()? {
+        existing
+    } else {
+        github(
         &format!("repos/{repo}/pulls"),
         Some(
             json!({"title":title,"base":b.target,"head":branch,"draft":true,"body":info["summary"]}),
         ),
-    )?;
+    ).or_else(|_|->Result<Value>{find()?.ok_or("PR not confirmed".into())})?
+    };
     let number = pr["number"].as_u64().ok_or("PR")?;
     if pr["head"]["sha"] != head
         || pr["head"]["repo"]["id"] != b.github
@@ -510,6 +580,7 @@ fn draft_and_merge_receipt_in_disposable_checkout() -> Result<()> {
         &tree,
         &ctx,
         &info,
+        |_| Ok(()),
         &|| true,
         |image, args, cwd, input| {
             assert!(!args.iter().any(|a| a.contains('"')));
@@ -520,6 +591,9 @@ fn draft_and_merge_receipt_in_disposable_checkout() -> Result<()> {
                 return Ok(vec![]);
             }
             assert_eq!(image, GH);
+            if args.iter().any(|a| a.contains("pulls?")) {
+                return Ok(b"[]".to_vec());
+            }
             if input.is_empty() {
                 return Ok(serde_json::to_vec(&json!({"id":1}))?);
             }
@@ -530,6 +604,33 @@ fn draft_and_merge_receipt_in_disposable_checkout() -> Result<()> {
         },
     )?;
     let head = field(&info["packet"], "head")?;
+    let mut saved = tree.checkpoint();
+    saved["head"] = json!(head);
+    let mut retry = info.clone();
+    retry["publishHead"] = json!(head);
+    drop(tree);
+    let restored = TaskTree::reopen_mobile(&state, &b.repo, &saved, &|| true)?;
+    let receipt = draft_with(
+        &b,
+        &restored,
+        &ctx,
+        &retry,
+        |_| panic!("second commit"),
+        &|| true,
+        |image, args, _, input| {
+            assert_eq!(image, GH, "second push");
+            assert!(input.is_empty(), "second PR");
+            let body = if args[3].contains("matching-refs") {
+                json!([{"ref":format!("refs/heads/{branch}"),"object":{"sha":head}}])
+            } else if args[3].contains("pulls?") {
+                json!([{"number":42,"draft":true,"state":"open","base":{"ref":"main"},"head":{"sha":head,"ref":branch,"repo":{"id":1}}}])
+            } else {
+                json!({"id":1})
+            };
+            Ok(serde_json::to_vec(&body)?)
+        },
+    )?;
+    assert_eq!(receipt["url"], info["packet"]["url"]);
     let pr = |state| crate::review::RemoteEvidence {
         state,
         target: "main".into(),

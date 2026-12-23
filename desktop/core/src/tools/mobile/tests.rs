@@ -148,7 +148,34 @@ fn run_flow(ask: bool, clarify: bool) -> Result<()> {
         phases.borrow_mut().push(data);
         Ok(json!({"ok":true}))
     };
-    b.execute_with(&state, offer(), || true, send, || Ok(()), query)?;
+    if !ask && !clarify {
+        // Lose the pause receipt, reopen the database, and continue the original execution.
+        assert!(
+            b.execute_with(
+                &state,
+                offer(),
+                || true,
+                |data| {
+                    if data["phase"] == "paused" {
+                        return Err("offline".into());
+                    }
+                    Ok(json!({"ok":true,"control":"pause"}))
+                },
+                || Ok(()),
+                query
+            )
+            .is_err()
+        );
+        let mut next = offer();
+        b.resend(&state, send)?;
+        let pause = phases.borrow().last().unwrap().clone();
+        assert_eq!(pause["phase"], "paused");
+        next.sequence = pause["sequence"].as_i64().unwrap();
+        assert_eq!(pause["execution"], execution);
+        b.execute_with(&state, next, || true, send, || Ok(()), query)?;
+    } else {
+        b.execute_with(&state, offer(), || true, send, || Ok(()), query)?;
+    }
     if ask || clarify {
         let pause = phases.borrow().last().unwrap().clone();
         assert_eq!(pause["phase"], "needs_input", "{reports:?}");
@@ -401,5 +428,36 @@ fn durable_question_replays_only_unacknowledged_progress() -> Result<()> {
     })?;
     assert!(seen.get());
     b.resend(state.path(), |_| panic!("replayed after receipt"))?;
+    let db = crate::store::control(state.path())?;
+    let e = id()?;
+    let saved = json!({"execution":e,"binding":b,"client":id()?,"session":id()?});
+    db.execute(
+        "UPDATE mobile_runs SET result=?,phase='running' WHERE request=?",
+        rusqlite::params![history::seal(&o.request, &saved)?, o.request],
+    )?;
+    drop(db);
+    for current in [true, false] {
+        b.reconcile(state.path(), |_| {
+            Ok(json!({"phase":"running","sequence":7,"currentLease":current,"execution":e}))
+        })?;
+        if current {
+            b.resend(state.path(), |_| panic!("active lease"))?
+        }
+    }
+    o.sequence = 8;
+    o.reply = None;
+    assert_eq!(
+        checkpoint(&crate::store::control(state.path())?, &o)?["session"],
+        saved["session"]
+    );
+    b.resend(state.path(), |data| {
+        assert_eq!(data["phase"], "retryable");
+        assert_eq!(data["execution"], e);
+        Ok(json!({"ok":true}))
+    })?;
+    b.reconcile(state.path(), |_| {
+        Ok(json!({"phase":"stopped","sequence":8,"execution":e}))
+    })?;
+    assert!(checkpoint(&crate::store::control(state.path())?, &o).is_err());
     Ok(())
 }

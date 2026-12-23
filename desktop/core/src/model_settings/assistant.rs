@@ -392,11 +392,17 @@ impl Receiver {
                                 }
                                 data["leaseId"] = lease["leaseId"].clone();
                                 data["generation"] = lease["generation"].clone();
-                                link.call(&instance, &b.project, "progress", data)
+                                let op = if data["phase"].is_string() {
+                                    "progress"
+                                } else {
+                                    "dispatchStatus"
+                                };
+                                link.call(&instance, &b.project, op, data)
                             };
                             if let Some(offer) = offer {
                                 let _ = b.execute(&dir, &link.origin, offer, active, progress);
                             } else {
+                                let _ = b.reconcile(&dir, progress);
                                 let _ = b.resend(&dir, progress);
                                 let _ = b.settle(&dir, active);
                             }

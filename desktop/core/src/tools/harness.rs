@@ -367,10 +367,43 @@ pub(super) fn checkout_turn(
         },
         &live,
     )?;
+    if quota_exhausted(&result.stdout) {
+        return Err("Codex quota exhausted".into());
+    }
     if result.code != 0 || !live() {
         return Err("Codex did not complete".into());
     }
     checkout_answer(&result.stdout)
+}
+fn quota_exhausted(bytes: &[u8]) -> bool {
+    bytes.split(|&b| b == b'\n').any(|line| {
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return false;
+        };
+        if !matches!(value["type"].as_str(), Some("turn.failed" | "error")) {
+            return false;
+        }
+        let message = value["error"]["message"]
+            .as_str()
+            .or(value["message"].as_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        value["error"]["code"] == "insufficient_quota"
+            || message.contains("usage limit")
+            || message.contains("quota exceeded")
+    })
+}
+#[test]
+fn quota_is_a_blocker_only_on_error_events() {
+    assert!(quota_exhausted(
+        br#"{"type":"turn.failed","error":{"code":"insufficient_quota"}}"#
+    ));
+    assert!(quota_exhausted(
+        br#"{"type":"error","message":"You've hit your usage limit"}"#
+    ));
+    assert!(!quota_exhausted(
+        br#"{"type":"item.completed","message":"quota exceeded"}"#
+    ));
 }
 fn checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
     let mut session = None;

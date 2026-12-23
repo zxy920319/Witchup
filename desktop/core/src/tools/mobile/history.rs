@@ -58,11 +58,18 @@ pub(crate) fn history(dir: &Path, binding: Option<&Binding>) -> Result<Value> {
             phase = "unknown".into()
         }
         let recorded_phase = phase.clone();
+        if info["unsent"].is_object() {
+            phase = "pending".into()
+        }
         if let Some(b) = binding
             && !active
+            && !info["unsent"].is_object()
             && info.is_object()
             && remaining > 0
-            && matches!(phase.as_str(), "review" | "failed" | "unknown" | "pending")
+            && matches!(
+                phase.as_str(),
+                "review" | "failed" | "unknown" | "pending" | "stopped" | "retryable"
+            )
             && uuid(&ticket)
             && (info["project"].is_null() || info["project"] == b.project)
         {
