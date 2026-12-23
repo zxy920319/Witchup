@@ -1,4 +1,3 @@
-
 use super::*;
 #[test]
 #[ignore = "explicit live Codex, disposable repo only"]
@@ -267,5 +266,17 @@ fn mobile_rejects_stale_and_unauthorized_before_claim() -> Result<()> {
         )
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn rubric_only_explicit_ready_allows_execution() -> Result<()> {
+    assert!(rubric_result(r#"{"status":"R","reason":"ok"}"#)?.is_none());
+    for code in ["D", "T", "F", "B", "U", "I", "X"] {
+        assert!(
+            rubric_result(&json!({"status":code,"reason":"missing target"}).to_string())?.is_some()
+        );
+    }
+    assert!(rubric_result(r#"{"status":"ready"}"#).is_err());
     Ok(())
 }

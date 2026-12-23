@@ -387,8 +387,9 @@ impl Run<'_> {
             || self.input.len()
                 > if self.image.ends_with("codex.exe")
                     && self.args.contains(&"exec")
-                    && self.args.contains(&"workspace-write")
-                    && !self.args.contains(&"--ephemeral")
+                    && ((self.args.contains(&"workspace-write")
+                        && !self.args.contains(&"--ephemeral"))
+                        || (self.args.contains(&"read-only") && self.args.contains(&"--ephemeral")))
                 {
                     65536
                 } else {
