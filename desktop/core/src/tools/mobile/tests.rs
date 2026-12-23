@@ -1,0 +1,271 @@
+
+use super::*;
+#[test]
+#[ignore = "explicit live Codex, disposable repo only"]
+fn mobile_resume() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    git(dir.path(), &["init"])?;
+    let (thread, _) = turn(
+        dir.path(),
+        None,
+        "Create one.txt containing exactly MANGO. Remember the second filename is two.txt. Do not create the second file yet. Do not commit.",
+        |_| Ok(()),
+        || true,
+    )?;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("one.txt"))?.trim(),
+        "MANGO"
+    );
+    turn(
+        dir.path(),
+        Some(&thread),
+        "Continue. Create the second file now with the same contents as the first. Do not commit.",
+        |_| Ok(()),
+        || true,
+    )?;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("two.txt"))?.trim(),
+        "MANGO"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicit read-only project access check"]
+fn mobile_binding() -> Result<()> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let origin = std::env::var("WITCHUP_TEST_ORIGIN")?;
+    let b = Binding::bind(path, &origin)?;
+    assert_eq!(b.project, std::env::var("WITCHUP_TEST_PROJECT")?);
+    if let Ok(ticket) = std::env::var("WITCHUP_TEST_TICKET") {
+        let thread = id()?;
+        assert_eq!(b.status(&thread)?, b.grant);
+        let response = b.query(&thread, "context", json!({"ticket_key":ticket}))?;
+        let c = &response["context"];
+        assert_eq!(c["repository"]["canonical_url"], b.remote);
+        assert!(prompt(c)?.len() > 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "real Codex; synthetic Hub and disposable Git repository"]
+fn mobile_flow() -> Result<()> {
+    use std::cell::{Cell, RefCell};
+    let tmp = tempfile::Builder::new().prefix("wu-mobile-").tempdir()?;
+    let repo = tmp.path().join("repo");
+    let state = tmp.path().join("state");
+    std::fs::create_dir(&repo)?;
+    std::fs::create_dir(&state)?;
+    git(&repo, &["init", "-b", "main"])?;
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ],
+    )?;
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    let remote = "https://github.com/example/disposable.git";
+    git(&repo, &["remote", "add", "origin", remote])?;
+    let b = Binding {
+        repo,
+        remote: remote.into(),
+        device: id()?,
+        grant: id()?,
+        github: 1,
+        target: "main".into(),
+        project: id()?,
+    };
+    let request = id()?;
+    let ticket = id()?;
+    let snapshot = id()?;
+    let execution = id()?;
+    let offer = || Offer {
+        request: request.clone(),
+        ticket: ticket.clone(),
+        snapshot: snapshot.clone(),
+        version: 1,
+    };
+    let version = Cell::new(1);
+    let reports = RefCell::new(Vec::new());
+    let phases = RefCell::new(Vec::new());
+    let query = |op: &str, data: Value| -> Result<Value> {
+        let n = version.get();
+        match op {
+            "context" => Ok(
+                json!({"ticket_id":ticket,"snapshot_id":snapshot,"device_id":b.device,"state":if n==3{"in_progress"}else{"todo"},"assigned_to_caller":n>1,"row_version":n,"execution_id":execution,"context":{"leaf":true,"ready":true,"instruction":{"body":format!("Test fixture. No commits. {} End of fixture.", " ".repeat(6000))},"dependencies":[],"repository":{"canonical_url":remote,"integration_branch":"main"},"ticket":{"type":"general","project_id":b.project,"id":ticket,"title":"Test two separate turns","definition":{"description":"First turn create alpha.txt containing APPLE, then stop and respond only with JSON state continue and a short summary. Do NOT create the second file in the first turn. Only after the user continues, create beta.txt containing PEAR and return JSON state done and a short summary."}}}}),
+            ),
+            "claim" | "start" => {
+                assert_eq!(data["row_version"], n);
+                assert_eq!(data["snapshot_id"], snapshot);
+                version.set(n + 1);
+                Ok(json!({}))
+            }
+            "report" => {
+                assert_eq!(data["execution_id"], execution);
+                reports.borrow_mut().push(data);
+                Ok(json!({"execution_id":execution,"provenance":"agent_report"}))
+            }
+            _ => panic!(),
+        }
+    };
+    let send = |data: Value| {
+        phases.borrow_mut().push(data);
+        Ok(json!({"ok":true}))
+    };
+    b.execute_with(&state, offer(), || true, send, || Ok(()), query)?;
+    let count = reports.borrow().len();
+    b.execute_with(&state, offer(), || true, send, || Ok(()), query)?;
+    assert_eq!(reports.borrow().len(), count);
+    assert_eq!(phases.borrow().last().unwrap()["phase"], "review");
+    assert!(
+        reports.borrow().last().unwrap()["summary"]
+            .as_str()
+            .unwrap()
+            .contains("2 个文件"),
+        "{reports:?}"
+    );
+    let root = std::fs::read_dir(b.repo.join(".witchup/worktrees"))?
+        .next()
+        .unwrap()?
+        .path();
+    assert_eq!(
+        std::fs::read_to_string(root.join("alpha.txt"))?.trim(),
+        "APPLE"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("beta.txt"))?.trim(),
+        "PEAR"
+    );
+    assert!(!b.repo.join("alpha.txt").exists());
+    assert_eq!(
+        crate::store::control(&state)?
+            .query_row("SELECT turn FROM mobile_runs", [], |r| r.get::<_, i64>(0))?,
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn mobile_receipt_survives_reopen() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let o = Offer {
+        request: id()?,
+        ticket: id()?,
+        snapshot: id()?,
+        version: 2,
+    };
+    assert!(admit(&crate::store::control(state.path())?, &o)?);
+    assert!(!admit(&crate::store::control(state.path())?, &o)?);
+    Ok(())
+}
+#[test]
+fn mobile_stops_on_blocker_or_stall() -> Result<()> {
+    let next = r#"{"state":"continue","summary":"more"}"#;
+    assert_eq!(decision(next, 0, 1)?.0, "继续开发");
+    assert_ne!(decision(next, 1, 2)?.0, "继续开发");
+    assert_eq!(
+        decision(r#"{"state":"blocked","summary":"need input"}"#, 1, 0)?.0,
+        "需要你处理"
+    );
+    assert_ne!(
+        decision(r#"{"state":"done","summary":"ok"}"#, 0, 0)?.0,
+        "待审核"
+    );
+    assert!(
+        !decision(r#"{"state":"done","summary":"Bearer private"}"#, 1, 0)?
+            .1
+            .contains("private")
+    );
+    assert!(decision("partial", 2, 0).is_err());
+    assert!(prompt(&json!({"instruction":{"body_bytes":100000}})).is_err());
+    Ok(())
+}
+#[test]
+fn mobile_rejects_stale_and_unauthorized_before_claim() -> Result<()> {
+    let b = Binding {
+        repo: PathBuf::new(),
+        remote: "demo".into(),
+        device: id()?,
+        grant: id()?,
+        github: 1,
+        target: "main".into(),
+        project: id()?,
+    };
+    let o = || Offer {
+        request: id().unwrap(),
+        ticket: "00000000-0000-0000-0000-000000000001".into(),
+        snapshot: "00000000-0000-0000-0000-000000000002".into(),
+        version: 1,
+    };
+    let ctx = json!({"ticket_id":o().ticket,"snapshot_id":o().snapshot,"device_id":b.device,"state":"todo","row_version":1,"context":{"leaf":true,"ready":true,"dependencies":[],"repository":{"canonical_url":"demo","integration_branch":"main"},"ticket":{"project_id":b.project,"id":o().ticket}}});
+    o().check(&b, &ctx, None)?;
+    let state = tempfile::tempdir()?;
+    let send = |data: Value| {
+        assert_eq!(data["phase"], "failed");
+        Ok(json!({"ok":true}))
+    };
+    for (key, value) in [
+        ("/snapshot_id", json!("changed")),
+        ("/row_version", json!(2)),
+        ("/context/ready", json!(false)),
+        ("/device_id", json!("different")),
+        ("/context/repository/canonical_url", json!("other")),
+        (
+            "/context/dependencies",
+            json!([{"state":"done","completion_id":null}]),
+        ),
+    ] {
+        let mut v = ctx.clone();
+        *v.pointer_mut(key).unwrap() = value;
+        assert!(
+            b.execute_with(
+                state.path(),
+                o(),
+                || true,
+                send,
+                || Ok(()),
+                |op, _| {
+                    assert_eq!(op, "context");
+                    Ok(v.clone())
+                }
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        b.execute_with(
+            state.path(),
+            o(),
+            || true,
+            send,
+            || Err("revoked".into()),
+            |_, _| panic!()
+        )
+        .is_err()
+    );
+    assert!(
+        b.execute_with(
+            state.path(),
+            o(),
+            || false,
+            send,
+            || panic!(),
+            |_, _| panic!()
+        )
+        .is_err()
+    );
+    Ok(())
+}

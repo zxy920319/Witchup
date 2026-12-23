@@ -641,6 +641,47 @@ fn assistant_pause(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), (
     Ok(())
 }
 #[tauri::command]
+async fn mobile_development(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    device: String,
+    enable: bool,
+) -> Result<(), ()> {
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || !product_enabled()
+        || enable && RECEIVER_CHECK.get() != Some(&"verified")
+    {
+        return Err(());
+    }
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let repo = if enable {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("选择已绑定的本地 Git 仓库")
+                .pick_folder()
+            else {
+                return Ok(());
+            };
+            Some(path)
+        } else {
+            None
+        };
+        witchup_core::model_settings::assistant::development(&dir, &device, repo, |remote| {
+            rfd::MessageDialog::new()
+                .set_title("允许手机派发 Codex 任务？")
+                .set_description(format!(
+                    "{remote}\n允许已配对 Hub 的该项目使用本机 Codex 登录。任务与代码上下文会发给 Codex，在独立工作树中自动修改、执行命令并继续，结果摘要回到工单。每次派发无需电脑确认。"
+                ))
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show() == rfd::MessageDialogResult::Yes
+        })
+        .map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[tauri::command]
 async fn assistant_connection(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
@@ -1692,6 +1733,7 @@ fn main() {
                   let mut receiver=model_settings::assistant::Receiver::default();
                   while let Some(state)=weak.upgrade(){
                     let active=||state.job.lock().is_ok_and(|j|!j.paused&&!j.quitting);
+                    receiver.allow_development(active() && RECEIVER_CHECK.get() == Some(&"verified"));
                     if active(){let _=receiver.tick(&state.dir,active);}
                     drop(state);
                     std::thread::sleep(std::time::Duration::from_secs(8));
@@ -1883,7 +1925,7 @@ fn main() {
             optional_versions,
             access_status,
             local_models,
-            assistant_boards, assistant_pause, assistant_connection,
+            assistant_boards, assistant_pause, assistant_connection, mobile_development,
             show_tray_menu, codex_available, ai_catalog, model_settings_read,
             model_settings_update,
             invalidate_binding,

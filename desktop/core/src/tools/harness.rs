@@ -295,6 +295,20 @@ pub(crate) fn edit_checkout(
 ) -> Result<(String, String)> {
     native::Task::new(Tool::Codex, task)?;
     let package = Package::verify(Tool::Codex)?;
+    let args = write_args()?;
+    let (session, answer) = checkout_turn(
+        root,
+        &package,
+        &args,
+        &format!(
+            "Work only in this checkout. Do not commit or push. If file tools are unavailable and the task asks for one new text file, propose it for separate human review. Return only JSON {{\"new_file\":\"relative/path\",\"text\":\"exact content\"}} in that case. Otherwise give a short report.\n{task}\n"
+        ),
+        |_| Ok(()),
+        live,
+    )?;
+    Ok((session, answer))
+}
+pub(super) fn write_args() -> Result<Vec<&'static str>> {
     let mut args = codex_args();
     let mode = args
         .iter_mut()
@@ -312,14 +326,31 @@ pub(crate) fn edit_checkout(
     }
     args.pop();
     args.extend(["-c", "windows.sandbox='unelevated'", "-"]);
+    Ok(args)
+}
+pub(super) fn checkout_turn(
+    root: &std::path::Path,
+    package: &Package,
+    args: &[&str],
+    input: &str,
+    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    live: impl Fn() -> bool,
+) -> Result<(String, String)> {
     let temp = tempfile::tempdir()?;
     let mut env = environment(&super::package::profile()?)?;
     for k in ["TMP", "TEMP"] {
         env.insert(k.into(), temp.path().to_str().ok_or("invalid temp")?.into());
     }
-    let input = format!(
-        "Work only in this checkout. Do not commit or push. If file tools are unavailable and the task asks for one new text file, propose it for separate human review. Return only JSON {{\"new_file\":\"relative/path\",\"text\":\"exact content\"}} in that case. Otherwise give a short report.\n{task}\n"
-    );
+    if !args.contains(&"--ephemeral") {
+        env.insert(
+            "PATH".into(),
+            format!(
+                r"{};{}\System32\WindowsPowerShell\v1.0;C:\Program Files\Git\cmd",
+                env["PATH"], env["SYSTEMROOT"]
+            ),
+        );
+    }
+    // Fixed arguments only. The prompt travels over stdin.
     let result = Run {
         single_process: false,
         image: package.executable(),
@@ -329,7 +360,13 @@ pub(crate) fn edit_checkout(
         cwd: root,
         timeout: Duration::from_secs(600),
     }
-    .execute(|_| package.recheck(), &live)?;
+    .execute(
+        |launch| {
+            package.recheck()?;
+            record(launch)
+        },
+        &live,
+    )?;
     if result.code != 0 || !live() {
         return Err("Codex did not complete".into());
     }

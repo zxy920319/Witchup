@@ -5,7 +5,7 @@ pub mod stale;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-fn git(repo: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new(r"C:\Program Files\Git\cmd\git.exe")
         .current_dir(repo)
         .env_clear()
@@ -125,7 +125,7 @@ impl TaskTree {
         confirm: impl FnOnce(&str) -> bool,
         live: impl Fn() -> bool,
     ) -> Result<Self> {
-        Self::prepare_inner(state, repo, parent, confirm, live, false)
+        Self::prepare_inner(state, repo, parent, confirm, live, false, None)
     }
     /// Only create and record the location. This grants no editing or deletion rights.
     pub fn prepare_delegated(
@@ -135,9 +135,36 @@ impl TaskTree {
         live: impl Fn() -> bool,
     ) -> Result<PathBuf> {
         let parent = repo.join(".witchup").join("worktrees");
-        let tree = Self::prepare_inner(state, repo, &parent, confirm, live, true)?;
+        let tree = Self::prepare_inner(state, repo, &parent, confirm, live, true, None)?;
         crate::review::CheckoutRemoval::created(state, &tree.root, repo, tree.identity)?;
         Ok(tree.root)
+    }
+    pub(crate) fn mobile(
+        state: &Path,
+        repo: &Path,
+        base: &str,
+        branch: &str,
+        live: impl Fn() -> bool,
+    ) -> Result<Self> {
+        let parent = repo.join(".witchup").join("worktrees");
+        local_directory(repo)?;
+        for p in [repo.join(".witchup"), parent.clone()] {
+            if !p.try_exists()? {
+                std::fs::create_dir(&p)?;
+            }
+            local_directory(&p)?;
+        }
+        let tree = Self::prepare_inner(
+            state,
+            repo,
+            &parent,
+            |_| true,
+            live,
+            true,
+            Some((base, branch)),
+        )?;
+        // A mobile dispatch never grants cleanup rights. Retain the checkout for review.
+        Ok(tree)
     }
     fn prepare_inner(
         state: &Path,
@@ -146,6 +173,7 @@ impl TaskTree {
         confirm: impl FnOnce(&str) -> bool,
         live: impl Fn() -> bool,
         nested: bool,
+        mobile: Option<(&str, &str)>,
     ) -> Result<Self> {
         if !cfg!(any(debug_assertions, feature = "local-rc"))
             || !live()
@@ -185,7 +213,21 @@ impl TaskTree {
         }
         let id: String =
             control(state)?.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
-        let branch = format!("codex/task-{id}");
+        let branch = if let Some((base, name)) = mobile {
+            if base != head
+                || !name.starts_with("codex/")
+                || name.len() > 120
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+            {
+                return Err("invalid mobile baseline".into());
+            }
+            git(repo, &["check-ref-format", "--branch", name])?;
+            name.to_owned()
+        } else {
+            format!("codex/task-{id}")
+        };
         let root = parent.join(format!("task-{id}"));
         let target = root.to_str().ok_or("path")?;
         if !confirm(&format!(
@@ -228,7 +270,7 @@ impl TaskTree {
         verified(audit)?;
         Ok(t)
     }
-    fn check(&self, live: &impl Fn() -> bool) -> Result<()> {
+    pub(crate) fn check(&self, live: &impl Fn() -> bool) -> Result<()> {
         if !live()
             || Instant::now() >= self.until
             || checkout_identity(&open(&self.root, true)?)? != self.identity

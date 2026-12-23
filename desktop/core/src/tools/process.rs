@@ -384,7 +384,16 @@ impl Run<'_> {
             return Err("wrong transfer target".into());
         }
         if !live()
-            || self.input.len() > 2048
+            || self.input.len()
+                > if self.image.ends_with("codex.exe")
+                    && self.args.contains(&"exec")
+                    && self.args.contains(&"workspace-write")
+                    && !self.args.contains(&"--ephemeral")
+                {
+                    65536
+                } else {
+                    2048
+                }
             || !self.cwd.is_absolute()
             || !self.image.is_absolute()
         {
@@ -527,19 +536,30 @@ impl Run<'_> {
             }
             // Drain classification only after an early exit. A partial write
             // must never turn into a successful result, even with exit zero.
-            let closed = match send.write_all(self.input) {
-                Ok(()) => false,
-                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => true,
-                Err(e) => return Err(e.into()),
+            // Ticket instructions can exceed a pipe buffer. Keep supervising the job
+            // while writing, including when a child exits without consuming stdin.
+            let (closed, writer) = if self.input.len() > 2048 {
+                let input = self.input.to_owned();
+                (
+                    false,
+                    Some(std::thread::spawn(move || send.write_all(&input))),
+                )
+            } else {
+                let closed = match send.write_all(self.input) {
+                    Ok(()) => false,
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => true,
+                    Err(e) => return Err(e.into()),
+                };
+                drop(send);
+                (closed, None)
             };
-            drop(send);
             let mut stdout = Vec::new();
             let mut bytes = 0;
             let mut diagnostics = 0;
             let mut messages = Vec::new();
             loop {
                 if !live() || start.elapsed() > self.timeout {
-                    // stdin already closed. Give this job a short cooperative exit window.
+                    // Give this job a short cooperative exit window.
                     if identity(h, jobs[0], pi.dwProcessId, self.image)? != id {
                         return Err("ownership changed".into());
                     }
@@ -572,7 +592,7 @@ impl Run<'_> {
                         if !live() {
                             return Err("late result".into());
                         }
-                        if closed {
+                        if closed || writer.is_some_and(|w| !matches!(w.join(), Ok(Ok(())))) {
                             return Err(ClosedInput(code, classify(&messages)).into());
                         }
                         // This pinned release prints its help to stderr. Keep

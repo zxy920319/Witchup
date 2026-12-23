@@ -24,6 +24,23 @@ it.each([
   expect(v.text()).not.toContain("连接这台电脑");
   v.unmount();
 });
+it("requires a local action to enable development independent of the review model", async () => {
+  const link = { projects: 1, device: "fixture", phase: "online", model: "" };
+  invoke.mockReset().mockResolvedValueOnce(link)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ ...link, development: "demo.git" })
+    .mockResolvedValueOnce(null).mockResolvedValueOnce(link);
+  const v = mount(AssistantLink, { props: { check: "verified" } });
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledTimes(1);
+  for (const [label, enable] of [["选择开发仓库", true], ["关闭手机开发授权", false]] as const) {
+    await v.findAll("button").find(b => b.text() === label)!.trigger("click");
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("mobile_development", {device:"fixture",enable});
+    expect(v.text().includes("demo.git")).toBe(enable);
+  }
+  v.unmount();
+});
 it("distinguishes a live pairing awaiting registration from a first connection", async () => {
   invoke.mockResolvedValueOnce({
     projects: 0,

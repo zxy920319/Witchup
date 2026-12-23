@@ -8,6 +8,7 @@ const props = defineProps<{ check?: string; paused?: boolean }>();
 const emit = defineEmits<{ tasks: []; advanced: []; ai: []; refresh: [] }>();
 type Link = {
   device: string;
+  development?: string | null;
   phase?: string;
   origin: string;
   code: string;
@@ -129,6 +130,24 @@ async function sync(action = "read") {
   } finally {
     busy.value = false;
     if (live) timer = window.setTimeout(() => sync(), 4000);
+  }
+}
+const configuring = ref(false);
+const developmentError = ref("");
+async function configureDevelopment() {
+  if (!link.value || configuring.value) return;
+  configuring.value = true;
+  developmentError.value = "";
+  try {
+    await invoke("mobile_development", {
+      device: link.value.device,
+      enable: !link.value.development,
+    });
+    await sync();
+  } catch {
+    developmentError.value = "未能更改开发授权。请核对 Client、Codex 登录和项目权限，并确认仓库 origin 使用 GitHub HTTPS 地址，当前提交与远程跟踪分支一致。";
+  } finally {
+    configuring.value = false;
   }
 }
 defineExpose({ sync });
@@ -254,6 +273,14 @@ onUnmounted(() => {
         <button class="wu-link" @click="details = !details">
           {{ details ? "收起" : "查看" }}诊断详情
         </button>
+      </div>
+      <div v-if="link && (link.development || (verified && connected && !paused))">
+        <p v-if="link.development">允许手机派发 Codex 任务 · {{ link.development }}</p>
+        <p v-else>选择一个项目，允许手机派发后由本机 Codex 自动开发和继续。</p>
+        <button class="outline" :disabled="configuring || busy" @click="configureDevelopment">
+          {{ configuring ? "正在核对…" : link.development ? "关闭手机开发授权" : "选择开发仓库" }}
+        </button>
+        <p v-if="developmentError" role="alert">{{ developmentError }}</p>
       </div>
       <div v-if="manual && !link" class="wu-actions">
         <select
