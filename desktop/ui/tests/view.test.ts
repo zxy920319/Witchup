@@ -153,7 +153,7 @@ beforeEach(() => {
   mock.mockReset();
   setActivePinia(createPinia());
 });
-it("keeps reports, observation and saved results in the sidebar without text editing", async () => {
+it("keeps sidebar navigation without text editing or the last result shortcut", async () => {
   mock.mockResolvedValueOnce(init).mockResolvedValueOnce([]);
   const view = mount(App);
   try {
@@ -163,7 +163,10 @@ it("keeps reports, observation and saved results in the sidebar without text edi
     expect(rail.text()).not.toContain("文本编辑");
     expect(rail.get("button[data-report]").text()).toContain("巡检与报告");
     expect(rail.get("button[data-observe]").text()).toBe("授权观察");
-    expect(rail.get("button[data-saved]").text()).toBe("上次文本结果");
+    expect(rail.get("button[data-tasks]").text()).toContain("任务中心");
+    expect(rail.get("button[data-access]").text()).toBe("设置");
+    expect(rail.find("[data-saved]").exists()).toBe(false);
+    expect(rail.text()).not.toContain("上次文本结果");
   } finally {
     view.unmount();
   }
@@ -745,7 +748,9 @@ it("filters receipts locally and decrypts only an explicitly opened result", asy
   expect(view.findAll("article")).toHaveLength(1);
   expect(view.get("ol").text()).toContain("正常退出 · 已送达");
   mock.mockResolvedValueOnce({ ...task, answer: "<img>\nlocal" });
-  await view.get("[data-open-answer]").trigger("click");
+  const openAnswer = view.get("[data-open-answer]");
+  expect(openAnswer.text()).toBe("查看结果");
+  await openAnswer.trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenLastCalledWith("selected_answer", {
     cursor: task.cursor,

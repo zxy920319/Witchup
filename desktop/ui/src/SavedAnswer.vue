@@ -61,7 +61,6 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <button data-saved @click="open()">上次文本结果</button>
   <dialog ref="dialog" aria-labelledby="saved-title" @close="clear">
     <div class="top">
       <h2 id="saved-title">本机文本结果</h2>
