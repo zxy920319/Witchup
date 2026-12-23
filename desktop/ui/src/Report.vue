@@ -86,6 +86,8 @@ type Removal = {
   repo: string;
   path: string;
   branch: string;
+  branchDeleted?: boolean;
+  branchReason?: string;
   bytes: number;
 };
 type TreeState = { enabled: boolean; history?: Removal[] };
@@ -195,8 +197,9 @@ watch(
         <div class="patrol-copy">
           <h2>自动删除 Worktree</h2>
           <p id="tree-hint">
-            每小时检查所有常用目录，自动删除已合并、没有本地改动且无人使用的临时工作目录，释放磁盘空间。主目录和
-            Git 分支都会保留。{{ !running ? "请先开启自动巡检。" : "" }}
+            每小时检查所有常用目录，清理已合并、没有本地改动且无人使用的临时工作目录。已合并到本地主线的临时分支也会删除，主目录和远端分支保留。{{
+              !running ? "请先开启自动巡检。" : ""
+            }}
           </p>
           <button
             type="button"
@@ -250,7 +253,12 @@ watch(
           <strong>{{ item.path }}</strong>
           <span
             >{{ new Date(item.time * 1000).toLocaleString() }} ·
-            {{ size(item.bytes) }} · 已保留分支 {{ item.branch }}</span
+            {{ size(item.bytes) }} ·
+            {{ item.branchDeleted ? "已删除本地分支" : "已保留本地分支" }}
+            {{ item.branch
+            }}{{
+              item.branchReason ? "（" + item.branchReason + "）" : ""
+            }}</span
           >
           <span>主仓库 {{ item.repo }}</span>
         </div>

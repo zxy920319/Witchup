@@ -36,10 +36,10 @@ pub struct Config {
     pub hour: u8,
     #[serde(default)]
     pub worktrees: Vec<crate::worktrees::patrol::Policy>,
-    // Previous builds lacked remote and dependency checks. Never extend that grant.
-    #[serde(default,rename="recycle",skip_serializing)]
+    // Directory-only consent never authorizes local branch deletion.
+    #[serde(default, rename="recycle", alias="recycle_verified", skip_serializing)]
     pub legacy_recycle: bool,
-    #[serde(default,rename="recycle_verified")]
+    #[serde(default,rename="recycle_local_merged")]
     pub recycle: bool,
 }
 impl Config {

@@ -283,6 +283,54 @@ pub fn history(state: &Path) -> crate::Result<Vec<Value>> {
     Ok(out)
 }
 
+// Removing a checkout and deleting a ref have different proof requirements.
+// Never discard unique commits, even if a squash produced identical files.
+fn remove_local_branch(
+    p: &Policy,
+    branch: &str,
+    head: &str,
+    tip: &str,
+    live: &impl Fn() -> bool,
+) -> R<()> {
+    let name = branch.strip_prefix("refs/heads/").ok_or("不是本地分支")?;
+    let target_ref = format!("refs/heads/{}", p.target);
+    if name == p.target
+        || matches!(
+            name.to_ascii_lowercase().as_str(),
+            "head" | "main" | "master" | "develop" | "trunk"
+        )
+    {
+        return Err("受保护的主线分支".into());
+    }
+    let repo = &p.repo;
+    if target(repo)? != p.target || git(repo, &["rev-parse", "--verify", &target_ref])? != tip {
+        return Err("集成分支已变化".into());
+    }
+    git(repo, &["merge-base", "--is-ancestor", head, tip])
+        .map_err(|_| "原提交未进入本地集成分支")?;
+    if git(repo, &["worktree", "list", "--porcelain", "-z"])?
+        .split("\0\0")
+        .any(|r| field(r, "branch ") == Some(branch))
+    {
+        return Err("分支已被其他工作树使用".into());
+    }
+    let refs = git(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%09%(objectname)%09%(symref)",
+            branch,
+        ],
+    )?;
+    if refs != format!("{branch}\t{head}\t") || !live() {
+        return Err("分支已变化或巡检暂停".into());
+    }
+    // Git performs its own checked-out, upstream and merge checks and removes
+    // the local branch configuration. Do not retry with force or a remote flag.
+    git(repo, &["branch", "--delete", "--", name]).map_err(|_| "Git 安全检查未通过")?;
+    Ok(())
+}
+
 fn candidate(
     pin: Option<[u8; 32]>,
     state: &Path,
@@ -293,7 +341,7 @@ fn candidate(
     row: &Value,
     grace: Duration,
     live: &impl Fn() -> bool,
-) -> R<u64> {
+) -> R<(u64, String)> {
     let raw = row["path"].as_str().ok_or("目录未知")?;
     let dir = real(Path::new(raw))?;
     if !dir.starts_with(real(scope)?)
@@ -341,16 +389,25 @@ fn candidate(
         }
     }
     let db = removals(state).map_err(|_| "无法保存删除记录")?;
-    let entry = json!({"repo":p.repo.to_string_lossy().trim_start_matches(r"\\?\"),"branch":row["branch"].as_str().ok_or("分支未知")?.trim_start_matches("refs/heads/"),"path":raw,"bytes":size,"time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()});
-    let body =
-        local_data(SECRET, entry.to_string().as_bytes(), true).map_err(|_| "无法加密记录")?;
+    let branch = row["branch"].as_str().ok_or("分支未知")?;
+    let head = row["head"].as_str().ok_or("提交未知")?;
+    let tip = scan["tip"].as_str().ok_or("目标未知")?;
+    let mut entry = json!({
+        "repo":p.repo.to_string_lossy().trim_start_matches(r"\\?\"),
+        "branch":branch.trim_start_matches("refs/heads/"),"head":head,
+        "path":raw,"bytes":size,"branchDeleted":false,"branchReason":"未执行分支删除",
+        "time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()
+    });
+    let seal =
+        |v: &Value| local_data(SECRET, v.to_string().as_bytes(), true).map_err(|_| "无法加密记录");
+    let body = seal(&entry)?;
     if idle(&dir, &dir, grace, &mut 200000)? != size || key(&dir)? != id || !live() {
         return Err("目录变化或已暂停".into());
     }
     git(&p.repo, &["worktree", "remove", "--", raw]).map_err(|_| "Git 拒绝移除，稍后复查")?;
     db.execute("INSERT INTO tree_removals(body) VALUES(?)", [body])
         .map_err(|_| "已移除，但未能写入历史")?;
-    let branch = row["branch"].as_str().ok_or("分支未知")?;
+    let record = db.last_insert_rowid();
     if dir.try_exists().unwrap_or(true)
         || row["head"] != git(&p.repo, &["rev-parse", "--verify", branch])?
         || git(&p.repo, &["worktree", "list", "--porcelain", "-z"])?
@@ -359,7 +416,23 @@ fn candidate(
     {
         return Err("操作后核验未通过，请检查 Git".into());
     }
-    Ok(size)
+    let outcome = match remove_local_branch(p, branch, head, tip, live) {
+        Ok(()) => {
+            entry["branchDeleted"] = json!(true);
+            entry["branchReason"] = Value::Null;
+            "已删除本地分支".to_owned()
+        }
+        Err(reason) => {
+            entry["branchReason"] = json!(reason);
+            format!("已保留本地分支 · {reason}")
+        }
+    };
+    db.execute(
+        "UPDATE tree_removals SET body=? WHERE id=?",
+        rusqlite::params![seal(&entry)?, record],
+    )
+    .map_err(|_| "已移除，但未能更新分支记录")?;
+    Ok((size, outcome))
 }
 fn why(code: &str) -> &'static str {
     match code {
@@ -445,7 +518,9 @@ pub fn run_checked(
                 Duration::from_secs(600),
                 &live,
             ) {
-                Ok(bytes) => format!("已移除，保留分支 · {:.1} MiB", bytes as f64 / 1048576.),
+                Ok((bytes, outcome)) => {
+                    format!("已移除，{outcome} · {:.1} MiB", bytes as f64 / 1048576.)
+                }
                 Err(e) => e,
             }
         } else {

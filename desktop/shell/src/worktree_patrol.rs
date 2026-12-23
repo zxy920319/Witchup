@@ -136,7 +136,7 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, Str
             if !visible()
                 || !cleanup::confirm_action(
                     w,
-                    "开启后每小时检查全部常用目录（包括新增目录），永久删除已合并且空闲的临时工作目录，包括可重建的依赖。保留主目录和分支。仅在可信目录中启用。需要时会向 GitHub 和已关联的 Hub 核对交付状态。",
+                    "开启后每小时检查全部常用目录（包括新增目录），永久删除已合并且空闲的临时工作目录，包括可重建的依赖。回收成功后同时删除已合并到本地集成分支的临时分支。主目录和远端分支保留。仅在可信目录中启用。需要时会向 GitHub 和已关联的 Hub 核对交付状态。",
                     windows_sys::w!("开启自动删除 Worktree？"),
                 )
             {

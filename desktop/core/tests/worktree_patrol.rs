@@ -70,6 +70,11 @@ fn recycle_merged_checkouts() {
             git(&tree, &["add", "."]);
             git(&tree, &["commit", "-m", "feature"]);
             let head = git(&tree, &["rev-parse", "HEAD"]);
+            git(
+                root,
+                &["clone", "--bare", "--no-local", "primary", "remote.git"],
+            );
+            git(&repo, &["update-ref", "refs/remotes/fixture/topic", &head]);
             let policy = Policy::detect([1; 16], root, &repo).unwrap();
             let run = |execute| {
                 patrol::run(&state, &policy, root, execute, || true)
@@ -121,7 +126,18 @@ fn recycle_merged_checkouts() {
             assert_eq!(log[0]["branch"], "topic");
             assert!(log[0]["path"].as_str().unwrap().ends_with("work tree"));
             assert!(repo.join("file").exists());
-            assert_eq!(git(&repo, &["rev-parse", "refs/heads/topic"]), head);
+            assert_eq!(log[0]["branchDeleted"], true, "{result}");
+            assert_eq!(log[0]["head"], head);
+            assert!(git(&repo, &["branch", "--list", "topic"]).is_empty());
+            assert_eq!(
+                git(&repo, &["rev-parse", "refs/remotes/fixture/topic"]),
+                head
+            );
+            assert_eq!(
+                git(&root.join("remote.git"), &["rev-parse", "refs/heads/topic"]),
+                head
+            );
+            assert_eq!(git(&repo, &["merge-base", &head, target]), head);
             assert_eq!(
                 git(&repo, &["worktree", "list", "--porcelain"])
                     .matches("worktree ")
@@ -148,6 +164,9 @@ fn saved_consent_round_trip() -> witchup_core::Result<()> {
         ..Default::default()
     };
     let mut old = serde_json::to_value(&cfg)?;
+    old.as_object_mut().unwrap().remove("recycle_local_merged");
+    old["recycle_verified"] = serde_json::json!(true);
+    assert!(!serde_json::from_value::<plan::Config>(old.clone())?.recycle);
     old.as_object_mut().unwrap().remove("recycle_verified");
     old.as_object_mut().unwrap().remove("worktrees");
     assert_eq!(serde_json::from_value::<plan::Config>(old)?, cfg);
@@ -266,6 +285,7 @@ fn remove_verified_rewrites_and_redundant_dependencies() {
         let result = run();
         assert!(result.contains("已移除"), "{mode} {result}");
         assert_eq!(git(&repo, &["rev-parse", "topic"]), head);
+        assert_eq!(patrol::history(&state).unwrap()[0]["branchDeleted"], false);
         assert!(repo.join("node_modules/example/index.js").exists());
     }
 }

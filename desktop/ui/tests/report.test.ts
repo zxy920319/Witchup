@@ -257,14 +257,24 @@ it("keeps a single recycling switch and a deletion history even after patrol sto
         path: "D:/work/feature",
         repo: "D:/repo",
         branch: "topic",
+        branchDeleted: true,
         bytes: 100,
+      },
+      {
+        time: 123,
+        path: "D:/work/old",
+        repo: "D:/repo",
+        branch: "old",
+        bytes: 1,
       },
     ],
   });
   await v.get(".tree-link").trigger("click");
   await flushPromises();
   expect(v.text()).toContain("D:/work/feature");
-  expect(v.text()).toContain("已保留分支 topic");
+  expect(v.text()).toContain("已删除本地分支 topic");
+  expect(v.text()).toContain("已保留本地分支 old");
+  expect(v.text()).toContain("远端分支保留");
   expect(v.text()).toContain("D:/repo");
   expect(
     call.mock.calls.map((c) => (c[1] as { action: string }).action),
