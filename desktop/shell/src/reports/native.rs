@@ -84,7 +84,7 @@ pub fn toast(
     summary: &str,
 ) -> windows::core::Result<ToastNotification> {
     let doc = XmlDocument::new()?;
-    let title = if level >= 3 {
+    let title = if level==1 {"Worktree 巡检"} else if level >= 3 {
         "磁盘空间严重异常"
     } else {
         "空间变化提醒"
@@ -99,7 +99,7 @@ pub fn toast(
         .replace('>', "&gt;");
     doc.LoadXml(&HSTRING::from(format!(r#"<toast><visual><binding template="ToastGeneric"><text>{title}</text><text>{body}</text></binding></visual></toast>"#)))?;
     let toast = ToastNotification::CreateToastNotification(&doc)?;
-    toast.SetTag(&HSTRING::from("patrol"))?;
+    toast.SetTag(&HSTRING::from(if level==1 {"worktrees"}else{"patrol"}))?;
     let handle = app.clone();
     toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
         move |_, _| {

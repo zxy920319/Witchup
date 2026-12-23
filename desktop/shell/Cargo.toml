@@ -1,6 +1,6 @@
 [package]
 name = "witchup-desktop"
-version = "0.1.42"
+version = "0.1.45"
 edition = "2024"
 publish = false
 
@@ -31,3 +31,6 @@ serde_json = "1"
 [[bin]]
 name = "WuMode"
 path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = "3"

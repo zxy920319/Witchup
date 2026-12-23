@@ -161,6 +161,8 @@ impl TaskTree {
         confirm: impl Fn(&str) -> bool,
         live: impl Fn() -> bool,
     ) -> Result<bool> {
+        use crate::worktrees::patrol::review;
+        review::guard(state, &self.root)?;
         let snapshot = self.preview_removal(&live)?;
         let force = !snapshot.0.is_empty();
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -190,6 +192,8 @@ impl TaskTree {
         if self.preview_removal(&live)? != snapshot || !live() || Instant::now() >= deadline {
             return Err("changed".into());
         }
+        let _guard = review::MUTATION.lock().map_err(|_| "protection unavailable")?;
+        review::guard(state, &self.root)?;
         self._pins.pop();
         let mut args = vec!["worktree", "remove"];
         if force {

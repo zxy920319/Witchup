@@ -134,58 +134,233 @@ fn same_files(src: &Path, backup: &Path, budget: &mut usize, bytes: &mut u64) ->
     }
     Some(())
 }
-pub(super) fn rebuildable(tree: &Path, main: &Path, status: &str) -> bool {
-    let mut budget = 200000;
-    let mut bytes = 2 * 1024 * 1024 * 1024u64;
-    status.split_terminator('\0').all(|line| {
-        let Some(rel) = line.strip_prefix("!! ").and_then(|v| v.strip_suffix('/')) else {
-            return false;
-        };
-        let path = Path::new(rel);
-        if path
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            return false;
-        }
-        let Some(parent) = path.parent() else {
-            return false;
-        };
-        let (manifest, locks): (&str, &[&str]) = match path.file_name().and_then(|n| n.to_str()) {
-            Some("node_modules") => (
-                "package.json",
+
+// Only accept whole ignored output roots of tracked projects. Never infer
+// ownership from a filename extension, or from a "dist" ancestor alone.
+fn output(tree: &Path, main: &Path, rel: &str) -> bool {
+    let path = Path::new(rel);
+    if path
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let root = tree.join(path);
+    if crate::scan::local_directory(&root).is_err()
+        || !git(tree, &["--literal-pathspecs", "ls-files", "-z", "--", rel])
+            .is_ok_and(|s| s.is_empty())
+    {
+        return false;
+    }
+    let tracked = |name: &str| {
+        let f = parent.join(name);
+        let Some(n) = f.to_str() else { return false };
+        git(
+            tree,
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--error-unmatch",
+                "--",
+                n,
+            ],
+        )
+        .is_ok()
+            && git(
+                tree,
                 &[
+                    "--literal-pathspecs",
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--",
+                    n,
+                ],
+            )
+            .is_ok_and(|s| s.is_empty())
+            && tree.join(f).is_file()
+    };
+    let kind = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let marker = match kind {
+        "target" => {
+            tracked("Cargo.toml")
+                && (root.join(".rustc_info.json").is_file() || root.join("CACHEDIR.TAG").is_file())
+        }
+        "dist" => {
+            tracked("package.json")
+                && fs::read(tree.join(parent).join("package.json"))
+                    .ok()
+                    .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
+                    .is_some_and(|v| {
+                        v["scripts"]["build"]
+                            .as_str()
+                            .is_some_and(|s| !s.trim().is_empty())
+                    })
+        }
+        "node_modules" => {
+            tracked("package.json")
+                && [
                     "package-lock.json",
                     "pnpm-lock.yaml",
                     "yarn.lock",
                     "bun.lock",
-                ],
-            ),
-            Some(".venv") => ("pyproject.toml", &["uv.lock", "poetry.lock"]),
-            _ => return false,
-        };
-        let tracked = |name: &str| {
-            let f = parent.join(name);
-            let Some(name) = f.to_str() else {
-                return false;
-            };
-            git(
-                tree,
-                &[
-                    "--literal-pathspecs",
-                    "ls-files",
-                    "--error-unmatch",
-                    "--",
-                    name,
-                ],
-            )
-            .is_ok()
-                && same_files(&tree.join(&f), &main.join(&f), &mut 4, &mut 67108864).is_some()
-        };
-        tracked(manifest)
-            && locks.iter().any(|name| tracked(name))
-            && crate::scan::local_directory(&main.join(path)).is_ok()
-            && crate::scan::local_directory(&tree.join(path)).is_ok()
-            && same_files(&tree.join(path), &main.join(path), &mut budget, &mut bytes).is_some()
-    })
+                ]
+                .iter()
+                .any(|n| tracked(n))
+        }
+        ".venv" => {
+            tracked("pyproject.toml") && ["uv.lock", "poetry.lock"].iter().any(|n| tracked(n))
+        }
+        _ => false,
+    };
+    if !marker {
+        return false;
+    }
+    if matches!(kind, "node_modules" | ".venv")
+        && crate::scan::local_directory(&main.join(path)).is_ok()
+        && same_files(&root, &main.join(path), &mut 200000, &mut 2147483648).is_some()
+    {
+        return true;
+    }
+    if kind == ".venv" {
+        return false;
+    }
+    fn check(dir: &Path, base: &Path, kind: &str, budget: &mut usize) -> Option<()> {
+        for e in fs::read_dir(dir).ok()? {
+            *budget = budget.checked_sub(1)?;
+            let e = e.ok()?;
+            let p = e.path();
+            let m = fs::symlink_metadata(&p).ok()?;
+            let name = e.file_name().to_str()?.to_ascii_lowercase();
+            if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || name == ".git"
+                || name.starts_with(".env")
+                || name.ends_with(".env")
+                || name.ends_with(".pem")
+                || name.ends_with(".key")
+            {
+                return None;
+            }
+            if kind == "node_modules" && dir == base {
+                if m.is_dir() {
+                    if name != ".bin" && !name.starts_with('@') && !p.join("package.json").is_file()
+                    {
+                        return None;
+                    }
+                } else if name != ".package-lock.json" && name != ".modules.yaml" {
+                    return None;
+                }
+            }
+            if kind == "node_modules"
+                && dir.parent() == Some(base)
+                && dir.file_name()?.to_str()?.starts_with('@')
+                && !p.join("package.json").is_file()
+            {
+                return None;
+            }
+            if kind == "target"
+                && dir == base
+                && !matches!(
+                    name.as_str(),
+                    "debug"
+                        | "release"
+                        | "tmp"
+                        | ".rustc_info.json"
+                        | "cachedir.tag"
+                        | ".cargo-lock"
+                )
+            {
+                return None;
+            }
+            if m.is_dir() {
+                check(&p, base, kind, budget)?
+            } else if kind != "node_modules" {
+                let ext = p
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(
+                    ext.as_str(),
+                    "py" | "md"
+                        | "blend"
+                        | "fbx"
+                        | "psd"
+                        | "docx"
+                        | "xlsx"
+                        | "zip"
+                        | "sh"
+                        | "ps1"
+                        | "bat"
+                        | "ipynb"
+                        | "sqlite"
+                        | "db"
+                ) {
+                    return None;
+                }
+                if kind == "dist"
+                    && !matches!(
+                        ext.as_str(),
+                        "js" | "css" | "html" | "map" | "mjs" | "wasm" | "woff" | "woff2" | "json"
+                    )
+                {
+                    return None;
+                }
+                if kind == "target"
+                    && !matches!(
+                        ext.as_str(),
+                        "exe"
+                            | "dll"
+                            | "lib"
+                            | "exp"
+                            | "d"
+                            | "rlib"
+                            | "pdb"
+                            | "rmeta"
+                            | "obj"
+                            | "o"
+                            | "a"
+                            | "bin"
+                            | "json"
+                            | "timestamp"
+                            | "lock"
+                            | "tag"
+                            | "so"
+                            | "wasm"
+                            | "rs"
+                            | "rgu"
+                            | "bc"
+                            | "def"
+                            | "res"
+                            | "manifest"
+                            | ""
+                    )
+                    && !p
+                        .strip_prefix(base)
+                        .ok()?
+                        .components()
+                        .any(|s| s.as_os_str() == ".fingerprint")
+                {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+    check(&root, &root, kind, &mut 200000).is_some()
+}
+pub(super) fn outputs(tree: &Path, main: &Path, status: &str) -> Vec<String> {
+    status
+        .split_terminator('\0')
+        .filter_map(|line| {
+            let rel = line.strip_prefix("!! ")?.strip_suffix('/')?;
+            output(tree, main, rel).then(|| rel.to_owned())
+        })
+        .collect()
 }

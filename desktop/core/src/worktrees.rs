@@ -161,15 +161,99 @@ impl Scan<'_> {
                 "--ignore-submodules=none",
             ],
         )?;
-        if !status.is_empty() && !integration::rebuildable(&dir, self.root, &status) {
+        let entries = status.split_terminator('\0').collect::<Vec<_>>();
+        let ignored = entries.iter().filter(|s| s.starts_with("!! ")).count();
+        let generated = ignored > 0
+            && entries.iter().all(|s| {
+                s.strip_prefix("!! ").is_some_and(|path| {
+                    path.split('/').any(|part| {
+                        matches!(
+                            part,
+                            "target"
+                                | "node_modules"
+                                | ".venv"
+                                | "dist"
+                                | "__pycache__"
+                                | ".cache"
+                                | "build"
+                        )
+                    })
+                })
+            });
+        out["ignored"] = json!(ignored);
+        out["modified"] = json!(entries.len() - ignored);
+        out["generated"] = json!(generated);
+        let outputs = integration::outputs(&dir, self.root, &status);
+        out["outputs"] = json!(outputs);
+        out["reviewPaths"] = json!(
+            entries
+                .iter()
+                .filter(|s| !outputs.iter().any(|o| **s == format!("!! {o}/")))
+                .take(6)
+                .map(|s| s.get(3..).unwrap_or(s))
+                .collect::<Vec<_>>()
+        );
+        let event = if !self.tip.is_empty() && entries.len() == ignored {
+            landing(self.root, &dir, branch, head, &self.target, &self.tip)
+        } else {
+            None
+        };
+        if ignored > 0 && event.is_some() {
+            // Porcelain can collapse a whole ignored directory into one row.
+            let ignored_files = git(
+                &dir,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "-z",
+                ],
+            )?;
+            if ignored_files.split_terminator('\0').any(|path| {
+                let name = path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+                name.starts_with(".env")
+                    || name.ends_with(".env")
+                    || name.ends_with(".pem")
+                    || name.ends_with(".key")
+            }) {
+                return Ok("ignored-content");
+            }
+        }
+        if let Some((at, stamp, _)) = &event {
+            out["landing"] = json!(at);
+            out["landedOn"] = json!(stamp);
+        }
+        if outputs.len() != entries.len() && out["landing"].is_null() {
             return Ok(if status.starts_with("!!") {
                 "ignored-content"
             } else {
                 "local-changes"
             });
         }
+        if self.tip.is_empty() {
+            return Ok("manual-verified");
+        }
         let d = self.root;
         let tip = &self.tip;
+        if let Some((_, stamp, base)) = event {
+            let integrated = if stamp == self.target {
+                tip.clone()
+            } else {
+                git(d, &["rev-parse", "--verify", &stamp])?
+            };
+            if restored_paths(d, &base, head, &integrated)? {
+                return Ok("landed-paths-changed");
+            }
+            out["base"] = json!(base);
+            out["integrationTip"] = json!(integrated);
+            out["proof"] = json!(if stamp == self.target {
+                "local-merge-record"
+            } else {
+                "remote-merge-record"
+            });
+            return Ok("git-candidate");
+        }
         let base = git(d, &["merge-base", "--all", head, tip])?;
         if base.lines().count() != 1 {
             return Ok("ambiguous-base");
@@ -257,14 +341,13 @@ impl Scan<'_> {
         if delta.is_empty() {
             return Ok("empty-change");
         }
-        let remaining = changes(d, head, tip)?;
-        if delta.iter().any(|p| remaining.contains(p)) {
-            return Ok("landed-paths-changed");
-        }
         if git(&dir, &["rev-parse", "HEAD"])? != head
             || git(d, &["rev-parse", &self.target])? != *tip
         {
             return Ok("refs-changed");
+        }
+        if restored_paths(d, &start, head, tip)? {
+            return Ok("landed-paths-changed");
         }
         out["base"] = json!(start);
         Ok("git-candidate")
@@ -332,4 +415,125 @@ pub fn preview(repo: &Path, branch: &str, scope: &Path, prior: Value) -> R<Value
         rows.push(value)
     }
     Ok(json!({"preview":true,"target":scan.target,"tip":scan.tip,"rows":rows}))
+}
+
+// A later edit is normal. If a changed path is back at its pre-merge
+// value (including absence), require review even with an intact merge log.
+fn restored_paths(repo: &Path, base: &str, head: &str, tip: &str) -> R<bool> {
+    if head == tip {
+        return Ok(false);
+    }
+    let remaining = changes(repo, base, tip)?
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+    Ok(changes(repo, base, head)?
+        .iter()
+        .any(|path| !remaining.contains(path)))
+}
+
+// A matching worktree commit AND target integration event are both necessary.
+// Never date a landing by the original feature commit or a file mtime.
+fn landing(
+    repo: &Path,
+    dir: &Path,
+    branch: &str,
+    head: &str,
+    target: &str,
+    tip: &str,
+) -> Option<(u64, String, String)> {
+    let log =
+        |cwd: &Path, r: &str| git(cwd, &["reflog", "show", "-1", "--format=%H%x09%gs", r]).ok();
+    let source = log(dir, "HEAD")?;
+    if !source.starts_with(&format!("{head}\tcommit: ")) || source != log(repo, branch)? {
+        return None;
+    }
+    let name = branch.strip_prefix("refs/heads/")?;
+    let inside = |a: &str, b: &str| git(repo, &["merge-base", "--is-ancestor", a, b]).is_ok();
+    if inside(head, tip) {
+        let events = git(
+            repo,
+            &[
+                "reflog",
+                "show",
+                "--date=unix",
+                "-256",
+                "--format=%H%x09%gD%x09%gs",
+                target,
+            ],
+        )
+        .ok()?;
+        let rows: Vec<_> = events.lines().collect();
+        for w in rows.windows(2) {
+            let mut parts = w[0].split('\t');
+            let after = parts.next()?;
+            let tag = parts.next()?;
+            let msg = parts.next()?;
+            if !msg.starts_with(&format!("merge {name}: ")) {
+                continue;
+            }
+            let before = w[1].split('\t').next()?;
+            let base = git(repo, &["merge-base", "--all", before, head]).ok()?;
+            if base == head
+                || base.lines().count() != 1
+                || !inside(after, tip)
+                || changes(repo, &base, head).ok()?.is_empty()
+            {
+                continue;
+            }
+            if after != head
+                && !git(repo, &["show", "-s", "--format=%P", after])
+                    .ok()?
+                    .split_whitespace()
+                    .skip(1)
+                    .any(|p| p == head)
+            {
+                continue;
+            }
+            return Some((
+                tag.rsplit_once("@{")?
+                    .1
+                    .trim_end_matches('}')
+                    .parse()
+                    .ok()?,
+                target.to_owned(),
+                base,
+            ));
+        }
+    }
+    // A true second-parent merge on a local or cached upstream first-parent chain
+    // remains proof even if subsequent commits touched the same paths.
+    let remote = format!(
+        "refs/remotes/origin/{}",
+        target.strip_prefix("refs/heads/")?
+    );
+    for r in [target, remote.as_str()] {
+        if !inside(head, r) {
+            continue;
+        }
+        let Ok(rows) = git(
+            repo,
+            &[
+                "log",
+                "--first-parent",
+                "--merges",
+                "-512",
+                "--format=%ct %P",
+                r,
+            ],
+        ) else {
+            continue;
+        };
+        for row in rows.lines() {
+            let mut a = row.split_whitespace();
+            let t = a.next()?;
+            let first = a.next()?;
+            if a.any(|v| v == head) && !inside(head, first) {
+                let base = git(repo, &["merge-base", first, head]).ok()?;
+                if base != head && !changes(repo, &base, head).ok()?.is_empty() {
+                    return Some((t.parse().ok()?, r.to_owned(), base));
+                }
+            }
+        }
+    }
+    None
 }

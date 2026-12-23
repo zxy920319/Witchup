@@ -37,9 +37,9 @@ pub struct Config {
     #[serde(default)]
     pub worktrees: Vec<crate::worktrees::patrol::Policy>,
     // Directory-only consent never authorizes local branch deletion.
-    #[serde(default, rename="recycle", alias="recycle_verified", skip_serializing)]
+    #[serde(default, rename="recycle", alias="recycle_verified", alias="recycle_local_merged", skip_serializing)]
     pub legacy_recycle: bool,
-    #[serde(default,rename="recycle_local_merged")]
+    #[serde(default,rename="workspace_recycle_v1")]
     pub recycle: bool,
 }
 impl Config {

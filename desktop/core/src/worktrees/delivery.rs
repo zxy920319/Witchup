@@ -234,7 +234,7 @@ pub(super) fn check(
     .lines()
     .any(|key| key == "gitflow.branch.develop");
     let remote = PullRequest::with_api(pin, live, |get| {
-        if !flow && get(&format!("repos/{repo}"), ".default_branch")? != p.target {
+        if !flow && !(row["proof"]=="local-merge-record" && super::patrol::creation_target(&p.repo,row["branch"].as_str().unwrap_or("")).as_ref()==Some(&p.target)) && get(&format!("repos/{repo}"), ".default_branch")? != p.target {
             return Err("default changed".into());
         }
         let remote = inspect(get, &repo, &p.target, branch, head)?;

@@ -1,4 +1,6 @@
-//! Opt-in per-repository patrol. Only Git removes a checkout. Branches stay intact.
+//! Opt-in per-repository patrol. Only Git removes a checkout.
+#[path = "review.rs"]
+pub mod review;
 use super::*;
 use crate::{coordinator::local_data, reports::plan::Id, store::control};
 use serde::{Deserialize, Serialize};
@@ -101,6 +103,19 @@ fn target(repo: &Path) -> R<String> {
     }
     if defaults.len() == 1 {
         return Ok(defaults.into_iter().next().unwrap().into());
+    }
+    // A checkout need not be on main. A uniquely tracked integration branch
+    // provides a local target even when clone/fetch never created origin/HEAD.
+    // Remote deletion gates still require live default and delivery evidence.
+    if defaults.is_empty() && remote && local.len() == 1 {
+        let name = local[0];
+        let reference = format!("refs/heads/{name}");
+        let upstream = git(repo, &["for-each-ref", "--format=%(upstream)", &reference])?;
+        if upstream == format!("refs/remotes/origin/{name}")
+            && git(repo, &["show-ref", "--verify", "--quiet", &upstream]).is_ok()
+        {
+            return Ok(name.to_owned());
+        }
     }
     if defaults.is_empty() && !remote && local.len() == 1 {
         let head = git(repo, &["symbolic-ref", "HEAD"])?;
@@ -271,9 +286,48 @@ fn removals(state: &Path) -> crate::Result<rusqlite::Connection> {
     )?;
     Ok(db)
 }
+// Patrol and user cleanup run synchronously under the desktop candidate lock.
+thread_local! { static TASK: std::cell::RefCell<Option<(String,bool)>> = const {std::cell::RefCell::new(None)}; }
+pub fn cleanup_task<T>(manual: bool, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(String, bool)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TASK.replace(self.0.take());
+        }
+    }
+    let id = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        .to_string();
+    let _guard = Restore(TASK.replace(Some((id, manual))));
+    f()
+}
+fn tag(entry: &mut Value) {
+    TASK.with_borrow(|t| {
+        if let Some((id, manual)) = t {
+            entry["task"] = json!(id);
+            entry["manual"] = json!(manual);
+        }
+    });
+}
+pub fn skipped(state: &Path, path: &str, reason: &str) -> crate::Result<()> {
+    let mut entry = json!({"path":path,"skipped":true,"reason":reason,"time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs(),"bytes":0});
+    tag(&mut entry);
+    let sealed = local_data(SECRET, &serde_json::to_vec(&entry)?, true)?;
+    removals(state)?.execute("INSERT INTO tree_removals(body) VALUES(?)", [sealed])?;
+    Ok(())
+}
 pub fn history(state: &Path) -> crate::Result<Vec<Value>> {
+    Ok(activity(state)?
+        .into_iter()
+        .filter(|v| v["skipped"] != true)
+        .take(500)
+        .collect())
+}
+pub fn activity(state: &Path) -> crate::Result<Vec<Value>> {
     let db = removals(state)?;
-    let mut stmt = db.prepare("SELECT body FROM tree_removals ORDER BY id DESC LIMIT 500")?;
+    let mut stmt = db.prepare("SELECT body FROM tree_removals ORDER BY id DESC")?;
     let mut out = Vec::new();
     for bytes in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
         out.push(serde_json::from_slice(&local_data(
@@ -284,6 +338,26 @@ pub fn history(state: &Path) -> crate::Result<Vec<Value>> {
 }
 
 // Removing a checkout and deleting a ref have different proof requirements.
+// A named creation base plus a matching merge on that same branch is
+// independent evidence. Never pick an arbitrary ref containing HEAD.
+pub(super) fn creation_target(repo: &Path, branch: &str) -> Option<String> {
+    let log = git(repo, &["reflog", "show", "-128", "--format=%gs", branch]).ok()?;
+    let raw = log.lines().last()?.strip_prefix("branch: Created from ")?;
+    let name = raw.strip_prefix("refs/heads/").unwrap_or(raw);
+    if matches!(name, "HEAD" | "main" | "master" | "develop" | "trunk") || name.starts_with('-') {
+        return None;
+    }
+    let reference = format!("refs/heads/{name}");
+    git(repo, &["check-ref-format", &reference]).ok()?;
+    git(repo, &["show-ref", "--verify", "--quiet", &reference]).ok()?;
+    Some(name.to_string())
+}
+fn valid_target(p: &Policy, branch: &str) -> R<bool> {
+    Ok(
+        target(&p.repo)? == p.target
+            || creation_target(&p.repo, branch).as_ref() == Some(&p.target),
+    )
+}
 // Never discard unique commits, even if a squash produced identical files.
 fn remove_local_branch(
     p: &Policy,
@@ -303,7 +377,7 @@ fn remove_local_branch(
         return Err("受保护的主线分支".into());
     }
     let repo = &p.repo;
-    if target(repo)? != p.target || git(repo, &["rev-parse", "--verify", &target_ref])? != tip {
+    if !valid_target(p, branch)? || git(repo, &["rev-parse", "--verify", &target_ref])? != tip {
         return Err("集成分支已变化".into());
     }
     git(repo, &["merge-base", "--is-ancestor", head, tip])
@@ -331,6 +405,20 @@ fn remove_local_branch(
     Ok(())
 }
 
+fn available(dir: &Path) -> Option<i64> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide = dir.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let mut free = 0;
+    (unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } != 0)
+        .then_some(free as i64)
+}
 fn candidate(
     pin: Option<[u8; 32]>,
     state: &Path,
@@ -340,6 +428,7 @@ fn candidate(
     scan: &Value,
     row: &Value,
     grace: Duration,
+    execute: bool,
     live: &impl Fn() -> bool,
 ) -> R<(u64, String)> {
     let raw = row["path"].as_str().ok_or("目录未知")?;
@@ -354,6 +443,7 @@ fn candidate(
     if admin.parent() != Some(p.repo.join(".git/worktrees").as_path()) {
         return Err("登记不匹配".into());
     }
+    review::guard(state, &dir)?;
     let id = key(&dir)?;
     for f in ["HEAD", "logs/HEAD", "index"] {
         let path = admin.join(f);
@@ -366,12 +456,85 @@ fn candidate(
         return Err("已暂停".into());
     }
     resources(state, &dir, live)?;
-    let authority = delivery::check(p, &dir, scan, row, pin, live)?;
+    let local = row["reason"] == "git-candidate";
+    let authority = if local {
+        String::new()
+    } else {
+        delivery::check(p, &dir, scan, row, pin, live)?
+    };
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|_| "时间异常")?
+        .as_secs();
+    let at = if let Some(at) = row["landing"].as_u64() {
+        at
+    } else if matches!(
+        row["proof"].as_str(),
+        Some("squashed-delta" | "replayed-commits")
+    ) {
+        let target = format!("refs/heads/{}", p.target);
+        let date = git(
+            &p.repo,
+            &[
+                "reflog",
+                "show",
+                "-1",
+                "--date=unix",
+                "--format=%gD",
+                &target,
+            ],
+        )?;
+        date.rsplit_once("@{")
+            .and_then(|(_, v)| v.trim_end_matches('}').parse().ok())
+            .ok_or("合并时间未知")?
+    } else {
+        use sha2::{Digest, Sha256};
+        let c = control(state).map_err(|_| "记录不可用")?;
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workspace_landing(k BLOB PRIMARY KEY,t INTEGER NOT NULL)",
+        )
+        .map_err(|_| "时间记录不可用")?;
+        let id = Sha256::digest(
+            json!([id, row["head"], row["identity"], row["proof"], authority]).to_string(),
+        )
+        .to_vec();
+        c.execute(
+            "INSERT OR IGNORE INTO workspace_landing VALUES(?,?)",
+            rusqlite::params![id, now],
+        )
+        .map_err(|_| "记录失败")?;
+        c.query_row("SELECT t FROM workspace_landing WHERE k=?", [id], |r| {
+            r.get::<_, u64>(0)
+        })
+        .map_err(|_| "时间未知")?
+    };
+    if now.saturating_sub(at) < 86400 {
+        return Err("合并确认未满 24 小时".into());
+    }
+    if row["ignored"].as_u64().unwrap_or(0) > 0 {
+        let end = SystemTime::UNIX_EPOCH + Duration::from_secs(at + 1);
+        let local_files = git(&dir, &["ls-files", "--others", "-z"])?;
+        for raw in local_files.split_terminator('\0') {
+            let rel = Path::new(raw);
+            if row["outputs"].as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|v| v.as_str().is_some_and(|s| rel.starts_with(s)))
+            }) {
+                continue;
+            }
+            let m = fs::symlink_metadata(dir.join(rel)).map_err(|_| "文件不可读")?;
+            if m.modified().map_err(|_| "时间未知")? > end
+                || m.created().map_err(|_| "时间未知")? > end
+            {
+                return Err("合并后仍有本地内容，需确认".into());
+            }
+        }
+    }
     p.validate(scope)?;
-    if target(&p.repo)? != p.target {
+    if !valid_target(p, row["branch"].as_str().ok_or("分支未知")?)? {
         return Err("集成分支已变化".into());
     }
-    if delivery::check(p, &dir, scan, row, pin, live)? != authority {
+    if !local && delivery::check(p, &dir, scan, row, pin, live)? != authority {
         return Err("交付或远端已变化".into());
     }
     resources(state, &dir, live)?;
@@ -388,26 +551,48 @@ fn candidate(
             return Err("复查时仍有 Git 活动".into());
         }
     }
+    if !execute {
+        return Ok((size, "可回收".into()));
+    }
     let db = removals(state).map_err(|_| "无法保存删除记录")?;
     let branch = row["branch"].as_str().ok_or("分支未知")?;
     let head = row["head"].as_str().ok_or("提交未知")?;
     let tip = scan["tip"].as_str().ok_or("目标未知")?;
     let mut entry = json!({
-        "repo":p.repo.to_string_lossy().trim_start_matches(r"\\?\"),
+        "target":p.target,"proof":row["proof"],"repo":p.repo.to_string_lossy().trim_start_matches(r"\\?\"),
         "branch":branch.trim_start_matches("refs/heads/"),"head":head,
         "path":raw,"bytes":size,"branchDeleted":false,"branchReason":"未执行分支删除",
         "time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()
     });
     let seal =
         |v: &Value| local_data(SECRET, v.to_string().as_bytes(), true).map_err(|_| "无法加密记录");
+    tag(&mut entry);
+    entry["pending"] = json!(true);
     let body = seal(&entry)?;
     if idle(&dir, &dir, grace, &mut 200000)? != size || key(&dir)? != id || !live() {
         return Err("目录变化或已暂停".into());
     }
-    git(&p.repo, &["worktree", "remove", "--", raw]).map_err(|_| "Git 拒绝移除，稍后复查")?;
+    let _protection = review::MUTATION.lock().map_err(|_| "无法复核保护")?;
+    review::guard(state, &dir)?;
+    if !live() {
+        return Err("已暂停".into());
+    }
+    let before = available(&dir);
     db.execute("INSERT INTO tree_removals(body) VALUES(?)", [body])
-        .map_err(|_| "已移除，但未能写入历史")?;
+        .map_err(|_| "无法登记删除意图，已保留")?;
     let record = db.last_insert_rowid();
+    if !live() || git(&p.repo, &["worktree", "remove", "--", raw]).is_err() {
+        if dir.is_dir() {
+            let _ = db.execute("DELETE FROM tree_removals WHERE id=?", [record]);
+        }
+        return Err("已暂停或 Git 拒绝移除，稍后复查".into());
+    }
+    entry["freed"] = json!(
+        before
+            .zip(available(dir.parent().unwrap()))
+            .map(|(a, b)| b - a)
+    );
+    entry["pending"] = json!(false);
     if dir.try_exists().unwrap_or(true)
         || row["head"] != git(&p.repo, &["rev-parse", "--verify", branch])?
         || git(&p.repo, &["worktree", "list", "--porcelain", "-z"])?
@@ -472,6 +657,48 @@ pub fn run_checked(
     pin: Option<[u8; 32]>,
     live: impl Fn() -> bool,
 ) -> crate::Result<Vec<String>> {
+    run_scoped(state, p, scope, execute, pin, &[], false, live)
+}
+pub fn run_scoped(
+    state: &Path,
+    p: &Policy,
+    scope: &Path,
+    execute: bool,
+    pin: Option<[u8; 32]>,
+    roots: &[PathBuf],
+    assess: bool,
+    live: impl Fn() -> bool,
+) -> crate::Result<Vec<String>> {
+    run_inner(state, p, scope, execute, pin, roots, assess, live, None)
+}
+
+// One saved token only. Re-use the patrol's current policy, alternate bases,
+// delivery checks and branch safeguards without refreshing unrelated rows.
+pub fn selected_git(
+    state: &Path,
+    p: &Policy,
+    scope: &Path,
+    pin: Option<[u8; 32]>,
+    item: &Value,
+    live: impl Fn() -> bool,
+) -> crate::Result<()> {
+    if item["eligible"] != true || item["kind"].is_string() || item["pending"] == true {
+        return Err("非可清理工作树".into());
+    }
+    run_inner(state, p, scope, true, pin, &[], true, live, Some(item))?;
+    Ok(())
+}
+fn run_inner(
+    state: &Path,
+    p: &Policy,
+    scope: &Path,
+    execute: bool,
+    pin: Option<[u8; 32]>,
+    roots: &[PathBuf],
+    assess: bool,
+    live: impl Fn() -> bool,
+    selected: Option<&Value>,
+) -> crate::Result<Vec<String>> {
     use rusqlite::OptionalExtension;
     p.validate(scope)?;
     let db = control(state)?;
@@ -492,16 +719,113 @@ pub fn run_checked(
     };
     let scan = preview(&p.repo, &p.target, scope, prior.clone())?;
     let mut notes = Vec::new();
-    for row in scan["rows"].as_array().ok_or("scan")?.iter().skip(1) {
+    let mut items = vec![];
+    let rows = scan["rows"].as_array().ok_or("scan")?;
+    let mut bases = std::collections::BTreeMap::new();
+    let mut alternatives = std::collections::BTreeMap::new();
+    for row in rows.iter().skip(1) {
+        if row["reason"] == "not-integrated" && !live() {
+            return Err("已暂停".into());
+        }
+        if row["reason"] == "not-integrated"
+            && let Some(branch) = row["branch"].as_str()
+            && let Some(base) = creation_target(&p.repo, branch)
+            && base != p.target
+        {
+            bases.insert(branch, base.clone());
+            if !alternatives.contains_key(&base)
+                && let Ok(other) = preview(&p.repo, &base, scope, Value::Null)
+            {
+                alternatives.insert(base, other);
+            }
+        }
+    }
+    for original in rows.iter().skip(1) {
+        if selected.is_some_and(|s| s["path"] != original["path"]) {
+            continue;
+        }
         if !live() {
             return Err("已暂停".into());
         }
+        // A separate saved root permits inspection only. Never widen the
+        // removal boundary (in particular, never delete a saved root itself).
+        if original["reason"] == "outside-scope"
+            && let Some(raw) = original["path"].as_str()
+            && let Some(item) = review::separate(p, original, raw, roots)
+        {
+            notes.push(format!(
+                "{} · {}",
+                item["branch"].as_str().unwrap_or("?"),
+                item["reason"].as_str().unwrap_or("?")
+            ));
+            items.push(item);
+            continue;
+        }
+        let branch = original["branch"].as_str().unwrap_or("");
+        let alt = bases.get(branch).and_then(|base| {
+            let other = alternatives.get(base)?;
+            let found = other["rows"].as_array()?.iter().find(|r| {
+                r["path"] == original["path"]
+                    && r["branch"] == original["branch"]
+                    && r["head"] == original["head"]
+                    && r["proof"] == "local-merge-record"
+                    && r["reason"] == "git-candidate"
+            })?;
+            Some((
+                Policy {
+                    target: base.clone(),
+                    ..p.clone()
+                },
+                other,
+                found,
+            ))
+        });
+        let (p, scan, row) = match &alt {
+            Some((policy, scan, row)) => (policy, *scan, *row),
+            None => (p, &scan, original),
+        };
+        let is_base = bases
+            .values()
+            .any(|b| branch.strip_prefix("refs/heads/") == Some(b));
         let code = row["reason"].as_str().unwrap_or_default();
         let label = row["branch"]
             .as_str()
             .unwrap_or_else(|| row["path"].as_str().unwrap_or("?"))
             .trim_start_matches("refs/heads/");
-        let msg = if execute
+        if let Some(item) = selected {
+            if is_base
+                || !(code == "git-candidate"
+                    || code == "not-integrated"
+                        && pin.is_some()
+                        && delivery::origin(&p.repo).ok().flatten().is_some())
+            {
+                return Err("合并或分支状态变化".into());
+            }
+            let fresh = review::describe(&p.repo, &p.target, row, "可回收").ok_or("目录不可用")?;
+            if fresh["token"] != item["token"]
+                || fresh["key"] != item["key"]
+                || fresh["eligible"] != true
+                || fresh["active"] == true
+            {
+                return Err("文件或登记已变化".into());
+            }
+            candidate(
+                pin,
+                state,
+                p,
+                scope,
+                &prior,
+                scan,
+                row,
+                Duration::from_secs(600),
+                true,
+                &live,
+            )?;
+            return Ok(vec![]);
+        }
+        let msg = if is_base {
+            "功能集成分支，保留".into()
+        } else if (execute || assess)
             && (code == "git-candidate"
                 || code == "not-integrated"
                     && pin.is_some()
@@ -513,25 +837,47 @@ pub fn run_checked(
                 p,
                 scope,
                 &prior,
-                &scan,
+                scan,
                 row,
                 Duration::from_secs(600),
+                execute,
                 &live,
             ) {
+                Ok(_) if !execute => "可回收".into(),
                 Ok((bytes, outcome)) => {
                     format!("已移除，{outcome} · {:.1} MiB", bytes as f64 / 1048576.)
                 }
-                Err(e) => e,
+                Err(e) => {
+                    if execute
+                        && code == "git-candidate"
+                        && !e.contains("未满")
+                        && !e.contains("保护")
+                        && !e.contains("需确认")
+                    {
+                        skipped(state, row["path"].as_str().unwrap_or(label), &e)?;
+                    }
+                    e
+                }
             }
         } else {
             why(code).into()
         };
+        if !msg.starts_with("已移除") {
+            items.push(
+                review::describe(&p.repo, &p.target, row, &msg)
+                    .unwrap_or_else(|| review::registration(&p.repo, row, &msg)),
+            );
+        }
         notes.push(format!("{label} · {msg}"));
+    }
+    if selected.is_some() {
+        return Err("登记已变化".into());
     }
     if notes.is_empty() {
         notes.push("没有附加工作树".into())
     }
     if live() {
+        review::snapshot(state, &p.repo, items)?;
         let data = local_data(SECRET, &serde_json::to_vec(&scan)?, true)?;
         db.execute(
             "INSERT OR REPLACE INTO tree_observation VALUES(?,?)",

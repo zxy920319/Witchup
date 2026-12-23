@@ -3,6 +3,7 @@ import { it, expect, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
 import PatrolGrowth from "../src/PatrolGrowth.vue";
+import Worktrees from "../src/Worktrees.vue";
 import Report from "../src/Report.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 it("never arms on viewing or changing period, binds the export to the displayed scan", async () => {
@@ -79,7 +80,7 @@ it("keeps recycling disabled until patrol is active", async () => {
     },
   });
   await flushPromises();
-  const recycle = v.get('[aria-label="自动删除 Worktree"]');
+  const recycle = v.get('[aria-label="Workspace 自动删除"]');
   expect(recycle.attributes("disabled")).toBeDefined();
   expect(recycle.attributes("aria-checked")).toBe("false");
   const control = v.get("[role=switch]");
@@ -234,11 +235,11 @@ it("keeps a single recycling switch and a deletion history even after patrol sto
     },
   });
   await flushPromises();
-  const toggle = v.get('[aria-label="自动删除 Worktree"]');
+  const toggle = v.get('[aria-label="Workspace 自动删除"]');
   expect(v.findAll('[role="switch"]')).toHaveLength(2);
   expect(v.text()).not.toMatch(/预览|立即巡检|选择仓库/);
   expect(v.text()).toContain("所有常用目录");
-  call.mockResolvedValueOnce({ enabled: true });
+  call.mockResolvedValueOnce({enabled:false,tokens:[]}).mockResolvedValueOnce({ enabled: true });
   await toggle.trigger("click");
   await flushPromises();
   expect(toggle.attributes("aria-checked")).toBe("true");
@@ -249,8 +250,16 @@ it("keeps a single recycling switch and a deletion history even after patrol sto
   await flushPromises();
   await v.setProps({ enabled: false });
   expect(toggle.attributes("disabled")).toBeDefined();
+  await v.get(".tree-link").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "window",
+    values: [],
+  });
   call.mockResolvedValueOnce({
-    enabled: false,
+    rules: [],
+    items: [],
+    notes: [],
     history: [
       {
         time: 1234,
@@ -269,15 +278,20 @@ it("keeps a single recycling switch and a deletion history even after patrol sto
       },
     ],
   });
-  await v.get(".tree-link").trigger("click");
+  const manager = mount(Worktrees);
   await flushPromises();
-  expect(v.text()).toContain("D:/work/feature");
-  expect(v.text()).toContain("已删除本地分支 topic");
-  expect(v.text()).toContain("已保留本地分支 old");
-  expect(v.text()).toContain("远端分支保留");
-  expect(v.text()).toContain("D:/repo");
+  await manager.findAll("nav button").at(-1)!.trigger("click");
+  for (const text of [
+    "D:/work/feature",
+    "已删除本地分支 topic",
+    "已保留本地分支 old",
+    "D:/repo",
+  ])
+    expect(manager.text()).toContain(text);
+  expect(v.text()).toContain("远端分支始终保留");
   expect(
     call.mock.calls.map((c) => (c[1] as { action: string }).action),
-  ).toEqual(["read", "enable", "disable", "history"]);
+  ).toEqual(["read", "read", "enable", "disable", "window", "read"]);
+  manager.unmount();
   v.unmount();
 });

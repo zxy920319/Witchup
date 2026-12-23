@@ -200,7 +200,13 @@ pub(super) fn reviewed(
         return Err("route");
     }
     let p = saved.preference.ok_or("settings")?;
-    let (url, body) = payload(&p, prompt).ok_or("route")?;
+    let (url, mut body) = payload(&p, prompt).ok_or("route")?;
+    if label == "Workspace" && p.protocol == Protocol::Ollama {
+        let mut v: serde_json::Value = serde_json::from_str(&body).map_err(|_| "route")?;
+        v["think"] = json!(false);
+        v["options"] = json!({"num_predict":700});
+        body = v.to_string();
+    }
     let endpoint = id(url.as_str());
     let scope = id(dir.as_os_str().as_encoded_bytes());
     let stamp = serde_json::to_vec(&p).map_err(|_| "settings")?;

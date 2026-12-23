@@ -107,6 +107,33 @@ struct Desktop {
     dir: PathBuf,
     job: Mutex<Job>,
 }
+impl Desktop {
+    fn local(dir: PathBuf) -> Self {
+        Self {
+            duplicate_report: Mutex::default(),
+            tree_query: Mutex::default(),
+            model_query: Mutex::default(),
+            cpu_request: Mutex::default(),
+            rebuilding: Default::default(),
+            monitor: Mutex::new(Local::with_history(&dir)),
+            revoked: Mutex::default(),
+            background: Mutex::default(),
+            observer: Default::default(),
+            editor: Default::default(),
+            local_task: Default::default(),
+            processes: Default::default(),
+            resident: Default::default(),
+            docker: Default::default(),
+            activity: Default::default(),
+            explain: Default::default(),
+            candidates: Mutex::default(),
+            app_generation: Default::default(),
+            cleanup: Mutex::default(),
+            dir,
+            job: Mutex::default(),
+        }
+    }
+}
 impl Job {
     fn draining(&self) -> bool {
         self.update_until
@@ -1658,29 +1685,7 @@ fn main() {
             }
             app.manage(Arc::new(choices::Index::default()));
             app.manage(Arc::new(choices::DetailIndex::default()));
-            app.manage(Arc::new(Desktop {
-                duplicate_report: Mutex::default(),
-                tree_query: Mutex::default(),
-                model_query: Mutex::default(),
-                cpu_request: Mutex::default(),
-                rebuilding: Default::default(),
-                monitor: Mutex::new(Local::with_history(&dir)),
-                revoked: Mutex::default(),
-                background: Mutex::default(),
-                observer: Default::default(),
-                editor: Default::default(),
-                local_task: Default::default(),
-                processes: Default::default(),
-                resident: Default::default(),
-                docker: Default::default(),
-                activity: Default::default(),
-                explain: Default::default(),
-                candidates: Mutex::default(),
-                app_generation: Default::default(),
-                cleanup: Mutex::default(),
-                dir,
-                job: Mutex::default(),
-            }));
+            app.manage(Arc::new(Desktop::local(dir)));
             if crate::product_enabled() && (std::env::args_os().len() == 1 || std::env::args_os().skip(1).eq(["--settings"])) {
                 let weak=Arc::downgrade(app.state::<Arc<Desktop>>().inner());
                 std::thread::spawn(move||{
@@ -1960,6 +1965,7 @@ fn main() {
             pick_scan,
             reports::patrol,
             worktree_patrol::worktree_patrol,
+            worktree_patrol::worktree_manager,
             startup::login_target, startup::login_entry,
             startup::uri_entry,
             service::local_status,

@@ -122,9 +122,11 @@ def run(test):
                 git(d,"reflog","expire","--expire=now","--all")
             _,row=scan(root,d,branch,prior if prior.exists() else None,d if case=="outside" else None)
             if case in ("ff","merge"):
-                assert row.get("proof")=="observed-transition"
+                assert row.get("proof")=="local-merge-record" and row["landing"]>0,row
                 _,cold=scan(root,d,branch)
                 assert cold["reason"]=="git-candidate" and cold["proof"]=="local-merge-record",cold
+        if case=="no-log":
+            assert row.get("proof")=="observed-transition",row
         assert row["reason"]==expected,(test,row)
         assert row["gate"]==("usage-unverified" if expected=="git-candidate" else "git-hold")
         assert row["action"]=="keep"
