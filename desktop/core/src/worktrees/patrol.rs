@@ -42,7 +42,147 @@ fn key(p: &Path) -> R<[u32; 3]> {
     }
     Ok([i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow])
 }
+
+fn target(repo: &Path) -> R<String> {
+    let settings = git(
+        repo,
+        &["config", "--local", "--no-includes", "--null", "--list"],
+    )?;
+    let mut flow = None;
+    let mut remote = false;
+    for entry in settings.split_terminator('\0') {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        let key = key.to_ascii_lowercase();
+        if [
+            "include.",
+            "includeif.",
+            "filter.",
+            "extensions.",
+            "core.worktree",
+            "core.sparsecheckout",
+        ]
+        .iter()
+        .any(|k| key.starts_with(k))
+        {
+            return Err("仓库配置需要人工检查".into());
+        }
+        if key == "gitflow.branch.develop" && flow.replace(value).is_some() {
+            return Err("开发分支配置冲突".into());
+        }
+        remote |= key.starts_with("remote.") && key.ends_with(".url");
+    }
+    if let Some(name) = flow {
+        return Ok(name.to_owned());
+    }
+    let refs = git(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%09%(symref)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )?;
+    let mut defaults = std::collections::BTreeSet::new();
+    let mut local = Vec::new();
+    for line in refs.lines() {
+        let (name, sym) = line.split_once('\t').ok_or("分支信息不完整")?;
+        if let Some(name) = name.strip_prefix("refs/heads/") {
+            if matches!(name, "main" | "master" | "develop") {
+                local.push(name);
+            }
+        } else if let Some(prefix) = name.strip_suffix("/HEAD") {
+            let base = sym
+                .strip_prefix(prefix)
+                .and_then(|v| v.strip_prefix('/'))
+                .ok_or("远端默认分支无效")?;
+            defaults.insert(base);
+        }
+    }
+    if defaults.len() == 1 {
+        return Ok(defaults.into_iter().next().unwrap().into());
+    }
+    if defaults.is_empty() && !remote && local.len() == 1 {
+        let head = git(repo, &["symbolic-ref", "HEAD"])?;
+        if head == format!("refs/heads/{}", local[0]) {
+            return Ok(local[0].into());
+        }
+    }
+    Err("无法唯一确定集成分支，保留".into())
+}
+
+pub fn discover(scope: &Path, live: impl Fn() -> bool) -> R<(Vec<PathBuf>, usize)> {
+    let mut pending = vec![real(scope)?];
+    let mut repos = Vec::new();
+    let mut skipped = 0;
+    while let Some(dir) = pending.pop() {
+        if !live() {
+            return Err("已暂停".into());
+        }
+        let Ok(m) = fs::symlink_metadata(&dir) else {
+            skipped += 1;
+            continue;
+        };
+        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            continue;
+        }
+        match fs::symlink_metadata(dir.join(".git")) {
+            Ok(m) if m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {
+                repos.push(dir.clone())
+            }
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            skipped += 1;
+            continue;
+        };
+        for item in entries {
+            let Ok(item) = item else {
+                skipped += 1;
+                continue;
+            };
+            if !item.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            if matches!(
+                item.file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                ".git"
+                    | ".witchup"
+                    | "node_modules"
+                    | "target"
+                    | ".venv"
+                    | ".cache"
+                    | "$recycle.bin"
+                    | "system volume information"
+            ) {
+                continue;
+            }
+            pending.push(item.path());
+        }
+    }
+    repos.sort();
+    Ok((repos, skipped))
+}
+
 impl Policy {
+    pub fn detect(root: Id, folder: &Path, repo: &Path) -> R<Self> {
+        if repo
+            .join(".witchup/project.yaml")
+            .try_exists()
+            .unwrap_or(true)
+        {
+            return Err("Hub 项目按工单流程处理".into());
+        }
+        Self::register(root, folder, repo, target(repo)?).map_err(|_| "集成分支在本地不可用".into())
+    }
     pub fn register(root: Id, folder: &Path, repo: &Path, target: String) -> R<Self> {
         let repo = real(repo)?;
         if !repo.starts_with(real(folder)?)
@@ -157,6 +297,9 @@ fn candidate(
         return Err("已暂停".into());
     }
     p.validate(scope)?;
+    if target(&p.repo)? != p.target {
+        return Err("集成分支已变化".into());
+    }
     let check = preview(&p.repo, &p.target, scope, prior.clone())?;
     if check["tip"] != scan["tip"]
         || !check["rows"].as_array().is_some_and(|a| a.contains(row))

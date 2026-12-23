@@ -91,8 +91,7 @@ impl Plan {
     }
     pub(super) fn remove(&mut self, id: Id) {
         self.config.roots.retain(|r| r.id != id);
-        self.config.worktrees.retain(|p| p.root != id);
-        if self.config.worktrees.is_empty() { self.config.recycle=false; }
+        if self.config.roots.is_empty() { self.config.recycle = false; }
         self.growth.remove(&id);
         self.trend.remove(&id);
         self.retry.remove(&id);

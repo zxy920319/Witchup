@@ -103,6 +103,11 @@ pub fn restore(dir: &Path) -> Result<Option<Config>> {
     if !cfg.persistent {
         return Err("not persistent".into());
     }
+    // A previous per-repository opt-in must never authorize all saved folders.
+    if !cfg.worktrees.is_empty() {
+        cfg.worktrees.clear();
+        cfg.recycle=false;
+    }
     let had_roots = !cfg.roots.is_empty();
     let choices = saved::list(dir)?;
     cfg.roots

@@ -83,12 +83,10 @@ onMounted(() => {
 });
 type TreeState = {
   enabled: boolean;
-  projects: { repo: string; target: string }[];
   rows: string[];
   history: string[];
 };
 const trees = ref<TreeState>();
-const target = ref("main");
 const checking = ref(false);
 const treeError = ref("");
 const expanded = ref(false);
@@ -96,15 +94,13 @@ const lineText = (line: string) =>
   /^@\d+$/.test(line)
     ? new Date(Number(line.slice(1)) * 1000).toLocaleString()
     : line;
-async function manageTrees(action: string, index?: number) {
+async function manageTrees(action: string) {
   if (checking.value || !running.value) return;
   checking.value = true;
   treeError.value = "";
   try {
     const next = await invoke<TreeState>("worktree_patrol", {
       action,
-      target: target.value,
-      index,
     });
     if (running.value) trees.value = next;
   } catch (e) {
@@ -197,8 +193,8 @@ watch(
           <p id="tree-hint">
             {{
               !running
-                ? "先开启自动巡检，再选择 Git 仓库。"
-                : "每小时回收已合入指定本地分支的空闲工作树，保留分支。Hub 项目按工单流程处理。"
+                ? "开启自动巡检后，自动识别所有常用目录中的仓库和集成分支。"
+                : "每小时检查所有常用目录，按各仓库的集成分支回收已合入的空闲工作树，保留分支。"
             }}
           </p>
         </div>
@@ -210,13 +206,7 @@ watch(
           :aria-checked="!!trees?.enabled"
           aria-describedby="tree-hint"
           :disabled="!running || blocked || checking || paused || !trees"
-          @click="
-            trees?.enabled
-              ? manageTrees('disable')
-              : trees?.projects.length
-                ? manageTrees('enable')
-                : (expanded = true)
-          "
+          @click="manageTrees(trees?.enabled ? 'disable' : 'enable')"
         >
           {{
             checking
@@ -237,48 +227,17 @@ watch(
           :aria-expanded="expanded"
           @click="expanded = !expanded"
         >
-          {{ expanded ? "收起" : "管理仓库与回收记录" }} ·
-          {{ trees?.projects.length ?? 0 }}
+          {{ expanded ? "收起" : "预览与回收记录" }}
         </button>
         <button v-if="treeError" @click="manageTrees('read')">重试</button>
         <p v-if="treeError" role="alert">{{ treeError }}</p>
         <div v-if="expanded && trees" class="tree-details">
           <fieldset :disabled="checking || blocked || paused">
-            <label
-              >本地集成分支
-              <input
-                v-model.trim="target"
-                placeholder="main / master / develop"
-                maxlength="220"
-            /></label>
-            <button
-              type="button"
-              :disabled="!target"
-              @click="manageTrees('add')"
-            >
-              选择仓库
-            </button>
             <p>
-              从常用目录选择可信主仓库。新添加或更改分支后需重新开启。只检查授权目录内的工作树。
+              自动识别每个仓库的本地集成分支。无法确定目标、存在占用或有 Hub
+              标记时保留工作树。
             </p>
-            <div
-              v-for="(project, i) in trees.projects"
-              :key="project.repo"
-              class="tree-project"
-            >
-              <span
-                >{{ project.repo }} →
-                <strong>{{ project.target }}</strong></span
-              >
-              <button type="button" @click="manageTrees('forget', i)">
-                取消托管
-              </button>
-            </div>
-            <button
-              v-if="trees.projects.length"
-              type="button"
-              @click="manageTrees('preview')"
-            >
+            <button type="button" @click="manageTrees('preview')">
               只读预览
             </button>
             <button
@@ -523,26 +482,12 @@ meter {
   padding: 0;
   min-width: 0;
 }
-.tree-details input {
-  width: 145px;
-  border: 1px solid #c9c4d2;
-  border-radius: 6px;
-  padding: 7px;
-}
 .tree-details button {
   margin: 4px 6px;
 }
 .tree-details summary {
   cursor: pointer;
   padding: 10px 0;
-}
-.tree-project {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.tree-project button {
-  flex-shrink: 0;
 }
 .tree-list {
   background: #f7f6fb;

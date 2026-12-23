@@ -64,12 +64,13 @@ fn recycle_merged_checkouts() {
             git(root, &["init", "-b", target, "primary"]);
             git(&repo, &["commit", "--allow-empty", "-m", "base"]);
             git(&repo, &["worktree", "add", "-b", "topic", "../work tree"]);
+            git(&repo, &["config", "gitflow.branch.develop", target]);
             let path = tree.join("file");
             fs::write(&path, "content").unwrap();
             git(&tree, &["add", "."]);
             git(&tree, &["commit", "-m", "feature"]);
             let head = git(&tree, &["rev-parse", "HEAD"]);
-            let policy = Policy::register([1; 16], root, &repo, target.into()).unwrap();
+            let policy = Policy::detect([1; 16], root, &repo).unwrap();
             let run = |execute| {
                 patrol::run(&state, &policy, root, execute, || true)
                     .unwrap()
@@ -152,10 +153,53 @@ fn saved_consent_round_trip() -> witchup_core::Result<()> {
         root.path(),
         "develop".into(),
     )?);
+    cfg.recycle = true;
+    plan::persist(dir, Some(&cfg))?;
+    cfg.worktrees.clear();
+    cfg.recycle = false;
+    assert_eq!(plan::restore(dir)?, Some(cfg.clone()));
     for enabled in [false, true, false] {
         cfg.recycle = enabled;
         plan::persist(dir, Some(&cfg))?;
         assert_eq!(plan::restore(dir)?, Some(cfg.clone()));
     }
     Ok(())
+}
+
+#[test]
+fn discovery_uses_each_repositories_defaults() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for b in ["main", "develop", "master"] {
+        let dir = root.join("projects").join(b);
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-b", b]);
+        git(&dir, &["commit", "--allow-empty", "-m", "base"]);
+        assert_eq!(Policy::detect([2; 16], root, &dir).unwrap().target, b);
+    }
+    let repo = root.join("projects/main");
+    git(&repo, &["worktree", "add", "-b", "topic", "../linked"]);
+    let (all, n) = patrol::discover(root, || true).unwrap();
+    assert_eq!((all.len(), n), (3, 0));
+    git(&repo, &["branch", "develop"]);
+    let detect = || Policy::detect([2; 16], root, &repo);
+    assert!(detect().is_err());
+    git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+    );
+    git(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+        ],
+    );
+    assert_eq!(detect().unwrap().target, "develop");
+    git(&repo, &["config", "gitflow.branch.develop", "main"]);
+    assert_eq!(detect().unwrap().target, "main");
+    git(&repo, &["config", "gitflow.branch.develop", "missing"]);
+    assert!(detect().is_err());
+    assert!(patrol::discover(root, || false).is_err());
 }

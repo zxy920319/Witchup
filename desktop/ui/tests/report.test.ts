@@ -95,7 +95,6 @@ it("keeps recycling disabled until patrol is active", async () => {
   });
   call.mockResolvedValueOnce({
     enabled: false,
-    projects: [],
     rows: [],
     history: [],
   });
@@ -224,7 +223,6 @@ it("blocks stale and duplicate clicks", async () => {
 it("previews without arming, respects pause and only runs after explicit enable", async () => {
   const state = {
     enabled: false,
-    projects: [] as { repo: string; target: string }[],
     rows: [] as string[],
     history: [] as string[],
   };
@@ -246,23 +244,12 @@ it("previews without arming, respects pause and only runs after explicit enable"
       .trigger("click");
     await flushPromises();
   };
-  await toggle.trigger("click");
+  expect(v.find("input").exists()).toBe(false);
+  expect(v.text()).toContain("所有常用目录");
+  await click("预览与回收记录");
   expect(call).toHaveBeenCalledTimes(1);
-  expect(call).toHaveBeenCalledWith(
-    "worktree_patrol",
-    expect.objectContaining({ action: "read" }),
-  );
-  await v.get("input").setValue("release/next");
-  const project = {
-    ...state,
-    projects: [{ repo: "D:/Work/repo", target: "release/next" }],
-  };
-  call.mockResolvedValueOnce(project);
-  await click("选择仓库");
-  expect(call).toHaveBeenLastCalledWith(
-    "worktree_patrol",
-    expect.objectContaining({ action: "add", target: "release/next" }),
-  );
+  expect(call).toHaveBeenCalledWith("worktree_patrol", { action: "read" });
+  const project = state;
   call.mockResolvedValueOnce({
     ...project,
     rows: ["topic · 等待巡检复核", "busy · 已锁定"],
@@ -292,6 +279,6 @@ it("previews without arming, respects pause and only runs after explicit enable"
   expect(toggle.attributes("aria-checked")).toBe("false");
   expect(
     call.mock.calls.map((c) => (c[1] as { action: string }).action),
-  ).toEqual(["read", "add", "preview", "enable", "now", "disable"]);
+  ).toEqual(["read", "preview", "enable", "now", "disable"]);
   v.unmount();
 });

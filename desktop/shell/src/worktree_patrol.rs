@@ -12,32 +12,69 @@ fn label(p: &Path) -> String {
 }
 fn inspect(d: &Desktop, config: &Config, execute: bool) -> Vec<String> {
     let mut lines = Vec::new();
-    for p in &config.worktrees {
-        let live = || {
-            let j = d.job.lock().unwrap();
-            !j.quitting
-                && !j.paused
-                && j.patrol.config == *config
-                && (!execute || j.patrol.config.recycle)
-        };
+    let live = || {
+        let j = d.job.lock().unwrap();
+        !j.quitting
+            && !j.paused
+            && j.patrol.config == *config
+            && (!execute || j.patrol.config.recycle)
+    };
+    let Ok(mut choices) = saved::list(&d.dir) else {
+        return vec!["无法读取常用目录，已跳过".into()];
+    };
+    choices.sort_by_key(|c| c.label.as_ref().map(String::len));
+    let mut scopes = Vec::<PathBuf>::new();
+    for choice in choices {
         if !live() {
+            lines.push("已暂停或设置变化".into());
             break;
         }
         let mut scope = PathBuf::new();
-        let grant = saved::authorize(&d.dir, p.root, false, |path| {
+        let Ok(_grant) = saved::authorize(&d.dir, choice.id, false, |path| {
             scope = path.into();
             true
-        });
-        let name = p.repo.file_name().unwrap_or_default().to_string_lossy();
-        lines.push(format!("{} → {}", name, p.target));
-        if !config.roots.iter().any(|r| r.id == p.root) || grant.is_err() {
-            lines.push("常用目录授权已变化".into());
+        }) else {
+            lines.push("常用目录授权已变化，已跳过".into());
+            continue;
+        };
+        let Ok(scope) = scope.canonicalize() else {
+            lines.push("目录不可用".into());
+            continue;
+        };
+        if scopes.iter().any(|parent| scope.starts_with(parent)) {
             continue;
         }
-        match patrol::run(&d.dir, p, &scope, execute, live) {
-            Ok(rows) => lines.extend(rows),
-            Err(e) => lines.push(format!("保留 · {e}")),
+        let (repos, skipped) = match patrol::discover(&scope, live) {
+            Ok(v) => v,
+            Err(e) => {
+                lines.push(e);
+                continue;
+            }
+        };
+        if skipped > 0 {
+            lines.push(format!("{} · 跳过 {skipped} 个不可读目录", label(&scope)));
         }
+        for repo in repos {
+            if !live() {
+                break;
+            }
+            let policy = match Policy::detect(choice.id, &scope, &repo) {
+                Ok(p) => p,
+                Err(e) => {
+                    lines.push(format!("{} · {e}", label(&repo)));
+                    continue;
+                }
+            };
+            lines.push(format!("{} → {}", label(&repo), policy.target));
+            match patrol::run(&d.dir, &policy, &scope, execute, live) {
+                Ok(rows) => lines.extend(rows),
+                Err(e) => lines.push(format!("保留 · {e}")),
+            }
+        }
+        scopes.push(scope);
+    }
+    if lines.is_empty() {
+        lines.push("常用目录中未发现 Git 主仓库".into());
     }
     lines
 }
@@ -58,7 +95,7 @@ pub(super) fn schedule(d: &Arc<Desktop>) -> bool {
         return false;
     };
     let cfg = d.job.lock().unwrap().patrol.config.clone();
-    if !cfg.recycle || !cfg.enabled() || cfg.worktrees.is_empty() {
+    if !cfg.recycle || !cfg.enabled() || cfg.roots.is_empty() {
         return false;
     }
     perform(d, &cfg);
@@ -69,21 +106,13 @@ pub async fn worktree_patrol(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     action: String,
-    target: Option<String>,
-    index: Option<usize>,
 ) -> Result<Value, String> {
     let d = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || run(&d, &window, &action, target, index))
+    tauri::async_runtime::spawn_blocking(move || run(&d, &window, &action))
         .await
         .map_err(|_| "工作树检查中断")?
 }
-fn run(
-    d: &Desktop,
-    w: &tauri::WebviewWindow,
-    action: &str,
-    target: Option<String>,
-    index: Option<usize>,
-) -> Result<Value, String> {
+fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, String> {
     let visible = || product_enabled() && w.label() == "main" && w.is_visible().unwrap_or(false);
     if !visible() {
         return Err("窗口不可用".into());
@@ -103,61 +132,18 @@ fn run(
     };
     match action {
         "read" => {}
-        "add" => {
-            let target = target.unwrap_or_default().trim().to_owned();
-            let path = rfd::FileDialog::new()
-                .set_title("选择常用目录中的可信 Git 主仓库")
-                .pick_folder()
-                .ok_or("已取消选择")?;
-            let choices = saved::list(&d.dir).map_err(|_| "无法读取目录")?;
-            let root = choices
-                .iter()
-                .filter(|c| cfg.roots.iter().any(|r| r.id == c.id))
-                .find(|c| c.label.as_ref().is_some_and(|s| path.starts_with(s)))
-                .ok_or("请先将仓库或上级目录加入常用目录")?;
-            let scope = root.label.as_deref().ok_or("目录失效")?;
-            let _grant = saved::authorize(&d.dir, root.id, false, |s| s == scope)
-                .map_err(|_| "请重新选择常用目录")?;
-            let pol = Policy::register(root.id, Path::new(scope), &path, target)?;
-            if !confirm(&format!(
-                "仓库 {}\n本地集成分支 {}\n检查范围 {}\n在此范围内检查该仓库的附加工作树，包含其他工具创建的工作树。仅添加你信任的仓库。\n保存后自动删除保持关闭。",
-                label(&pol.repo),
-                pol.target,
-                scope
-            )) {
-                return Err("已取消".into());
-            }
-            cfg.worktrees.retain(|v| v.repo != pol.repo);
-            cfg.worktrees.push(pol);
-            cfg.recycle = false;
-        }
-        "forget" => {
-            let i = index
-                .filter(|i| *i < cfg.worktrees.len())
-                .ok_or("项目已变化")?;
-            cfg.worktrees.remove(i);
-            if cfg.worktrees.is_empty() {
-                cfg.recycle = false
-            }
-        }
         "disable" => cfg.recycle = false,
         "enable" | "now" => {
-            if cfg.worktrees.is_empty() || action == "now" && !cfg.recycle {
-                return Err("请先添加项目并开启回收".into());
+            if cfg.roots.is_empty() || action == "now" && !cfg.recycle {
+                return Err("请先开启常用目录巡检和回收".into());
             }
-            let list = cfg
-                .worktrees
-                .iter()
-                .map(|p| format!("{} → {}", label(&p.repo), p.target))
-                .collect::<Vec<_>>()
-                .join("\n");
             let mode = if action == "now" {
                 "立即执行一次"
             } else {
                 "开启后按小时执行，重启后继续"
             };
             if !confirm(&format!(
-                "{mode}\n{list}\n仅以所选本地分支为准。永久移除范围内已合入、空闲且干净的附加工作树，包括以后创建的工作树。保留分支。Hub 项目仍按工单流程处理。"
+                "{mode}\n将自动检查全部常用目录，包括以后添加的目录和仓库。请确保这些目录中的仓库可信。\n按各仓库自动识别的本地集成分支，永久移除范围内已合入、空闲且干净的附加工作树，保留分支。无法确定目标或有 Hub 标记时跳过。"
             )) {
                 return Err("已取消".into());
             }
@@ -178,12 +164,7 @@ fn run(
     if action == "now" {
         rows = perform(d, &cfg)
     }
-    let projects: Vec<_> = cfg
-        .worktrees
-        .iter()
-        .map(|p| json!({"repo":label(&p.repo),"target":p.target}))
-        .collect();
     Ok(
-        json!({"enabled":cfg.recycle,"projects":projects,"rows":rows,"history":patrol::log(&d.dir,None).unwrap_or_default()}),
+        json!({"enabled":cfg.recycle,"rows":rows,"history":patrol::log(&d.dir,None).unwrap_or_default()}),
     )
 }
