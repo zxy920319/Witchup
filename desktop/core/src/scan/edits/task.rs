@@ -5,7 +5,7 @@ pub mod stale;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-fn git(repo: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new(r"C:\Program Files\Git\cmd\git.exe")
         .current_dir(repo)
         .env_clear()
@@ -114,6 +114,53 @@ pub struct TaskTree {
     _pins: Vec<File>,
     _config: File,
 }
+// Retry only a failed read. A successful read of an unexpected ref is final.
+fn read_ref(
+    live: &impl Fn() -> bool,
+    label: &'static str,
+    mut read: impl FnMut() -> Result<String>,
+) -> Result<String> {
+    for delay in [0, 100, 300] {
+        if delay != 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+        if !live() {
+            return Err("expired".into());
+        }
+        match read() {
+            Ok(value) => return Ok(value),
+            Err(err) if err.to_string() == "Git operation refused" => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(label.into())
+}
+
+#[test]
+fn retry_ref_reads_only_on_command_failure() {
+    let mut calls = 0;
+    let value = read_ref(&|| true, "ref", || {
+        calls += 1;
+        if calls == 1 {
+            return Err("Git operation refused".into());
+        }
+        Ok("unexpected".into())
+    })
+    .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(value, "unexpected");
+    assert!(read_ref(&|| false, "ref", || panic!("revoked")).is_err());
+    let mut denied = 0;
+    assert!(
+        read_ref(&|| true, "ref", || {
+            denied += 1;
+            Err("tree changed".into())
+        })
+        .is_err()
+    );
+    assert_eq!(denied, 1);
+}
+
 impl TaskTree {
     pub fn path(&self) -> &Path {
         &self.root
@@ -125,7 +172,7 @@ impl TaskTree {
         confirm: impl FnOnce(&str) -> bool,
         live: impl Fn() -> bool,
     ) -> Result<Self> {
-        Self::prepare_inner(state, repo, parent, confirm, live, false)
+        Self::prepare_inner(state, repo, parent, |m| Ok(confirm(m)), live, false, None)
     }
     /// Only create and record the location. This grants no editing or deletion rights.
     pub fn prepare_delegated(
@@ -135,17 +182,101 @@ impl TaskTree {
         live: impl Fn() -> bool,
     ) -> Result<PathBuf> {
         let parent = repo.join(".witchup").join("worktrees");
-        let tree = Self::prepare_inner(state, repo, &parent, confirm, live, true)?;
+        let tree = Self::prepare_inner(state, repo, &parent, |m| Ok(confirm(m)), live, true, None)?;
         crate::review::CheckoutRemoval::created(state, &tree.root, repo, tree.identity)?;
         Ok(tree.root)
+    }
+    pub(crate) fn mobile(
+        state: &Path,
+        repo: &Path,
+        base: &str,
+        branch: &str,
+        claim: impl FnOnce() -> Result<()>,
+        live: impl Fn() -> bool,
+    ) -> Result<Self> {
+        let parent = repo.join(".witchup").join("worktrees");
+        local_directory(repo)?;
+        for p in [repo.join(".witchup"), parent.clone()] {
+            if !p.try_exists()? {
+                std::fs::create_dir(&p)?;
+            }
+            local_directory(&p)?;
+        }
+        let tree = Self::prepare_inner(
+            state,
+            repo,
+            &parent,
+            |_| claim().map(|_| true),
+            live,
+            true,
+            Some((base, branch)),
+        )?;
+        // A mobile dispatch never grants cleanup rights. Retain the checkout for review.
+        Ok(tree)
+    }
+    pub(crate) fn checkpoint(&self) -> serde_json::Value {
+        serde_json::json!({"root":self.root,"head":self.head,"branch":self.branch,"marker":self.marker,"identity":self.identity})
+    }
+    pub(crate) fn reopen_mobile(
+        state: &Path,
+        repo: &Path,
+        saved: &serde_json::Value,
+        live: &impl Fn() -> bool,
+    ) -> Result<Self> {
+        if !cfg!(any(debug_assertions, feature = "local-rc")) || !live() || cleanup::blocked(repo) {
+            return Err("scope".into());
+        }
+        let parent = repo.join(".witchup").join("worktrees");
+        let root = PathBuf::from(saved["root"].as_str().ok_or("root")?);
+        if root.parent() != Some(parent.as_path())
+            || !root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|s| s.starts_with("task-"))
+        {
+            return Err("checkout".into());
+        }
+        let mut pins = local_directory(repo)?;
+        pins.extend(local_directory(&parent)?);
+        Ledger::require_idle(state, &pins)?;
+        let location = parent.canonicalize()?;
+        if location != repo.canonicalize()?.join(".witchup").join("worktrees")
+            || state.canonicalize()?.starts_with(&location)
+            || cleanup::exclusions(state)?
+                .iter()
+                .any(|e| e.starts_with(&location) || location.starts_with(e))
+        {
+            return Err("protected parent".into());
+        }
+        allowed(
+            state,
+            &Grant::local(repo, &[state.to_owned()], false)?,
+            repo,
+        )?;
+        pins.extend(local_directory(&repo.join(".git"))?);
+        pins.extend(local_directory(&root)?);
+        let t = Self {
+            repo: repo.into(),
+            root,
+            branch: serde_json::from_value(saved["branch"].clone())?,
+            head: serde_json::from_value(saved["head"].clone())?,
+            marker: serde_json::from_value(saved["marker"].clone())?,
+            identity: serde_json::from_value(saved["identity"].clone())?,
+            until: Instant::now() + Duration::from_secs(900),
+            _pins: pins,
+            _config: config(repo)?,
+        };
+        t.check(live)?;
+        Ok(t)
     }
     fn prepare_inner(
         state: &Path,
         repo: &Path,
         parent: &Path,
-        confirm: impl FnOnce(&str) -> bool,
+        confirm: impl FnOnce(&str) -> Result<bool>,
         live: impl Fn() -> bool,
         nested: bool,
+        mobile: Option<(&str, &str)>,
     ) -> Result<Self> {
         if !cfg!(any(debug_assertions, feature = "local-rc"))
             || !live()
@@ -185,13 +316,30 @@ impl TaskTree {
         }
         let id: String =
             control(state)?.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
-        let branch = format!("codex/task-{id}");
+        let branch = if let Some((base, name)) = mobile {
+            if base != head
+                || !name.starts_with("codex/")
+                || name.len() > 120
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+            {
+                return Err("invalid mobile baseline".into());
+            }
+            git(repo, &["check-ref-format", "--branch", name])?;
+            if !git(repo, &["branch", "--list", name])?.is_empty() {
+                return Err("branch exists".into());
+            }
+            name.to_owned()
+        } else {
+            format!("codex/task-{id}")
+        };
         let root = parent.join(format!("task-{id}"));
         let target = root.to_str().ok_or("path")?;
         if !confirm(&format!(
             "从已提交版本 {head} 建立本机任务分支 {branch}？\n{}\n{target}\n不带入未提交修改，不推送。",
             repo.display()
-        )) || !live()
+        ))? || !live()
             || root.try_exists()?
             || git(repo, &["rev-parse", "HEAD"])? != head
         {
@@ -228,7 +376,7 @@ impl TaskTree {
         verified(audit)?;
         Ok(t)
     }
-    fn check(&self, live: &impl Fn() -> bool) -> Result<()> {
+    pub(crate) fn check(&self, live: &impl Fn() -> bool) -> Result<()> {
         if !live()
             || Instant::now() >= self.until
             || checkout_identity(&open(&self.root, true)?)? != self.identity
@@ -238,12 +386,18 @@ impl TaskTree {
         let mut marker = open(&self.root.join(".git"), false)?;
         if links(&marker)? != 1
             || read(&mut marker)? != self.marker
-            || git(&self.root, &["symbolic-ref", "--short", "HEAD"])? != self.branch
-            || git(&self.root, &["rev-parse", "HEAD"])? != self.head
-            || git(
-                &self.repo,
-                &["rev-parse", &format!("refs/heads/{}", self.branch)],
-            )? != self.head
+            || read_ref(live, "无法读取工作树分支", || {
+                git(&self.root, &["symbolic-ref", "--short", "HEAD"])
+            })? != self.branch
+            || read_ref(live, "无法读取工作树 HEAD", || {
+                git(&self.root, &["rev-parse", "HEAD"])
+            })? != self.head
+            || read_ref(live, "无法读取仓库任务分支", || {
+                git(
+                    &self.repo,
+                    &["rev-parse", &format!("refs/heads/{}", self.branch)],
+                )
+            })? != self.head
             || !live()
         {
             return Err("tree changed".into());

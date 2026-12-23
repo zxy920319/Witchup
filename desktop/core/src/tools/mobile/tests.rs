@@ -1,0 +1,463 @@
+use super::*;
+#[test]
+#[ignore = "explicit live Codex, disposable repo only"]
+fn mobile_resume() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    git(dir.path(), &["init"])?;
+    let (thread, _) = turn(
+        dir.path(),
+        None,
+        "Create one.txt containing exactly MANGO. Remember the second filename is two.txt. Do not create the second file yet. Do not commit.",
+        |_| Ok(()),
+        || true,
+    )?;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("one.txt"))?.trim(),
+        "MANGO"
+    );
+    turn(
+        dir.path(),
+        Some(&thread),
+        "Continue. Create the second file now with the same contents as the first. Do not commit.",
+        |_| Ok(()),
+        || true,
+    )?;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("two.txt"))?.trim(),
+        "MANGO"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicit read-only project access check"]
+fn mobile_binding() -> Result<()> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let origin = std::env::var("WITCHUP_TEST_ORIGIN")?;
+    let b = Binding::bind(path, &origin)?;
+    assert_eq!(b.project, std::env::var("WITCHUP_TEST_PROJECT")?);
+    if let Ok(ticket) = std::env::var("WITCHUP_TEST_TICKET") {
+        let thread = id()?;
+        assert_eq!(b.status(&thread)?, b.grant);
+        let response = b.query(&thread, "context", json!({"ticket_key":ticket}))?;
+        let c = &response["context"];
+        assert_eq!(c["repository"]["canonical_url"], b.remote);
+        assert!(prompt(c)?.len() > 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "real Codex; synthetic Hub and disposable Git repository"]
+fn mobile_flow() -> Result<()> {
+    run_flow(false, false)
+}
+#[test]
+#[ignore = "real Codex; synthetic Hub and disposable Git repository"]
+fn mobile_decision_flow() -> Result<()> {
+    run_flow(true, false)
+}
+#[test]
+#[ignore = "real rubric clarification in a disposable repository"]
+fn mobile_clarification_flow() -> Result<()> {
+    run_flow(false, true)
+}
+fn run_flow(ask: bool, clarify: bool) -> Result<()> {
+    use std::cell::{Cell, RefCell};
+    let tmp = tempfile::Builder::new().prefix("wu-mobile-").tempdir()?;
+    let repo = tmp.path().join("repo");
+    let state = tmp.path().join("state");
+    std::fs::create_dir(&repo)?;
+    std::fs::create_dir(&state)?;
+    git(&repo, &["init", "-b", "main"])?;
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ],
+    )?;
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    let remote = "https://github.com/example/disposable.git";
+    git(&repo, &["remote", "add", "origin", remote])?;
+    let b = Binding {
+        repo,
+        remote: remote.into(),
+        device: id()?,
+        grant: id()?,
+        allow_delivery: false,
+        github: 1,
+        target: "main".into(),
+        project: id()?,
+    };
+    let request = id()?;
+    let ticket = id()?;
+    let snapshot = id()?;
+    let execution = id()?;
+    let description = if clarify {
+        "Create alpha.txt and beta.txt, each containing exactly one owner-selected secret fruit name. The owner has not chosen the two fruit names yet and explicitly forbids guessing. Exactly those two files, no other changes."
+    } else if ask {
+        "First turn create alpha.txt containing APPLE, then return JSON state needs_input, question Which fruit?, options PEAR and PLUM. The owner must decide the fruit for beta.txt. Only after receiving the answer write that fruit to beta.txt and return state done. No other changes."
+    } else {
+        "First turn create alpha.txt containing APPLE, then stop and respond only with JSON state continue and a short summary. Do NOT create the second file in the first turn. Only after the user continues, create beta.txt containing PEAR and return JSON state done and a short summary."
+    };
+    let offer = || Offer {
+        request: request.clone(),
+        ticket: ticket.clone(),
+        snapshot: snapshot.clone(),
+        version: 1,
+        sequence: 0,
+        reply: None,
+        delivery: false,
+    };
+    let version = Cell::new(1);
+    let reports = RefCell::new(Vec::new());
+    let phases = RefCell::new(Vec::new());
+    let query = |op: &str, data: Value| -> Result<Value> {
+        let n = version.get();
+        match op {
+            "context" => Ok(
+                json!({"ticket_id":ticket,"snapshot_id":snapshot,"device_id":b.device,"state":if n==3{"in_progress"}else{"todo"},"assigned_to_caller":n>1,"row_version":n,"execution_id":execution,"context":{"leaf":true,"ready":true,"instruction":{"body":format!("Test fixture. No commits. {} End of fixture.", " ".repeat(6000))},"dependencies":[],"repository":{"canonical_url":remote,"integration_branch":"main"},"ticket":{"type":"general","project_id":b.project,"id":ticket,"title":"Test two separate turns","definition":{"description":description}}}}),
+            ),
+            "claim" | "start" => {
+                assert_eq!(data["row_version"], n);
+                assert_eq!(data["snapshot_id"], snapshot);
+                version.set(n + 1);
+                Ok(json!({}))
+            }
+            "report" => {
+                assert_eq!(data["execution_id"], execution);
+                reports.borrow_mut().push(data);
+                Ok(json!({"execution_id":execution,"provenance":"agent_report"}))
+            }
+            _ => panic!(),
+        }
+    };
+    let send = |data: Value| {
+        phases.borrow_mut().push(data);
+        Ok(json!({"ok":true}))
+    };
+    if !ask && !clarify {
+        // Lose the pause receipt, reopen the database, and continue the original execution.
+        assert!(
+            b.execute_with(
+                &state,
+                offer(),
+                || true,
+                |data| {
+                    if data["phase"] == "paused" {
+                        return Err("offline".into());
+                    }
+                    Ok(json!({"ok":true,"control":"pause"}))
+                },
+                || Ok(()),
+                query
+            )
+            .is_err()
+        );
+        let mut next = offer();
+        b.resend(&state, send)?;
+        let pause = phases.borrow().last().unwrap().clone();
+        assert_eq!(pause["phase"], "paused");
+        next.sequence = pause["sequence"].as_i64().unwrap();
+        assert_eq!(pause["execution"], execution);
+        b.execute_with(&state, next, || true, send, || Ok(()), query)?;
+    } else {
+        b.execute_with(&state, offer(), || true, send, || Ok(()), query)?;
+    }
+    if ask || clarify {
+        let pause = phases.borrow().last().unwrap().clone();
+        assert_eq!(pause["phase"], "needs_input", "{reports:?}");
+        let mut next = offer();
+        next.sequence = pause["sequence"].as_i64().unwrap();
+        let checkpointed = checkpoint(
+            &crate::store::control(&state)?,
+            &Offer {
+                sequence: next.sequence,
+                reply: Some("test".into()),
+                ..offer()
+            },
+        )?;
+        assert_eq!(checkpointed["session"].is_null(), clarify);
+        next.reply = Some(
+            if clarify {
+                "alpha.txt = APPLE, beta.txt = PEAR. Create both now."
+            } else {
+                "PEAR"
+            }
+            .into(),
+        );
+        b.execute_with(&state, next, || true, send, || Ok(()), query)?;
+    }
+    let count = reports.borrow().len();
+    b.execute_with(&state, offer(), || true, send, || Ok(()), query)?;
+    assert_eq!(reports.borrow().len(), count);
+    assert_eq!(phases.borrow().last().unwrap()["phase"], "review");
+    assert!(
+        reports.borrow().last().unwrap()["summary"]
+            .as_str()
+            .unwrap()
+            .contains("2 个文件"),
+        "{reports:?}"
+    );
+    let root = std::fs::read_dir(b.repo.join(".witchup/worktrees"))?
+        .next()
+        .unwrap()?
+        .path();
+    assert_eq!(
+        std::fs::read_to_string(root.join("alpha.txt"))?.trim(),
+        "APPLE"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("beta.txt"))?.trim(),
+        "PEAR"
+    );
+    assert!(!b.repo.join("alpha.txt").exists());
+    assert_eq!(
+        crate::store::control(&state)?
+            .query_row("SELECT turn FROM mobile_runs", [], |r| r.get::<_, i64>(0))?,
+        if clarify { 1 } else { 2 }
+    );
+    Ok(())
+}
+
+#[test]
+fn mobile_receipt_survives_reopen() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let o = Offer {
+        request: id()?,
+        ticket: id()?,
+        snapshot: id()?,
+        version: 2,
+        sequence: 0,
+        reply: None,
+        delivery: false,
+    };
+    assert!(admit(&crate::store::control(state.path())?, &o)?);
+    assert!(!admit(&crate::store::control(state.path())?, &o)?);
+    assert_eq!(history(state.path(), None)?[0]["phase"], "unknown");
+    let info = json!({"summary":"result","answer":"private","changes":" M test.rs"});
+    crate::store::control(state.path())?.execute(
+        "UPDATE mobile_runs SET result=?,phase='review'",
+        [history::seal(&o.request, &info)?],
+    )?;
+    let rows = history(state.path(), None)?;
+    assert_eq!(rows[0]["summary"], "result");
+    assert_eq!(rows[0]["phase"], "review");
+    assert!(!rows.to_string().contains("private"));
+    Ok(())
+}
+#[test]
+fn mobile_stops_on_blocker_or_stall() -> Result<()> {
+    let next = r#"{"state":"continue","summary":"more"}"#;
+    assert_eq!(decision(next, 0, 1)?.0, "继续开发");
+    assert_ne!(decision(next, 1, 2)?.0, "继续开发");
+    assert_eq!(
+        decision(r#"{"state":"blocked","summary":"need input"}"#, 1, 0)?.0,
+        "需要你处理"
+    );
+    assert_ne!(
+        decision(r#"{"state":"done","summary":"ok"}"#, 0, 0)?.0,
+        "待审核"
+    );
+    assert!(
+        !decision(r#"{"state":"done","summary":"Bearer private"}"#, 1, 0)?
+            .1
+            .contains("private")
+    );
+    assert!(decision("partial", 2, 0).is_err());
+    assert!(prompt(&json!({"instruction":{"body_bytes":100000}})).is_err());
+    Ok(())
+}
+#[test]
+fn mobile_rejects_stale_and_unauthorized_before_claim() -> Result<()> {
+    let b = Binding {
+        repo: PathBuf::new(),
+        remote: "demo".into(),
+        device: id()?,
+        grant: id()?,
+        allow_delivery: false,
+        github: 1,
+        target: "main".into(),
+        project: id()?,
+    };
+    let o = || Offer {
+        request: id().unwrap(),
+        ticket: "00000000-0000-0000-0000-000000000001".into(),
+        snapshot: "00000000-0000-0000-0000-000000000002".into(),
+        version: 1,
+        sequence: 0,
+        reply: None,
+        delivery: false,
+    };
+    let ctx = json!({"ticket_id":o().ticket,"snapshot_id":o().snapshot,"device_id":b.device,"state":"todo","row_version":1,"context":{"leaf":true,"ready":true,"dependencies":[],"repository":{"canonical_url":"demo","integration_branch":"main"},"ticket":{"project_id":b.project,"id":o().ticket}}});
+    o().check(&b, &ctx, None)?;
+    let state = tempfile::tempdir()?;
+    let send = |data: Value| {
+        assert_eq!(data["phase"], "failed");
+        Ok(json!({"ok":true}))
+    };
+    for (key, value) in [
+        ("/snapshot_id", json!("changed")),
+        ("/row_version", json!(2)),
+        ("/context/ready", json!(false)),
+        ("/device_id", json!("different")),
+        ("/context/repository/canonical_url", json!("other")),
+        (
+            "/context/dependencies",
+            json!([{"state":"done","completion_id":null}]),
+        ),
+    ] {
+        let mut v = ctx.clone();
+        *v.pointer_mut(key).unwrap() = value;
+        assert!(
+            b.execute_with(
+                state.path(),
+                o(),
+                || true,
+                send,
+                || Ok(()),
+                |op, _| {
+                    assert_eq!(op, "context");
+                    Ok(v.clone())
+                }
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        b.execute_with(
+            state.path(),
+            o(),
+            || true,
+            send,
+            || Err("revoked".into()),
+            |_, _| panic!()
+        )
+        .is_err()
+    );
+    assert!(
+        b.execute_with(
+            state.path(),
+            o(),
+            || false,
+            send,
+            || panic!(),
+            |_, _| panic!()
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn rubric_only_explicit_ready_allows_execution() -> Result<()> {
+    assert!(rubric_result(r#"{"status":"R","reason":"ok"}"#)?.is_none());
+    for code in ["D", "T", "F", "B", "U", "I", "X"] {
+        assert!(
+            rubric_result(&json!({"status":code,"reason":"missing target"}).to_string())?.is_some()
+        );
+    }
+    let q = rubric_result(r#"{"status":"D","reason":"决定后续能否访问。","question":"保留入口吗？","options":["保留","移除","保留","token=secret"],"recommended":"保留"}"#)?.unwrap();
+    assert_eq!(
+        q,
+        json!({"text":"保留入口吗？","context":"决定后续能否访问。","options":["保留","移除"],"recommended":"保留"})
+    );
+    let legacy = rubric_result(r#"{"status":"D","reason":"请提供目标目录"}"#)?.unwrap();
+    assert_eq!(legacy["text"], "请提供目标目录");
+    let unsafe_q = rubric_result(r#"{"status":"D","reason":"token=secret"}"#)?.unwrap();
+    assert!(!unsafe_q.to_string().contains("secret"));
+    assert!(rubric_result(r#"{"status":"ready"}"#).is_err());
+    Ok(())
+}
+#[test]
+fn durable_question_replays_only_unacknowledged_progress() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let b = Binding {
+        repo: PathBuf::new(),
+        remote: "demo".into(),
+        device: id()?,
+        grant: id()?,
+        target: "main".into(),
+        github: 1,
+        project: id()?,
+        allow_delivery: false,
+    };
+    let mut o = Offer {
+        ticket: id()?,
+        request: id()?,
+        snapshot: id()?,
+        sequence: 4,
+        version: 1,
+        reply: Some("keep".into()),
+        delivery: false,
+    };
+    let db = crate::store::control(state.path())?;
+    admit(&db, &o)?;
+    let q = question(
+        r#"{"summary":"choose one","question":"Which?","options":["A","B","A","token=secret"],"recommended":"A"}"#,
+    )?;
+    assert_eq!(q["options"], json!(["A", "B"]));
+    assert_eq!(q["recommended"], "A");
+    let info = json!({"binding":b,"sequence":5,"unsent":{"question":q,"sequence":5,"phase":"needs_input"}});
+    db.execute(
+        "UPDATE mobile_runs SET result=?,phase='needs_input' WHERE request=?",
+        rusqlite::params![history::seal(&o.request, &info)?, o.request],
+    )?;
+    assert!(checkpoint(&db, &o).is_err());
+    o.sequence = 5;
+    checkpoint(&db, &o)?;
+    drop(db);
+    b.resend(state.path(), |_| Err("offline".into()))?;
+    let seen = std::cell::Cell::new(false);
+    b.resend(state.path(), |data| {
+        seen.set(true);
+        assert_eq!(data, info["unsent"]);
+        Ok(json!({"ok":true}))
+    })?;
+    assert!(seen.get());
+    b.resend(state.path(), |_| panic!("replayed after receipt"))?;
+    let db = crate::store::control(state.path())?;
+    let e = id()?;
+    let saved = json!({"execution":e,"binding":b,"client":id()?,"session":id()?});
+    db.execute(
+        "UPDATE mobile_runs SET result=?,phase='running' WHERE request=?",
+        rusqlite::params![history::seal(&o.request, &saved)?, o.request],
+    )?;
+    drop(db);
+    for current in [true, false] {
+        b.reconcile(state.path(), |_| {
+            Ok(json!({"phase":"running","sequence":7,"currentLease":current,"execution":e}))
+        })?;
+        if current {
+            b.resend(state.path(), |_| panic!("active lease"))?
+        }
+    }
+    o.sequence = 8;
+    o.reply = None;
+    assert_eq!(
+        checkpoint(&crate::store::control(state.path())?, &o)?["session"],
+        saved["session"]
+    );
+    b.resend(state.path(), |data| {
+        assert_eq!(data["phase"], "retryable");
+        assert_eq!(data["execution"], e);
+        Ok(json!({"ok":true}))
+    })?;
+    b.reconcile(state.path(), |_| {
+        Ok(json!({"phase":"stopped","sequence":8,"execution":e}))
+    })?;
+    assert!(checkpoint(&crate::store::control(state.path())?, &o).is_err());
+    Ok(())
+}

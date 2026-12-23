@@ -24,6 +24,8 @@ import Projects from "./Projects.vue";
 import ScanCatalog from "./ScanCatalog.vue";
 import ScanChoices from "./ScanChoices.vue";
 import DiskScan from "./DiskScan.vue";
+import {useDevelopment} from "./development";
+const development=useDevelopment();
 import DeskPanel from "./DeskPanel.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
@@ -74,6 +76,7 @@ async function checkDevice() {
       open: false,
     });
     connected.value = !!link?.projects;
+    if (connected.value && !disposed) void development.refresh();
     monitorLink.value = !link
       ? "unbound"
       : link.projects
@@ -117,6 +120,11 @@ onUnmounted(() => {
 });
 function navigateRail(e: MouseEvent) {
   const button = (e.target as HTMLElement).closest("button");
+  const tools = button?.closest("details");
+  if (tools && button?.closest("aside.wu-rail")) {
+    tools.open = false;
+    tools.querySelector("summary")?.focus({preventScroll:true});
+  }
   if (
     button &&
     !button.hasAttribute("data-access") &&
@@ -807,7 +815,8 @@ onUnmounted(() => {
       @click="section = 'tasks'"
     >
       <ListChecks />任务中心{{
-        store.state.batch?.length ? " · " + store.state.batch.length : ""
+        (store.state.batch?.length || 0) + development.active.length + development.pending.length
+          ? " · " + ((store.state.batch?.length || 0) + development.active.length + development.pending.length) : ""
       }}
     </button>
     <SavedAnswer ref="saved" />

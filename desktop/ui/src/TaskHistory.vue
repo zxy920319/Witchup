@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
+import DevelopmentRun from "./DevelopmentRun.vue";
+import { useDevelopment } from "./development";
+const dev = useDevelopment();
 import AutoFinish, { type Choice } from "./AutoFinish.vue";
 import CheckoutRemoval from "./CheckoutRemoval.vue";
 import { taskSnapshot } from "./taskSnapshot";
@@ -88,6 +91,29 @@ const tasks = ref<Task[]>([]),
   page = ref(0);
 const loading = ref(false),
   failed = ref(false);
+const mobile = computed(() => (view.value === 0 ? dev.pending : dev.active));
+const matches = computed(() =>
+  dev.rows.filter(
+    (r) =>
+      (!tool.value || tool.value === "codex") &&
+      (!filter.value ||
+        (filter.value === "changes" && !!r.changes) ||
+        (filter.value === "pending" && r.phase === "pending") ||
+        (filter.value === "unknown" &&
+          ["unknown", "failed"].includes(r.phase))) &&
+      [
+        r.title,
+        r.key,
+        r.ticket,
+        r.branch,
+        r.request,
+        r.project,
+        r.execution,
+      ].some((s) =>
+        s?.toLowerCase().includes(query.value.trim().toLowerCase()),
+      ),
+  ),
+);
 const filtered = computed(() =>
   tasks.value.filter(
     (t) =>
@@ -133,11 +159,29 @@ watch(
   () => void refresh(),
 );
 onMounted(refresh);
+onMounted(() => void dev.refresh());
 const view = ref(0);
+watch(
+  () => dev.active.length,
+  (count, old) => {
+    if (
+      view.value === 1 &&
+      old > 0 &&
+      !count &&
+      dev.pending.length &&
+      !visible.value?.length
+    )
+      view.value = 0;
+  },
+);
 const clock = ref(Date.now());
 let timer = 0;
 onMounted(() => {
-  timer = window.setInterval(() => (clock.value = Date.now()), 1000);
+  let ticks = 0;
+  timer = window.setInterval(() => {
+    clock.value = Date.now();
+    if (++ticks % 3 === 0) void dev.refresh();
+  }, 1000);
 });
 onUnmounted(() => clearInterval(timer));
 const current = computed(() => {
@@ -168,18 +212,19 @@ function locate(id: string) {
         <div>
           <h1>任务中心</h1>
           <span v-if="view === 2"
-            >本机最近 100 条记录 · 回执送达不代表工单验收通过</span
+            >本机开发和受托任务各最近 100 条 · 回执送达不代表工单验收通过</span
           >
         </div>
         <button
           class="outline"
-          :disabled="loading"
+          :disabled="loading || dev.busy"
           @click="
             inventory.refresh(true);
+            dev.refresh(true);
             refresh();
           "
         >
-          <RefreshCw />刷新
+          <RefreshCw />{{ dev.busy ? "核对中…" : "刷新" }}
         </button>
       </header>
       <div class="wu-tabs">
@@ -194,7 +239,7 @@ function locate(id: string) {
             i === 2
               ? ""
               : (current?.filter(([, p]) => needs(p) === (i === 0)).length ??
-                "–")
+                  0) + (i === 0 ? dev.pending.length : dev.active.length)
           }}
         </button>
       </div>
@@ -210,11 +255,42 @@ function locate(id: string) {
         </div>
         <button class="outline" @click="emit('settings')">检查设备连接</button>
       </div>
+      <p v-if="dev.error" role="status">
+        开发任务暂时无法核对，显示上次记录。请检查设备连接后刷新。
+      </p>
       <div v-if="view !== 2" class="wu-panel">
-        <div v-if="!current" class="wu-row">
+        <DevelopmentRun v-for="r in mobile" :key="r.request" :run="r" />
+        <div v-if="view === 0 && dev.active.length" class="wu-row">
+          <button class="wu-link" @click="view = 1">
+            查看正在执行的 {{ dev.active.length }} 项开发任务 →
+          </button>
+        </div>
+        <div
+          v-if="
+            view === 0 &&
+            !mobile.length &&
+            !dev.active.length &&
+            dev.rows.some((r) => r.phase === 'done')
+          "
+          class="wu-row"
+        >
+          <button class="wu-link" @click="view = 2">
+            已关票的开发任务在「历史记录」中查看 →
+          </button>
+        </div>
+        <div v-if="!current && !mobile.length" class="wu-row">
           本机任务记录暂时无法核对，请点击「刷新」。
         </div>
-        <div v-else-if="!visible?.length" class="wu-row">
+        <div
+          v-else-if="
+            !visible?.length &&
+            !mobile.length &&
+            !dev.active.length &&
+            !(view === 0 && dev.rows.some((r) => r.phase === 'done')) &&
+            !dev.error
+          "
+          class="wu-row"
+        >
           {{ view ? "当前没有正在进行的本机任务" : "暂无需要处理的本机任务" }}
         </div>
         <div v-for="[id, phase] in visible" :key="id" class="wu-row">
@@ -251,7 +327,7 @@ function locate(id: string) {
               type="search"
               aria-label="搜索受托任务"
               v-model="query"
-              placeholder="项目、工单或请求 ID"
+              placeholder="标题、工单号或请求 ID"
             />
           </div>
           <select aria-label="工具" v-model="tool">
@@ -268,12 +344,12 @@ function locate(id: string) {
             <option value="cancelled">已取消</option>
             <option value="unknown">状态待核实</option>
           </select>
-          <span>{{ filtered.length }} 条</span>
+          <span>{{ filtered.length + matches.length }} 条</span>
         </div>
         <p
           class="meta"
           role="status"
-          v-if="loading || failed || !filtered.length"
+          v-if="loading || failed || (!filtered.length && !matches.length)"
         >
           {{
             loading
@@ -285,6 +361,7 @@ function locate(id: string) {
                   : "暂无本机受托任务"
           }}
         </p>
+        <DevelopmentRun v-for="r in matches" :key="r.request" :run="r" />
         <article
           v-for="t in filtered.slice(page * 10, page * 10 + 10)"
           :key="t.cursor.join('-')"

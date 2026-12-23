@@ -351,7 +351,7 @@ impl PullRequest {
         };
         query(&get)
     }
-    fn check(&self, get: impl Fn(&str, &str) -> Result<String>) -> Result<RemoteEvidence> {
+    pub(crate) fn check(&self, get: impl Fn(&str, &str) -> Result<String>) -> Result<RemoteEvidence> {
         let prefix = format!("repos/{}", self.repo);
         let pr = format!("{prefix}/pulls/{}", self.number);
         let first = get(&pr, PR)?;

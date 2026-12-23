@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod docker;
 pub mod environment;
 mod events;
+pub(crate) mod mobile;
 pub mod harness;
 pub mod package;
 mod process;

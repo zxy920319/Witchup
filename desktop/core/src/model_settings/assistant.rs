@@ -8,8 +8,15 @@ use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
 };
 
-#[derive(Serialize, Deserialize)]
+use crate::tools::mobile::{Binding, Offer};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+#[derive(Clone, Serialize, Deserialize)]
 struct Link {
+    #[serde(default)]
+    development: Option<Binding>,
     origin: String,
     root: String,
     device: String,
@@ -100,6 +107,48 @@ fn target(input: &str) -> Result<(String, String)> {
     Ok((u.origin().ascii_serialization(), project))
 }
 pub type Status = Value;
+pub fn development_history(dir: &Path, sync: bool) -> Result<Value> {
+    let binding = if sync {
+        load(dir)?.and_then(|l| l.development)
+    } else {
+        None
+    };
+    crate::tools::mobile::history(dir, binding.as_ref())
+}
+pub fn development(
+    dir: &Path,
+    device: &str,
+    repo: Option<std::path::PathBuf>,
+    confirm: impl FnOnce(&str) -> bool,
+) -> Result<()> {
+    let c = db(dir)?;
+    let raw: Vec<u8> = c.query_row("SELECT sealed FROM assistant_link WHERE id=1", [], |r| {
+        r.get(0)
+    })?;
+    let mut link: Link = serde_json::from_slice(&local_data(entropy(), &raw, false)?)?;
+    if link.device != device {
+        return Err("device changed".into());
+    }
+    link.development = match repo {
+        None => None,
+        Some(path) => {
+            let b = Binding::bind(path, &link.origin)?;
+            if !confirm(b.name()) {
+                return Ok(());
+            }
+            Some(b)
+        }
+    };
+    let sealed = local_data(entropy(), &serde_json::to_vec(&link)?, true)?;
+    if c.execute(
+        "UPDATE assistant_link SET sealed=? WHERE id=1 AND sealed=?",
+        [sealed, raw],
+    )? != 1
+    {
+        return Err("link changed".into());
+    }
+    Ok(())
+}
 pub fn settings(dir: &Path, start: Option<String>, forget: Option<String>) -> Result<Value> {
     if let Some(expected) = forget {
         let c = db(dir)?;
@@ -119,6 +168,7 @@ pub fn settings(dir: &Path, start: Option<String>, forget: Option<String>) -> Re
     if let Some(input) = start {
         let (origin, root) = target(&input)?;
         let link = Link {
+            development: None,
             origin,
             root,
             device: id()?,
@@ -152,6 +202,7 @@ pub fn settings(dir: &Path, start: Option<String>, forget: Option<String>) -> Re
     };
     Ok(
         json!({"monitor":recent.is_some_and(|v|v.monitor.is_some() && v.failure.is_none()),"device":l.device,"origin":l.origin,"projects":count,"model":model,"phase":phase,
+ "development":l.development.as_ref().map(Binding::name),
  "code":format!("{} {} {}",&check[..4],&check[4..8],&check[8..12]),
  "link":format!("{}/app/#board?project={}&assistant={}.{}.workspace",l.origin,l.root,l.device,fp)}),
     )
@@ -203,8 +254,18 @@ pub struct Receiver {
     leases: HashMap<String, Value>,
     monitor: Option<Broker>,
     job: Option<std::thread::JoinHandle<()>>,
+    mobile: Option<std::thread::JoinHandle<()>>,
+    until: Arc<AtomicU64>,
+    enabled: bool,
+    next_settle: u64,
 }
 impl Receiver {
+    pub fn allow_development(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.until.store(0, Ordering::Release)
+        }
+    }
     pub fn tick(&mut self, dir: &Path, active: impl Fn() -> bool) -> Result<()> {
         let Some(l) = load(dir)? else { return Ok(()) };
         if l.device != self.device {
@@ -263,6 +324,15 @@ impl Receiver {
             } else {
                 "local"
             });
+            let binding = l
+                .development
+                .as_ref()
+                .filter(|b| self.enabled && b.project == p);
+            data["development"] = json!(binding.is_some());
+            if let Some(b) = binding {
+                data["delivery"] = json!(b.allow_delivery);
+                data["computer"] = json!(std::env::var("COMPUTERNAME").unwrap_or_default());
+            }
             data["version"] = json!(1);
             data["ready"] = json!(model.is_some());
             data["model"] = json!(name);
@@ -274,6 +344,71 @@ impl Receiver {
                 count += 1;
                 let lease = json!({"leaseId":v["leaseId"],"generation":v["generation"]});
                 self.leases.insert(p.clone(), lease.clone());
+                if let Some(b) = binding {
+                    if op == "register" {
+                        self.until.store(0, Ordering::Release);
+                        self.until = Arc::default();
+                    }
+                    self.until.store(now() + 22, Ordering::Release);
+                    if self.mobile.as_ref().is_none_or(|j| j.is_finished())
+                        && active()
+                        && let Ok(raw) = call("reserve", lease.clone())
+                        && (raw["idle"] != true || now() >= self.next_settle)
+                    {
+                        let offer = serde_json::from_value::<Offer>(raw).ok();
+                        if offer.is_none() {
+                            self.next_settle = now() + 60;
+                        }
+                        let (dir, instance, link, b, lease, until) = (
+                            dir.to_owned(),
+                            self.instance.clone(),
+                            l.clone(),
+                            b.clone(),
+                            lease.clone(),
+                            self.until.clone(),
+                        );
+                        self.mobile = Some(std::thread::spawn(move || {
+                            let checked = std::cell::Cell::new(0);
+                            let active = || {
+                                let time = now();
+                                if time >= until.load(Ordering::Acquire) {
+                                    return false;
+                                }
+                                if time != checked.get() {
+                                    if !load(&dir).ok().flatten().is_some_and(|s| {
+                                        s.device == link.device
+                                            && s.development.as_ref() == Some(&b)
+                                    }) {
+                                        until.store(0, Ordering::Release);
+                                        return false;
+                                    }
+                                    checked.set(time);
+                                }
+                                true
+                            };
+                            let progress = |mut data: Value| {
+                                if !active() {
+                                    return Err("withdrawn".into());
+                                }
+                                data["leaseId"] = lease["leaseId"].clone();
+                                data["generation"] = lease["generation"].clone();
+                                let op = if data["phase"].is_string() {
+                                    "progress"
+                                } else {
+                                    "dispatchStatus"
+                                };
+                                link.call(&instance, &b.project, op, data)
+                            };
+                            if let Some(offer) = offer {
+                                let _ = b.execute(&dir, &link.origin, offer, active, progress);
+                            } else {
+                                let _ = b.reconcile(&dir, progress);
+                                let _ = b.resend(&dir, progress);
+                                let _ = b.settle(&dir, active);
+                            }
+                        }));
+                    }
+                }
                 if let Some((url, name)) = model
                     .as_ref()
                     .filter(|_| active() && self.job.as_ref().is_none_or(|j| j.is_finished()))
@@ -320,6 +455,12 @@ impl Receiver {
         }
         Ok((count, name.to_owned()))
     }
+}
+fn now() -> u64 {
+    std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs()
 }
 pub fn discover(port: u16) -> Result<Vec<String>> {
     let path = match port {

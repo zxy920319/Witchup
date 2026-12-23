@@ -295,6 +295,20 @@ pub(crate) fn edit_checkout(
 ) -> Result<(String, String)> {
     native::Task::new(Tool::Codex, task)?;
     let package = Package::verify(Tool::Codex)?;
+    let args = write_args()?;
+    let (session, answer) = checkout_turn(
+        root,
+        &package,
+        &args,
+        &format!(
+            "Work only in this checkout. Do not commit or push. If file tools are unavailable and the task asks for one new text file, propose it for separate human review. Return only JSON {{\"new_file\":\"relative/path\",\"text\":\"exact content\"}} in that case. Otherwise give a short report.\n{task}\n"
+        ),
+        |_| Ok(()),
+        live,
+    )?;
+    Ok((session, answer))
+}
+pub(super) fn write_args() -> Result<Vec<&'static str>> {
     let mut args = codex_args();
     let mode = args
         .iter_mut()
@@ -312,14 +326,31 @@ pub(crate) fn edit_checkout(
     }
     args.pop();
     args.extend(["-c", "windows.sandbox='unelevated'", "-"]);
+    Ok(args)
+}
+pub(super) fn checkout_turn(
+    root: &std::path::Path,
+    package: &Package,
+    args: &[&str],
+    input: &str,
+    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    live: impl Fn() -> bool,
+) -> Result<(String, String)> {
     let temp = tempfile::tempdir()?;
     let mut env = environment(&super::package::profile()?)?;
     for k in ["TMP", "TEMP"] {
         env.insert(k.into(), temp.path().to_str().ok_or("invalid temp")?.into());
     }
-    let input = format!(
-        "Work only in this checkout. Do not commit or push. If file tools are unavailable and the task asks for one new text file, propose it for separate human review. Return only JSON {{\"new_file\":\"relative/path\",\"text\":\"exact content\"}} in that case. Otherwise give a short report.\n{task}\n"
-    );
+    if !args.contains(&"--ephemeral") {
+        env.insert(
+            "PATH".into(),
+            format!(
+                r"{};{}\System32\WindowsPowerShell\v1.0;C:\Program Files\Git\cmd",
+                env["PATH"], env["SYSTEMROOT"]
+            ),
+        );
+    }
+    // Fixed arguments only. The prompt travels over stdin.
     let result = Run {
         single_process: false,
         image: package.executable(),
@@ -329,11 +360,50 @@ pub(crate) fn edit_checkout(
         cwd: root,
         timeout: Duration::from_secs(600),
     }
-    .execute(|_| package.recheck(), &live)?;
+    .development_turn(
+        |launch| {
+            package.recheck()?;
+            record(launch)
+        },
+        &live,
+    )?;
+    if quota_exhausted(&result.stdout) {
+        return Err("Codex quota exhausted".into());
+    }
     if result.code != 0 || !live() {
         return Err("Codex did not complete".into());
     }
     checkout_answer(&result.stdout)
+}
+fn quota_exhausted(bytes: &[u8]) -> bool {
+    bytes.split(|&b| b == b'\n').any(|line| {
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return false;
+        };
+        if !matches!(value["type"].as_str(), Some("turn.failed" | "error")) {
+            return false;
+        }
+        let message = value["error"]["message"]
+            .as_str()
+            .or(value["message"].as_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        value["error"]["code"] == "insufficient_quota"
+            || message.contains("usage limit")
+            || message.contains("quota exceeded")
+    })
+}
+#[test]
+fn quota_is_a_blocker_only_on_error_events() {
+    assert!(quota_exhausted(
+        br#"{"type":"turn.failed","error":{"code":"insufficient_quota"}}"#
+    ));
+    assert!(quota_exhausted(
+        br#"{"type":"error","message":"You've hit your usage limit"}"#
+    ));
+    assert!(!quota_exhausted(
+        br#"{"type":"item.completed","message":"quota exceeded"}"#
+    ));
 }
 fn checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
     let mut session = None;
