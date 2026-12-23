@@ -166,6 +166,61 @@ impl TaskTree {
         // A mobile dispatch never grants cleanup rights. Retain the checkout for review.
         Ok(tree)
     }
+    pub(crate) fn checkpoint(&self) -> serde_json::Value {
+        serde_json::json!({"root":self.root,"head":self.head,"branch":self.branch,"marker":self.marker,"identity":self.identity})
+    }
+    pub(crate) fn reopen_mobile(
+        state: &Path,
+        repo: &Path,
+        saved: &serde_json::Value,
+        live: &impl Fn() -> bool,
+    ) -> Result<Self> {
+        if !cfg!(any(debug_assertions, feature = "local-rc")) || !live() || cleanup::blocked(repo) {
+            return Err("scope".into());
+        }
+        let parent = repo.join(".witchup").join("worktrees");
+        let root = PathBuf::from(saved["root"].as_str().ok_or("root")?);
+        if root.parent() != Some(parent.as_path())
+            || !root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|s| s.starts_with("task-"))
+        {
+            return Err("checkout".into());
+        }
+        let mut pins = local_directory(repo)?;
+        pins.extend(local_directory(&parent)?);
+        Ledger::require_idle(state, &pins)?;
+        let location = parent.canonicalize()?;
+        if location != repo.canonicalize()?.join(".witchup").join("worktrees")
+            || state.canonicalize()?.starts_with(&location)
+            || cleanup::exclusions(state)?
+                .iter()
+                .any(|e| e.starts_with(&location) || location.starts_with(e))
+        {
+            return Err("protected parent".into());
+        }
+        allowed(
+            state,
+            &Grant::local(repo, &[state.to_owned()], false)?,
+            repo,
+        )?;
+        pins.extend(local_directory(&repo.join(".git"))?);
+        pins.extend(local_directory(&root)?);
+        let t = Self {
+            repo: repo.into(),
+            root,
+            branch: serde_json::from_value(saved["branch"].clone())?,
+            head: serde_json::from_value(saved["head"].clone())?,
+            marker: serde_json::from_value(saved["marker"].clone())?,
+            identity: serde_json::from_value(saved["identity"].clone())?,
+            until: Instant::now() + Duration::from_secs(900),
+            _pins: pins,
+            _config: config(repo)?,
+        };
+        t.check(live)?;
+        Ok(t)
+    }
     fn prepare_inner(
         state: &Path,
         repo: &Path,

@@ -402,6 +402,10 @@ impl Run<'_> {
                         || (self.args.contains(&"read-only") && self.args.contains(&"--ephemeral")))
                 {
                     65536
+                } else if self.image.ends_with("witchup.exe")
+                    && self.args.last() == Some(&"complete")
+                {
+                    65536
                 } else {
                     2048
                 }

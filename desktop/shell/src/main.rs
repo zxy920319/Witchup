@@ -691,7 +691,7 @@ async fn mobile_development(
             rfd::MessageDialog::new()
                 .set_title("允许手机派发 Codex 任务？")
                 .set_description(format!(
-                    "{remote}\n允许已配对 Hub 的该项目使用本机 Codex 登录。任务与代码上下文会发给 Codex，在独立工作树中自动修改、执行命令并继续，结果摘要回到工单。每次派发无需电脑确认。"
+                    "{remote}\n允许已配对 Hub 的该项目使用本机 Codex 登录。任务与代码上下文会发给 Codex，在独立工作树中自动修改、执行命令并继续，结果摘要和待决问题回到工单。派发时勾选交付可推送新分支、创建草稿 PR，并在人工合并后核验关票。不会自动合并或发布。每次派发无需电脑确认。"
                 ))
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show() == rfd::MessageDialogResult::Yes

@@ -29,6 +29,12 @@ export function stage(r: Run) {
       return r.turn
         ? "开发中 · 第 " + r.turn + " 轮"
         : "正在检查工单 · ticket-rubric";
+    case "needs_input":
+      return "需要你处理 · 请在 Hub 原票回答";
+    case "waiting":
+      return "等待外部条件 · 将自动重试";
+    case "merge":
+      return "等待合并 · 合并后自动核验关票";
     case "review":
       return r.blocked ? "需要处理 · 已回传" : "已回传 · 待核对交付";
     case "done":

@@ -20,7 +20,7 @@ pub(super) fn seal(request: &str, info: &Value) -> Result<Vec<u8>> {
         true,
     )
 }
-fn read(request: &str, blob: &[u8]) -> Result<Value> {
+pub(super) fn read(request: &str, blob: &[u8]) -> Result<Value> {
     Ok(serde_json::from_slice(&crate::coordinator::local_data(
         sha2::Sha256::digest(request.as_bytes()).into(),
         blob,

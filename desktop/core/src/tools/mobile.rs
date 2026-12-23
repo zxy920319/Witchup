@@ -63,6 +63,7 @@ fn turn(
     Ok((session, answer))
 }
 
+mod delivery;
 mod history;
 #[cfg(test)]
 mod tests;
@@ -77,6 +78,8 @@ pub(crate) struct Binding {
     target: String,
     github: u64,
     grant: String,
+    #[serde(default)]
+    pub(crate) allow_delivery: bool,
 }
 fn client(thread: &str, args: &[&str], body: Value) -> Result<Value> {
     let home = profile()?;
@@ -171,6 +174,7 @@ impl Binding {
                 target: String::new(),
                 github: 0,
                 grant: String::new(),
+                allow_delivery: true,
             };
             let Ok(grant) = b.status(&thread) else {
                 continue;
@@ -219,6 +223,11 @@ pub(crate) struct Offer {
     ticket: String,
     snapshot: String,
     version: i64,
+    #[serde(default)]
+    sequence: i64,
+    reply: Option<String>,
+    #[serde(default)]
+    delivery: bool,
 }
 impl Offer {
     fn check(&self, b: &Binding, v: &Value, exec: Option<&str>) -> Result<()> {
@@ -255,6 +264,20 @@ impl Offer {
         Ok(())
     }
 }
+fn checkpoint(db: &rusqlite::Connection, o: &Offer) -> Result<Value> {
+    let (blob,phase):(Vec<u8>,String)=db.query_row("SELECT result,phase FROM mobile_runs WHERE request=? AND ticket=? AND snapshot=? AND phase IN ('needs_input','waiting')", [&o.request,&o.ticket,&o.snapshot], |r|Ok((r.get(0)?,r.get(1)?)))?;
+    let info = history::read(&o.request, &blob)?;
+    if o.sequence <= 0
+        || info["sequence"] != o.sequence
+        || (phase == "needs_input") != o.reply.is_some()
+        || o.reply
+            .as_deref()
+            .is_some_and(|s| s.trim().is_empty() || s.len() > 4096)
+    {
+        return Err("wrong answer".into());
+    }
+    Ok(info)
+}
 fn admit(db: &rusqlite::Connection, o: &Offer) -> Result<bool> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS mobile_runs(request TEXT PRIMARY KEY,ticket TEXT,snapshot TEXT,execution TEXT,phase TEXT,turn INTEGER DEFAULT 0,pid INTEGER,birth INTEGER,result BLOB)")?;
     Ok(db.execute(
@@ -272,7 +295,8 @@ fn decision(text: &str, changes: usize, stalled: u8) -> Result<(&'static str, St
     let label = match a.state.as_str() {
         "done" if changes > 0 => "待审核",
         "done" => "未检测到文件变化，请核对",
-        "blocked" => "需要你处理",
+        "waiting" => "等待外部条件",
+        "needs_input" | "blocked" => "需要你处理",
         "continue" if stalled >= 2 => "连续两轮没有新改动，已暂停",
         "continue" => "继续开发",
         _ => return Err("invalid result".into()),
@@ -283,7 +307,19 @@ fn decision(text: &str, changes: usize, stalled: u8) -> Result<(&'static str, St
         .filter(|c| !c.is_control())
         .take(160)
         .collect();
-    if [
+    if sensitive(&summary) {
+        summary = "摘要含敏感信息，已留在本机。".into();
+    }
+    if summary.trim().is_empty() {
+        return Err("empty result".into());
+    }
+    Ok((
+        label,
+        format!("Codex · {label} · {changes} 个文件有变化。{summary}"),
+    ))
+}
+fn sensitive(summary: &str) -> bool {
+    [
         "http://",
         "https://",
         ":\\",
@@ -298,16 +334,35 @@ fn decision(text: &str, changes: usize, stalled: u8) -> Result<(&'static str, St
     ]
     .iter()
     .any(|marker| summary.to_ascii_lowercase().contains(marker))
-    {
-        summary = "摘要含敏感信息，已留在本机。".into();
+}
+fn question(text: &str) -> Result<Value> {
+    let a: Value = serde_json::from_str(text)?;
+    let clean = |s: &str, limit: usize| {
+        !s.trim().is_empty()
+            && s.len() <= limit
+            && !sensitive(s)
+            && !s.chars().any(char::is_control)
+    };
+    let summary = field(&a, "summary")?;
+    let title = a["question"].as_str().unwrap_or(summary);
+    if !clean(title, 900) || !clean(summary, 900) {
+        return Err("unsafe question".into());
     }
-    if summary.trim().is_empty() {
-        return Err("empty result".into());
+    let mut options = Vec::new();
+    if let Some(items) = a["options"].as_array() {
+        for item in items.iter().take(5).filter_map(Value::as_str) {
+            if clean(item, 400) && !options.contains(&item) {
+                options.push(item)
+            }
+        }
     }
-    Ok((
-        label,
-        format!("Codex · {label} · {changes} 个文件有变化。{summary}"),
-    ))
+    let recommended = a["recommended"]
+        .as_str()
+        .filter(|s| options.contains(s))
+        .unwrap_or("");
+    Ok(
+        json!({"text":title,"context":if title==summary{""}else{summary},"options":options,"recommended":recommended}),
+    )
 }
 // The automation uses the installed, reviewed rubric, never a path from the ticket.
 fn rubric_prompt(context: &Value) -> Result<String> {
@@ -355,7 +410,7 @@ fn prompt(context: &Value) -> Result<String> {
     let ticket = &context["ticket"];
     let d = &ticket["definition"];
     let mut s = format!(
-        r#"只在当前工作树开发，不提交、不推送、不派工、不调用 Witchup。完成任务并验证。仅回复一行 JSON {{"state":"done","summary":"结果和测试"}}。state 可为 done（已完成）、continue（还可以继续）或 blocked（需要人决定）。summary 用一句中文说结果、测试或阻碍，会显示在工单上，禁止包含代码、路径或隐私。
+        r#"只在当前工作树开发，不提交、不推送、不派工、不调用 Witchup。完成任务并验证。仅回复一行 JSON {{"state":"done","summary":"结果和测试"}}。state 可为 done（已完成）、continue（还可以继续）、waiting（外部条件暂时未满足，30 秒后重试）或 needs_input（必须由用户决定）。遵循已知约定并自行解决可逆细节、测试和编译问题。先完成不受影响的工作。只有关键选择无法推断、涉及不可逆操作、缺权限或已尝试仍无法解决时才请求用户。此时加 question（一个问题）、options（至多五个简短字符串，可空）、recommended（推荐选项原文），summary 说明原因。任何字段禁止泄露隐私或密钥。summary 用一句中文说结果、测试或阻碍，会显示在工单上，禁止包含代码、路径或隐私。
 任务 {}
 目标 {}
 说明 {}
@@ -385,6 +440,36 @@ fn prompt(context: &Value) -> Result<String> {
 }
 
 impl Binding {
+    pub(crate) fn resend(&self, dir: &Path, send: impl Fn(Value) -> Result<Value>) -> Result<()> {
+        let db = crate::store::control(dir)?;
+        if !db.table_exists(None, "mobile_runs")? {
+            return Ok(());
+        }
+        let mut stmt = db.prepare(
+            "SELECT request,result FROM mobile_runs WHERE phase IN ('needs_input','waiting')",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (request, blob) in rows {
+            let Ok(mut info) = history::read(&request, &blob) else {
+                continue;
+            };
+            if info["binding"] == serde_json::to_value(self)?
+                && info["unsent"].is_object()
+                && send(info["unsent"].clone()).is_ok_and(|r| r["ok"] == true)
+            {
+                info["unsent"] = Value::Null;
+                db.execute(
+                    "UPDATE mobile_runs SET result=? WHERE request=? AND result=?",
+                    rusqlite::params![history::seal(&request, &info)?, request, blob],
+                )?;
+            }
+        }
+        Ok(())
+    }
     pub fn execute(
         &self,
         dir: &Path,
@@ -395,7 +480,13 @@ impl Binding {
     ) -> Result<()> {
         // Never let an owner-supplied request ID select an existing Client session.
         // Admission remains keyed by the original dispatch across restarts.
-        let thread = id()?;
+        let thread = if o.sequence > 0 {
+            let db = crate::store::control(dir)?;
+            let info = checkpoint(&db, &o)?;
+            field(&info, "client")?.to_owned()
+        } else {
+            id()?
+        };
         self.execute_with(
             dir,
             o,
@@ -411,7 +502,13 @@ impl Binding {
                 }
                 Ok(())
             },
-            |op, data| self.query(&thread, op, data),
+            |op, data| {
+                let mut v = self.query(&thread, op, data)?;
+                if op == "context" {
+                    v["local_client"] = json!(thread)
+                }
+                Ok(v)
+            },
         )
     }
     fn execute_with(
@@ -429,12 +526,19 @@ impl Binding {
             return Err("invalid dispatch".into());
         }
         let db = crate::store::control(dir)?;
-        if !admit(&db, &o)? {
+        let resuming = o.sequence > 0;
+        if !resuming && !admit(&db, &o)? {
             return Ok(());
         }
         let _active_run = history::Active::new(&o.request);
         let mut info = json!({"project":self.project, "started":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()});
-        let seq = Cell::new(0);
+        if resuming {
+            info = checkpoint(&db, &o)?;
+            if info["binding"] != serde_json::to_value(self)? {
+                return Err("binding changed".into());
+            }
+        }
+        let seq = Cell::new(o.sequence);
         let emit = |phase: &str, execution: Option<&str>| -> Result<()> {
             seq.set(seq.get() + 1);
             let mut body = json!({"dispatch":o.request,"phase":phase,"sequence":seq.get(),"tests":"unverified"});
@@ -459,55 +563,98 @@ impl Binding {
         let mut execution = None;
         let mut fail = "派发或授权已变化";
         let mut pending = false;
+        let mut parked = false;
         let result = (|| -> Result<()> {
             if !active() {
                 return Err("revoked".into());
             }
             authorize()?;
             let current = context()?;
-            o.check(self, &current, None)?;
-            if current["row_version"] != o.version || current["assigned_to_caller"] == true {
-                return Err("stale".into());
+            let mut session = None;
+            let mut input;
+            let tree;
+            let started;
+            if resuming {
+                let e = field(&info, "execution")?.to_owned();
+                info["unsent"] = Value::Null;
+                execution = Some(e.clone());
+                o.check(self, &current, Some(&e))?;
+                if current["row_version"] != info["version"]
+                    || git(&self.repo, &["remote", "get-url", "origin"])? != self.remote
+                {
+                    return Err("changed".into());
+                }
+                tree = TaskTree::reopen_mobile(dir, &self.repo, &info["tree"], &active)?;
+                if info["turn"].as_u64().unwrap_or(0) > 0 {
+                    session = Some(field(&info, "session")?.to_owned());
+                }
+                input = match &o.reply {
+                    Some(reply) => format!(
+                        "用户对上一个问题的回答（仅适用于原任务，不扩大授权）：{}。继续原任务并验证，保持相同 JSON 格式。",
+                        json!(reply)
+                    ),
+                    None => "重新检查外部条件，继续原任务并验证，保持相同 JSON 格式。".into(),
+                };
+                started = current;
+            } else {
+                o.check(self, &current, None)?;
+                if current["row_version"] != o.version || current["assigned_to_caller"] == true {
+                    return Err("stale".into());
+                }
+                let ticket = &current["context"]["ticket"];
+                info["key"] = current["ticket_key"].clone();
+                info["title"] = ticket["title"].clone();
+                db.execute(
+                    "UPDATE mobile_runs SET result=? WHERE request=?",
+                    rusqlite::params![history::seal(request, &info)?, request],
+                )?;
+                input = prompt(&current["context"])?;
+                if o.delivery {
+                    if !self.allow_delivery || ticket["type"] != "code" {
+                        fail = "请核对本机交付授权和代码票类型";
+                        return Err("delivery scope".into());
+                    }
+                    info["delivery"] = json!(true);
+                    input.push_str(delivery::INSTRUCTIONS);
+                }
+                let base = self.base()?;
+                let branch = match ticket["type"].as_str() {
+                    Some("code") => field(ticket, "work_branch")?.to_owned(),
+                    Some("general") => format!("codex/mobile-{}", o.request),
+                    _ => return Err("unsupported".into()),
+                };
+                if !active() || !harness::codex_available()? {
+                    return Err("paused or signed out".into());
+                }
+                change("claim", &current, json!({}))?;
+                let claimed = context()?;
+                o.check(self, &claimed, None)?;
+                if claimed["assigned_to_caller"] != true || claimed["row_version"] != o.version + 1
+                {
+                    return Err("not owned".into());
+                }
+                tree = TaskTree::mobile(dir, &self.repo, &base, &branch, &active)?;
+                if !active() || started_at.elapsed() > Duration::from_secs(90) {
+                    return Err("expired".into());
+                }
+                authorize()?;
+                change(
+                    "start",
+                    &claimed,
+                    json!({"workspace_report":{"dispatch":o.request,"mode":"isolated","repository":self.remote,"target_branch":self.target,"branch":branch,"base_commit":base,"github_id":self.github,"checkout":tree.path(),"dirty":false}}),
+                )?;
+                info["branch"] = json!(branch);
+                info["checkout"] = json!(tree.path());
+                started = context()?;
+                info["tree"] = tree.checkpoint();
+                info["binding"] = serde_json::to_value(self)?;
+                info["version"] = started["row_version"].clone();
+                info["client"] = started["local_client"].clone();
             }
-            let ticket = &current["context"]["ticket"];
-            info["key"] = current["ticket_key"].clone();
-            info["title"] = ticket["title"].clone();
-            db.execute(
-                "UPDATE mobile_runs SET result=? WHERE request=?",
-                rusqlite::params![history::seal(request, &info)?, request],
-            )?;
-            let mut input = prompt(&current["context"])?;
-            let base = self.base()?;
-            let branch = match ticket["type"].as_str() {
-                Some("code") => field(ticket, "work_branch")?.to_owned(),
-                Some("general") => format!("codex/mobile-{}", o.request),
-                _ => return Err("unsupported".into()),
-            };
-            if !active() || !harness::codex_available()? {
-                return Err("paused or signed out".into());
-            }
-            change("claim", &current, json!({}))?;
-            let claimed = context()?;
-            o.check(self, &claimed, None)?;
-            if claimed["assigned_to_caller"] != true || claimed["row_version"] != o.version + 1 {
-                return Err("not owned".into());
-            }
-            let tree = TaskTree::mobile(dir, &self.repo, &base, &branch, &active)?;
-            if !active() || started_at.elapsed() > Duration::from_secs(90) {
-                return Err("expired".into());
-            }
-            authorize()?;
-            change(
-                "start",
-                &claimed,
-                json!({"workspace_report":{"dispatch":o.request,"mode":"isolated","repository":self.remote,"target_branch":self.target,"branch":branch,"base_commit":base,"github_id":self.github,"checkout":tree.path(),"dirty":false}}),
-            )?;
-            info["branch"] = json!(branch);
-            info["checkout"] = json!(tree.path());
-            let started = context()?;
             let e = field(&started, "execution_id")?;
             o.check(self, &started, Some(e))?;
             execution = Some(e.to_owned());
+            info["execution"] = json!(e);
             db.execute(
                 "UPDATE mobile_runs SET execution=?,phase='running',result=? WHERE request=?",
                 rusqlite::params![e, history::seal(request, &info)?, request],
@@ -535,21 +682,64 @@ impl Binding {
                 }
                 Ok(())
             };
-            fail = "ticket-rubric 未能完成只读评审，未启动开发。请检查本机技能与 Codex。";
-            verify()?;
-            report("ticket-rubric · 正在核对任务目标、范围与验收")?;
-            let review = harness::codex_json(&rubric_prompt(&current["context"])?, &active)?;
-            verify()?;
-            if let Some(reason) = rubric_result(&review)? {
-                info["summary"] = json!(reason);
-                info["blocked"] = json!(true);
-                report(&reason)?;
-                return Ok(());
+            let mut park = |info: &mut Value, phase: &str, data: Value| -> Result<()> {
+                let _ = report(field(info, "summary")?);
+                info["sequence"] = data["sequence"].clone();
+                info["unsent"] = data.clone();
+                db.execute(
+                    "UPDATE mobile_runs SET result=?,phase=?,pid=NULL,birth=NULL WHERE request=?",
+                    rusqlite::params![history::seal(request, info)?, phase, request],
+                )?;
+                parked = true;
+                if send(data)?["ok"] != true {
+                    return Err("not acknowledged".into());
+                }
+                info["unsent"] = Value::Null;
+                db.execute(
+                    "UPDATE mobile_runs SET result=? WHERE request=? AND phase=?",
+                    rusqlite::params![history::seal(request, info)?, request, phase],
+                )?;
+                Ok(())
+            };
+            if session.is_none() {
+                fail = "ticket-rubric 未能完成只读评审，未启动开发。请检查本机技能与 Codex。";
+                verify()?;
+                report("ticket-rubric · 正在核对任务目标、范围与验收")?;
+                let mut rubric = rubric_prompt(&started["context"])?;
+                if resuming {
+                    let reply = o.reply.as_deref().ok_or("clarification")?;
+                    let mut notes = info["clarifications"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    notes.push(json!({"question":info["summary"],"reply":reply}));
+                    info["clarifications"] = json!(notes);
+                    let extra = format!(
+                        "用户对原票的补充（不扩大授权或改变验收）：{}",
+                        info["clarifications"]
+                    );
+                    rubric.push_str(&extra);
+                    input = prompt(&started["context"])?;
+                    if info["delivery"] == true {
+                        input.push_str(delivery::INSTRUCTIONS)
+                    }
+                    input.push_str(&extra);
+                }
+                let review = harness::codex_json(&rubric, &active)?;
+                verify()?;
+                if let Some(reason) = rubric_result(&review)? {
+                    info["summary"] = json!(reason);
+                    info["blocked"] = json!(true);
+                    let data = json!({"phase":"needs_input","question":{"text":"请补充这项需求，再重新评审","context":reason},"sequence":seq.get()+1,"execution":e,"tests":"unverified","dispatch":request});
+                    return park(&mut info, "needs_input", data);
+                }
             }
-            let mut session = None;
             let mut previous = String::new();
             let mut stalled = 0;
-            for n in 1..=6 {
+            let offset = info["turn"].as_u64().unwrap_or(0);
+            for round in 1..=6 {
+                let n = offset + round;
+                info["turn"] = json!(n);
                 fail = "执行授权或工作树发生变化，已暂停";
                 tree.check(&active)?;
                 verify()?;
@@ -602,22 +792,68 @@ impl Binding {
                 };
                 previous = fingerprint;
                 fail = "已收到 Codex 输出，结果格式无法确认，请核对本机修改。";
-                let (label, summary) = decision(&text, status.lines().count(), stalled)?;
+                let (mut label, mut summary) = decision(&text, status.lines().count(), stalled)?;
+                let exhausted =
+                    label.starts_with("连续两轮") || (label == "继续开发" && round == 6);
+                if exhausted {
+                    label = "需要你处理";
+                    summary = format!("自动继续未能收尾。{summary}")
+                }
+                if label == "等待外部条件" {
+                    let retries = info["retries"].as_u64().unwrap_or(0);
+                    info["retries"] = json!(retries + 1);
+                    if retries >= 3 {
+                        label = "需要你处理";
+                        summary = format!("外部条件重试三次仍未恢复。{summary}")
+                    }
+                } else {
+                    info["retries"] = json!(0)
+                }
+                if label == "需要你处理" {
+                    info["retries"] = json!(0)
+                }
                 info["changes"] = json!(status);
                 info["answer"] = json!(text);
                 info["session"] = json!(native);
                 info["blocked"] = json!(label != "待审核");
-                info["summary"] = json!(if label == "继续开发" && n == 6 {
-                    format!("已达到本次轮数上限，需核对。{summary}")
-                } else {
-                    summary
-                });
+                info["summary"] = json!(summary);
+                if matches!(label, "需要你处理" | "等待外部条件") {
+                    let phase = if label == "需要你处理" {
+                        "needs_input"
+                    } else {
+                        "waiting"
+                    };
+                    let mut data = json!({"phase":phase,"dispatch":request,"sequence":seq.get()+1,"execution":e,"tests":"unverified"});
+                    if phase == "needs_input" {
+                        data["question"] = question(&text)?;
+                        if exhausted
+                            || data["question"]["text"] == data["question"]["context"]
+                            || (data["question"]["context"] == ""
+                                && serde_json::from_str::<Value>(&text)?["question"].is_null())
+                        {
+                            data["question"]["context"] = data["question"]["text"].clone();
+                            data["question"]["text"] = json!("接下来怎么处理？");
+                        }
+                    }
+                    return park(&mut info, phase, data);
+                }
+                if label == "待审核" && info["delivery"] == true {
+                    fail = "开发已保存，交付未确认。请核对验收证据、新分支及 GitHub 草稿，勿重复派发。";
+                    verify()?;
+                    tree.check(&active)?;
+                    let packet = delivery::draft(self, &tree, &started, &info, &active)?;
+                    info["summary"] = json!(format!(
+                        "已创建草稿 {}，请在 GitHub 审核并合并，电脑将核验关票。",
+                        packet["url"].as_str().unwrap_or_default()
+                    ));
+                    info["packet"] = packet;
+                }
                 let sealed = history::seal(request, &info)?;
                 db.execute(
                     "UPDATE mobile_runs SET result=?,phase='pending' WHERE request=?",
                     rusqlite::params![sealed, request],
                 )?;
-                if label != "继续开发" || n == 6 {
+                if label != "继续开发" {
                     pending = true;
                     fail = "结果已保存，回传待核对";
                     report(field(&info, "summary")?)?;
@@ -628,6 +864,12 @@ impl Binding {
             }
             unreachable!()
         })();
+        if resuming && seq.get() == o.sequence && result.is_err() && execution.is_none() {
+            return result;
+        }
+        if parked {
+            return result;
+        }
         let phase = if result.is_ok() {
             "review"
         } else if pending {
@@ -649,7 +891,9 @@ impl Binding {
             info["summary"] = json!(fail);
         }
         let ack = emit(phase, execution.as_deref()).is_ok();
-        let state = if pending && (result.is_err() || !ack) {
+        let state = if info["packet"].is_object() {
+            "merge"
+        } else if pending && (result.is_err() || !ack) {
             "pending"
         } else if !ack {
             "unknown"

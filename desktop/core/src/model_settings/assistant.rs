@@ -257,6 +257,7 @@ pub struct Receiver {
     mobile: Option<std::thread::JoinHandle<()>>,
     until: Arc<AtomicU64>,
     enabled: bool,
+    next_settle: u64,
 }
 impl Receiver {
     pub fn allow_development(&mut self, enabled: bool) {
@@ -328,6 +329,10 @@ impl Receiver {
                 .as_ref()
                 .filter(|b| self.enabled && b.project == p);
             data["development"] = json!(binding.is_some());
+            if let Some(b) = binding {
+                data["delivery"] = json!(b.allow_delivery);
+                data["computer"] = json!(std::env::var("COMPUTERNAME").unwrap_or_default());
+            }
             data["version"] = json!(1);
             data["ready"] = json!(model.is_some());
             data["model"] = json!(name);
@@ -348,8 +353,12 @@ impl Receiver {
                     if self.mobile.as_ref().is_none_or(|j| j.is_finished())
                         && active()
                         && let Ok(raw) = call("reserve", lease.clone())
-                        && let Ok(offer) = serde_json::from_value::<Offer>(raw)
+                        && (raw["idle"] != true || now() >= self.next_settle)
                     {
+                        let offer = serde_json::from_value::<Offer>(raw).ok();
+                        if offer.is_none() {
+                            self.next_settle = now() + 60;
+                        }
                         let (dir, instance, link, b, lease, until) = (
                             dir.to_owned(),
                             self.instance.clone(),
@@ -377,14 +386,20 @@ impl Receiver {
                                 }
                                 true
                             };
-                            let _ = b.execute(&dir, &link.origin, offer, active, |mut data| {
+                            let progress = |mut data: Value| {
                                 if !active() {
                                     return Err("withdrawn".into());
                                 }
                                 data["leaseId"] = lease["leaseId"].clone();
                                 data["generation"] = lease["generation"].clone();
                                 link.call(&instance, &b.project, "progress", data)
-                            });
+                            };
+                            if let Some(offer) = offer {
+                                let _ = b.execute(&dir, &link.origin, offer, active, progress);
+                            } else {
+                                let _ = b.resend(&dir, progress);
+                                let _ = b.settle(&dir, active);
+                            }
                         }));
                     }
                 }
