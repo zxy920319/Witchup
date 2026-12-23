@@ -371,3 +371,43 @@ it("does not include existing cleanup in the default enable action", async () =>
   );
   w.unmount();
 });
+
+it("offers a voluntary Star only after a successful deletion, once across visits", async () => {
+  const { w, click } = await screen();
+  expect(w.find(".star-note").exists()).toBe(false);
+  call.mockResolvedValueOnce(null);
+  await click("删除工作树");
+  expect(w.find(".star-note").exists()).toBe(false);
+  call.mockRejectedValueOnce("删除失败");
+  await click("删除工作树");
+  expect(w.find(".star-note").exists()).toBe(false);
+  await click("删除工作树");
+  expect(w.get(".star-note").text()).toContain("GitHub Star");
+  expect(call).not.toHaveBeenCalledWith("open_witchup_repository");
+  await click("关闭提示");
+  expect(w.find(".star-note").exists()).toBe(false);
+  w.unmount();
+  const next = await screen();
+  await next.click("删除工作树");
+  expect(next.w.find(".star-note").exists()).toBe(false);
+  next.w.unmount();
+});
+it.each([0, 1])(
+  "offers a Star only for a nonempty batch deletion (%i removed)",
+  async (removed) => {
+    const { w, click } = await screen();
+    await click("选择此组");
+    call.mockResolvedValueOnce({
+      ...data,
+      outcome: { removed, bytes: 42, skips: [] },
+    });
+    await click("删除所选");
+    expect(w.find(".star-note").exists()).toBe(removed > 0);
+    if (removed) {
+      await click("GitHub Star");
+      expect(call).toHaveBeenLastCalledWith("open_witchup_repository");
+      expect(w.find(".star-note").exists()).toBe(false);
+    }
+    w.unmount();
+  },
+);

@@ -2,6 +2,7 @@
 import { computed, ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
+import ProjectStar from "./ProjectStar.vue";
 import AskIcon from "./AskIcon.vue";
 type Item = {
   kind?: string;
@@ -328,6 +329,17 @@ async function tick() {
   }
 }
 onUnmounted(() => clearInterval(timer));
+const showStar = ref(false);
+function offerStarOnce() {
+  const key = "workspace-star-offered";
+  try {
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(key, "1");
+    showStar.value = true;
+  } catch {
+    // A storage failure must never turn a successful deletion into an error.
+  }
+}
 async function run(action: string, values: string[] = []) {
   if (busy.value) return;
   busy.value = action;
@@ -395,6 +407,11 @@ async function run(action: string, values: string[] = []) {
             o.skips.length +
             " 个。";
       }
+      if (
+        action === "remove" ||
+        (action === "discard" && (result.outcome?.removed ?? 0) > 0)
+      )
+        offerStarOnce();
       if (action === "remove")
         notice.value = "已删除所选目录，详情见回收记录。";
       if (action === "outputs")
@@ -533,6 +550,11 @@ onMounted(() => {
           : notice
       }}
     </p>
+    <div v-if="showStar" class="star-note" role="status">
+      <span>WuMode 帮你省了时间？欢迎在 GitHub 上给项目点个 Star。</span>
+      <ProjectStar @opened="showStar = false" />
+      <button type="button" @click="showStar = false">关闭提示</button>
+    </div>
     <button
       v-if="data.outcome && !busy && tab !== '回收记录'"
       @click="changeTab('回收记录')"
@@ -1014,6 +1036,20 @@ onMounted(() => {
   </main>
 </template>
 <style scoped>
+.star-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #f3efff;
+  color: #483677;
+  border-radius: 10px;
+}
+.star-note span {
+  flex: 1 1 240px;
+}
+
 .breakdown {
   display: flex;
   flex-wrap: wrap;

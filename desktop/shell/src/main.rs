@@ -1490,6 +1490,26 @@ fn distribution_ready() -> bool {
     }
 }
 #[tauri::command]
+fn open_witchup_repository(window: tauri::WebviewWindow) -> Result<(), ()> {
+    if !matches!(window.label(), "main" | "worktrees") || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    let result = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            windows_sys::w!("open"),
+            windows_sys::w!("https://github.com/zxy920319/Witchup"),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if (result as isize) <= 32 {
+        return Err(());
+    }
+    Ok(())
+}
+#[tauri::command]
 fn quit_desktop(window: tauri::WebviewWindow) {
     if window.label() == "main" && window.is_visible().unwrap_or(false) {
         tray_action(window.app_handle(), "exit");
@@ -1951,6 +1971,7 @@ fn main() {
             invalidate_binding,
             recheck_binding,
             revoke_monitor,
+            open_witchup_repository,
             quit_desktop,
             processes::read_processes,
             processes::process_action,
