@@ -539,11 +539,15 @@ impl Binding {
             }
         }
         let seq = Cell::new(o.sequence);
+        let codex_thread = std::cell::RefCell::new(info["session"].clone());
         let emit = |phase: &str, execution: Option<&str>| -> Result<()> {
             seq.set(seq.get() + 1);
             let mut body = json!({"dispatch":o.request,"phase":phase,"sequence":seq.get(),"tests":"unverified"});
             if let Some(e) = execution {
                 body["execution"] = json!(e)
+            }
+            if codex_thread.borrow().is_string() {
+                body["codexThread"] = codex_thread.borrow().clone()
             }
             if send(body)?["ok"] != true {
                 return Err("not acknowledged".into());
@@ -815,6 +819,7 @@ impl Binding {
                 info["changes"] = json!(status);
                 info["answer"] = json!(text);
                 info["session"] = json!(native);
+                *codex_thread.borrow_mut() = json!(native);
                 info["blocked"] = json!(label != "待审核");
                 info["summary"] = json!(summary);
                 if matches!(label, "需要你处理" | "等待外部条件") {
@@ -824,6 +829,7 @@ impl Binding {
                         "waiting"
                     };
                     let mut data = json!({"phase":phase,"dispatch":request,"sequence":seq.get()+1,"execution":e,"tests":"unverified"});
+                    data["codexThread"] = json!(native);
                     if phase == "needs_input" {
                         data["question"] = question(&text)?;
                         if exhausted
