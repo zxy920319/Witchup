@@ -286,7 +286,7 @@ function locate(id: string) {
             !visible?.length &&
             !mobile.length &&
             !dev.active.length &&
-            !(view===0 && dev.rows.some(r=>r.phase==="done")) &&
+            !(view === 0 && dev.rows.some((r) => r.phase === 'done')) &&
             !dev.error
           "
           class="wu-row"

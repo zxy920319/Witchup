@@ -7,10 +7,22 @@ defineProps<{ run: Run }>();
     <div class="wu-grow">
       <b
         >{{ run.title || "Hub 开发任务" }} ·
-        {{ run.key || run.branch || "请求 " + run.request.slice(0,8) }}</b
+        {{ run.key || run.branch || "请求 " + run.request.slice(0, 8) }}</b
       >
       <p class="stage">Codex · {{ stage(run) }}</p>
-      <p v-if="run.summary && !running(run) && !(run.phase==='done' && run.dispatchPhase==='failed')">{{ run.phase === "done" ? run.summary.replace(/^Codex · 待审核 · /, "执行结果 · ") : run.summary }}</p>
+      <p
+        v-if="
+          run.summary &&
+          !running(run) &&
+          !(run.phase === 'done' && run.dispatchPhase === 'failed')
+        "
+      >
+        {{
+          run.phase === "done"
+            ? run.summary.replace(/^Codex · 待审核 · /, "执行结果 · ")
+            : run.summary
+        }}
+      </p>
       <p v-if="run.phase === 'review' && !run.blocked">
         在 Hub 原票核对 PR、合并和验收。关票后点击「刷新」。
       </p>
@@ -19,7 +31,9 @@ defineProps<{ run: Run }>();
         <p v-if="run.started">
           {{ new Date(run.started * 1000).toLocaleString("zh-CN") }}
         </p>
-        <p v-if="run.phase==='done' && run.dispatchPhase==='failed'">原派发记录 · {{run.summary}}</p>
+        <p v-if="run.phase === 'done' && run.dispatchPhase === 'failed'">
+          原派发记录 · {{ run.summary }}
+        </p>
         <p v-if="run.branch">分支 {{ run.branch }}</p>
         <p v-if="run.checkout">工作树 {{ run.checkout }}</p>
         <pre v-if="run.changes">{{ run.changes }}</pre>

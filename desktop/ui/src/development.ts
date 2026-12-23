@@ -10,7 +10,7 @@ export type Run = {
   key?: string;
   project?: string;
   phase: string;
-  dispatchPhase?:string;
+  dispatchPhase?: string;
   turn: number;
   started?: number;
   summary?: string;
@@ -32,7 +32,9 @@ export function stage(r: Run) {
     case "review":
       return r.blocked ? "需要处理 · 已回传" : "已回传 · 待核对交付";
     case "done":
-      return r.dispatchPhase==="failed" ? "已关票 · 原派发失败，后续已收尾" : "已关票";
+      return r.dispatchPhase === "failed"
+        ? "已关票 · 原派发失败，后续已收尾"
+        : "已关票";
     case "pending":
       return "已保存 · 回执待核对";
     case "failed":
