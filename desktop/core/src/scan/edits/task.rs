@@ -125,7 +125,7 @@ impl TaskTree {
         confirm: impl FnOnce(&str) -> bool,
         live: impl Fn() -> bool,
     ) -> Result<Self> {
-        Self::prepare_inner(state, repo, parent, confirm, live, false, None)
+        Self::prepare_inner(state, repo, parent, |m| Ok(confirm(m)), live, false, None)
     }
     /// Only create and record the location. This grants no editing or deletion rights.
     pub fn prepare_delegated(
@@ -135,7 +135,7 @@ impl TaskTree {
         live: impl Fn() -> bool,
     ) -> Result<PathBuf> {
         let parent = repo.join(".witchup").join("worktrees");
-        let tree = Self::prepare_inner(state, repo, &parent, confirm, live, true, None)?;
+        let tree = Self::prepare_inner(state, repo, &parent, |m| Ok(confirm(m)), live, true, None)?;
         crate::review::CheckoutRemoval::created(state, &tree.root, repo, tree.identity)?;
         Ok(tree.root)
     }
@@ -144,6 +144,7 @@ impl TaskTree {
         repo: &Path,
         base: &str,
         branch: &str,
+        claim: impl FnOnce() -> Result<()>,
         live: impl Fn() -> bool,
     ) -> Result<Self> {
         let parent = repo.join(".witchup").join("worktrees");
@@ -158,7 +159,7 @@ impl TaskTree {
             state,
             repo,
             &parent,
-            |_| true,
+            |_| claim().map(|_| true),
             live,
             true,
             Some((base, branch)),
@@ -225,7 +226,7 @@ impl TaskTree {
         state: &Path,
         repo: &Path,
         parent: &Path,
-        confirm: impl FnOnce(&str) -> bool,
+        confirm: impl FnOnce(&str) -> Result<bool>,
         live: impl Fn() -> bool,
         nested: bool,
         mobile: Option<(&str, &str)>,
@@ -279,6 +280,9 @@ impl TaskTree {
                 return Err("invalid mobile baseline".into());
             }
             git(repo, &["check-ref-format", "--branch", name])?;
+            if !git(repo, &["branch", "--list", name])?.is_empty() {
+                return Err("branch exists".into());
+            }
             name.to_owned()
         } else {
             format!("codex/task-{id}")
@@ -288,7 +292,7 @@ impl TaskTree {
         if !confirm(&format!(
             "从已提交版本 {head} 建立本机任务分支 {branch}？\n{}\n{target}\n不带入未提交修改，不推送。",
             repo.display()
-        )) || !live()
+        ))? || !live()
             || root.try_exists()?
             || git(repo, &["rev-parse", "HEAD"])? != head
         {

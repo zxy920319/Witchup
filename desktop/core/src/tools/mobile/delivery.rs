@@ -476,7 +476,30 @@ fn draft_and_merge_receipt_in_disposable_checkout() -> Result<()> {
     };
     let e = id()?;
     let branch = "codex/test";
-    let tree = TaskTree::mobile(&state, &b.repo, &base, branch, || true)?;
+    assert!(
+        TaskTree::mobile(
+            &state,
+            &b.repo,
+            &base,
+            branch,
+            || Err("claim denied".into()),
+            || true
+        )
+        .is_err()
+    );
+    assert!(git(&b.repo, &["branch", "--list", branch])?.is_empty());
+    let tree = TaskTree::mobile(&state, &b.repo, &base, branch, || Ok(()), || true)?;
+    assert!(
+        TaskTree::mobile(
+            &state,
+            &b.repo,
+            &base,
+            branch,
+            || panic!("existing branch must fail before claim"),
+            || true
+        )
+        .is_err()
+    );
     std::fs::write(tree.path().join("first.txt"), "first\n")?;
     let ctx = json!({"execution_id":e,"ticket_key":"TEST-001","row_version":3,"state":"in_progress","assigned_to_caller":true,"ticket_id":o.ticket,"snapshot_id":o.snapshot,"device_id":b.device,"context":{"leaf":true,"ready":true,"dependencies":[],"repository":{"canonical_url":remote,"integration_branch":"main"},"ticket":{"project_id":b.project,"id":o.ticket,"title":"fixture","type":"code","target_branch":"main","work_branch":branch,"definition":{"acceptance":[{"id":"AC-1"}]}}}});
     let answer = json!({"passed":true,"state":"done","files":["first.txt"],"evidence":{"AC-1":"verified first"}});
