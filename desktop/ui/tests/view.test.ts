@@ -2,6 +2,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import {useDevelopment} from "../src/development";
 import App from "../src/App.vue";
 import { useInventory } from "../src/inventory";
 
@@ -683,6 +684,33 @@ it("uses one map and combines file filters", async () => {
   view.unmount();
 });
 
+it("shows Hub development in progress, pending delivery and searchable closed history", async () => {
+  const run = { key: "WI-101", title: "测试派发", request:"req", ticket:"abc", turn:2, phase:"running" };
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([run]);
+  const view=mount(App);
+  await flushPromises();
+  await view.get("[data-tasks]").trigger("click");
+  await flushPromises();
+  const tabs=view.findAll(".wu-tabs button");
+  await tabs[1].trigger("click");
+  expect(view.text()).toContain("第 2 轮");
+  const dev=useDevelopment();
+  dev.rows=[{...run,phase:"review",summary:"已修改两个文件"}];
+  await flushPromises();
+  expect(view.text()).toContain("待核对交付");
+  expect(view.text()).toContain("已修改两个文件");
+  dev.rows=[{...run,phase:"done"}];
+  await tabs[2].trigger("click");
+  await view.get("[data-filter]").setValue("wi-101");
+  expect(view.text()).toContain("已关票");
+  dev.rows=[{...run,phase:"done",dispatchPhase:"failed",summary:"原派发失败"}];
+  await flushPromises();
+  expect(view.text()).toContain("已关票 · 原派发失败，后续已收尾");
+  await view.get("[data-filter]").setValue("wi-999");
+  expect(view.text()).not.toContain("测试派发");
+  view.unmount();
+});
+
 it("filters receipts locally and decrypts only an explicitly opened result", async () => {
   const task = {
     tool: "dsh",
@@ -719,6 +747,7 @@ it("filters receipts locally and decrypts only an explicitly opened result", asy
     "snapshot",
     "scans",
     "recent_tasks",
+    "development_history",
   ]);
   await view.get('[aria-label="记录筛选"]').setValue("pending");
   expect(view.text()).toContain("2 条回执待同步");

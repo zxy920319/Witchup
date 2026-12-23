@@ -275,8 +275,8 @@ onUnmounted(() => {
         </button>
       </div>
       <div v-if="link && (link.development || (verified && connected && !paused))">
-        <p v-if="link.development">允许手机派发 Codex 任务 · {{ link.development }}</p>
-        <p v-else>选择一个项目，允许手机派发后由本机 Codex 自动开发和继续。</p>
+        <p v-if="link.development">已允许 Hub 派发 · {{ link.development }}</p>
+        <p v-else>选择本机 Git 仓库后，在 Hub 工单选择这台电脑和 Codex。执行进度和结果可在任务中心查看。</p>
         <button class="outline" :disabled="configuring || busy" @click="configureDevelopment">
           {{ configuring ? "正在核对…" : link.development ? "关闭手机开发授权" : "选择开发仓库" }}
         </button>

@@ -360,7 +360,7 @@ pub(super) fn checkout_turn(
         cwd: root,
         timeout: Duration::from_secs(600),
     }
-    .execute(
+    .development_turn(
         |launch| {
             package.recheck()?;
             record(launch)

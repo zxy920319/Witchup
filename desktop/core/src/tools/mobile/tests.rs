@@ -168,6 +168,16 @@ fn mobile_receipt_survives_reopen() -> Result<()> {
     };
     assert!(admit(&crate::store::control(state.path())?, &o)?);
     assert!(!admit(&crate::store::control(state.path())?, &o)?);
+    assert_eq!(history(state.path(), None)?[0]["phase"], "unknown");
+    let info = json!({"summary":"result","answer":"private","changes":" M test.rs"});
+    crate::store::control(state.path())?.execute(
+        "UPDATE mobile_runs SET result=?,phase='review'",
+        [history::seal(&o.request, &info)?],
+    )?;
+    let rows = history(state.path(), None)?;
+    assert_eq!(rows[0]["summary"], "result");
+    assert_eq!(rows[0]["phase"], "review");
+    assert!(!rows.to_string().contains("private"));
     Ok(())
 }
 #[test]

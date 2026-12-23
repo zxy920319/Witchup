@@ -641,6 +641,26 @@ fn assistant_pause(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), (
     Ok(())
 }
 #[tauri::command]
+async fn development_history(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    sync: bool,
+) -> Result<serde_json::Value, String> {
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || state.job.lock().unwrap().quitting
+    {
+        return Err("unavailable".into());
+    }
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        witchup_core::model_settings::assistant::development_history(&dir, sync)
+    })
+    .await
+    .map_err(|_| "unavailable".to_string())?
+    .map_err(|_| "unavailable".to_string())
+}
+#[tauri::command]
 async fn mobile_development(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
@@ -1925,7 +1945,7 @@ fn main() {
             optional_versions,
             access_status,
             local_models,
-            assistant_boards, assistant_pause, assistant_connection, mobile_development,
+            assistant_boards, assistant_pause, assistant_connection, mobile_development, development_history,
             show_tray_menu, codex_available, ai_catalog, model_settings_read,
             model_settings_update,
             invalidate_binding,

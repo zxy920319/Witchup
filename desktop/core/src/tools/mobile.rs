@@ -63,8 +63,10 @@ fn turn(
     Ok((session, answer))
 }
 
+mod history;
 #[cfg(test)]
 mod tests;
+pub(crate) use history::history;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Binding {
@@ -430,6 +432,8 @@ impl Binding {
         if !admit(&db, &o)? {
             return Ok(());
         }
+        let _active_run = history::Active::new(&o.request);
+        let mut info = json!({"project":self.project, "started":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()});
         let seq = Cell::new(0);
         let emit = |phase: &str, execution: Option<&str>| -> Result<()> {
             seq.set(seq.get() + 1);
@@ -466,6 +470,12 @@ impl Binding {
                 return Err("stale".into());
             }
             let ticket = &current["context"]["ticket"];
+            info["key"] = current["ticket_key"].clone();
+            info["title"] = ticket["title"].clone();
+            db.execute(
+                "UPDATE mobile_runs SET result=? WHERE request=?",
+                rusqlite::params![history::seal(request, &info)?, request],
+            )?;
             let mut input = prompt(&current["context"])?;
             let base = self.base()?;
             let branch = match ticket["type"].as_str() {
@@ -492,13 +502,15 @@ impl Binding {
                 &claimed,
                 json!({"workspace_report":{"dispatch":o.request,"mode":"isolated","repository":self.remote,"target_branch":self.target,"branch":branch,"base_commit":base,"github_id":self.github,"checkout":tree.path(),"dirty":false}}),
             )?;
+            info["branch"] = json!(branch);
+            info["checkout"] = json!(tree.path());
             let started = context()?;
             let e = field(&started, "execution_id")?;
             o.check(self, &started, Some(e))?;
             execution = Some(e.to_owned());
             db.execute(
-                "UPDATE mobile_runs SET execution=?,phase='running' WHERE request=?",
-                [e, request],
+                "UPDATE mobile_runs SET execution=?,phase='running',result=? WHERE request=?",
+                rusqlite::params![e, history::seal(request, &info)?, request],
             )?;
             let verify = || -> Result<()> {
                 if !active() {
@@ -529,6 +541,8 @@ impl Binding {
             let review = harness::codex_json(&rubric_prompt(&current["context"])?, &active)?;
             verify()?;
             if let Some(reason) = rubric_result(&review)? {
+                info["summary"] = json!(reason);
+                info["blocked"] = json!(true);
                 report(&reason)?;
                 return Ok(());
             }
@@ -564,7 +578,12 @@ impl Binding {
                         Ok(())
                     },
                     live,
-                )?;
+                ).inspect_err(|err| {
+                    if err.to_string()=="excessive output" {
+                        fail="Codex 输出超出限制，结果未确认。请核对工作树和测试，不要重复派发。";
+                    }
+                })?;
+                fail = "已收到 Codex 输出，工作树或 Hub 执行状态未能核实。";
                 tree.check(&active)?;
                 verify()?;
                 let status = git(
@@ -582,14 +601,18 @@ impl Binding {
                     0
                 };
                 previous = fingerprint;
+                fail = "已收到 Codex 输出，结果格式无法确认，请核对本机修改。";
                 let (label, summary) = decision(&text, status.lines().count(), stalled)?;
-                let sealed = crate::coordinator::local_data(
-                    sha2::Sha256::digest(request.as_bytes()).into(),
-                    &serde_json::to_vec(
-                        &json!({"answer":text,"changes":status,"branch":branch,"summary":summary}),
-                    )?,
-                    true,
-                )?;
+                info["changes"] = json!(status);
+                info["answer"] = json!(text);
+                info["session"] = json!(native);
+                info["blocked"] = json!(label != "待审核");
+                info["summary"] = json!(if label == "继续开发" && n == 6 {
+                    format!("已达到本次轮数上限，需核对。{summary}")
+                } else {
+                    summary
+                });
+                let sealed = history::seal(request, &info)?;
                 db.execute(
                     "UPDATE mobile_runs SET result=?,phase='pending' WHERE request=?",
                     rusqlite::params![sealed, request],
@@ -597,11 +620,7 @@ impl Binding {
                 if label != "继续开发" || n == 6 {
                     pending = true;
                     fail = "结果已保存，回传待核对";
-                    report(&if label == "继续开发" {
-                        format!("已达到本次轮数上限，需核对。{summary}")
-                    } else {
-                        summary
-                    })?;
+                    report(field(&info, "summary")?)?;
                     return Ok(());
                 }
                 session = Some(native);
@@ -626,9 +645,21 @@ impl Binding {
         {
             let _ = change("report", &v, json!({"execution_id":e,"summary":fail}));
         }
-        if emit(phase, execution.as_deref()).is_ok() {
-            db.execute("UPDATE mobile_runs SET phase=? WHERE request=? AND (phase!='pending' OR ?='review')",[phase,request,phase])?;
+        if result.is_err() && !pending {
+            info["summary"] = json!(fail);
         }
+        let ack = emit(phase, execution.as_deref()).is_ok();
+        let state = if pending && (result.is_err() || !ack) {
+            "pending"
+        } else if !ack {
+            "unknown"
+        } else {
+            phase
+        };
+        db.execute(
+            "UPDATE mobile_runs SET phase=?,result=? WHERE request=?",
+            rusqlite::params![state, history::seal(request, &info)?, request],
+        )?;
         result
     }
 }

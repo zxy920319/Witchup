@@ -107,6 +107,14 @@ fn target(input: &str) -> Result<(String, String)> {
     Ok((u.origin().ascii_serialization(), project))
 }
 pub type Status = Value;
+pub fn development_history(dir: &Path, sync: bool) -> Result<Value> {
+    let binding = if sync {
+        load(dir)?.and_then(|l| l.development)
+    } else {
+        None
+    };
+    crate::tools::mobile::history(dir, binding.as_ref())
+}
 pub fn development(
     dir: &Path,
     device: &str,

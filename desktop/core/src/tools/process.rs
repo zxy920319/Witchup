@@ -291,6 +291,7 @@ fn drain(
     pipe: &mut io::PipeReader,
     buffer: Option<&mut Vec<u8>>,
     total: &mut usize,
+    limit: usize,
 ) -> Result<bool> {
     let mut n = 0;
     if unsafe {
@@ -316,7 +317,7 @@ fn drain(
     let mut bytes = [0; 8192];
     let len = pipe.read(&mut bytes[..(n as usize).min(8192)])?;
     *total += len;
-    if *total > 1024 * 1024 {
+    if *total > limit {
         return Err("excessive output".into());
     }
     if let Some(b) = buffer {
@@ -348,6 +349,14 @@ impl Run<'_> {
     ) -> Result<Output> {
         self.observed(record, live, || Ok(()), None)
     }
+    // A single Codex JSONL tool event can contain several MB of build output.
+    pub(super) fn development_turn(
+        self,
+        record: impl FnOnce(Launch) -> Result<()>,
+        live: impl Fn() -> bool,
+    ) -> Result<Output> {
+        self.create_child(record, live, || Ok(()), None, None, 8 * 1024 * 1024)
+    }
     pub(super) fn observed(
         self,
         record: impl FnOnce(Launch) -> Result<()>,
@@ -355,7 +364,7 @@ impl Run<'_> {
         running: impl FnOnce() -> Result<()>,
         approval: Option<dsh_env::LocalInput>,
     ) -> Result<Output> {
-        self.create_child(record, live, running, None, approval)
+        self.create_child(record, live, running, None, approval, 1024 * 1024)
     }
     fn launch(
         self,
@@ -364,7 +373,7 @@ impl Run<'_> {
         running: impl FnOnce() -> Result<()>,
         isolation: Option<&witchup_file_worker::RuntimeProbe>,
     ) -> Result<Output> {
-        self.create_child(record, live, running, isolation, None)
+        self.create_child(record, live, running, isolation, None, 1024 * 1024)
     }
     fn create_child(
         self,
@@ -373,6 +382,7 @@ impl Run<'_> {
         running: impl FnOnce() -> Result<()>,
         isolation: Option<&witchup_file_worker::RuntimeProbe>,
         approval: Option<dsh_env::LocalInput>,
+        stdout_limit: usize,
     ) -> Result<Output> {
         if approval.is_some()
             && (!self.single_process
@@ -571,8 +581,13 @@ impl Run<'_> {
                     // below has verified that the owned job is empty.
                     return Err(Interrupted(id).into());
                 }
-                let more = drain(&mut output, Some(&mut stdout), &mut bytes)?
-                    | drain(&mut diagnostic, Some(&mut messages), &mut diagnostics)?;
+                let more = drain(&mut output, Some(&mut stdout), &mut bytes, stdout_limit)?
+                    | drain(
+                        &mut diagnostic,
+                        Some(&mut messages),
+                        &mut diagnostics,
+                        1024 * 1024,
+                    )?;
                 if more {
                     continue;
                 }
@@ -583,8 +598,13 @@ impl Run<'_> {
                             std::thread::sleep(Duration::from_millis(10));
                             continue;
                         }
-                        if drain(&mut output, Some(&mut stdout), &mut bytes)?
-                            | drain(&mut diagnostic, Some(&mut messages), &mut diagnostics)?
+                        if drain(&mut output, Some(&mut stdout), &mut bytes, stdout_limit)?
+                            | drain(
+                                &mut diagnostic,
+                                Some(&mut messages),
+                                &mut diagnostics,
+                                1024 * 1024,
+                            )?
                         {
                             continue;
                         }
@@ -639,6 +659,7 @@ mod tests {
         eprintln!("diagnostics-only");
         match input.as_str() {
             "block" => std::thread::sleep(Duration::from_secs(8)),
+            "tool-event" => print!("{}", "a".repeat(2 * 1024 * 1024)),
             "overflow" => print!("{}", "a".repeat(1024 * 1024 + 1)),
             "ok" => println!("received"),
             "child" => {
@@ -758,6 +779,8 @@ mod tests {
         let output = String::from_utf8(denied.stdout)?;
         assert_eq!(denied.code, 0, "{output}");
         assert!(output.contains("child refused"));
+        let large = run(b"tool-event", 10000).development_turn(|_| Ok(()), || true)?;
+        assert!(large.stdout.len() >= 2 * 1024 * 1024);
         let err = run(b"overflow", 5000)
             .execute(|_| Ok(()), || true)
             .err()
