@@ -153,6 +153,21 @@ beforeEach(() => {
   mock.mockReset();
   setActivePinia(createPinia());
 });
+it("keeps reports, observation and saved results in the sidebar without text editing", async () => {
+  mock.mockResolvedValueOnce(init).mockResolvedValueOnce([]);
+  const view = mount(App);
+  try {
+    await flushPromises();
+    const rail = view.get("aside.wu-rail");
+    expect(rail.find("[data-editor]").exists()).toBe(false);
+    expect(rail.text()).not.toContain("文本编辑");
+    expect(rail.get("button[data-report]").text()).toContain("巡检与报告");
+    expect(rail.get("button[data-observe]").text()).toBe("授权观察");
+    expect(rail.get("button[data-saved]").text()).toBe("上次文本结果");
+  } finally {
+    view.unmount();
+  }
+});
 it("refreshes after a scan and navigates to local history", async () => {
   mock
     .mockResolvedValueOnce(init)
