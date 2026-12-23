@@ -267,12 +267,17 @@ it("only reopens a local answer on request and does not render HTML", async () =
     older: true,
     cursor: [3],
   });
-  await v.get("[data-saved]").trigger("click");
-  await flushPromises();
-  expect(invoke).toHaveBeenLastCalledWith("latest_answer", { before: null });
+  await v.vm.select([3]);
+  expect(v.get("dialog").element.showModal).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenLastCalledWith("selected_answer", { cursor: [3] });
   expect(v.text()).toContain("回执待同步");
   expect(v.get("pre").element.textContent).toBe("line\n<img>");
   expect(v.find("img").exists()).toBe(false);
+  vi.mocked(invoke).mockResolvedValueOnce({ answer: "older" });
+  await v.get("[data-older]").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("latest_answer", { before: [3] });
+  expect(v.get("pre").text()).toBe("older");
   v.unmount();
 });
 it("discards a saved answer arriving after the window was hidden", async () => {
@@ -285,11 +290,11 @@ it("discards a saved answer arriving after the window was hidden", async () => {
     vi.mocked(invoke).mockImplementationOnce(
       () => new Promise((r) => (finish = r)),
     );
-    await v.get("[data-saved]").trigger("click");
+    const loading = v.vm.select([3]);
     hidden.mockReturnValue(true);
     document.dispatchEvent(new Event("visibilitychange"));
     finish({ answer: "hidden marker" });
-    await flushPromises();
+    await loading;
     expect(v.find("pre").exists()).toBe(false);
   } finally {
     hidden.mockRestore();

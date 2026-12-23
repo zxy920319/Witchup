@@ -800,14 +800,6 @@ onUnmounted(() => {
         >
       </button>
       <button
-        data-editor
-        :class="{ selected: !settings && section === 'edits' }"
-        @click="section = 'edits'"
-      >
-        <Files />文本编辑
-      </button>
-
-      <button
         data-observe
         :class="{ selected: !settings && section === 'observe' }"
         @click="section = 'observe'"
