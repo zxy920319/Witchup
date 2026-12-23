@@ -114,6 +114,53 @@ pub struct TaskTree {
     _pins: Vec<File>,
     _config: File,
 }
+// Retry only a failed read. A successful read of an unexpected ref is final.
+fn read_ref(
+    live: &impl Fn() -> bool,
+    label: &'static str,
+    mut read: impl FnMut() -> Result<String>,
+) -> Result<String> {
+    for delay in [0, 100, 300] {
+        if delay != 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+        if !live() {
+            return Err("expired".into());
+        }
+        match read() {
+            Ok(value) => return Ok(value),
+            Err(err) if err.to_string() == "Git operation refused" => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(label.into())
+}
+
+#[test]
+fn retry_ref_reads_only_on_command_failure() {
+    let mut calls = 0;
+    let value = read_ref(&|| true, "ref", || {
+        calls += 1;
+        if calls == 1 {
+            return Err("Git operation refused".into());
+        }
+        Ok("unexpected".into())
+    })
+    .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(value, "unexpected");
+    assert!(read_ref(&|| false, "ref", || panic!("revoked")).is_err());
+    let mut denied = 0;
+    assert!(
+        read_ref(&|| true, "ref", || {
+            denied += 1;
+            Err("tree changed".into())
+        })
+        .is_err()
+    );
+    assert_eq!(denied, 1);
+}
+
 impl TaskTree {
     pub fn path(&self) -> &Path {
         &self.root
@@ -339,12 +386,18 @@ impl TaskTree {
         let mut marker = open(&self.root.join(".git"), false)?;
         if links(&marker)? != 1
             || read(&mut marker)? != self.marker
-            || git(&self.root, &["symbolic-ref", "--short", "HEAD"])? != self.branch
-            || git(&self.root, &["rev-parse", "HEAD"])? != self.head
-            || git(
-                &self.repo,
-                &["rev-parse", &format!("refs/heads/{}", self.branch)],
-            )? != self.head
+            || read_ref(live, "无法读取工作树分支", || {
+                git(&self.root, &["symbolic-ref", "--short", "HEAD"])
+            })? != self.branch
+            || read_ref(live, "无法读取工作树 HEAD", || {
+                git(&self.root, &["rev-parse", "HEAD"])
+            })? != self.head
+            || read_ref(live, "无法读取仓库任务分支", || {
+                git(
+                    &self.repo,
+                    &["rev-parse", &format!("refs/heads/{}", self.branch)],
+                )
+            })? != self.head
             || !live()
         {
             return Err("tree changed".into());

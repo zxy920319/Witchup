@@ -781,7 +781,7 @@ impl Binding {
             for round in 1..=6 {
                 let n = offset + round;
                 info["turn"] = json!(n);
-                fail = "执行授权或工作树发生变化，已暂停";
+                fail = "未能核验执行权限或工作树，任务已停止";
                 tree.check(&active)?;
                 verify()?;
                 report(&format!(
@@ -942,6 +942,9 @@ impl Binding {
                 | "database is locked"
                 | "branch exists"
                 | "protected parent"
+                | "无法读取工作树分支"
+                | "无法读取工作树 HEAD"
+                | "无法读取仓库任务分支"
                 | "Git operation refused"
                 | "protected"
                 | "invalid scope"
