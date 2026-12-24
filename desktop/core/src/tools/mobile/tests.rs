@@ -5,6 +5,7 @@ fn mobile_resume() -> Result<()> {
     let dir = tempfile::tempdir()?;
     git(dir.path(), &["init"])?;
     let (thread, _) = turn(
+        "codex",
         dir.path(),
         None,
         "Create one.txt containing exactly MANGO. Remember the second filename is two.txt. Do not create the second file yet. Do not commit.",
@@ -16,6 +17,7 @@ fn mobile_resume() -> Result<()> {
         "MANGO"
     );
     turn(
+        "codex",
         dir.path(),
         Some(&thread),
         "Continue. Create the second file now with the same contents as the first. Do not commit.",
@@ -120,6 +122,7 @@ fn run_flow(ask: bool, clarify: bool) -> Result<()> {
         sequence: 0,
         reply: None,
         delivery: false,
+        agent: "codex".into(),
     };
     let version = Cell::new(1);
     let reports = RefCell::new(Vec::new());
@@ -243,6 +246,7 @@ fn mobile_receipt_survives_reopen() -> Result<()> {
         sequence: 0,
         reply: None,
         delivery: false,
+        agent: "codex".into(),
     };
     assert!(admit(&crate::store::control(state.path())?, &o)?);
     assert!(!admit(&crate::store::control(state.path())?, &o)?);
@@ -261,22 +265,22 @@ fn mobile_receipt_survives_reopen() -> Result<()> {
 #[test]
 fn mobile_stops_on_blocker_or_stall() -> Result<()> {
     let next = r#"{"state":"continue","summary":"more"}"#;
-    assert_eq!(decision(next, 0, 1)?.0, "继续开发");
-    assert_ne!(decision(next, 1, 2)?.0, "继续开发");
+    assert_eq!(decision(next, 0, 1, "Codex")?.0, "继续开发");
+    assert_ne!(decision(next, 1, 2, "Codex")?.0, "继续开发");
     assert_eq!(
-        decision(r#"{"state":"blocked","summary":"need input"}"#, 1, 0)?.0,
+        decision(r#"{"state":"blocked","summary":"need input"}"#, 1, 0, "Codex")?.0,
         "需要你处理"
     );
     assert_ne!(
-        decision(r#"{"state":"done","summary":"ok"}"#, 0, 0)?.0,
+        decision(r#"{"state":"done","summary":"ok"}"#, 0, 0, "Codex")?.0,
         "待审核"
     );
     assert!(
-        !decision(r#"{"state":"done","summary":"Bearer private"}"#, 1, 0)?
+        !decision(r#"{"state":"done","summary":"Bearer private"}"#, 1, 0, "Codex")?
             .1
             .contains("private")
     );
-    assert!(decision("partial", 2, 0).is_err());
+    assert!(decision("partial", 2, 0, "Codex").is_err());
     assert!(prompt(&json!({"instruction":{"body_bytes":100000}})).is_err());
     Ok(())
 }
@@ -300,6 +304,7 @@ fn mobile_rejects_stale_and_unauthorized_before_claim() -> Result<()> {
         sequence: 0,
         reply: None,
         delivery: false,
+        agent: "codex".into(),
     };
     let ctx = json!({"ticket_id":o().ticket,"snapshot_id":o().snapshot,"device_id":b.device,"state":"todo","row_version":1,"context":{"leaf":true,"ready":true,"dependencies":[],"repository":{"canonical_url":"demo","integration_branch":"main"},"ticket":{"project_id":b.project,"id":o().ticket}}});
     o().check(&b, &ctx, None)?;
@@ -402,6 +407,7 @@ fn durable_question_replays_only_unacknowledged_progress() -> Result<()> {
         version: 1,
         reply: Some("keep".into()),
         delivery: false,
+        agent: "codex".into(),
     };
     let db = crate::store::control(state.path())?;
     admit(&db, &o)?;

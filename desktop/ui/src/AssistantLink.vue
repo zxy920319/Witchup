@@ -145,7 +145,7 @@ async function configureDevelopment() {
     });
     await sync();
   } catch {
-    developmentError.value = "未能更改开发授权。请核对 Client、Codex 登录和项目权限，并确认仓库 origin 使用 GitHub HTTPS 地址，当前提交与远程跟踪分支一致。";
+    developmentError.value = "未能更改开发授权。请核对 Client、Codex 或 DeepSeek Harness 登录和项目权限，并确认仓库 origin 使用 GitHub HTTPS 地址，当前提交与远程跟踪分支一致。";
   } finally {
     configuring.value = false;
   }
@@ -276,7 +276,7 @@ onUnmounted(() => {
       </div>
       <div v-if="link && (link.development || (verified && connected && !paused))">
         <p v-if="link.development">已允许 Hub 派发 · {{ link.development }}</p>
-        <p v-else>选择本机 Git 仓库后，在 Hub 工单选择这台电脑和 Codex。执行进度和结果可在任务中心查看。</p>
+        <p v-else>选择本机 Git 仓库后，在 Hub 工单选择这台电脑和 Codex 或 DeepSeek Harness。执行进度和结果可在任务中心查看。</p>
         <button class="outline" :disabled="configuring || busy" @click="configureDevelopment">
           {{ configuring ? "正在核对…" : link.development ? "关闭手机开发授权" : "选择开发仓库" }}
         </button>

@@ -31,10 +31,25 @@ const codex = {
 };
 const codexReady = ref<boolean>(),
   checking = ref(false);
+const dsh = {
+  protocol: "dsh",
+  endpoint: "dsh://local",
+  model: "DeepSeek Harness (DeepSeek)",
+  credential: "anonymous",
+  timeout_seconds: 90,
+};
+const dshReady = ref<boolean>(),
+  dshChecking = ref(false);
 const chosen = computed(() =>
   uses.filter((k) => saved.value[k]?.preference?.protocol === "codex"),
 );
 const included = computed(() => codexReady.value || chosen.value.length > 0);
+const chosenDsh = computed(() =>
+  uses.filter((k) => saved.value[k]?.preference?.protocol === "dsh"),
+);
+const dshIncluded = computed(
+  () => dshReady.value || chosenDsh.value.length > 0,
+);
 async function checkCodex() {
   if (checking.value) return;
   checking.value = true;
@@ -46,14 +61,27 @@ async function checkCodex() {
     checking.value = false;
   }
 }
+async function checkDsh() {
+  if (dshChecking.value) return;
+  dshChecking.value = true;
+  try {
+    dshReady.value = (await invoke("dsh_available")) === true;
+  } catch {
+    dshReady.value = false;
+  } finally {
+    dshChecking.value = false;
+  }
+}
 function describe(m: Model) {
   return m.protocol === "codex"
     ? "本机命令行 · 使用 Codex 登录，内容发送给 OpenAI"
+    : m.protocol === "dsh"
+      ? "本机命令行 · 使用 DeepSeek Harness 登录，内容发送给 DeepSeek"
     : m.endpoint;
 }
 function same(a?: Model | null, b?: Model | null) {
-  return a?.protocol === "codex"
-    ? b?.protocol === "codex"
+  return a?.protocol === "codex" || a?.protocol === "dsh"
+    ? a.protocol === b?.protocol
     : JSON.stringify(a) === JSON.stringify(b);
 }
 type Model = NonNullable<Profile["preference"]>;
@@ -64,6 +92,7 @@ const models = computed(() => {
     ...uses.map((p) => saved.value[p]?.preference),
     ...library.value,
     ...(included.value ? [codex] : []),
+    ...(dshIncluded.value ? [dsh] : []),
   ]) {
     if (m && !list.some((item) => same(m, item))) list.push(m);
   }
@@ -110,6 +139,7 @@ async function read() {
 onMounted(() => {
   void read();
   void checkCodex();
+  void checkDsh();
 });
 function name(p: Use) {
   const s = saved.value[p];
@@ -143,8 +173,13 @@ async function choose(p: Use, source: string) {
   busy.value = true;
   try {
     const preference =
-      source === "codex" ? codex : models.value[Number(source)];
+      source === "codex"
+        ? codex
+        : source === "dsh"
+          ? dsh
+          : models.value[Number(source)];
     if (preference?.protocol === "codex" && !codexReady.value) return;
+    if (preference?.protocol === "dsh" && !dshReady.value) return;
     if (
       source !== "-1" &&
       (!preference || preference.credential !== "anonymous")
@@ -196,11 +231,16 @@ async function choose(p: Use, source: string) {
           :value="i"
           :disabled="
             m.credential !== 'anonymous' ||
-            (m.protocol === 'codex' && !codexReady)
+            (m.protocol === 'codex' && !codexReady) ||
+            (m.protocol === 'dsh' && !dshReady)
           "
         >
           {{ m.model }} ·
-          {{ m.protocol === "codex" ? "本机命令行" : m.endpoint }}
+          {{
+            m.protocol === "codex" || m.protocol === "dsh"
+              ? "本机命令行"
+              : m.endpoint
+          }}
         </option></select
       ><button
         class="outline"
@@ -219,10 +259,13 @@ async function choose(p: Use, source: string) {
       <Terminal />
       <div class="wu-grow">
         <b>开发任务</b>
-        <p>本机工作树任务使用 Codex。Hub 受托任务沿用任务指定的工具。</p>
+        <p>
+          本机工作树任务可选择 Codex 或 DeepSeek Harness。Hub
+          受托任务沿用手机上选择的工具。
+        </p>
       </div>
       <button class="wu-link" @click="open('tool')">
-        {{ codexReady ? "Codex · 管理" : "检查工具" }}
+        管理本机工具
       </button>
     </div>
     <div class="wu-row" v-for="r in rows" :key="r.id">
@@ -250,11 +293,16 @@ async function choose(p: Use, source: string) {
           :value="i"
           :disabled="
             m.credential !== 'anonymous' ||
-            (m.protocol === 'codex' && !codexReady)
+            (m.protocol === 'codex' && !codexReady) ||
+            (m.protocol === 'dsh' && !dshReady)
           "
         >
           {{ m.model }} ·
-          {{ m.protocol === "codex" ? "本机命令行" : m.endpoint }}
+          {{
+            m.protocol === "codex" || m.protocol === "dsh"
+              ? "本机命令行"
+              : m.endpoint
+          }}
         </option>
         <option value="edit">单独配置…</option>
       </select>
@@ -267,6 +315,7 @@ async function choose(p: Use, source: string) {
         message = '';
         read();
         checkCodex();
+        checkDsh();
       "
     >
       重新检查
@@ -308,9 +357,50 @@ async function choose(p: Use, source: string) {
       >
       <button class="wu-link" @click="open('tool')">管理</button>
     </div>
+    <div class="wu-row">
+      <Terminal />
+      <div class="wu-grow">
+        <b>DeepSeek Harness</b>
+        <p>
+          {{ describe(dsh) }}。{{
+            chosenDsh.length
+              ? chosenDsh
+                  .map(
+                    (k) =>
+                      ({
+                        default: "默认 AI",
+                        explain: "本机分析",
+                        ticket_review: "工单审核",
+                      })[k],
+                  )
+                  .join("、")
+              : "分析与审核"
+          }}
+        </p>
+      </div>
+      <span :class="dshReady ? 'wu-ok' : 'wu-muted'">{{
+        dshChecking
+          ? "检查中"
+          : dshReady
+            ? "已安装"
+            : "需检查安装"
+      }}</span>
+      <label v-if="dshReady" class="wu-default"
+        ><input
+          type="checkbox"
+          aria-label="将本机 DeepSeek Harness 设为默认 AI"
+          :checked="chosenDsh.includes('default')"
+          :disabled="busy || !saved.default || chosenDsh.includes('default')"
+          @change="choose('default', 'dsh')"
+        />设为默认</label
+      >
+      <button class="wu-link" @click="open('tool')">管理</button>
+    </div>
     <div
       class="wu-row"
-      v-for="(m, i) in models.filter((x) => x.protocol !== 'codex')"
+      v-for="(m, i) in models.filter(
+        (x) => x.protocol !== 'codex' && x.protocol !== 'dsh',
+      )"
       :key="i"
     >
       <Layers />
@@ -410,6 +500,56 @@ async function choose(p: Use, source: string) {
             (k === 'default' && chosen.includes(k))
           "
           @change="choose(k, chosen.includes(k) ? '-1' : 'codex')"
+        />
+        <span class="wu-grow">{{
+          {
+            default: "设为默认 AI",
+            explain: "单独用于本机分析",
+            ticket_review: "单独用于工单审核",
+          }[k]
+        }}</span><small>{{ name(k) }}</small>
+      </label>
+      <div class="wu-row">
+        <Terminal />
+        <div class="wu-grow">
+          <b>本机 DeepSeek Harness</b>
+          <p>
+            {{
+              dshChecking
+                ? "正在检查…"
+                : dshReady
+                  ? "已核验安装 · 使用本机 DeepSeek Harness 已登录的账号"
+                  : "请检查受支持的 DeepSeek Harness 版本。"
+            }}
+          </p>
+        </div>
+        <button class="outline" @click="checkDsh" :disabled="dshChecking">
+          重新检查
+        </button>
+      </div>
+      <p>
+        使用 DeepSeek Harness 时，所选用途的内容会通过本机命令行发送给
+        DeepSeek，可能消耗账号额度。跟随默认的用途也会一起切换。
+      </p>
+      <label class="wu-row" v-for="k in uses" :key="'dsh-' + k">
+        <input
+          type="checkbox"
+          :aria-label="
+            'DeepSeek Harness · ' +
+            {
+              default: '默认 AI',
+              explain: '本机分析',
+              ticket_review: '工单审核',
+            }[k]
+          "
+          :checked="chosenDsh.includes(k)"
+          :disabled="
+            busy ||
+            !saved[k] ||
+            (!dshReady && !chosenDsh.includes(k)) ||
+            (k === 'default' && chosenDsh.includes(k))
+          "
+          @change="choose(k, chosenDsh.includes(k) ? '-1' : 'dsh')"
         />
         <span class="wu-grow">{{
           {

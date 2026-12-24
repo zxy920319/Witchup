@@ -345,6 +345,7 @@ impl Binding {
                 sequence: 0,
                 reply: None,
                 delivery: true,
+                agent: "codex".into(),
             };
             let result = self.finish(&o, &e, &info, &active);
             let phase = match result {
@@ -543,6 +544,7 @@ fn draft_and_merge_receipt_in_disposable_checkout() -> Result<()> {
         sequence: 0,
         delivery: true,
         reply: None,
+        agent: "codex".into(),
     };
     let e = id()?;
     let branch = "codex/test";

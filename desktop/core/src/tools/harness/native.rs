@@ -28,6 +28,7 @@ pub(super) const AGY_ARGS: &[&str] = &[
     "45s",
 ];
 pub(in crate::tools) const DSH_ARGS: &[&str] = &[
+    "--profile",
     "headless",
     "--patch",
     r"..\native.yml",
@@ -53,12 +54,42 @@ pub(super) fn overlay(api: bool) -> String {
         for id in ["credentials", "authorization", "deepseek-account"] {
             rows.push_str(&format!("- id: {id}\n  disabled: false\n"))
         }
+        // The headless profile defaults to the API-key route. A stored account
+        // sign-in is a different provider: name it explicitly or a clean
+        // overlay still fails with "authentication" before any model call.
+        rows.push_str(
+            "- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n",
+        );
     }
     for id in dsh::DISABLE.iter().copied().chain([
         "session-persistence-jsonl",
         "session-checkpoint-policy",
         "agent-team",
     ]) {
+        rows.push_str(&format!("- id: {id}\n  disabled: true\n"))
+    }
+    rows
+}
+/// One worktree task through the pinned DSH account route. File, search,
+/// PowerShell and job tools stay mounted; remote, plugin, skill, web and
+/// telemetry rows do not. The caller selects workspace-write explicitly.
+pub(super) fn write_overlay() -> String {
+    const KEEP: &[&str] = &[
+        "tool-pwsh",
+        "tool-jobs",
+        "tool-fs",
+        "tool-fs-search",
+        "tool-todo",
+    ];
+    let mut rows = String::from(
+        "- id: credentials\n  disabled: false\n- id: authorization\n  disabled: false\n- id: deepseek-account\n  disabled: false\n- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n",
+    );
+    for id in dsh::DISABLE
+        .iter()
+        .copied()
+        .filter(|id| !KEEP.contains(id))
+        .chain(["session-checkpoint-policy", "agent-team"])
+    {
         rows.push_str(&format!("- id: {id}\n  disabled: true\n"))
     }
     rows
@@ -327,7 +358,7 @@ pub(crate) fn execute(
     let accepted = matches!(status, Outcome::VerifiedSample)
         || (status == Outcome::Proposal
             && (out.diagnostic == Diagnostic::None
-                || (api && tool == Tool::Dsh && out.diagnostic == Diagnostic::CatalogLoaded)));
+                || (tool == Tool::Dsh && out.diagnostic == Diagnostic::CatalogLoaded)));
     if !accepted
         || !live()
         || std::fs::read_dir(w.dir.path().join("work"))?
@@ -555,6 +586,18 @@ mod tests {
         assert!(!profile.contains("disabled: false") && !profile.contains("API_KEY"));
         for id in dsh::DISABLE {
             assert!(profile.contains(&format!("id: {id}\n  disabled: true")));
+        }
+        // A restored account sign-in is not the API-key route: without the
+        // provider override the headless default still asks for an API key.
+        let account = overlay(false);
+        assert!(account.contains("provider: deepseek-account\n    model: deepseek-flash"));
+        let write = write_overlay();
+        assert!(write.contains("provider: deepseek-account\n    model: deepseek-flash"));
+        for id in ["tool-pwsh", "tool-jobs", "tool-fs", "tool-fs-search", "tool-todo"] {
+            assert!(!write.contains(&format!("- id: {id}\n  disabled: true")));
+        }
+        for id in ["tool-web", "typert-gateway", "remote-access", "agent-instructions"] {
+            assert!(write.contains(&format!("- id: {id}\n  disabled: true")));
         }
     }
     fn intent() -> Intent {

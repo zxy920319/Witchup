@@ -56,6 +56,17 @@ impl Preference {
                 Err("invalid Codex configuration".into())
             };
         }
+        if self.protocol == Protocol::Dsh {
+            return if self.endpoint == "dsh://local"
+                && self.model == "DeepSeek Harness (DeepSeek)"
+                && matches!(self.credential, Credential::Anonymous)
+                && self.timeout_seconds == 90
+            {
+                Ok(())
+            } else {
+                Err("invalid DSH configuration".into())
+            };
+        }
         let endpoint = &self.endpoint;
         if endpoint.len() > 512
             || !endpoint.is_ascii()
@@ -132,6 +143,7 @@ pub fn catalog(dir: &Path, remove: Option<Preference>) -> Result<Vec<Preference>
     for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
         if let Ok(p) = serde_json::from_str::<Preference>(&row?) {
             if p.protocol != Protocol::Codex
+                && p.protocol != Protocol::Dsh
                 && matches!(p.credential, Credential::Anonymous)
                 && p.validate().is_ok()
             {
@@ -186,6 +198,9 @@ pub fn update(
         if p.protocol == Protocol::Codex && !crate::tools::harness::codex_available()? {
             return Err("Codex unavailable".into());
         }
+        if p.protocol == Protocol::Dsh && !crate::tools::harness::dsh_available()? {
+            return Err("DSH unavailable".into());
+        }
     }
     let raw = preference.as_ref().map(serde_json::to_string).transpose()?;
     let revision = expected.checked_add(1).ok_or("revision exhausted")?;
@@ -217,6 +232,7 @@ pub fn update(
         for value in [previous, raw].into_iter().flatten() {
             if let Ok(p) = serde_json::from_str::<Preference>(&value) {
                 if p.protocol != Protocol::Codex
+                    && p.protocol != Protocol::Dsh
                     && matches!(p.credential, Credential::Anonymous)
                     && p.validate().is_ok()
                 {

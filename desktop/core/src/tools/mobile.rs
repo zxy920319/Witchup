@@ -28,12 +28,16 @@ fn uuid(s: &str) -> bool {
         })
 }
 fn turn(
+    agent: &str,
     root: &Path,
     thread: Option<&str>,
     prompt: &str,
     record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
+    if agent == "dsh" {
+        return harness::dsh_turn(root, thread, prompt, record, live);
+    }
     let pkg = Package::verify(Tool::Codex)?;
     let mut args = harness::write_args()?;
     if let Some(i) = args
@@ -194,7 +198,9 @@ impl Binding {
                 return Err("ambiguous repository".into());
             }
         }
-        if !harness::codex_available()? {
+        let codex = harness::codex_available().unwrap_or(false);
+        let dsh = harness::dsh_available().unwrap_or(false);
+        if !codex && !dsh {
             return Err("codex unavailable".into());
         }
         result.ok_or_else(|| "no matching project".into())
@@ -216,6 +222,10 @@ impl Binding {
         Ok(head)
     }
 }
+fn hub_thread(session: &str) -> Option<String> {
+    let raw = session.strip_prefix("session-").unwrap_or(session);
+    uuid(raw).then(|| raw.to_owned())
+}
 
 #[derive(Deserialize)]
 pub(crate) struct Offer {
@@ -228,8 +238,13 @@ pub(crate) struct Offer {
     reply: Option<String>,
     #[serde(default)]
     delivery: bool,
+    #[serde(default)]
+    agent: String,
 }
 impl Offer {
+    fn agent(&self) -> &str {
+        if self.agent == "dsh" { "dsh" } else { "codex" }
+    }
     fn check(&self, b: &Binding, v: &Value, exec: Option<&str>) -> Result<()> {
         let c = &v["context"];
         let t = &c["ticket"];
@@ -290,7 +305,12 @@ struct Answer {
     state: String,
     summary: String,
 }
-fn decision(text: &str, changes: usize, stalled: u8) -> Result<(&'static str, String)> {
+fn decision(
+    text: &str,
+    changes: usize,
+    stalled: u8,
+    agent: &str,
+) -> Result<(&'static str, String)> {
     let a: Answer = serde_json::from_str(text)?;
     let label = match a.state.as_str() {
         "done" if changes > 0 => "待审核",
@@ -315,7 +335,7 @@ fn decision(text: &str, changes: usize, stalled: u8) -> Result<(&'static str, St
     }
     Ok((
         label,
-        format!("Codex · {label} · {changes} 个文件有变化。{summary}"),
+        format!("{agent} · {label} · {changes} 个文件有变化。{summary}"),
     ))
 }
 fn sensitive(summary: &str) -> bool {
@@ -608,6 +628,12 @@ impl Binding {
         }
         let db = crate::store::control(dir)?;
         let resuming = o.sequence > 0;
+        let agent = o.agent();
+        let agent_name = if agent == "dsh" {
+            "DeepSeek Harness"
+        } else {
+            "Codex"
+        };
         if !resuming && !admit(&db, &o)? {
             return Ok(());
         }
@@ -620,6 +646,7 @@ impl Binding {
             }
         }
         info["binding"] = serde_json::to_value(self)?;
+        info["agent"] = json!(agent);
         if let Some(reply) = &o.reply {
             let mut notes = info["clarifications"]
                 .as_array()
@@ -646,8 +673,8 @@ impl Binding {
                 body["control"] = json!("ack");
                 body["reply"] = control.borrow()["note"].clone();
             }
-            if codex_thread.borrow().is_string() {
-                body["codexThread"] = codex_thread.borrow().clone()
+            if let Some(t) = codex_thread.borrow().as_str().and_then(hub_thread) {
+                body["codexThread"] = json!(t)
             }
             let response = send(body)?;
             if response["ok"] != true {
@@ -777,8 +804,13 @@ impl Binding {
                 if !active() {
                     return Err("expired".into());
                 }
-                fail = "本机 Codex 检查失败，请核对安装版本和登录状态。";
-                if !harness::codex_available()? {
+                fail = "本机开发工具检查失败，请核对安装版本和登录状态。";
+                let ready = if agent == "dsh" {
+                    harness::dsh_available()?
+                } else {
+                    harness::codex_available()?
+                };
+                if !ready {
                     return Err("paused or signed out".into());
                 }
                 // Check the local checkout before taking ownership. An interrupted
@@ -966,7 +998,7 @@ impl Binding {
                         return Err("paused".into());
                     }
                     let last = Cell::new(Instant::now());
-                    let review = harness::codex_json(&rubric, &|| {
+                    let rubric_live = || {
                         if last.get().elapsed() > Duration::from_secs(18) {
                             last.set(Instant::now());
                             if verify().is_err() {
@@ -974,7 +1006,12 @@ impl Binding {
                             }
                         }
                         active()
-                    })?;
+                    };
+                    let review = if agent == "dsh" {
+                        harness::dsh_json(&rubric, rubric_live)?
+                    } else {
+                        harness::codex_json(&rubric, rubric_live)?
+                    };
                     verify()?;
                     if control.borrow()["control"] == "pause" {
                         return Err("paused".into());
@@ -1037,7 +1074,7 @@ impl Binding {
                     verify()?;
                 }
                 report(&format!(
-                    "ticket-rubric · R READY · Codex 正在开发 · 第 {n} 轮"
+                    "ticket-rubric · R READY · {agent_name} 正在开发 · 第 {n} 轮"
                 ))?;
                 let last = Cell::new(Instant::now());
                 let valid = Cell::new(true);
@@ -1050,6 +1087,7 @@ impl Binding {
                 };
                 fail = "Codex 未正常结束或结果无法确认，请检查本机工作树";
                 let (native, text) = turn(
+                    agent,
                     tree.path(),
                     session.as_deref(),
                     &input,
@@ -1085,7 +1123,8 @@ impl Binding {
                 };
                 previous = fingerprint;
                 fail = "已收到 Codex 输出，结果格式无法确认，请核对本机修改。";
-                let (mut label, mut summary) = decision(&text, status.lines().count(), stalled)?;
+                let (mut label, mut summary) =
+                    decision(&text, status.lines().count(), stalled, agent_name)?;
                 let exhausted =
                     label.starts_with("连续两轮") || (label == "继续开发" && round == 6);
                 if exhausted {
@@ -1111,7 +1150,8 @@ impl Binding {
                 info["changes"] = json!(status);
                 info["answer"] = json!(text);
                 info["session"] = json!(native);
-                *codex_thread.borrow_mut() = json!(native);
+                *codex_thread.borrow_mut() =
+                    hub_thread(&native).map_or(Value::Null, |t| json!(t));
                 info["blocked"] = json!(label != "待审核");
                 info["summary"] = json!(summary);
                 db.execute(
@@ -1133,7 +1173,9 @@ impl Binding {
                         "waiting"
                     };
                     let mut data = json!({"phase":phase,"dispatch":request,"sequence":seq.get()+1,"execution":e,"tests":"unverified"});
-                    data["codexThread"] = json!(native);
+                    if let Some(t) = hub_thread(&native) {
+                        data["codexThread"] = json!(t);
+                    }
                     if phase == "needs_input" {
                         data["question"] = question(&text)?;
                         if exhausted
@@ -1220,8 +1262,8 @@ impl Binding {
                 json!(reason.map_or_else(|| fail.to_owned(), |r| format!("{fail} ({r})")));
         }
         let mut receipt = body_for(phase, execution.as_deref(), seq.get() + 1);
-        if codex_thread.borrow().is_string() {
-            receipt["codexThread"] = codex_thread.borrow().clone()
+        if let Some(t) = codex_thread.borrow().as_str().and_then(hub_thread) {
+            receipt["codexThread"] = json!(t)
         }
         let answer = info["answer"]
             .as_str()

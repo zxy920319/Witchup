@@ -18,6 +18,7 @@ export type Run = {
   changes?: string;
   blocked?: boolean;
   checkout?: string;
+  agent?: string;
 };
 export const running = (r: Run) => ["reserved", "running"].includes(r.phase);
 export const attention = (r: Run) => !running(r) && r.phase !== "done";

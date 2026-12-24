@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { onMounted, onUnmounted, ref } from "vue";
 type Preference = {
-  protocol: "open_ai_compatible" | "ollama" | "codex";
+  protocol: "open_ai_compatible" | "ollama" | "codex" | "dsh";
   endpoint: string;
   model: string;
   timeout_seconds: number;
@@ -140,7 +140,9 @@ async function sync(action: "read" | "save" | "clear") {
     saved.value = result;
     if (action !== "read") emit("changed");
     draft.value =
-      result.preference && result.preference.protocol !== "codex"
+      result.preference &&
+      result.preference.protocol !== "codex" &&
+      result.preference.protocol !== "dsh"
         ? { ...result.preference }
         : blank();
     if (action !== "read")

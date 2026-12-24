@@ -98,7 +98,8 @@ pub(crate) fn history(dir: &Path, binding: Option<&Binding>) -> Result<Value> {
             "dispatchPhase":info["dispatch_phase"], "ticket":ticket, "request":request, "execution":execution, "phase":phase,
             "turn":turn, "title":info["title"], "key":info["key"], "project":info["project"],
             "summary":info["summary"], "blocked":info["blocked"], "branch":info["branch"],
-            "changes":info["changes"], "checkout":info["checkout"], "started":info["started"]
+            "changes":info["changes"], "checkout":info["checkout"], "started":info["started"],
+            "agent":info["agent"]
         }));
     }
     Ok(Value::Array(out))
