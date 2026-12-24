@@ -115,7 +115,6 @@ const names = {
   agy: "Antigravity CLI",
   grok: "Grok",
   gemini: "Gemini CLI",
-  claude: "Claude Code",
   opencode: "OpenCode",
 };
 type Optional = {
