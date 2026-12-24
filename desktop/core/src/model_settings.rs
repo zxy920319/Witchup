@@ -67,6 +67,17 @@ impl Preference {
                 Err("invalid DSH configuration".into())
             };
         }
+        if self.protocol == Protocol::Agy {
+            return if self.endpoint == "agy://local"
+                && self.model == "Antigravity (Google)"
+                && matches!(self.credential, Credential::Anonymous)
+                && self.timeout_seconds == 90
+            {
+                Ok(())
+            } else {
+                Err("invalid Antigravity configuration".into())
+            };
+        }
         let endpoint = &self.endpoint;
         if endpoint.len() > 512
             || !endpoint.is_ascii()
@@ -144,6 +155,7 @@ pub fn catalog(dir: &Path, remove: Option<Preference>) -> Result<Vec<Preference>
         if let Ok(p) = serde_json::from_str::<Preference>(&row?) {
             if p.protocol != Protocol::Codex
                 && p.protocol != Protocol::Dsh
+                && p.protocol != Protocol::Agy
                 && matches!(p.credential, Credential::Anonymous)
                 && p.validate().is_ok()
             {
@@ -201,6 +213,9 @@ pub fn update(
         if p.protocol == Protocol::Dsh && !crate::tools::harness::dsh_available()? {
             return Err("DSH unavailable".into());
         }
+        if p.protocol == Protocol::Agy && !crate::tools::harness::agy_available()? {
+            return Err("Antigravity unavailable".into());
+        }
     }
     let raw = preference.as_ref().map(serde_json::to_string).transpose()?;
     let revision = expected.checked_add(1).ok_or("revision exhausted")?;
@@ -233,6 +248,7 @@ pub fn update(
             if let Ok(p) = serde_json::from_str::<Preference>(&value) {
                 if p.protocol != Protocol::Codex
                     && p.protocol != Protocol::Dsh
+                    && p.protocol != Protocol::Agy
                     && matches!(p.credential, Credential::Anonymous)
                     && p.validate().is_ok()
                 {

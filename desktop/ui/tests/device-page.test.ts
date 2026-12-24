@@ -224,6 +224,43 @@ it("offers DeepSeek Harness as a selectable default like Codex", async () => {
   v.unmount();
 });
 
+it("offers Antigravity as a selectable default like Codex", async () => {
+  deviceOnly = false;
+  invoke
+    .mockReset()
+    .mockImplementation(async (op: string) =>
+      op === "agy_available"
+        ? true
+        : op === "ai_catalog"
+          ? []
+          : { revision: 8, preference: null },
+    );
+  const v = mount(AiPage);
+  await flushPromises();
+  await v
+    .get('[aria-label="将本机 Antigravity 设为默认 AI"]')
+    .setValue(true);
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledWith("model_settings_update", {
+    purpose: "default",
+    expected: 8,
+    edit: {
+      action: "save",
+      preference: {
+        protocol: "agy",
+        endpoint: "agy://local",
+        model: "Antigravity (Google)",
+        credential: "anonymous",
+        timeout_seconds: 90,
+      },
+    },
+  });
+  expect(v.get('[aria-label="工单审核"]').text()).toContain(
+    "Antigravity (Google)",
+  );
+  v.unmount();
+});
+
 it("does not offer pairing when the Hub cannot be reached", async () => {
   invoke.mockResolvedValueOnce({
     projects: 0,

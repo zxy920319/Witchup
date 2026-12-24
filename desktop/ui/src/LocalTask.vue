@@ -55,7 +55,7 @@ const id = ref<number>(),
   task = ref(false),
   busy = ref(false),
   action = ref("add"),
-  agent = ref<"codex" | "dsh">("codex"),
+  agent = ref<"codex" | "dsh" | "agy">("codex"),
   name = ref(""),
   text = ref(""),
   location = ref(""),
@@ -89,7 +89,7 @@ onBeforeUnmount(() => {
 });
 async function run(
   review = false,
-  operation?: "install" | "remove_tree" | "codex" | "dsh" | "latest_codex",
+  operation?: "install" | "remove_tree" | "codex" | "dsh" | "agy" | "latest_codex",
 ) {
   if (busy.value || document.hidden) return;
   const token = ++seq,
@@ -99,7 +99,7 @@ async function run(
   const request =
     operation === "latest_codex"
       ? { kind: operation }
-      : operation === "codex" || operation === "dsh"
+      : operation === "codex" || operation === "dsh" || operation === "agy"
         ? { kind: operation, id: id.value, prompt: prompt.value }
         : operation
           ? { kind: operation, id: id.value }
@@ -161,8 +161,8 @@ async function run(
   <details @toggle="!($event.target as HTMLDetailsElement).open && end()">
     <summary>本机任务工作树</summary>
     <p>
-      从可信仓库的当前提交创建独立分支。可手动编辑，或另行授权 Codex 或
-      DeepSeek Harness 在新工作树中执行一次任务。
+      从可信仓库的当前提交创建独立分支。可手动编辑，或另行授权 Codex、
+      DeepSeek Harness 或 Antigravity 在新工作树中执行一次任务。
     </p>
     <fieldset :disabled="busy">
       <template v-if="id === undefined">
@@ -192,10 +192,11 @@ async function run(
           >执行工具<select v-model="agent" aria-label="工作树执行工具">
             <option value="codex">Codex</option>
             <option value="dsh">DeepSeek Harness</option>
+            <option value="agy">Antigravity</option>
           </select></label
         >
         <label
-          >交给 {{ agent === "dsh" ? "DeepSeek Harness" : "Codex" }} 的任务<textarea
+          >交给 {{ agent === "dsh" ? "DeepSeek Harness" : agent === "agy" ? "Antigravity" : "Codex" }} 的任务<textarea
             data-codex-task
             v-model="prompt"
             rows="3"
@@ -209,7 +210,7 @@ async function run(
           :disabled="!prompt.trim() || promptLength() > 1500"
           @click="run(false, agent)"
         >
-          核对任务并运行 {{ agent === "dsh" ? "DeepSeek Harness" : "Codex" }}…
+          核对任务并运行 {{ agent === "dsh" ? "DeepSeek Harness" : agent === "agy" ? "Antigravity" : "Codex" }}…
         </button>
         <button data-install-deps @click="run(false, 'install')">
           根据锁文件安装依赖…

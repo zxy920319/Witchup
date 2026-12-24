@@ -79,6 +79,7 @@ fn add(routes: &mut Vec<Route>, source: &str, saved: Saved) {
     let label = match p.protocol {
         Protocol::Codex => "Codex · OpenAI".to_owned(),
         Protocol::Dsh => "DeepSeek Harness · DeepSeek".to_owned(),
+        Protocol::Agy => "Antigravity · Google".to_owned(),
         _ => format!(
             "{} · {} · {}",
             p.model,
@@ -135,6 +136,17 @@ fn bound(dir: &Path) -> crate::Result<Vec<Route>> {
             credential: Credential::Anonymous,
         }),
     );
+    add(
+        &mut out,
+        "builtin",
+        anonymous(Preference {
+            protocol: Protocol::Agy,
+            endpoint: "agy://local".into(),
+            model: "Antigravity (Google)".into(),
+            timeout_seconds: 90,
+            credential: Credential::Anonymous,
+        }),
+    );
     Ok(out)
 }
 fn discover(port: u16) -> Vec<String> {
@@ -177,11 +189,13 @@ pub fn choices(dir: &Path) -> crate::Result<Vec<Value>> {
     let (routes, live) = list(dir)?;
     let codex_ready = crate::tools::harness::codex_available().unwrap_or(false);
     let dsh_ready = crate::tools::harness::dsh_available().unwrap_or(false);
+    let agy_ready = crate::tools::harness::agy_available().unwrap_or(false);
     Ok(routes.iter().map(|r|{
  let p=r.saved.preference.as_ref().unwrap();
  let codex=p.protocol==Protocol::Codex;
  let dsh=p.protocol==Protocol::Dsh;
- let status=if codex{if codex_ready{"使用 Codex 登录，确认后发送给 OpenAI"}else{"请检查 Codex 安装及登录，确认后发送给 OpenAI"}}else if dsh{if dsh_ready{"使用 DeepSeek Harness 登录，确认后发送给 DeepSeek"}else{"请检查 DeepSeek Harness 安装，确认后发送给 DeepSeek"}}else if let Some(port)=r.port{
+ let agy=p.protocol==Protocol::Agy;
+ let status=if codex{if codex_ready{"使用 Codex 登录，确认后发送给 OpenAI"}else{"请检查 Codex 安装及登录，确认后发送给 OpenAI"}}else if dsh{if dsh_ready{"使用 DeepSeek Harness 登录，确认后发送给 DeepSeek"}else{"请检查 DeepSeek Harness 安装，确认后发送给 DeepSeek"}}else if agy{if agy_ready{"使用 Antigravity 登录，确认后发送给 Google"}else{"请检查 Antigravity 安装，确认后发送给 Google"}}else if let Some(port)=r.port{
  if live.contains(&(port,p.model.clone())){"本机已检测到模型"}else{"已保存，当前未检测到模型，请检查服务"}
  }else{"已配置，发送前请核对服务地址"};
  json!({"id":r.id,"label":r.label,"status":status,"name":p.model,"ollama":r.port==Some(11434)})

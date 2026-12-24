@@ -86,7 +86,7 @@ impl Workspace {
             && p.tool() != Tool::Codex
             && !(p.tool() == Tool::Agy
                 && args == native::AGY_ARGS
-                && native::approved_input(Tool::Agy, input))
+                && (native::approved_input(Tool::Agy, input) || agy_analysis_input(input)))
             && !(p.tool() == Tool::Dsh
                 && args == native::DSH_ARGS
                 && (input == native::QUESTION || analysis_input(input)))
@@ -719,6 +719,243 @@ pub(crate) fn dsh_json(prompt: &str, active: impl Fn() -> bool) -> Result<String
         return Err(format!("invalid DSH response: {outcome:?}").into());
     }
     answer.ok_or_else(|| "missing answer".into())
+}
+fn agy_analysis_wire(prompt: &str) -> Result<Vec<u8>> {
+    if prompt.len() > 131072 {
+        return Err("invalid request".into());
+    }
+    let content = format!("{ANALYSIS_PREFIX}{prompt}");
+    let mut wire = serde_json::to_vec(&serde_json::json!({
+        "event": "user",
+        "message": { "content": content }
+    }))?;
+    wire.push(b'\n');
+    Ok(wire)
+}
+fn agy_analysis_input(wire: &[u8]) -> bool {
+    let Some(raw) = wire.strip_suffix(b"\n") else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return false;
+    };
+    value["event"] == "user"
+        && value["message"]["content"]
+            .as_str()
+            .and_then(|s| s.strip_prefix(ANALYSIS_PREFIX))
+            .is_some_and(|prompt| prompt.len() <= 131072)
+}
+fn agy_uuid(session: &str) -> bool {
+    session.len() == 36
+        && session.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+/// One worktree turn on the pinned Antigravity CLI route. File and terminal
+/// tools run under `--mode auto` with `--sandbox`; optional session must be
+/// the exact conversation_id returned by an earlier Antigravity turn.
+pub(super) fn agy_turn(
+    root: &std::path::Path,
+    session: Option<&str>,
+    prompt: &str,
+    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    live: impl Fn() -> bool,
+) -> Result<(String, String)> {
+    let package = Package::verify(Tool::Agy)?;
+    if session.is_some_and(|s| !agy_uuid(s)) {
+        return Err("invalid session".into());
+    }
+    let temp = tempfile::tempdir()?;
+    let mut args = vec![
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--disable-slash-commands",
+        "--sandbox",
+        "--mode",
+        "auto",
+        "--print-timeout",
+        "600s",
+    ];
+    if let Some(session) = session {
+        args.extend(["--conversation", session]);
+    }
+    let mut input = serde_json::to_vec(&serde_json::json!({
+        "event": "user",
+        "message": { "content": prompt }
+    }))?;
+    input.push(b'\n');
+    let mut env = environment(&super::package::profile()?)?;
+    for k in ["TMP", "TEMP"] {
+        env.insert(k.into(), temp.path().to_str().ok_or("invalid temp")?.into());
+    }
+    env.insert(
+        "PATH".into(),
+        format!(
+            r"{};{}\Microsoft\WindowsApps;{}\System32\WindowsPowerShell\v1.0;C:\Program Files\Git\cmd;C:\Program Files\PowerShell\7",
+            env["PATH"], env["LOCALAPPDATA"], env["SYSTEMROOT"]
+        ),
+    );
+    let result = Run {
+        single_process: false,
+        image: package.executable(),
+        env,
+        args: &args,
+        input: &input,
+        cwd: root,
+        timeout: Duration::from_secs(600),
+    }
+    .development_turn(
+        |launch| {
+            package.recheck()?;
+            record(launch)
+        },
+        &live,
+    )?;
+    if result.code != 0 || !live() {
+        return Err("Antigravity did not complete".into());
+    }
+    agy_checkout_answer(&result.stdout)
+}
+fn agy_checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
+    if bytes.last() != Some(&b'\n') {
+        return Err("turn incomplete".into());
+    }
+    let mut session = None;
+    let mut answer = None;
+    let mut done = false;
+    for line in std::str::from_utf8(bytes)?
+        .lines()
+        .filter(|s| !s.trim().is_empty())
+    {
+        if done {
+            return Err("late output".into());
+        }
+        let v: serde_json::Value = serde_json::from_str(line)?;
+        match v["event"].as_str() {
+            Some("init") if session.is_none() => {
+                session = v["conversation_id"]
+                    .as_str()
+                    .filter(|s| agy_uuid(s))
+                    .map(str::to_owned)
+            }
+            Some("step_update") if session.is_some() => {
+                if v["step_update"]["conversation_id"].as_str() != session.as_deref() {
+                    return Err("session changed".into());
+                }
+            }
+            Some("result") if session.is_some() => {
+                let r = &v["result"];
+                if r["conversation_id"].as_str() != session.as_deref() {
+                    return Err("session changed".into());
+                }
+                if r["status"] != "SUCCESS" || r.get("error").is_some() || r["num_turns"] != 1 {
+                    return Err("turn incomplete".into());
+                }
+                answer = r["response"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned);
+                done = true;
+            }
+            _ => return Err("incomplete session".into()),
+        }
+    }
+    if !done {
+        return Err("turn incomplete".into());
+    }
+    Ok((session.ok_or("no session")?, answer.ok_or("no answer")?))
+}
+/// One approved local worktree task through the Antigravity CLI route.
+pub(crate) fn agy_edit_checkout(
+    root: &std::path::Path,
+    task: &str,
+    live: impl Fn() -> bool,
+) -> Result<(String, String)> {
+    native::Task::new(Tool::Agy, task)?;
+    let prompt = format!(
+        "Work only in this checkout. Do not commit or push. Return a short report of what changed and how you checked it.\n{task}\n"
+    );
+    agy_turn(root, None, &prompt, |_| Ok(()), live)
+}
+/// True only for the reviewed installation and advertised stream-json switches.
+/// The saved Antigravity account is verified by the first turn.
+pub fn agy_available() -> Result<bool> {
+    let package = Package::verify(Tool::Agy)?;
+    let cap = inspect(&package)?;
+    Ok(cap.version
+        && cap.json
+        && cap.permission_flag
+        && cap.policy_flag
+        && cap.diagnostic_bytes == 0)
+}
+/// One read-only answer on the installed Antigravity CLI route.
+pub(crate) fn agy_json(prompt: &str, active: impl Fn() -> bool) -> Result<String> {
+    use super::events::{Outcome, assess_message};
+    if !active() || prompt.len() > 131072 {
+        return Err("invalid request".into());
+    }
+    let package = Package::verify(Tool::Agy)?;
+    let workspace = Workspace::new()?;
+    let input = agy_analysis_wire(prompt)?;
+    let out = workspace.run(
+        &package,
+        native::AGY_ARGS,
+        true,
+        &input,
+        |_| Ok(()),
+        &active,
+    )?;
+    let mut answer = None;
+    let outcome = assess_message(Tool::Agy, &out.stdout, out.code, |s| {
+        if answer.is_some()
+            || !serde_json::from_str::<serde_json::Value>(s).is_ok_and(|v| v.is_object())
+        {
+            return false;
+        }
+        answer = Some(s.to_owned());
+        true
+    });
+    if !active() || outcome != Outcome::Proposal || out.diagnostic != Diagnostic::None {
+        return Err(format!("invalid Antigravity response: {outcome:?}").into());
+    }
+    answer.ok_or_else(|| "missing answer".into())
+}
+#[cfg(test)]
+mod agy_tests {
+    use super::*;
+    #[test]
+    fn agy_checkout_and_analysis_contracts() -> Result<()> {
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        let wire = agy_analysis_wire(r#"{"ok":true}"#)?;
+        assert!(agy_analysis_input(&wire));
+        assert!(!agy_analysis_input(b"{}\n"));
+        assert!(agy_uuid(id));
+        assert!(!agy_uuid("session-123"));
+        let stream = format!(
+            "{{\"event\":\"init\",\"conversation_id\":\"{id}\"}}\n\
+             {{\"event\":\"step_update\",\"step_update\":{{\"conversation_id\":\"{id}\",\"step_type\":\"tool_call\"}}}}\n\
+             {{\"event\":\"result\",\"result\":{{\"conversation_id\":\"{id}\",\"status\":\"SUCCESS\",\"num_turns\":1,\"response\":\"done\"}}}}\n"
+        );
+        assert_eq!(
+            agy_checkout_answer(stream.as_bytes())?,
+            (id.to_owned(), "done".to_owned())
+        );
+        assert!(agy_checkout_answer(stream.trim_end().as_bytes()).is_err());
+        let bad_id = stream.replace(id, "223e4567-e89b-12d3-a456-426614174000");
+        assert!(agy_checkout_answer(bad_id.as_bytes()).is_ok());
+        let mismatch = format!(
+            "{{\"event\":\"init\",\"conversation_id\":\"{id}\"}}\n\
+             {{\"event\":\"result\",\"result\":{{\"conversation_id\":\"223e4567-e89b-12d3-a456-426614174000\",\"status\":\"SUCCESS\",\"num_turns\":1,\"response\":\"done\"}}}}\n"
+        );
+        assert!(agy_checkout_answer(mismatch.as_bytes()).is_err());
+        Ok(())
+    }
 }
 #[cfg(test)]
 #[test]

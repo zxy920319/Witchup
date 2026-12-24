@@ -40,6 +40,15 @@ const dsh = {
 };
 const dshReady = ref<boolean>(),
   dshChecking = ref(false);
+const agy = {
+  protocol: "agy",
+  endpoint: "agy://local",
+  model: "Antigravity (Google)",
+  credential: "anonymous",
+  timeout_seconds: 90,
+};
+const agyReady = ref<boolean>(),
+  agyChecking = ref(false);
 const chosen = computed(() =>
   uses.filter((k) => saved.value[k]?.preference?.protocol === "codex"),
 );
@@ -49,6 +58,12 @@ const chosenDsh = computed(() =>
 );
 const dshIncluded = computed(
   () => dshReady.value || chosenDsh.value.length > 0,
+);
+const chosenAgy = computed(() =>
+  uses.filter((k) => saved.value[k]?.preference?.protocol === "agy"),
+);
+const agyIncluded = computed(
+  () => agyReady.value || chosenAgy.value.length > 0,
 );
 async function checkCodex() {
   if (checking.value) return;
@@ -72,15 +87,28 @@ async function checkDsh() {
     dshChecking.value = false;
   }
 }
+async function checkAgy() {
+  if (agyChecking.value) return;
+  agyChecking.value = true;
+  try {
+    agyReady.value = (await invoke("agy_available")) === true;
+  } catch {
+    agyReady.value = false;
+  } finally {
+    agyChecking.value = false;
+  }
+}
 function describe(m: Model) {
   return m.protocol === "codex"
     ? "本机命令行 · 使用 Codex 登录，内容发送给 OpenAI"
     : m.protocol === "dsh"
       ? "本机命令行 · 使用 DeepSeek Harness 登录，内容发送给 DeepSeek"
-    : m.endpoint;
+      : m.protocol === "agy"
+        ? "本机命令行 · 使用 Antigravity 登录，内容发送给 Google"
+        : m.endpoint;
 }
 function same(a?: Model | null, b?: Model | null) {
-  return a?.protocol === "codex" || a?.protocol === "dsh"
+  return a?.protocol === "codex" || a?.protocol === "dsh" || a?.protocol === "agy"
     ? a.protocol === b?.protocol
     : JSON.stringify(a) === JSON.stringify(b);
 }
@@ -93,6 +121,7 @@ const models = computed(() => {
     ...library.value,
     ...(included.value ? [codex] : []),
     ...(dshIncluded.value ? [dsh] : []),
+    ...(agyIncluded.value ? [agy] : []),
   ]) {
     if (m && !list.some((item) => same(m, item))) list.push(m);
   }
@@ -140,6 +169,7 @@ onMounted(() => {
   void read();
   void checkCodex();
   void checkDsh();
+  void checkAgy();
 });
 function name(p: Use) {
   const s = saved.value[p];
@@ -177,9 +207,12 @@ async function choose(p: Use, source: string) {
         ? codex
         : source === "dsh"
           ? dsh
-          : models.value[Number(source)];
+          : source === "agy"
+            ? agy
+            : models.value[Number(source)];
     if (preference?.protocol === "codex" && !codexReady.value) return;
     if (preference?.protocol === "dsh" && !dshReady.value) return;
+    if (preference?.protocol === "agy" && !agyReady.value) return;
     if (
       source !== "-1" &&
       (!preference || preference.credential !== "anonymous")
@@ -232,12 +265,13 @@ async function choose(p: Use, source: string) {
           :disabled="
             m.credential !== 'anonymous' ||
             (m.protocol === 'codex' && !codexReady) ||
-            (m.protocol === 'dsh' && !dshReady)
+            (m.protocol === 'dsh' && !dshReady) ||
+            (m.protocol === 'agy' && !agyReady)
           "
         >
           {{ m.model }} ·
           {{
-            m.protocol === "codex" || m.protocol === "dsh"
+            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy"
               ? "本机命令行"
               : m.endpoint
           }}
@@ -260,7 +294,7 @@ async function choose(p: Use, source: string) {
       <div class="wu-grow">
         <b>开发任务</b>
         <p>
-          本机工作树任务可选择 Codex 或 DeepSeek Harness。Hub
+          本机工作树任务可选择 Codex、DeepSeek Harness 或 Antigravity。Hub
           受托任务沿用手机上选择的工具。
         </p>
       </div>
@@ -294,12 +328,13 @@ async function choose(p: Use, source: string) {
           :disabled="
             m.credential !== 'anonymous' ||
             (m.protocol === 'codex' && !codexReady) ||
-            (m.protocol === 'dsh' && !dshReady)
+            (m.protocol === 'dsh' && !dshReady) ||
+            (m.protocol === 'agy' && !agyReady)
           "
         >
           {{ m.model }} ·
           {{
-            m.protocol === "codex" || m.protocol === "dsh"
+            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy"
               ? "本机命令行"
               : m.endpoint
           }}
@@ -316,6 +351,7 @@ async function choose(p: Use, source: string) {
         read();
         checkCodex();
         checkDsh();
+        checkAgy();
       "
     >
       重新检查
@@ -396,10 +432,52 @@ async function choose(p: Use, source: string) {
       >
       <button class="wu-link" @click="open('tool')">管理</button>
     </div>
+    <div class="wu-row">
+      <Terminal />
+      <div class="wu-grow">
+        <b>Antigravity</b>
+        <p>
+          {{ describe(agy) }}。{{
+            chosenAgy.length
+              ? chosenAgy
+                  .map(
+                    (k) =>
+                      ({
+                        default: "默认 AI",
+                        explain: "本机分析",
+                        ticket_review: "工单审核",
+                      })[k],
+                  )
+                  .join("、")
+              : "开发、分析与审核"
+          }}
+        </p>
+      </div>
+      <span :class="agyReady ? 'wu-ok' : 'wu-muted'">{{
+        agyChecking
+          ? "检查中"
+          : agyReady
+            ? "已安装"
+            : "需检查安装"
+      }}</span>
+      <label v-if="agyReady" class="wu-default"
+        ><input
+          type="checkbox"
+          aria-label="将本机 Antigravity 设为默认 AI"
+          :checked="chosenAgy.includes('default')"
+          :disabled="busy || !saved.default || chosenAgy.includes('default')"
+          @change="choose('default', 'agy')"
+        />设为默认</label
+      >
+      <button class="wu-link" @click="open('tool')">管理</button>
+    </div>
     <div
       class="wu-row"
       v-for="(m, i) in models.filter(
-        (x) => x.protocol !== 'codex' && x.protocol !== 'dsh',
+        (x) =>
+          x.protocol !== 'codex' &&
+          x.protocol !== 'dsh' &&
+          x.protocol !== 'agy',
       )"
       :key="i"
     >
@@ -445,7 +523,7 @@ async function choose(p: Use, source: string) {
         <Terminal />
         <div>
           命令行工具
-          <p>Codex、DSH 等开发工具</p>
+          <p>Codex、DSH、Antigravity 等开发工具</p>
         </div>
         <button class="outline" @click="open('tool')">选择工具</button>
       </div>
@@ -550,6 +628,56 @@ async function choose(p: Use, source: string) {
             (k === 'default' && chosenDsh.includes(k))
           "
           @change="choose(k, chosenDsh.includes(k) ? '-1' : 'dsh')"
+        />
+        <span class="wu-grow">{{
+          {
+            default: "设为默认 AI",
+            explain: "单独用于本机分析",
+            ticket_review: "单独用于工单审核",
+          }[k]
+        }}</span><small>{{ name(k) }}</small>
+      </label>
+      <div class="wu-row">
+        <Terminal />
+        <div class="wu-grow">
+          <b>本机 Antigravity</b>
+          <p>
+            {{
+              agyChecking
+                ? "正在检查…"
+                : agyReady
+                  ? "已核验安装 · 使用本机 Antigravity 已登录的账号"
+                  : "请检查受支持的 Antigravity 版本。"
+            }}
+          </p>
+        </div>
+        <button class="outline" @click="checkAgy" :disabled="agyChecking">
+          重新检查
+        </button>
+      </div>
+      <p>
+        使用 Antigravity 时，所选用途的内容会通过本机命令行发送给
+        Google，可能消耗账号额度。跟随默认的用途也会一起切换。
+      </p>
+      <label class="wu-row" v-for="k in uses" :key="'agy-' + k">
+        <input
+          type="checkbox"
+          :aria-label="
+            'Antigravity · ' +
+            {
+              default: '默认 AI',
+              explain: '本机分析',
+              ticket_review: '工单审核',
+            }[k]
+          "
+          :checked="chosenAgy.includes(k)"
+          :disabled="
+            busy ||
+            !saved[k] ||
+            (!agyReady && !chosenAgy.includes(k)) ||
+            (k === 'default' && chosenAgy.includes(k))
+          "
+          @change="choose(k, chosenAgy.includes(k) ? '-1' : 'agy')"
         />
         <span class="wu-grow">{{
           {
