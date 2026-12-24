@@ -318,6 +318,27 @@ struct Answer {
     state: String,
     summary: String,
 }
+fn json_object(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if serde_json::from_str::<Value>(trimmed).is_ok_and(|v| v.is_object()) {
+        return Some(trimmed.to_owned());
+    }
+    if let Some(start) = trimmed.find("```json") {
+        let rest = &trimmed[start + 7..];
+        if let Some(end) = rest.find("```") {
+            let fenced = rest[..end].trim();
+            if serde_json::from_str::<Value>(fenced).is_ok_and(|v| v.is_object()) {
+                return Some(fenced.to_owned());
+            }
+        }
+    }
+    let start = trimmed.find('{')?;
+    let mut values = serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<Value>();
+    match values.next() {
+        Some(Ok(value)) if value.is_object() => Some(value.to_string()),
+        _ => None,
+    }
+}
 fn decision(
     text: &str,
     changes: usize,
@@ -1101,7 +1122,7 @@ impl Binding {
                     }
                     valid.get() && active()
                 };
-                fail = "Codex 未正常结束或结果无法确认，请检查本机工作树";
+                fail = "开发工具未正常结束或结果无法确认，请检查本机工作树";
                 let (native, text) = turn(
                     agent,
                     tree.path(),
@@ -1120,7 +1141,7 @@ impl Binding {
                         fail="Codex 输出超出限制，结果未确认。请核对工作树和测试，不要重复派发。";
                     }
                 })?;
-                fail = "已收到 Codex 输出，工作树或 Hub 执行状态未能核实。";
+                fail = "已收到开发输出，工作树或 Hub 执行状态未能核实。";
                 tree.check(&active)?;
                 verify()?;
                 let status = git(
@@ -1138,9 +1159,10 @@ impl Binding {
                     0
                 };
                 previous = fingerprint;
-                fail = "已收到 Codex 输出，结果格式无法确认，请核对本机修改。";
+                fail = "已收到开发输出，结果格式无法确认，请核对本机修改。";
+                let parsed = json_object(&text).unwrap_or_else(|| text.clone());
                 let (mut label, mut summary) =
-                    decision(&text, status.lines().count(), stalled, agent_name)?;
+                    decision(&parsed, status.lines().count(), stalled, agent_name)?;
                 let exhausted =
                     label.starts_with("连续两轮") || (label == "继续开发" && round == 6);
                 if exhausted {
@@ -1166,8 +1188,7 @@ impl Binding {
                 info["changes"] = json!(status);
                 info["answer"] = json!(text);
                 info["session"] = json!(native);
-                *codex_thread.borrow_mut() =
-                    hub_thread(&native).map_or(Value::Null, |t| json!(t));
+                *codex_thread.borrow_mut() = hub_thread(&native).map_or(Value::Null, |t| json!(t));
                 info["blocked"] = json!(label != "待审核");
                 info["summary"] = json!(summary);
                 db.execute(

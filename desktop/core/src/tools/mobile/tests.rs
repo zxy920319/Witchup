@@ -268,7 +268,13 @@ fn mobile_stops_on_blocker_or_stall() -> Result<()> {
     assert_eq!(decision(next, 0, 1, "Codex")?.0, "继续开发");
     assert_ne!(decision(next, 1, 2, "Codex")?.0, "继续开发");
     assert_eq!(
-        decision(r#"{"state":"blocked","summary":"need input"}"#, 1, 0, "Codex")?.0,
+        decision(
+            r#"{"state":"blocked","summary":"need input"}"#,
+            1,
+            0,
+            "Codex"
+        )?
+        .0,
         "需要你处理"
     );
     assert_ne!(
@@ -276,13 +282,41 @@ fn mobile_stops_on_blocker_or_stall() -> Result<()> {
         "待审核"
     );
     assert!(
-        !decision(r#"{"state":"done","summary":"Bearer private"}"#, 1, 0, "Codex")?
-            .1
-            .contains("private")
+        !decision(
+            r#"{"state":"done","summary":"Bearer private"}"#,
+            1,
+            0,
+            "Codex"
+        )?
+        .1
+        .contains("private")
     );
     assert!(decision("partial", 2, 0, "Codex").is_err());
+    assert_eq!(
+        json_object("done\n```json\n{\"state\":\"done\",\"summary\":\"ok\"}\n```").as_deref(),
+        Some("{\"state\":\"done\",\"summary\":\"ok\"}")
+    );
     assert!(prompt(&json!({"instruction":{"body_bytes":100000}})).is_err());
     Ok(())
+}
+#[test]
+fn mobile_selects_codex_dsh_agy_and_grok() {
+    let offer = |agent: &str| Offer {
+        request: "r".into(),
+        ticket: "t".into(),
+        snapshot: "s".into(),
+        version: 1,
+        sequence: 0,
+        reply: None,
+        delivery: false,
+        agent: agent.into(),
+    };
+    assert_eq!(offer("codex").agent(), "codex");
+    assert_eq!(offer("dsh").agent(), "dsh");
+    assert_eq!(offer("agy").agent(), "agy");
+    assert_eq!(offer("grok").agent(), "grok");
+    assert_eq!(offer("").agent(), "codex");
+    assert_eq!(offer("other").agent(), "codex");
 }
 #[test]
 fn mobile_rejects_stale_and_unauthorized_before_claim() -> Result<()> {
