@@ -41,6 +41,9 @@ fn turn(
     if agent == "agy" {
         return harness::agy_turn(root, thread, prompt, record, live);
     }
+    if agent == "grok" {
+        return harness::grok_turn(root, thread, prompt, record, live);
+    }
     let pkg = Package::verify(Tool::Codex)?;
     let mut args = harness::write_args()?;
     if let Some(i) = args
@@ -204,7 +207,8 @@ impl Binding {
         let codex = harness::codex_available().unwrap_or(false);
         let dsh = harness::dsh_available().unwrap_or(false);
         let agy = harness::agy_available().unwrap_or(false);
-        if !codex && !dsh && !agy {
+        let grok = harness::grok_available().unwrap_or(false);
+        if !codex && !dsh && !agy && !grok {
             return Err("codex unavailable".into());
         }
         result.ok_or_else(|| "no matching project".into())
@@ -250,6 +254,7 @@ impl Offer {
         match self.agent.as_str() {
             "dsh" => "dsh",
             "agy" => "agy",
+            "grok" => "grok",
             _ => "codex",
         }
     }
@@ -640,6 +645,7 @@ impl Binding {
         let agent_name = match agent {
             "dsh" => "DeepSeek Harness",
             "agy" => "Antigravity",
+            "grok" => "Grok",
             _ => "Codex",
         };
         if !resuming && !admit(&db, &o)? {
@@ -816,6 +822,7 @@ impl Binding {
                 let ready = match agent {
                     "dsh" => harness::dsh_available()?,
                     "agy" => harness::agy_available()?,
+                    "grok" => harness::grok_available()?,
                     _ => harness::codex_available()?,
                 };
                 if !ready {
@@ -1018,6 +1025,7 @@ impl Binding {
                     let review = match agent {
                         "dsh" => harness::dsh_json(&rubric, rubric_live)?,
                         "agy" => harness::agy_json(&rubric, rubric_live)?,
+                        "grok" => harness::grok_json(&rubric, rubric_live)?,
                         _ => harness::codex_json(&rubric, rubric_live)?,
                     };
                     verify()?;

@@ -189,6 +189,7 @@ pub(super) struct Run<'a> {
 }
 pub(super) struct Output {
     pub agy_flags: bool,
+    pub grok_flags: bool,
     pub code: u32,
     pub stdout: Vec<u8>,
     pub diagnostics: usize,
@@ -645,8 +646,27 @@ impl Run<'_> {
                             ]
                             .iter()
                             .all(|flag| String::from_utf8_lossy(&messages).contains(flag));
+                        let help = format!(
+                            "{}{}",
+                            String::from_utf8_lossy(&stdout),
+                            String::from_utf8_lossy(&messages)
+                        );
+                        let grok_flags = self.args == ["--help"]
+                            && self.image.ends_with("grok.exe")
+                            && [
+                                "--prompt-file",
+                                "--output-format",
+                                "--permission-mode",
+                                "--sandbox",
+                                "--disable-web-search",
+                                "--no-subagents",
+                                "--resume",
+                            ]
+                            .iter()
+                            .all(|flag| help.contains(flag));
                         return Ok(Output {
                             agy_flags,
+                            grok_flags,
                             code,
                             stdout,
                             diagnostics,

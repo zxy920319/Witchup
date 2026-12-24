@@ -49,6 +49,15 @@ const agy = {
 };
 const agyReady = ref<boolean>(),
   agyChecking = ref(false);
+const grok = {
+  protocol: "grok",
+  endpoint: "grok://local",
+  model: "Grok (xAI)",
+  credential: "anonymous",
+  timeout_seconds: 90,
+};
+const grokReady = ref<boolean>(),
+  grokChecking = ref(false);
 const chosen = computed(() =>
   uses.filter((k) => saved.value[k]?.preference?.protocol === "codex"),
 );
@@ -64,6 +73,12 @@ const chosenAgy = computed(() =>
 );
 const agyIncluded = computed(
   () => agyReady.value || chosenAgy.value.length > 0,
+);
+const chosenGrok = computed(() =>
+  uses.filter((k) => saved.value[k]?.preference?.protocol === "grok"),
+);
+const grokIncluded = computed(
+  () => grokReady.value || chosenGrok.value.length > 0,
 );
 async function checkCodex() {
   if (checking.value) return;
@@ -98,6 +113,17 @@ async function checkAgy() {
     agyChecking.value = false;
   }
 }
+async function checkGrok() {
+  if (grokChecking.value) return;
+  grokChecking.value = true;
+  try {
+    grokReady.value = (await invoke("grok_available")) === true;
+  } catch {
+    grokReady.value = false;
+  } finally {
+    grokChecking.value = false;
+  }
+}
 function describe(m: Model) {
   return m.protocol === "codex"
     ? "本机命令行 · 使用 Codex 登录，内容发送给 OpenAI"
@@ -105,10 +131,15 @@ function describe(m: Model) {
       ? "本机命令行 · 使用 DeepSeek Harness 登录，内容发送给 DeepSeek"
       : m.protocol === "agy"
         ? "本机命令行 · 使用 Antigravity 登录，内容发送给 Google"
-        : m.endpoint;
+        : m.protocol === "grok"
+          ? "本机命令行 · 使用 Grok 登录，内容发送给 xAI"
+          : m.endpoint;
 }
 function same(a?: Model | null, b?: Model | null) {
-  return a?.protocol === "codex" || a?.protocol === "dsh" || a?.protocol === "agy"
+  return a?.protocol === "codex" ||
+    a?.protocol === "dsh" ||
+    a?.protocol === "agy" ||
+    a?.protocol === "grok"
     ? a.protocol === b?.protocol
     : JSON.stringify(a) === JSON.stringify(b);
 }
@@ -122,6 +153,7 @@ const models = computed(() => {
     ...(included.value ? [codex] : []),
     ...(dshIncluded.value ? [dsh] : []),
     ...(agyIncluded.value ? [agy] : []),
+    ...(grokIncluded.value ? [grok] : []),
   ]) {
     if (m && !list.some((item) => same(m, item))) list.push(m);
   }
@@ -170,6 +202,7 @@ onMounted(() => {
   void checkCodex();
   void checkDsh();
   void checkAgy();
+  void checkGrok();
 });
 function name(p: Use) {
   const s = saved.value[p];
@@ -209,10 +242,13 @@ async function choose(p: Use, source: string) {
           ? dsh
           : source === "agy"
             ? agy
-            : models.value[Number(source)];
+            : source === "grok"
+              ? grok
+              : models.value[Number(source)];
     if (preference?.protocol === "codex" && !codexReady.value) return;
     if (preference?.protocol === "dsh" && !dshReady.value) return;
     if (preference?.protocol === "agy" && !agyReady.value) return;
+    if (preference?.protocol === "grok" && !grokReady.value) return;
     if (
       source !== "-1" &&
       (!preference || preference.credential !== "anonymous")
@@ -266,12 +302,13 @@ async function choose(p: Use, source: string) {
             m.credential !== 'anonymous' ||
             (m.protocol === 'codex' && !codexReady) ||
             (m.protocol === 'dsh' && !dshReady) ||
-            (m.protocol === 'agy' && !agyReady)
+            (m.protocol === 'agy' && !agyReady) ||
+            (m.protocol === 'grok' && !grokReady)
           "
         >
           {{ m.model }} ·
           {{
-            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy"
+            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy" || m.protocol === "grok"
               ? "本机命令行"
               : m.endpoint
           }}
@@ -294,7 +331,7 @@ async function choose(p: Use, source: string) {
       <div class="wu-grow">
         <b>开发任务</b>
         <p>
-          本机工作树任务可选择 Codex、DeepSeek Harness 或 Antigravity。Hub
+          本机工作树任务可选择 Codex、DeepSeek Harness、Antigravity 或 Grok。Hub
           受托任务沿用手机上选择的工具。
         </p>
       </div>
@@ -329,12 +366,13 @@ async function choose(p: Use, source: string) {
             m.credential !== 'anonymous' ||
             (m.protocol === 'codex' && !codexReady) ||
             (m.protocol === 'dsh' && !dshReady) ||
-            (m.protocol === 'agy' && !agyReady)
+            (m.protocol === 'agy' && !agyReady) ||
+            (m.protocol === 'grok' && !grokReady)
           "
         >
           {{ m.model }} ·
           {{
-            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy"
+            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy" || m.protocol === "grok"
               ? "本机命令行"
               : m.endpoint
           }}
@@ -352,6 +390,7 @@ async function choose(p: Use, source: string) {
         checkCodex();
         checkDsh();
         checkAgy();
+        checkGrok();
       "
     >
       重新检查
@@ -471,13 +510,53 @@ async function choose(p: Use, source: string) {
       >
       <button class="wu-link" @click="open('tool')">管理</button>
     </div>
+    <div class="wu-row">
+      <Terminal />
+      <div class="wu-grow">
+        <b>Grok</b>
+        <p>
+          {{ describe(grok) }}。{{
+            chosenGrok.length
+              ? chosenGrok
+                  .map(
+                    (k) =>
+                      ({
+                        default: "默认 AI",
+                        explain: "本机分析",
+                        ticket_review: "工单审核",
+                      })[k],
+                  )
+                  .join("、")
+              : "开发、分析与审核"
+          }}
+        </p>
+      </div>
+      <span :class="grokReady ? 'wu-ok' : 'wu-muted'">{{
+        grokChecking
+          ? "检查中"
+          : grokReady
+            ? "已安装"
+            : "需检查安装"
+      }}</span>
+      <label v-if="grokReady" class="wu-default"
+        ><input
+          type="checkbox"
+          aria-label="将本机 Grok 设为默认 AI"
+          :checked="chosenGrok.includes('default')"
+          :disabled="busy || !saved.default || chosenGrok.includes('default')"
+          @change="choose('default', 'grok')"
+        />设为默认</label
+      >
+      <button class="wu-link" @click="open('tool')">管理</button>
+    </div>
     <div
       class="wu-row"
       v-for="(m, i) in models.filter(
         (x) =>
           x.protocol !== 'codex' &&
           x.protocol !== 'dsh' &&
-          x.protocol !== 'agy',
+          x.protocol !== 'agy' &&
+          x.protocol !== 'grok',
       )"
       :key="i"
     >
@@ -523,7 +602,7 @@ async function choose(p: Use, source: string) {
         <Terminal />
         <div>
           命令行工具
-          <p>Codex、DSH、Antigravity 等开发工具</p>
+          <p>Codex、DSH、Antigravity、Grok 等开发工具</p>
         </div>
         <button class="outline" @click="open('tool')">选择工具</button>
       </div>
@@ -678,6 +757,56 @@ async function choose(p: Use, source: string) {
             (k === 'default' && chosenAgy.includes(k))
           "
           @change="choose(k, chosenAgy.includes(k) ? '-1' : 'agy')"
+        />
+        <span class="wu-grow">{{
+          {
+            default: "设为默认 AI",
+            explain: "单独用于本机分析",
+            ticket_review: "单独用于工单审核",
+          }[k]
+        }}</span><small>{{ name(k) }}</small>
+      </label>
+      <div class="wu-row">
+        <Terminal />
+        <div class="wu-grow">
+          <b>本机 Grok</b>
+          <p>
+            {{
+              grokChecking
+                ? "正在检查…"
+                : grokReady
+                  ? "已核验安装 · 使用本机 Grok 已登录的账号"
+                  : "请检查受支持的 Grok 版本。"
+            }}
+          </p>
+        </div>
+        <button class="outline" @click="checkGrok" :disabled="grokChecking">
+          重新检查
+        </button>
+      </div>
+      <p>
+        使用 Grok 时，所选用途的内容会通过本机命令行发送给
+        xAI，可能消耗账号额度。跟随默认的用途也会一起切换。
+      </p>
+      <label class="wu-row" v-for="k in uses" :key="'grok-' + k">
+        <input
+          type="checkbox"
+          :aria-label="
+            'Grok · ' +
+            {
+              default: '默认 AI',
+              explain: '本机分析',
+              ticket_review: '工单审核',
+            }[k]
+          "
+          :checked="chosenGrok.includes(k)"
+          :disabled="
+            busy ||
+            !saved[k] ||
+            (!grokReady && !chosenGrok.includes(k)) ||
+            (k === 'default' && chosenGrok.includes(k))
+          "
+          @change="choose(k, chosenGrok.includes(k) ? '-1' : 'grok')"
         />
         <span class="wu-grow">{{
           {

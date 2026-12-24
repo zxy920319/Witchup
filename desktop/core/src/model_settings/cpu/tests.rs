@@ -73,7 +73,7 @@ fn explicit_review_sends_exact_preview_to_one_loopback_provider() -> crate::Resu
             let answer = json!({"decision":"ok","limits":"none","evidence":"sample","next":"wait"})
                 .to_string();
             let body = match protocol {
-                Protocol::Codex | Protocol::Dsh | Protocol::Agy => unreachable!(),
+                Protocol::Codex | Protocol::Dsh | Protocol::Agy | Protocol::Grok => unreachable!(),
                 Protocol::Ollama => json!({"message":{"content":answer}}),
                 Protocol::OpenAiCompatible => json!({"choices":[{"message":{"content":answer}}]}),
             }

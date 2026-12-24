@@ -113,6 +113,7 @@ const names = {
   codex: "Codex",
   dsh: "DeepSeek Harness",
   agy: "Antigravity CLI",
+  grok: "Grok",
   gemini: "Gemini CLI",
   claude: "Claude Code",
   opencode: "OpenCode",

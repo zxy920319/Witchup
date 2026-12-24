@@ -111,6 +111,7 @@ const NATIVE: &[(&str, u64, &str)] = &[
 ];
 
 const AGY: &str = "e138fae489e8a44b1ea1f77f6c2f33de0b30c5223580ab099f9f657445497ae1";
+const GROK: &str = "a9dbc7d1083fac53dae9d4d9f3601b1622290fb2b86ef4468add647ac8bdf1d3";
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
@@ -562,6 +563,12 @@ impl Package {
                 signed(&exe, &f)?;
                 (exe, None)
             }
+            Tool::Grok => {
+                let exe = home.join(r".grok\bin\grok.exe");
+                let f = pins.file(&exe, GROK)?;
+                signed(&exe, &f)?;
+                (exe, None)
+            }
             _ => return Err("no reviewed profile".into()),
         };
         let package = Self {
@@ -587,6 +594,8 @@ impl Package {
     pub fn hash(&self) -> [u8; 32] {
         let hex = if self.tool == Tool::Agy {
             AGY
+        } else if self.tool == Tool::Grok {
+            GROK
         } else if self.tool == Tool::Codex {
             CODEX
         } else {

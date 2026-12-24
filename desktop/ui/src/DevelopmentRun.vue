@@ -15,7 +15,9 @@ defineProps<{ run: Run }>();
             ? "DeepSeek Harness"
             : run.agent === "agy"
               ? "Antigravity"
-              : "Codex"
+              : run.agent === "grok"
+                ? "Grok"
+                : "Codex"
         }} ·
         {{ stage(run) }}
       </p>
@@ -29,7 +31,7 @@ defineProps<{ run: Run }>();
         {{
           run.phase === "done"
             ? run.summary.replace(
-                /^(Codex|DeepSeek Harness|Antigravity) · 待审核 · /,
+                /^(Codex|DeepSeek Harness|Antigravity|Grok) · 待审核 · /,
                 "执行结果 · ",
               )
             : run.summary

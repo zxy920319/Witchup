@@ -125,6 +125,11 @@ impl Workspace {
                 env.insert("ELECTRON_RUN_AS_NODE".into(), "1".into());
                 "DSH_HOME"
             }
+            Tool::Grok
+                if !login && input.is_empty() && matches!(args, ["--version"] | ["--help"]) =>
+            {
+                ""
+            }
             _ => return Err("unsupported".into()),
         };
         if (login || approval.is_some() || args == native::DSH_ARGS) && p.tool() == Tool::Dsh {
@@ -136,7 +141,7 @@ impl Workspace {
                 env.insert(key.into(), "1".into());
             }
         }
-        if !login {
+        if !login && !cli.is_empty() {
             env.insert(
                 cli.into(),
                 root.join("cli").to_str().ok_or("profile")?.into(),
@@ -144,7 +149,7 @@ impl Workspace {
         }
         argv.extend_from_slice(args);
         Run {
-            single_process: matches!(p.tool(), Tool::Dsh | Tool::Agy),
+            single_process: matches!(p.tool(), Tool::Dsh | Tool::Agy | Tool::Grok),
             image: p.executable(),
             env,
             args: &argv,
@@ -177,6 +182,7 @@ pub(super) fn pinned_version(tool: Tool) -> Result<&'static str> {
         Tool::Codex => Ok("0.175.0"),
         Tool::Dsh => Ok("0.3.0-rc.5"),
         Tool::Agy => Ok("1.5.26"),
+        Tool::Grok => Ok("2.0.25"),
         _ => Err("unsupported".into()),
     }
 }
@@ -184,10 +190,15 @@ pub(super) fn pinned_version(tool: Tool) -> Result<&'static str> {
 pub fn inspect(p: &Package) -> Result<Capability> {
     let w = Workspace::new()?;
     let version = pinned_version(p.tool())?;
-    if p.tool() == Tool::Agy {
+    if p.tool() == Tool::Agy || p.tool() == Tool::Grok {
         let v = w.probe(p, &["--version"])?;
         let h = w.probe(p, &["--help"])?;
-        let flags = h.code == 0 && h.agy_flags;
+        let flags = h.code == 0
+            && if p.tool() == Tool::Grok {
+                h.grok_flags
+            } else {
+                h.agy_flags
+            };
         return Ok(Capability {
             version: v.code == 0
                 && std::str::from_utf8(&v.stdout)?
@@ -711,10 +722,7 @@ pub(crate) fn dsh_json(prompt: &str, active: impl Fn() -> bool) -> Result<String
     });
     if !active()
         || outcome != Outcome::Proposal
-        || !matches!(
-            out.diagnostic,
-            Diagnostic::None | Diagnostic::CatalogLoaded
-        )
+        || !matches!(out.diagnostic, Diagnostic::None | Diagnostic::CatalogLoaded)
     {
         return Err(format!("invalid DSH response: {outcome:?}").into());
     }
@@ -893,6 +901,246 @@ pub fn agy_available() -> Result<bool> {
         && cap.permission_flag
         && cap.policy_flag
         && cap.diagnostic_bytes == 0)
+}
+fn grok_path(path: &std::path::Path) -> Result<String> {
+    let text = path.to_str().ok_or("invalid path")?.to_owned();
+    if !path.is_absolute() || text.contains(['"', '\0', '\r', '\n']) || text.ends_with('\\') {
+        return Err("invalid path".into());
+    }
+    Ok(text)
+}
+fn grok_uuid(session: &str) -> bool {
+    agy_uuid(session)
+}
+fn grok_object(text: &str) -> Result<String> {
+    let trimmed = text.trim();
+    let body = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .and_then(|s| s.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    if !serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| v.is_object()) {
+        return Err("invalid Grok response".into());
+    }
+    Ok(body.to_owned())
+}
+fn grok_json_answer(bytes: &[u8]) -> Result<String> {
+    let v: serde_json::Value = serde_json::from_slice(bytes)?;
+    if v.get("error").is_some()
+        || v["is_error"] == true
+        || v["stopReason"].as_str() != Some("end_turn")
+    {
+        return Err("invalid Grok response".into());
+    }
+    grok_object(v["text"].as_str().ok_or("missing answer")?)
+}
+fn grok_checkout_answer(bytes: &[u8], expect: Option<&str>) -> Result<(String, String)> {
+    if bytes.last() != Some(&b'\n') {
+        return Err("turn incomplete".into());
+    }
+    let mut answer = String::new();
+    let mut session = None;
+    for line in std::str::from_utf8(bytes)?
+        .lines()
+        .filter(|s| !s.trim().is_empty())
+    {
+        if session.is_some() {
+            return Err("late output".into());
+        }
+        let v: serde_json::Value = serde_json::from_str(line)?;
+        match v["type"].as_str() {
+            Some("text") => {
+                if let Some(chunk) = v["data"].as_str() {
+                    answer.push_str(chunk);
+                }
+            }
+            Some(
+                "thought" | "tool_call" | "tool_call_update" | "usage" | "plan"
+                | "available_commands",
+            ) => {}
+            Some("end")
+                if v["stopReason"] == "end_turn"
+                    && v.get("error").is_none()
+                    && v["sessionId"].as_str().is_some_and(grok_uuid) =>
+            {
+                let id = v["sessionId"].as_str().unwrap().to_owned();
+                if expect.is_some_and(|want| want != id) {
+                    return Err("session changed".into());
+                }
+                session = Some(id);
+            }
+            _ => return Err("incomplete session".into()),
+        }
+    }
+    let session = session.ok_or("no session")?;
+    if answer.trim().is_empty() {
+        return Err("no answer".into());
+    }
+    Ok((session, answer))
+}
+fn grok_env(temp: &std::path::Path) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut env = environment(&super::package::profile()?)?;
+    for k in ["TMP", "TEMP"] {
+        env.insert(k.into(), temp.to_str().ok_or("invalid temp")?.into());
+    }
+    env.insert(
+        "PATH".into(),
+        format!(
+            r"{};{}\Microsoft\WindowsApps;{}\System32\WindowsPowerShell\v1.0;C:\Program Files\Git\cmd;C:\Program Files\PowerShell\7",
+            env["PATH"], env["LOCALAPPDATA"], env["SYSTEMROOT"]
+        ),
+    );
+    Ok(env)
+}
+/// One worktree turn on the pinned Grok CLI route. Windows locks always-approve
+/// whenever a sandbox profile other than off is set, so this approved turn uses
+/// `--sandbox off` and `--permission-mode bypassPermissions`. Optional session
+/// must be the UUID returned by an earlier Grok turn.
+pub(super) fn grok_turn(
+    root: &std::path::Path,
+    session: Option<&str>,
+    prompt: &str,
+    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    live: impl Fn() -> bool,
+) -> Result<(String, String)> {
+    let package = Package::verify(Tool::Grok)?;
+    if session.is_some_and(|s| !grok_uuid(s)) || prompt.len() > 131072 {
+        return Err("invalid session".into());
+    }
+    let temp = tempfile::tempdir()?;
+    let prompt_path = temp.path().join("prompt.txt");
+    std::fs::write(&prompt_path, prompt)?;
+    let prompt_file = grok_path(&prompt_path)?;
+    let cwd = grok_path(root)?;
+    let mut owned = vec![
+        "--prompt-file".to_owned(),
+        prompt_file,
+        "--output-format".to_owned(),
+        "streaming-json".to_owned(),
+        "--permission-mode".to_owned(),
+        "bypassPermissions".to_owned(),
+        "--sandbox".to_owned(),
+        "off".to_owned(),
+        "--disable-web-search".to_owned(),
+        "--no-subagents".to_owned(),
+        "--no-memory".to_owned(),
+        "--cwd".to_owned(),
+        cwd,
+    ];
+    if let Some(session) = session {
+        owned.extend(["--resume".to_owned(), session.to_owned()]);
+    }
+    let args: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let env = grok_env(temp.path())?;
+    let result = Run {
+        single_process: false,
+        image: package.executable(),
+        env,
+        args: &args,
+        input: b"",
+        cwd: root,
+        timeout: Duration::from_secs(600),
+    }
+    .development_turn(
+        |launch| {
+            package.recheck()?;
+            record(launch)
+        },
+        &live,
+    )?;
+    if result.code != 0 || !live() {
+        return Err("Grok did not complete".into());
+    }
+    grok_checkout_answer(&result.stdout, session)
+}
+/// One approved local worktree task through the Grok CLI route.
+pub(crate) fn grok_edit_checkout(
+    root: &std::path::Path,
+    task: &str,
+    live: impl Fn() -> bool,
+) -> Result<(String, String)> {
+    let prompt = format!(
+        "Work only in this checkout. Do not commit or push. Return a short report of what changed and how you checked it.\n{task}\n"
+    );
+    grok_turn(root, None, &prompt, |_| Ok(()), live)
+}
+/// True only for the reviewed installation and advertised headless switches.
+/// The saved Grok account is verified by the first turn.
+pub fn grok_available() -> Result<bool> {
+    let package = Package::verify(Tool::Grok)?;
+    let cap = inspect(&package)?;
+    Ok(cap.version
+        && cap.json
+        && cap.permission_flag
+        && cap.policy_flag
+        && cap.diagnostic_bytes == 0)
+}
+/// One read-only answer on the installed Grok CLI route.
+pub(crate) fn grok_json(prompt: &str, active: impl Fn() -> bool) -> Result<String> {
+    if !active() || prompt.len() > 131072 {
+        return Err("invalid request".into());
+    }
+    let package = Package::verify(Tool::Grok)?;
+    let workspace = Workspace::new()?;
+    let temp = tempfile::tempdir()?;
+    let prompt_path = temp.path().join("prompt.txt");
+    let body = format!("{ANALYSIS_PREFIX}{prompt}\n");
+    std::fs::write(&prompt_path, body)?;
+    let prompt_file = grok_path(&prompt_path)?;
+    let cwd = grok_path(&workspace.dir.path().join("work"))?;
+    let owned = [
+        "--prompt-file".to_owned(),
+        prompt_file,
+        "--output-format".to_owned(),
+        "json".to_owned(),
+        "--permission-mode".to_owned(),
+        "plan".to_owned(),
+        "--sandbox".to_owned(),
+        "read-only".to_owned(),
+        "--disable-web-search".to_owned(),
+        "--no-subagents".to_owned(),
+        "--no-memory".to_owned(),
+        "--max-turns".to_owned(),
+        "1".to_owned(),
+        "--cwd".to_owned(),
+        cwd,
+    ];
+    let args: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let mut env = grok_env(temp.path())?;
+    env.insert(
+        "TMP".into(),
+        workspace
+            .dir
+            .path()
+            .join("temp")
+            .to_str()
+            .ok_or("temporary directory")?
+            .into(),
+    );
+    env.insert("TEMP".into(), env["TMP"].clone());
+    let out = Run {
+        single_process: true,
+        image: package.executable(),
+        env,
+        args: &args,
+        input: b"",
+        cwd: &workspace.dir.path().join("work"),
+        timeout: Duration::from_secs(90),
+    }
+    .observed(
+        |id| {
+            let _ = id;
+            package.recheck()
+        },
+        &active,
+        || Ok(()),
+        None,
+    )?;
+    if !active() || out.code != 0 || out.diagnostic != Diagnostic::None {
+        return Err(format!("invalid Grok response: {:?}", out.diagnostic).into());
+    }
+    grok_json_answer(&out.stdout)
 }
 /// One read-only answer on the installed Antigravity CLI route.
 pub(crate) fn agy_json(prompt: &str, active: impl Fn() -> bool) -> Result<String> {
@@ -1262,6 +1510,42 @@ fn agy_offline_flags() -> Result<()> {
     assert!(caps.version && caps.json && caps.permission_flag && caps.policy_flag);
     Ok(())
 }
+#[test]
+#[ignore = "verified installed Grok only, no account"]
+fn grok_offline_flags() -> Result<()> {
+    let caps = inspect(&Package::verify(Tool::Grok)?)?;
+    assert!(caps.version && caps.json && caps.permission_flag && caps.policy_flag);
+    Ok(())
+}
+#[cfg(test)]
+mod grok_tests {
+    use super::*;
+    #[test]
+    fn grok_checkout_and_analysis_contracts() -> Result<()> {
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        assert!(grok_uuid(id));
+        assert!(!grok_uuid("session-123"));
+        let json = br#"{"text":"{\"ok\":true}","stopReason":"end_turn","is_error":false}"#;
+        assert_eq!(grok_json_answer(json)?, r#"{"ok":true}"#);
+        assert!(
+            grok_json_answer(br#"{"text":"{\"ok\":true}","stopReason":"max_tokens"}"#).is_err()
+        );
+        let stream = format!(
+            "{{\"type\":\"thought\",\"data\":\"x\"}}\n\
+             {{\"type\":\"tool_call\",\"toolName\":\"read_file\"}}\n\
+             {{\"type\":\"text\",\"data\":\"done\"}}\n\
+             {{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"{id}\"}}\n"
+        );
+        assert_eq!(
+            grok_checkout_answer(stream.as_bytes(), Some(id))?,
+            (id.to_owned(), "done".to_owned())
+        );
+        assert!(grok_checkout_answer(stream.trim_end().as_bytes(), None).is_err());
+        let mismatch = stream.replace(id, "223e4567-e89b-12d3-a456-426614174000");
+        assert!(grok_checkout_answer(mismatch.as_bytes(), Some(id)).is_err());
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod dsh_stream {
     use super::*;
@@ -1284,10 +1568,20 @@ mod dsh_stream {
             dsh_checkout_answer(good.as_bytes())?,
             (SID.to_owned(), "ok".to_owned())
         );
-        assert!(dsh_checkout_answer(good.replace("refused", "x").replace("\"completed\"", "\"refused\"").as_bytes()).is_err());
+        assert!(
+            dsh_checkout_answer(
+                good.replace("refused", "x")
+                    .replace("\"completed\"", "\"refused\"")
+                    .as_bytes()
+            )
+            .is_err()
+        );
         assert!(dsh_checkout_answer(good.trim_end().as_bytes()).is_err());
         assert!(dsh_checkout_answer(format!("{good}{good}").as_bytes()).is_err());
-        let changed = good.replace("11111111-1111-1111-1111-111111111111\",\"reason", "22222222-2222-2222-2222-222222222222\",\"reason");
+        let changed = good.replace(
+            "11111111-1111-1111-1111-111111111111\",\"reason",
+            "22222222-2222-2222-2222-222222222222\",\"reason",
+        );
         assert!(dsh_checkout_answer(changed.as_bytes()).is_err());
         Ok(())
     }

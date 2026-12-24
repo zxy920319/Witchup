@@ -215,6 +215,16 @@ The saved-account route is the pinned 0.3.0-rc.5 Headless profile with `credenti
 
 DSH's Windows file sandbox is partial (ACL restricted token, reads remain unconfined). It is not the Codex sandbox and older evidence that only covers LPAC or synthetic fixtures does not certify it. The installation, version, bundle, entry and file digests stay pinned; upgrading DSH needs a fresh review. A missing saved login is reported by the first turn, because the DSH CLI has no local login-status command.
 
+### Selecting Grok locally
+
+In AI settings, Grok is offered beside Codex, DeepSeek Harness and Antigravity for the default route, local analysis and ticket review. The same pinned CLI can be chosen for one worktree task in 本机任务工作树, and the phone dispatch page offers Grok for a development-enabled computer. No ticket, seed or pairing grants this choice; each use is a visible local action. A Grok account must already be signed in on that computer with `grok login`.
+
+The reviewed installation is `%USERPROFILE%\.grok\bin\grok.exe` version 2.0.25, SHA-256 `a9dbc7d1083fac53dae9d4d9f3601b1622290fb2b86ef4468add647ac8bdf1d3`, with a valid Authenticode signature. A different build needs a new review. Availability checks the pin and the advertised `--prompt-file`, `--output-format`, `--permission-mode`, `--sandbox`, `--disable-web-search`, `--no-subagents` and `--resume` switches. It does not start a model turn.
+
+Read-only analysis and ticket review write the prompt to a temporary file and run `--output-format json --permission-mode plan --sandbox read-only --disable-web-search --no-subagents --no-memory --max-turns 1`. The answer must be one JSON object, `stopReason` must be `end_turn`, and the process must exit 0. Plan mode refuses edits other than the plan file. On Windows the Grok sandbox does not isolate the filesystem, so this is not claimed as the Codex sandbox.
+
+A worktree or phone turn uses `--output-format streaming-json --permission-mode bypassPermissions --sandbox off --disable-web-search --no-subagents --no-memory`. Windows locks always-approve whenever a sandbox profile other than `off` is set, and a headless run cannot answer an approval prompt, so the approved worktree turn leaves the sandbox off. The stream may include thought, tool and usage events, and must end with one `end` event whose `stopReason` is `end_turn` and whose `sessionId` is a UUID. The Hub's legacy `codex_thread` column stores that UUID. The phone UI does not offer the `codex://threads/...` link when the chosen tool is Grok. A missing saved login is reported by the first turn.
+
 ### Opt-in Codex filter change
 
 The additional `codex_filter_change` capability verifies a single concrete code change. The installed Codex CLI uses the tool's existing sign-in, a temporary empty working directory, read-only sandbox, disabled tools and a fixed public programming question. The native host checks login status and runs a sandbox write-denial canary before admission. No project content or Hub credential is passed as input. The host checks a complete structured turn and accepts only the reviewed filter expression. The two exact advisory templates described above can qualify this one answer for review. Unknown event notices, direct fallback, tool events, mismatches and failed exits cannot qualify. An accepted answer alone grants no write permission.

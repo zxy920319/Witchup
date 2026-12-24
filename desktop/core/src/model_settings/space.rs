@@ -161,7 +161,7 @@ pub(super) fn routes(dir: &Path) -> crate::Result<Vec<(Choice, Saved)>> {
                 Sha256::digest(format!("{source}:{}:{raw}", saved.revision))
             );
             let label = match p.protocol {
-                Protocol::Codex | Protocol::Dsh | Protocol::Agy => p.model.clone(),
+                Protocol::Codex | Protocol::Dsh | Protocol::Agy | Protocol::Grok => p.model.clone(),
                 protocol => format!(
                     "{} · {} · {}",
                     p.model,
@@ -185,7 +185,7 @@ pub(super) fn routes(dir: &Path) -> crate::Result<Vec<(Choice, Saved)>> {
     if ticket
         .preference
         .as_ref()
-        .is_some_and(|p| matches!(p.protocol, Protocol::Codex | Protocol::Dsh | Protocol::Agy))
+        .is_some_and(|p| matches!(p.protocol, Protocol::Codex | Protocol::Dsh | Protocol::Agy | Protocol::Grok))
     {
         add("运行时", ticket)?;
     }

@@ -78,6 +78,17 @@ impl Preference {
                 Err("invalid Antigravity configuration".into())
             };
         }
+        if self.protocol == Protocol::Grok {
+            return if self.endpoint == "grok://local"
+                && self.model == "Grok (xAI)"
+                && matches!(self.credential, Credential::Anonymous)
+                && self.timeout_seconds == 90
+            {
+                Ok(())
+            } else {
+                Err("invalid Grok configuration".into())
+            };
+        }
         let endpoint = &self.endpoint;
         if endpoint.len() > 512
             || !endpoint.is_ascii()
@@ -156,6 +167,7 @@ pub fn catalog(dir: &Path, remove: Option<Preference>) -> Result<Vec<Preference>
             if p.protocol != Protocol::Codex
                 && p.protocol != Protocol::Dsh
                 && p.protocol != Protocol::Agy
+                && p.protocol != Protocol::Grok
                 && matches!(p.credential, Credential::Anonymous)
                 && p.validate().is_ok()
             {
@@ -216,6 +228,9 @@ pub fn update(
         if p.protocol == Protocol::Agy && !crate::tools::harness::agy_available()? {
             return Err("Antigravity unavailable".into());
         }
+        if p.protocol == Protocol::Grok && !crate::tools::harness::grok_available()? {
+            return Err("Grok unavailable".into());
+        }
     }
     let raw = preference.as_ref().map(serde_json::to_string).transpose()?;
     let revision = expected.checked_add(1).ok_or("revision exhausted")?;
@@ -249,6 +264,7 @@ pub fn update(
                 if p.protocol != Protocol::Codex
                     && p.protocol != Protocol::Dsh
                     && p.protocol != Protocol::Agy
+                    && p.protocol != Protocol::Grok
                     && matches!(p.credential, Credential::Anonymous)
                     && p.validate().is_ok()
                 {

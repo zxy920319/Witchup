@@ -39,7 +39,7 @@ fn marker(
     let kind = match name.to_ascii_lowercase().as_str() {
         ".git" if directory => "Git 仓库",
         ".git" => "Git 工作树或子模块",
-        ".codex" | ".dsh" | ".claude" | ".gemini" | ".opencode" | ".antigravity"
+        ".codex" | ".dsh" | ".claude" | ".gemini" | ".opencode" | ".antigravity" | ".grok"
         | ".codex-home" | ".dsh-home" | ".hermes" | ".cursor" | ".windsurf" | ".cline" | ".roo"
         | ".aider" | ".continue" | ".kiro" | ".qwen" | ".trae" | ".kilo" | ".copilot"
         | ".openclaw"
@@ -173,6 +173,7 @@ pub(crate) const AGENT_NAMES: &[&str] = &[
     ".hermes",
     ".dsh",
     ".dsh-home",
+    ".grok",
     ".cursor",
     ".opencode",
     ".windsurf",
@@ -299,6 +300,7 @@ pub(crate) fn private(name: &str) -> bool {
             | ".gemini"
             | ".opencode"
             | ".antigravity"
+            | ".grok"
             | ".ssh"
             | ".aws"
             | ".gnupg"

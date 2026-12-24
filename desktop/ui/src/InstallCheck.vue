@@ -5,6 +5,7 @@ const tools = {
   codex: "Codex",
   dsh: "DSH",
   agy: "AGY",
+  grok: "Grok",
   claude: "Claude",
   gemini: "Gemini",
   opencode: "OpenCode",

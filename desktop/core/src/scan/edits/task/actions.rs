@@ -230,9 +230,66 @@ impl TaskTree {
         Ok(message)
     }
 
+    pub fn grok(
+        &self,
+        state: &Path,
+        prompt: &str,
+        confirm: impl Fn(&str) -> bool,
+        live: impl Fn() -> bool,
+    ) -> Result<String> {
+        self.check(&live)?;
+        let valid = || live() && Instant::now() < self.until;
+        if !confirm(&format!(
+            "允许 Grok 使用本机已登录账号在独立工作树内执行命令、修改文件？\n{}\n{}\n会向 xAI 发送任务及相关代码，可能消耗账号额度。仅限可信仓库。\n{}",
+            self.root.display(),
+            self.branch,
+            prompt
+        )) {
+            return Ok("已取消调用".into());
+        }
+        self.check(&valid)?;
+        let record = intent(
+            state,
+            &self.branch,
+            "grok_start",
+            serde_json::json!([self.root, prompt]),
+        )?;
+        let (session, answer) =
+            crate::tools::harness::grok_edit_checkout(&self.root, prompt, valid)?;
+        let changes = git(&self.root, &["status", "--short", "--untracked-files=all"])?;
+        let summary = if changes.is_empty() {
+            "未发现 Git 变更".to_string()
+        } else {
+            changes.lines().take(100).collect::<Vec<_>>().join("\n")
+        };
+        let diff = if changes.is_empty() {
+            String::new()
+        } else {
+            git(
+                &self.root,
+                &["diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"],
+            )
+            .unwrap_or_default()
+        };
+        let message = format!(
+            "Session {session}\n{}\n{}\n{}\n\n{answer}",
+            self.root.display(),
+            summary,
+            diff.chars().take(4000).collect::<String>()
+        );
+        verified(intent(
+            state,
+            &self.branch,
+            "grok_result",
+            serde_json::json!(message),
+        )?)?;
+        verified(record)?;
+        Ok(message)
+    }
+
     pub fn latest_codex(state: &Path) -> Result<String> {
         let db = control(state)?;
-        let (key,sealed):(String,Vec<u8>)=db.query_row("SELECT task,sealed FROM local_tree_log WHERE action IN ('codex_result','dsh_result','agy_result') AND verified=1 ORDER BY id DESC LIMIT 1",[],|row|Ok((row.get(0)?,row.get(1)?)))?;
+        let (key,sealed):(String,Vec<u8>)=db.query_row("SELECT task,sealed FROM local_tree_log WHERE action IN ('codex_result','dsh_result','agy_result','grok_result') AND verified=1 ORDER BY id DESC LIMIT 1",[],|row|Ok((row.get(0)?,row.get(1)?)))?;
         Ok(serde_json::from_slice(&local_data(
             Sha256::digest(key).into(),
             &sealed,

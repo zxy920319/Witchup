@@ -22,6 +22,7 @@ fn profile(tool: Tool) -> Option<(&'static str, &'static str)> {
         Tool::Codex => Some(("0.175.0", "Codex standalone")),
         Tool::Dsh => Some(("0.3.0-rc.5", "DeepSeek Harness")),
         Tool::Agy => Some(("1.5.26", "AGY bin")),
+        Tool::Grok => Some(("2.0.25", "Grok bin")),
         _ => None,
     }
 }
@@ -52,7 +53,11 @@ pub async fn inspect_install(
     tool: String,
     action: Action,
 ) -> Result<Option<Finding>, ()> {
-    let tool = ALL.into_iter().find(|t| t.name() == tool).ok_or(())?;
+    let tool = ALL
+        .into_iter()
+        .chain([Tool::Grok])
+        .find(|t| t.name() == tool)
+        .ok_or(())?;
     let desktop = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || inspect(desktop, window, tool, action))
         .await
@@ -306,7 +311,7 @@ mod tests {
     #[test]
     #[ignore = "requires reviewed local Windows installations"]
     fn inspect_real_packages_without_launching() {
-        for t in [Tool::Codex, Tool::Dsh, Tool::Agy] {
+        for t in [Tool::Codex, Tool::Dsh, Tool::Agy, Tool::Grok] {
             let p = Package::verify(t).expect("installation unavailable");
             let f = describe(t, Some(&p));
             assert_eq!(f.status, "verified");
