@@ -155,7 +155,7 @@ fn legacy_presence() -> serde_json::Value {
     })
 }
 pub fn optional_versions() -> serde_json::Value {
-    use crate::tools::{ALL, harness::pinned_version, package::Package};
+    use crate::tools::{harness::pinned_version, package::Package, Tool};
     let client = profile().ok().map(|home| {
         inspect(
             &home,
@@ -164,7 +164,15 @@ pub fn optional_versions() -> serde_json::Value {
             CLIENT_SHA256,
         )
     });
-    let tools = ALL.map(|tool| {
+    let tools = [
+        Tool::Codex,
+        Tool::Dsh,
+        Tool::Grok,
+        Tool::Gemini,
+        Tool::Agy,
+        Tool::OpenCode,
+    ]
+    .map(|tool| {
         let version = pinned_version(tool)
             .ok()
             .filter(|_| Package::verify(tool).is_ok());
