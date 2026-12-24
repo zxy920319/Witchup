@@ -771,6 +771,17 @@ async fn codex_available(window: tauri::WebviewWindow) -> Result<bool, ()> {
     .map_err(|_| ())?
 }
 #[tauri::command]
+async fn dsh_available(window: tauri::WebviewWindow) -> Result<bool, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        witchup_core::tools::harness::dsh_available().map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[tauri::command]
 async fn ai_catalog(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
@@ -1966,7 +1977,7 @@ fn main() {
             access_status,
             local_models,
             assistant_boards, assistant_pause, assistant_connection, mobile_development, development_history,
-            show_tray_menu, codex_available, ai_catalog, model_settings_read,
+            show_tray_menu, codex_available, dsh_available, ai_catalog, model_settings_read,
             model_settings_update,
             invalidate_binding,
             recheck_binding,

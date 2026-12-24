@@ -210,13 +210,18 @@ pub enum Diagnostic {
     Other,
 }
 // From createModelListingCache in the pinned Headless build. This is
-// informational only for the API-key adapter and the official origin.
-// No other line, missing LF, error, alternate endpoint or skipped row.
+// informational only for the two pinned DeepSeek adapters and the official
+// origin. No other line, missing LF, error, alternate endpoint or skipped row.
 fn catalog_loaded(bytes: &[u8]) -> bool {
     let Some(n) = bytes
-        .strip_prefix(
-            b"[llm-deepseek-api-key] model listing from https://api.deepseek.com/models loaded ",
-        )
+        .strip_prefix(b"[llm-deepseek-")
+        .and_then(|line| {
+            line.strip_prefix(b"api-key]")
+                .or_else(|| line.strip_prefix(b"account]"))
+        })
+        .and_then(|line| {
+            line.strip_prefix(b" model listing from https://api.deepseek.com/models loaded ")
+        })
         .and_then(|r| r.strip_suffix(b" model(s), skipped 0 row(s)\n"))
     else {
         return false;
@@ -229,13 +234,15 @@ fn exact_model_catalog_notice() {
     let info = "[llm-deepseek-api-key] model listing from https://api.deepseek.com/models loaded 3 model(s), skipped 0 row(s)\n";
     assert_eq!(info.len(), 110);
     assert_eq!(classify(info.as_bytes()), Diagnostic::CatalogLoaded);
+    let account = info.replace("api-key", "account");
+    assert_eq!(classify(account.as_bytes()), Diagnostic::CatalogLoaded);
     for text in [
         info.repeat(2),
         info.trim_end().to_owned(),
         info.replace("loaded 3", "loaded 0"),
         info.replace("skipped 0", "skipped 1"),
         info.replace("api.deepseek.com", "localhost"),
-        info.replace("api-key", "account"),
+        info.replace("api-key", "other"),
         format!("{info}error\n"),
     ] {
         assert_ne!(classify(text.as_bytes()), Diagnostic::CatalogLoaded)
@@ -402,6 +409,11 @@ impl Run<'_> {
                         || (self.args.contains(&"read-only") && self.args.contains(&"--ephemeral")))
                 {
                     65536
+                } else if self.image.ends_with("DeepSeek Harness.exe")
+                    && self.args.contains(&"headless")
+                    && self.args.contains(&"workspace-write")
+                {
+                    131072
                 } else if self.image.ends_with("witchup.exe")
                     && self.args.last() == Some(&"complete")
                 {

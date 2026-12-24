@@ -9,7 +9,10 @@ defineProps<{ run: Run }>();
         >{{ run.title || "Hub 开发任务" }} ·
         {{ run.key || run.branch || "请求 " + run.request.slice(0, 8) }}</b
       >
-      <p class="stage">Codex · {{ stage(run) }}</p>
+      <p class="stage">
+        {{ run.agent === "dsh" ? "DeepSeek Harness" : "Codex" }} ·
+        {{ stage(run) }}
+      </p>
       <p
         v-if="
           run.summary &&
@@ -19,7 +22,10 @@ defineProps<{ run: Run }>();
       >
         {{
           run.phase === "done"
-            ? run.summary.replace(/^Codex · 待审核 · /, "执行结果 · ")
+            ? run.summary.replace(
+                /^(Codex|DeepSeek Harness) · 待审核 · /,
+                "执行结果 · ",
+              )
             : run.summary
         }}
       </p>

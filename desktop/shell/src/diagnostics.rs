@@ -20,7 +20,7 @@ pub struct Finding {
 fn profile(tool: Tool) -> Option<(&'static str, &'static str)> {
     match tool {
         Tool::Codex => Some(("0.175.0", "Codex standalone")),
-        Tool::Dsh => Some(("0.3.0-rc.2", "DeepSeek Harness")),
+        Tool::Dsh => Some(("0.3.0-rc.5", "DeepSeek Harness")),
         Tool::Agy => Some(("1.5.26", "AGY bin")),
         _ => None,
     }

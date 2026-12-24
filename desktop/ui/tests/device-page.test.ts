@@ -187,6 +187,43 @@ it("offers verified native Codex as a real default without changing anything on 
   v.unmount();
 });
 
+it("offers DeepSeek Harness as a selectable default like Codex", async () => {
+  deviceOnly = false;
+  invoke
+    .mockReset()
+    .mockImplementation(async (op: string) =>
+      op === "dsh_available"
+        ? true
+        : op === "ai_catalog"
+          ? []
+          : { revision: 7, preference: null },
+    );
+  const v = mount(AiPage);
+  await flushPromises();
+  await v
+    .get('[aria-label="将本机 DeepSeek Harness 设为默认 AI"]')
+    .setValue(true);
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledWith("model_settings_update", {
+    purpose: "default",
+    expected: 7,
+    edit: {
+      action: "save",
+      preference: {
+        protocol: "dsh",
+        endpoint: "dsh://local",
+        model: "DeepSeek Harness (DeepSeek)",
+        credential: "anonymous",
+        timeout_seconds: 90,
+      },
+    },
+  });
+  expect(v.get('[aria-label="工单审核"]').text()).toContain(
+    "DeepSeek Harness (DeepSeek)",
+  );
+  v.unmount();
+});
+
 it("does not offer pairing when the Hub cannot be reached", async () => {
   invoke.mockResolvedValueOnce({
     projects: 0,

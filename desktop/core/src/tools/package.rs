@@ -31,15 +31,15 @@ use windows_sys::Win32::{
 
 // Never accept any of these from an IPC request. A new build needs review.
 const CODEX: &str = "69d0b85808aac67e80670ac1ef90f608957f8fb0460ecbb3c88c16d100c39403";
-const HOST: &str = "ee16916a5eec518989eb04df5bc9c19cd824bf15e58e13d4212d642b73860910";
+const HOST: &str = "d7a480e68dd9577b48ffd57d6bf3989af00d7e9843f523caae09e7f375a5a0c1";
 const WRAPPER: &str = "c6c38be7f9f66a7bfb96d5ac9490618f9713df5ffb552cb7e66b831affb20ab9";
-const ARCHIVE: &str = "538cc0e286ab6b41e3e7f0c9e24452a536f066e81d82a06ba5378800060ce32c";
+const ARCHIVE: &str = "dcba596dba0a2658307a1565ff0bce2b01303d826e6b8fe52d977cff6eda4e96";
 const CLI: &str = "dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js";
 // Additional host files are local release pins, not covered by the ASAR header.
 const RUNTIME: &[(&str, &str)] = &[
     (
         "ffmpeg.dll",
-        "aac6b90160db617ec2c4952738a25053d4a680154f0a3f8fa04c7b6d6ce7d8a9",
+        "da8ab9b006e60a56bbbdbe2c23bb62dfe993932055569d58643eead3de855849",
     ),
     (
         "icudtl.dat",
@@ -59,7 +59,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ),
     (
         "dxcompiler.dll",
-        "b611e4423567d6a76a8cc4991639db34ebc187caf44cad98bfb2dc17adb82270",
+        "3fc2480d034cf9522eaa49a54aa1be81f6f17bb571065f39cf20c6978d2dae21",
     ),
     (
         "dxil.dll",
@@ -67,11 +67,11 @@ const RUNTIME: &[(&str, &str)] = &[
     ),
     (
         "vk_swiftshader.dll",
-        "a4ef80dcc50a97b28bb5ed035134cc4002952c4e1ebab14d50aadf2bf14d0c73",
+        "544b96460edd54f63516cb349c87c01f869a523e1fa8fab74695193d68da4e46",
     ),
     (
         "vulkan-1.dll",
-        "514c89dd6296cbfd8c84e2ed26e597131815b026676862f1cc0eebe27b3238c4",
+        "8da8b89c08d61d8a17e4c2b0fdc0cb751f0a41b3ddf4ed409f63da80e5d99a53",
     ),
     (
         "resources.pak",
@@ -96,17 +96,17 @@ const NATIVE: &[(&str, u64, &str)] = &[
     (
         r"lib\native\win32-x64\frame-forwarding.node",
         222704,
-        "05743b792c9d92b9ca8422c4240e96153c67b6151878685dd5e631f6d40e1e77",
+        "38a2f41dcfa1820cf523a33b71ac8c34d32671a79fe26ca08c93d42ed8385a94",
     ),
     (
         r"lib\native\win32-x64\shared-texture-hop.node",
         51184,
-        "1959d26091dfae14f4d28853a010207eb807414983e3010f26cc8a3811de0051",
+        "6178c6af05124f4313aa6f018ae12567ede0f5acdf95f7d5bfedcb977e26e400",
     ),
     (
         r"lib\native\win32-x64\shared-texture-ingress.node",
         63984,
-        "38608a6ac8b2604e1cd07765f6d03b0b389b22f30b24e752214e614f83b23333",
+        "ae9e9b8ceae1555fa90fb33236230111fa51e091b636a8846d2d59223eeffad7",
     ),
 ];
 

@@ -48,6 +48,25 @@ it("keeps install and removal scoped to the current native tree without acceptin
   expect(v.find("[data-remove-tree]").exists()).toBe(false);
   v.unmount();
 });
+
+it("lets the operator choose DeepSeek Harness for one worktree task", async () => {
+  const call = vi
+    .mocked(invoke)
+    .mockReset()
+    .mockResolvedValueOnce({ id: 9, message: "tree", ended: false });
+  const v = mount(LocalTask);
+  await v.get("[data-begin]").trigger("click");
+  await flushPromises();
+  await v.get('[aria-label="工作树执行工具"]').setValue("dsh");
+  await v.get("[data-codex-task]").setValue("edit");
+  call.mockResolvedValueOnce({ id: 9, message: "Session session-1", ended: true });
+  await v.get("[data-run-codex]").trigger("click");
+  await flushPromises();
+  expect(call).toHaveBeenCalledWith("local_task", {
+    request: { kind: "dsh", id: 9, prompt: "edit" },
+  });
+  v.unmount();
+});
 it("keeps a pending, changed or late answer out of the editor", async () => {
   const row = {
     tool: "DSH",

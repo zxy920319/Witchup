@@ -75,13 +75,13 @@ fn payload(p: &Preference, prompt: String) -> Option<(url::Url, String)> {
         }
     }
     let path = match (p.protocol, url.path().trim_end_matches('/')) {
-        (Protocol::Codex, _) => "",
+        (Protocol::Codex | Protocol::Dsh, _) => "",
         (Protocol::Ollama, "" | "/api") => "/api/chat",
         (Protocol::OpenAiCompatible, "" | "/v1") => "/v1/chat/completions",
         _ => return None,
     };
     url.set_path(path);
-    if p.protocol == Protocol::Codex {
+    if matches!(p.protocol, Protocol::Codex | Protocol::Dsh) {
         return Some((url, prompt));
     }
     let mut body =
@@ -125,7 +125,7 @@ fn parse_answer(raw: &str) -> Result<Assessment, &'static str> {
 fn decode(protocol: Protocol, bytes: &[u8]) -> Result<Assessment, &'static str> {
     let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| "invalid")?;
     let (path, finish) = match protocol {
-        Protocol::Codex => return Err("invalid"),
+        Protocol::Codex | Protocol::Dsh => return Err("invalid"),
         Protocol::Ollama => ("/message/content", "/done_reason"),
         Protocol::OpenAiCompatible => ("/choices/0/message/content", "/choices/0/finish_reason"),
     };
@@ -257,10 +257,14 @@ pub(super) fn reviewed(
             && Instant::now() < until
     };
     let mode = saved.slot.as_deref().unwrap_or("匿名");
-    let preview = if p.protocol == Protocol::Codex {
-        format!("使用本机 Codex 登录，将以下{label}摘要发送至 OpenAI。仅本次有效。\n\n{body}")
-    } else {
-        format!(
+    let preview = match p.protocol {
+        Protocol::Codex => {
+            format!("使用本机 Codex 登录，将以下{label}摘要发送至 OpenAI。仅本次有效。\n\n{body}")
+        }
+        Protocol::Dsh => format!(
+            "使用本机 DeepSeek Harness 账号，将以下{label}摘要发送至 DeepSeek。仅本次有效。\n\n{body}"
+        ),
+        _ => format!(
             "{label} · 记录 {generation} · 配置版本 {} · 本次有效 60 秒\nPOST {url}\n凭据：{mode}\n\n{body}\n\n请核实此服务是最终处理方。若存在代理转发或去向不明，请取消。确定仅允许本次发送。",
             saved.revision
         )
@@ -284,8 +288,12 @@ pub(super) fn reviewed(
                 if timeout.as_millis() == 0 {
                     return Err("expired".into());
                 }
-                if p.protocol == Protocol::Codex {
-                    let text = crate::tools::harness::codex_json(&body, valid)?;
+                if matches!(p.protocol, Protocol::Codex | Protocol::Dsh) {
+                    let text = if p.protocol == Protocol::Codex {
+                        crate::tools::harness::codex_json(&body, valid)?
+                    } else {
+                        crate::tools::harness::dsh_json(&body, valid)?
+                    };
                     failure.set("invalid");
                     return Ok(parse_answer(&text).inspect_err(|e| failure.set(*e))?);
                 }

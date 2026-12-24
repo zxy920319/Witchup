@@ -34,6 +34,7 @@ pub enum Purpose {
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
     Codex,
+    Dsh,
     OpenAiCompatible,
     Ollama,
 }

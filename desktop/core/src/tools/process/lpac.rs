@@ -240,7 +240,7 @@ fn dsh_lpac() -> Result<()> {
         // Every directory and file is pinned without reparse points. Avoid
         // resolving the unrelated parent profile through Node realpath.
         for (args, expected) in [
-            (&["--version"][..], &["0.3.0-rc.2"][..]),
+            (&["--version"][..], &["0.3.0-rc.5"][..]),
             (
                 &["headless", "--help"][..],
                 &["--json", "--permission-mode", "--approval-policy"][..],

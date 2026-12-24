@@ -25,6 +25,10 @@ pub enum Request {
         id: u64,
         prompt: String,
     },
+    Dsh {
+        id: u64,
+        prompt: String,
+    },
     LatestCodex,
     Install {
         id: u64,
@@ -105,7 +109,10 @@ fn evaluate(
                 ended: true,
             })
         }
-        Request::Install { id } | Request::RemoveTree { id } | Request::Codex { id, .. } => {
+        Request::Install { id }
+        | Request::RemoveTree { id }
+        | Request::Codex { id, .. }
+        | Request::Dsh { id, .. } => {
             let active = || live() && d.job.lock().is_ok_and(|j| !j.delegated());
             if id != epoch || !active() || slot.as_ref().is_none_or(|(key, _, _)| *key != id) {
                 return Err("任务已变化或仍在使用".into());
@@ -126,12 +133,16 @@ fn evaluate(
                     ended: true,
                 });
             }
-            let message = if let Request::Codex { prompt, .. } = request {
-                tree.codex(&d.dir, &prompt, confirm, active)
-                    .map_err(|_| "调用未确认，请核对本机工作树")?
-            } else {
-                tree.install(confirm, active)
-                    .map_err(|_| "依赖安装未确认")?
+            let message = match request {
+                Request::Codex { prompt, .. } => tree
+                    .codex(&d.dir, &prompt, confirm, active)
+                    .map_err(|_| "调用未确认，请核对本机工作树")?,
+                Request::Dsh { prompt, .. } => tree
+                    .dsh(&d.dir, &prompt, confirm, active)
+                    .map_err(|_| "调用未确认，请核对本机工作树")?,
+                _ => tree
+                    .install(confirm, active)
+                    .map_err(|_| "依赖安装未确认")?,
             };
             if task && active() {
                 *slot = Some((key, task, tree))
