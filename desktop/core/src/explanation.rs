@@ -35,6 +35,7 @@ pub enum Purpose {
 pub enum Protocol {
     Codex,
     Dsh,
+    Agy,
     OpenAiCompatible,
     Ollama,
 }

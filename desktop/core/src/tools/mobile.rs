@@ -38,6 +38,9 @@ fn turn(
     if agent == "dsh" {
         return harness::dsh_turn(root, thread, prompt, record, live);
     }
+    if agent == "agy" {
+        return harness::agy_turn(root, thread, prompt, record, live);
+    }
     let pkg = Package::verify(Tool::Codex)?;
     let mut args = harness::write_args()?;
     if let Some(i) = args
@@ -200,7 +203,8 @@ impl Binding {
         }
         let codex = harness::codex_available().unwrap_or(false);
         let dsh = harness::dsh_available().unwrap_or(false);
-        if !codex && !dsh {
+        let agy = harness::agy_available().unwrap_or(false);
+        if !codex && !dsh && !agy {
             return Err("codex unavailable".into());
         }
         result.ok_or_else(|| "no matching project".into())
@@ -243,7 +247,11 @@ pub(crate) struct Offer {
 }
 impl Offer {
     fn agent(&self) -> &str {
-        if self.agent == "dsh" { "dsh" } else { "codex" }
+        match self.agent.as_str() {
+            "dsh" => "dsh",
+            "agy" => "agy",
+            _ => "codex",
+        }
     }
     fn check(&self, b: &Binding, v: &Value, exec: Option<&str>) -> Result<()> {
         let c = &v["context"];
@@ -629,10 +637,10 @@ impl Binding {
         let db = crate::store::control(dir)?;
         let resuming = o.sequence > 0;
         let agent = o.agent();
-        let agent_name = if agent == "dsh" {
-            "DeepSeek Harness"
-        } else {
-            "Codex"
+        let agent_name = match agent {
+            "dsh" => "DeepSeek Harness",
+            "agy" => "Antigravity",
+            _ => "Codex",
         };
         if !resuming && !admit(&db, &o)? {
             return Ok(());
@@ -805,10 +813,10 @@ impl Binding {
                     return Err("expired".into());
                 }
                 fail = "本机开发工具检查失败，请核对安装版本和登录状态。";
-                let ready = if agent == "dsh" {
-                    harness::dsh_available()?
-                } else {
-                    harness::codex_available()?
+                let ready = match agent {
+                    "dsh" => harness::dsh_available()?,
+                    "agy" => harness::agy_available()?,
+                    _ => harness::codex_available()?,
                 };
                 if !ready {
                     return Err("paused or signed out".into());
@@ -1007,10 +1015,10 @@ impl Binding {
                         }
                         active()
                     };
-                    let review = if agent == "dsh" {
-                        harness::dsh_json(&rubric, rubric_live)?
-                    } else {
-                        harness::codex_json(&rubric, rubric_live)?
+                    let review = match agent {
+                        "dsh" => harness::dsh_json(&rubric, rubric_live)?,
+                        "agy" => harness::agy_json(&rubric, rubric_live)?,
+                        _ => harness::codex_json(&rubric, rubric_live)?,
                     };
                     verify()?;
                     if control.borrow()["control"] == "pause" {

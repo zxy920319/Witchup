@@ -10,7 +10,13 @@ defineProps<{ run: Run }>();
         {{ run.key || run.branch || "请求 " + run.request.slice(0, 8) }}</b
       >
       <p class="stage">
-        {{ run.agent === "dsh" ? "DeepSeek Harness" : "Codex" }} ·
+        {{
+          run.agent === "dsh"
+            ? "DeepSeek Harness"
+            : run.agent === "agy"
+              ? "Antigravity"
+              : "Codex"
+        }} ·
         {{ stage(run) }}
       </p>
       <p
@@ -23,7 +29,7 @@ defineProps<{ run: Run }>();
         {{
           run.phase === "done"
             ? run.summary.replace(
-                /^(Codex|DeepSeek Harness) · 待审核 · /,
+                /^(Codex|DeepSeek Harness|Antigravity) · 待审核 · /,
                 "执行结果 · ",
               )
             : run.summary
