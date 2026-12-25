@@ -1,7 +1,7 @@
 //! PATH-detected CodeBuddy CLI adapter. Unlike the pinned tools below, this
-//! route has no reviewed package hash: it resolves only the fixed `codebuddy`
-//! command name from the user profile's npm global directory and never accepts
-//! an executable path from IPC.
+//! route has no reviewed package hash: it resolves only the fixed CodeBuddy
+//! entry script from the user profile's npm global directory and the local
+//! Node runtime, and never accepts an executable path from IPC.
 
 use super::super::process::{Diagnostic, Run, environment};
 use crate::{Result, tools::package::profile};
@@ -12,23 +12,36 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const HELP_ARGS: [&str; 4] = ["/d", "/s", "/c", "codebuddy --help"];
 const MAX_PROMPT: usize = 131072;
 
-fn command_host() -> Result<PathBuf> {
-    let root = std::env::var("SYSTEMROOT").map_err(|_| "no system root")?;
-    let cmd = PathBuf::from(root).join(r"System32\cmd.exe");
-    if !cmd.is_file() {
-        return Err("no command host".into());
+/// The npm shim runs `node <package>/bin/codebuddy`, so this adapter launches
+/// the same pair directly. That keeps every argument exact, including the empty
+/// `--tools ""` value that a shell wrapper cannot pass through.
+fn launcher() -> Result<(PathBuf, PathBuf)> {
+    let home = profile()?;
+    let script = home.join(
+        r"AppData\Roaming\npm\node_modules\@tencent-ai\codebuddy-code\bin\codebuddy",
+    );
+    if !script.is_file() {
+        return Err("CodeBuddy CLI not found".into());
     }
-    Ok(cmd)
+    let program_files = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    for node in [
+        home.join(r"AppData\Roaming\npm\node.exe"),
+        PathBuf::from(program_files).join(r"nodejs\node.exe"),
+    ] {
+        if node.is_file() {
+            return Ok((node, script));
+        }
+    }
+    Err("no Node runtime for CodeBuddy".into())
 }
 
 fn command_env(temp: &Path, session: &str) -> Result<BTreeMap<String, String>> {
     let home = profile()?;
     let mut env = environment(&home)?;
     let npm = home.join(r"AppData\Roaming\npm");
-    let system = &env["SYSTEMROOT"];
+    let system = env["SYSTEMROOT"].clone();
     env.insert(
         "PATH".into(),
         format!(
@@ -83,45 +96,29 @@ fn session_id(seed: &str) -> String {
     )
 }
 
-fn fixed_command(parts: &[&str]) -> Result<String> {
-    let mut cmd = String::from("codebuddy");
-    for part in parts {
-        if part.is_empty()
-            || part.contains(['"', '\0', '\r', '\n', '|', '&', '<', '>', '^', '%'])
-        {
-            return Err("invalid CodeBuddy argument".into());
-        }
-        cmd.push(' ');
-        cmd.push_str(part);
-    }
-    Ok(cmd)
-}
-
+/// The documented `--output-format json` envelope is one `result` object.
 fn answer(bytes: &[u8]) -> Result<(String, String)> {
     let text = std::str::from_utf8(bytes)?.trim();
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|_| "invalid CodeBuddy output")?;
-    if v.get("is_error") == Some(&serde_json::Value::Bool(true)) || v.get("error").is_some() {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "invalid CodeBuddy output")?;
+    if v.get("type").and_then(|t| t.as_str()) != Some("result")
+        || v.get("subtype").and_then(|s| s.as_str()) != Some("success")
+        || v.get("is_error").and_then(|e| e.as_bool()) != Some(false)
+    {
         return Err("invalid CodeBuddy response".into());
     }
     let session = v
         .get("session_id")
-        .or_else(|| v.get("sessionId"))
         .and_then(|s| s.as_str())
         .ok_or("no CodeBuddy session")?
         .to_owned();
     let answer = v
         .get("result")
-        .or_else(|| v.get("text"))
         .and_then(|s| s.as_str())
-        .or_else(|| {
-            v.get("message")
-                .and_then(|m| m.get("content"))
-                .and_then(|c| c.as_str())
-        })
         .ok_or("missing CodeBuddy answer")?
         .to_owned();
-    if answer.trim().is_empty() {
-        return Err("empty CodeBuddy answer".into());
+    if !session_uuid(&session) || answer.trim().is_empty() {
+        return Err("invalid CodeBuddy response".into());
     }
     Ok((session, answer))
 }
@@ -131,22 +128,23 @@ fn json_answer(bytes: &[u8]) -> Result<String> {
     super::unique_json_object(&text).map_err(|_| "invalid CodeBuddy response".into())
 }
 
-/// True only when the fixed `codebuddy` command is present on PATH and
-/// advertises the headless switches this adapter uses. The account is verified
-/// by the first turn.
+/// True only when the fixed CodeBuddy entry script and its Node runtime are
+/// present and the CLI advertises the headless switches this adapter uses.
+/// The account is verified by the first turn.
 pub fn codebuddy_available() -> Result<bool> {
-    let host = command_host()?;
+    let (node, script) = launcher()?;
     let temp = tempfile::tempdir()?;
     let session = session_id("codebuddy --help");
     let env = command_env(temp.path(), &session)?;
+    let owned = [script.to_str().ok_or("invalid script")?, "--help"];
     let out = Run {
         single_process: false,
-        image: &host,
-        args: &HELP_ARGS,
+        image: &node,
+        args: &owned,
         cwd: temp.path(),
         env,
         input: b"",
-        timeout: Duration::from_secs(30),
+        timeout: Duration::from_secs(60),
     }
     .observed(|_| Ok(()), || true, || Ok(()), None)?;
     Ok(out.code == 0
@@ -155,7 +153,8 @@ pub fn codebuddy_available() -> Result<bool> {
 }
 
 /// One worktree turn on the PATH-detected CodeBuddy CLI route.
-/// The prompt is delivered on stdin; the command line only holds fixed flags.
+/// The prompt is delivered on stdin; the command line only holds fixed flags
+/// and the requested session id.
 pub(crate) fn codebuddy_turn(
     root: &Path,
     session: Option<&str>,
@@ -163,29 +162,40 @@ pub(crate) fn codebuddy_turn(
     record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
-    if prompt.len() > MAX_PROMPT
-        || prompt.is_empty()
+    if prompt.is_empty()
+        || prompt.len() > MAX_PROMPT
         || session.is_some_and(|s| !session_uuid(s))
         || !live()
     {
         return Err("invalid CodeBuddy request".into());
     }
+    let (node, script) = launcher()?;
     let id = session
         .map(str::to_owned)
         .unwrap_or_else(|| session_id(&format!("{}:{}", root.display(), prompt)));
-    let mut parts = vec!["-p", "--output-format", "json", "--permission-mode", "bypassPermissions"];
-    if session.is_some() {
-        parts.extend(["--resume", &id]);
-    }
-    parts.extend(["--session-id", &id]);
-    let command = fixed_command(&parts)?;
-    let args = ["/d", "/s", "/c", command.as_str()];
+    // `--resume` selects an existing conversation; `--session-id` creates one.
+    // The CLI treats both as session selection, so never pass them together.
+    let selection = if session.is_some() {
+        ["--resume", id.as_str()]
+    } else {
+        ["--session-id", id.as_str()]
+    };
+    let owned = [
+        script.to_str().ok_or("invalid script")?,
+        "--print",
+        "--output-format",
+        "json",
+        "--permission-mode",
+        "bypassPermissions",
+        selection[0],
+        selection[1],
+    ];
     let temp = tempfile::tempdir()?;
     let env = command_env(temp.path(), &id)?;
     let out = Run {
         single_process: false,
-        image: &command_host()?,
-        args: &args,
+        image: &node,
+        args: &owned,
         cwd: root,
         env,
         input: prompt.as_bytes(),
@@ -196,7 +206,7 @@ pub(crate) fn codebuddy_turn(
         return Err("CodeBuddy did not complete".into());
     }
     let (reported, text) = answer(&out.stdout)?;
-    if session.is_some_and(|want| want != reported) {
+    if reported != id {
         return Err("session changed".into());
     }
     Ok((id, text))
@@ -219,10 +229,12 @@ pub(crate) fn codebuddy_json(prompt: &str, active: impl Fn() -> bool) -> Result<
     if !active() || prompt.is_empty() || prompt.len() > MAX_PROMPT {
         return Err("invalid request".into());
     }
+    let (node, script) = launcher()?;
     let workspace = super::Workspace::new()?;
     let id = session_id(&format!("analysis:{prompt}"));
-    let command = fixed_command(&[
-        "-p",
+    let owned = [
+        script.to_str().ok_or("invalid script")?,
+        "--print",
         "--output-format",
         "json",
         "--permission-mode",
@@ -232,18 +244,17 @@ pub(crate) fn codebuddy_json(prompt: &str, active: impl Fn() -> bool) -> Result<
         "--tools",
         "",
         "--session-id",
-        &id,
-    ])?;
-    let args = ["/d", "/s", "/c", command.as_str()];
-    let env = command_env(workspace.dir.path().join("temp").as_path(), &id)?;
+        id.as_str(),
+    ];
+    let env = command_env(&workspace.dir.path().join("temp"), &id)?;
     let out = Run {
         single_process: false,
-        image: &command_host()?,
-        args: &args,
+        image: &node,
+        args: &owned,
         cwd: &workspace.dir.path().join("work"),
         env,
         input: prompt.as_bytes(),
-        timeout: Duration::from_secs(90),
+        timeout: Duration::from_secs(120),
     }
     .observed(|_| Ok(()), &active, || Ok(()), None)?;
     if !active()
@@ -269,27 +280,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codebuddy_session_ids_are_stable_uuids() {
+    fn codebuddy_session_ids_are_unique_uuids() {
         let id = session_id("seed");
         assert!(session_uuid(&id));
         assert_ne!(id, session_id("other seed"));
     }
 
     #[test]
-    fn codebuddy_command_rejects_shell_metacharacters() {
-        assert!(fixed_command(&["-p", "--session-id", "abc"]).is_ok());
-        assert!(fixed_command(&["-p", "& calc"]).is_err());
-        assert!(fixed_command(&[""]).is_err());
-    }
-
-    #[test]
-    fn codebuddy_envelope_extracts_one_json_object() {
-        let raw = br#"{"is_error":false,"session_id":"11111111-1111-4111-8111-111111111111","result":"{\"ok\":true}"}"#;
-        assert_eq!(
-            json_answer(raw).unwrap(),
-            "{\"ok\":true}"
-        );
-        let bad = br#"{"is_error":true,"session_id":"11111111-1111-4111-8111-111111111111","result":"x"}"#;
-        assert!(json_answer(bad).is_err());
+    fn codebuddy_envelope_requires_a_successful_result() {
+        let ok = br#"{"type":"result","subtype":"success","is_error":false,"session_id":"11111111-1111-4111-8111-111111111111","result":"{\"ok\":true}"}"#;
+        assert_eq!(json_answer(ok).unwrap(), "{\"ok\":true}");
+        let failed = br#"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"11111111-1111-4111-8111-111111111111","result":"x"}"#;
+        assert!(json_answer(failed).is_err());
+        let missing = br#"{"type":"result","subtype":"success","is_error":false,"result":"x"}"#;
+        assert!(json_answer(missing).is_err());
+        let short_session = br#"{"type":"result","subtype":"success","is_error":false,"session_id":"nope","result":"x"}"#;
+        assert!(json_answer(short_session).is_err());
     }
 }

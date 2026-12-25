@@ -84,21 +84,23 @@ fn inspect(
             && visible()
     };
     let name = tool.name();
-    let finding = if matches!(action, Action::Default) {
-        if tool == Tool::Codebuddy {
-            if !confirm(&format!(
-                "检查 PATH 上的 {name} 命令与无头开关？不会启动对话或读取登录信息。"
-            )) {
-                return Ok(None);
-            }
-            let ready = wumode_core::tools::harness::codebuddy_available().unwrap_or(false);
-            return Ok(Some(Finding {
-                tool: name,
-                status: if ready { "path_verified" } else { "unverified" },
-                version: None,
-                source: "CodeBuddy on PATH",
-            }));
-        } else if profile(tool).is_none() {
+    let finding = if tool == Tool::Codebuddy {
+        // This route has no pinned package, so candidate selection and
+        // recheck do not apply; every action only probes the fixed command.
+        if !confirm(&format!(
+            "检查本机 CodeBuddy 命令行与无头开关？不会启动对话或读取登录信息。"
+        )) {
+            return Ok(None);
+        }
+        let ready = wumode_core::tools::harness::codebuddy_available().unwrap_or(false);
+        Finding {
+            tool: name,
+            status: if ready { "path_verified" } else { "unverified" },
+            version: None,
+            source: "CodeBuddy on PATH",
+        }
+    } else if matches!(action, Action::Default) {
+        if profile(tool).is_none() {
             return Ok(Some(describe(tool, None)));
         }
         if !confirm(&format!(

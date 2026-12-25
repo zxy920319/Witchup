@@ -40,7 +40,7 @@ it("reports preserved Skill differences and unknown optional tools without grant
     tools: [
       { tool: "codex", matched_version: "0.175.0" },
       { tool: "grok", matched_version: "2.0.25" },
-      { tool: "codebuddy", matched_version: "PATH" },
+      { tool: "codebuddy", matched_version: "npm-global" },
       { tool: "gemini", matched_version: null },
     ],
   });

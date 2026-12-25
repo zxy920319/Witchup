@@ -189,7 +189,7 @@ pub fn optional_versions() -> serde_json::Value {
         "tool": Tool::Codebuddy.name(),
         "matched_version": crate::tools::harness::codebuddy_available()
             .unwrap_or(false)
-            .then_some("PATH"),
+            .then_some("npm-global"),
     })]);
     let tools: Vec<_> = tools.collect();
     serde_json::json!({"installation":client,"tools":tools,"protocol":"not_probed","tool_trust":"not_granted","changes":0})
