@@ -1,6 +1,36 @@
 use super::*;
 use wumode_core::tools::{ALL, Status, Tool, package::Package};
 
+pub(super) fn instances(d: &Desktop, refresh: bool) -> Result<serde_json::Value, ()> {
+    let active =
+        || crate::product_enabled() && d.job.lock().is_ok_and(|j| !j.quitting && !j.paused);
+    if !active() {
+        return Err(());
+    }
+    let result = model_settings::assistant::tool_instances(&d.dir, refresh).map_err(|_| ())?;
+    active().then_some(result).ok_or(())
+}
+
+#[tauri::command]
+pub async fn tool_instances(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    refresh: bool,
+) -> Result<serde_json::Value, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    let desktop = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || instances(&desktop, refresh))
+        .await
+        .map_err(|_| ())??;
+    window
+        .is_visible()
+        .unwrap_or(false)
+        .then_some(result)
+        .ok_or(())
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Action {
@@ -17,18 +47,8 @@ pub struct Finding {
     source: &'static str,
 }
 
-fn profile(tool: Tool) -> Option<(&'static str, &'static str)> {
-    match tool {
-        Tool::Codex => Some(("0.175.0", "Codex standalone")),
-        Tool::Dsh => Some(("0.3.0-rc.5", "DeepSeek Harness")),
-        Tool::Agy => Some(("1.5.26", "AGY bin")),
-        Tool::Grok => Some(("2.0.25", "Grok bin")),
-        _ => None,
-    }
-}
-
 fn describe(tool: Tool, package: Option<&Package>) -> Finding {
-    let (version, source) = profile(tool).unzip();
+    let (version, source) = tool.profile().unzip();
     let verified = package.is_some_and(|p| p.tool() == tool && p.recheck().is_ok());
     Finding {
         tool: tool.name(),
@@ -100,7 +120,7 @@ fn inspect(
             source: "CodeBuddy on PATH",
         }
     } else if matches!(action, Action::Default) {
-        if profile(tool).is_none() {
+        if tool.profile().is_none() {
             return Ok(Some(describe(tool, None)));
         }
         if !confirm(&format!(

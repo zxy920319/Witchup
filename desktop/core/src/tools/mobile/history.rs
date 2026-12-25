@@ -1,6 +1,10 @@
 use super::*;
 use std::sync::Mutex;
 static LIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub(super) fn active(request: &str) -> bool {
+    LIVE.lock()
+        .is_ok_and(|runs| runs.iter().any(|id| id == request))
+}
 pub(super) struct Active(String);
 impl Active {
     pub(super) fn new(request: &str) -> Self {
@@ -44,7 +48,7 @@ pub(crate) fn history(dir: &Path, binding: Option<&Binding>) -> Result<Value> {
     let mut remaining = 5;
     let thread = id()?;
     for (request, ticket, execution, mut phase, turn, blob) in rows {
-        let active = LIVE.lock().unwrap().contains(&request);
+        let active = active(&request);
         if matches!(phase.as_str(), "reserved" | "running") && !active {
             phase = "unknown".into()
         }

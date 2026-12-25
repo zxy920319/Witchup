@@ -78,6 +78,7 @@ fn turn(
 
 mod delivery;
 mod history;
+mod instances;
 #[cfg(test)]
 mod tests;
 pub(crate) use history::history;
@@ -699,6 +700,7 @@ impl Binding {
         }
         info["binding"] = serde_json::to_value(self)?;
         info["agent"] = json!(agent);
+        info["ticket"] = json!(o.ticket);
         if let Some(reply) = &o.reply {
             let mut notes = info["clarifications"]
                 .as_array()
@@ -867,6 +869,7 @@ impl Binding {
                 if !ready {
                     return Err("paused or signed out".into());
                 }
+                info["checked_version"] = json!(instances::profile_version(agent));
                 // Check the local checkout before taking ownership. An interrupted
                 // claim response is resolved by reading the same Client session.
                 fail = "工作区预检失败，请检查仓库保护规则和同名分支。尚未认领。";
@@ -1206,6 +1209,7 @@ impl Binding {
                 info["changes"] = json!(status);
                 info["answer"] = json!(answer);
                 info["session"] = json!(native);
+                info["last_answer"] = json!(std::time::UNIX_EPOCH.elapsed()?.as_secs());
                 *codex_thread.borrow_mut() = hub_thread(&native).map_or(Value::Null, |t| json!(t));
                 info["blocked"] = json!(label != "待审核");
                 info["summary"] = json!(summary);

@@ -43,6 +43,17 @@ pub const ALL: [Tool; 6] = [
     Tool::OpenCode,
 ];
 impl Tool {
+    /// Version reviewed for this adapter. This does not inspect a live installation.
+    pub fn profile(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Tool::Codex => Some(("0.175.0", "Codex standalone")),
+            Tool::Dsh => Some(("0.3.0-rc.5", "DeepSeek Harness")),
+            Tool::Agy => Some(("1.5.26", "AGY bin")),
+            Tool::Grok => Some(("2.0.25", "Grok bin")),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Tool::Codex => "codex",

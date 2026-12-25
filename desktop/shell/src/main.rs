@@ -2092,6 +2092,7 @@ fn main() {
             choices::scan_choice,
             cancel,
             diagnostics::inspect_install,
+            diagnostics::tool_instances,
             diagnostics::selected_capacity,
             cleanup::quick_inventory,
             cleanup::batch::quick_sources,

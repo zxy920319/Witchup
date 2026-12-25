@@ -33,7 +33,21 @@ fn call(j: &mut Job, frame: &[u8]) -> Reply {
 pub(super) fn listen(d: Arc<Desktop>) {
     std::thread::spawn(move || {
         let _ = serve(std::io::stdin().lock(), std::io::stdout().lock(), |frame| {
-            call(&mut d.job.lock().unwrap(), frame)
+            let query = d.job.lock().unwrap().service.instance_query(frame);
+            let Some(refresh) = query else {
+                return call(&mut d.job.lock().unwrap(), frame);
+            };
+            let result = diagnostics::instances(&d, refresh);
+            let mut j = d.job.lock().unwrap();
+            let mut reply = call(&mut j, frame);
+            if reply.code == "ok" {
+                match result {
+                    Ok(value) if !value.is_null() => reply.instances = Some(value),
+                    Ok(_) => reply.code = "denied",
+                    Err(_) => reply.code = "unavailable",
+                }
+            }
+            reply
         });
     });
 }
