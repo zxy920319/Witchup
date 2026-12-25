@@ -68,7 +68,8 @@ fn layout(dir: &Path) -> Option<(&Path, &Path)> {
 }
 
 // The first two path components identify a compilation unit. Reject the
-// entire unit if even one of its members is shared or unrecognised.
+// entire unit for unrecognised content. Cargo may hard-link metadata
+// into the incremental session. Such links are never deletion targets.
 fn slug(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
@@ -283,7 +284,10 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
     let mut selected = vec![];
     let (mut estimate, mut logical) = (0, 0);
     for (unit, files) in units {
-        if files.iter().any(|(i, _)| !measured[*i].3) {
+        if files
+            .iter()
+            .any(|(i, rel)| !measured[*i].3 && !(incremental && name(rel) == "metadata.rmeta"))
+        {
             continue;
         }
         let entries = files.iter().map(|(_, rel)| *rel).collect::<Vec<_>>();
@@ -296,7 +300,10 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
             continue;
         }
         for (i, _) in files {
-            let (id, allocation, len, _) = measured[i];
+            let (id, allocation, len, unique) = measured[i];
+            if !unique {
+                continue;
+            }
             selected.push((i, id));
             estimate += allocation;
             logical += len;
@@ -360,10 +367,13 @@ pub(super) fn preview(
     let (project, _) = layout(dir)?;
     let id = key(dir).ok()?;
     let mut why = blocked.map(String::from);
-    if why.is_none() {
-        if let Err(e) = git_clean(repo, dir) {
-            why = Some(format!("Git 未通过核验 · {e}"))
-        }
+    if why.is_none() && key(repo).is_err() {
+        why = Some("仓库身份未知，仅盘点缓存".into());
+    }
+    if why.is_none()
+        && let Err(e) = git_clean(repo, dir)
+    {
+        why = Some(format!("Git 未通过核验 · {e}"))
     }
     let label = if name(dir) == "incremental" {
         "Rust 增量缓存"
@@ -449,9 +459,12 @@ pub(super) fn remove(
     for lock in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
         let path = profile.join(lock);
         if path.try_exists()? {
+            if !ordinary(&path) {
+                return Err("构建锁状态未知".into());
+            }
             locks.push(
                 File::options()
-                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .read(true)
                     .share_mode(0)
                     .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
                     .open(path)
@@ -482,8 +495,8 @@ pub(super) fn remove(
         }
         let p = &planned.inv.files[i];
         let parent = p.parent().ok_or("没有父目录")?;
-        if !parents.contains_key(parent) {
-            parents.insert(parent, crate::scan::local_directory(parent)?);
+        if let std::collections::btree_map::Entry::Vacant(slot) = parents.entry(parent) {
+            slot.insert(crate::scan::local_directory(parent)?);
         }
         crate::file_checks::single_stream(p)?;
         let h = file(p, true)?;
@@ -560,5 +573,33 @@ pub(super) fn remove(
         save(&tx, &format!("workspace{i}"), &group)?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+#[test]
+fn rust_cache_never_follows_a_junction() -> crate::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let repo = tmp.path().join("repo");
+    let other = tmp.path().join("other");
+    fs::create_dir(&repo)?;
+    fs::create_dir_all(other.join("debug/build"))?;
+    fs::write(repo.join("Cargo.toml"), "[workspace]")?;
+    fs::write(repo.join("Cargo.lock"), "version = 4")?;
+    fs::write(other.join(".rustc_info.json"), "{}")?;
+    fs::write(other.join("debug/build/unique"), "keep")?;
+    crate::file_checks::junction(&repo.join("target"), &other)?;
+    assert!(
+        preview(
+            &repo,
+            &repo.join("target/debug/build"),
+            Some("broken"),
+            &|| true
+        )
+        .is_none()
+    );
+    assert_eq!(
+        fs::read_to_string(other.join("debug/build/unique"))?,
+        "keep"
+    );
     Ok(())
 }

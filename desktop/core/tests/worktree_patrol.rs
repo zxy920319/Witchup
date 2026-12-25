@@ -992,7 +992,7 @@ fn workspace_rust_selective_clean_and_measure() {
     let other = build.parent().unwrap().join("fedcba9876543210");
     fs::create_dir_all(other.join("out")).unwrap();
     fs::write(other.join("out/user.rs"), "keep").unwrap();
-    let shared = session.parent().unwrap().join("keep.lock");
+    let shared = session.join("metadata.rmeta");
     fs::hard_link(other.join("out/user.rs"), &shared).unwrap();
     old_workspace(&copy);
     let roots = [repo.clone(), repo.join("target")];
@@ -1191,6 +1191,10 @@ fn workspace_rust_real_build_roundtrip() {
     for row in rows.iter().filter(|r| r["eligible"] == true) {
         workspace::selected(&state, row, &|| true).unwrap();
     }
+    let src = repo.join("src/lib.rs");
+    let unchanged = fs::read(&src).unwrap();
+    // Force Cargo to invoke rustc again, even if the prior .rlib survived.
+    fs::write(&src, &unchanged).unwrap();
     build();
     assert!(repo.join("target/debug/libcachetrial.rlib").is_file());
     assert_eq!(
