@@ -109,10 +109,11 @@ struct Scope {
     ticket: String,
 }
 // This constructor stays private to permanent removal. Generic selections
-// and directory scans still reject the private .witchup ancestor.
+// and directory scans still reject the private .wumode ancestor.
 fn selection(tree: &Path, main: &Path) -> Result<Selection> {
-    let parent = main.join(".witchup").join("worktrees");
-    if tree.parent() != Some(parent.as_path()) {
+    let parent = main.join(".wumode").join("worktrees");
+    let legacy_parent = main.join(".witchup").join("worktrees");
+    if tree.parent() != Some(parent.as_path()) && tree.parent() != Some(legacy_parent.as_path()) {
         return Selection::finished(tree, true);
     }
     let name = tree
@@ -128,12 +129,9 @@ fn selection(tree: &Path, main: &Path) -> Result<Selection> {
     }
     let pins = local_directory(tree)?;
     let root = tree.canonicalize()?;
-    if root
-        != main
-            .canonicalize()?
-            .join(".witchup")
-            .join("worktrees")
-            .join(name)
+    let main_root = main.canonicalize()?;
+    if root != main_root.join(".wumode").join("worktrees").join(name)
+        && root != main_root.join(".witchup").join("worktrees").join(name)
     {
         return Err("redirected task".into());
     }
@@ -221,7 +219,8 @@ impl CheckoutRemoval {
     pub(crate) fn created(state: &Path, tree: &Path, main: &Path, root: [u8; 32]) -> Result<()> {
         let scope = Scope::inspect(tree, main, String::new())?;
         let name = tree.file_name().and_then(|n| n.to_str()).ok_or("task")?;
-        if scope.tree.parent() != Some(scope.main.join(".witchup").join("worktrees").as_path())
+        if scope.tree.parent() != Some(scope.main.join(".wumode").join("worktrees").as_path())
+            && scope.tree.parent() != Some(scope.main.join(".witchup").join("worktrees").as_path())
             || scope.branch != format!("codex/{name}")
             || checkout_identity(&open(tree, true)?)? != root
         {

@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use witchup_core::edits;
+use wumode_core::edits;
 #[derive(Default)]
 pub(super) struct Editor {
     generation: AtomicU64,
@@ -55,7 +55,7 @@ fn run(
     d: &Desktop,
     a: Action,
     generation: u64,
-) -> witchup_core::Result<View> {
+) -> wumode_core::Result<View> {
     let live = || d.editor.generation.load(Ordering::SeqCst) == generation && cleanup::check(w, d);
     if !live() {
         return Err("unavailable".into());

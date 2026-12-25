@@ -215,7 +215,7 @@ fn volume(q: &Query, id: &str) -> Result<String> {
     Ok(created)
 }
 fn preferences(dir: &Path) -> Result<rusqlite::Connection> {
-    let c = rusqlite::Connection::open(dir.join("witchup.db"))?;
+    let c = rusqlite::Connection::open(dir.join("wumode.db"))?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS docker_protection(resource BLOB PRIMARY KEY, locked INTEGER NOT NULL)")?;
     Ok(c)
 }
@@ -379,7 +379,7 @@ impl Inventory {
         } else if self.totals != fresh.totals {
             return Err("usage changed".into());
         }
-        let db = rusqlite::Connection::open(dir.join("witchup.db"))?;
+        let db = rusqlite::Connection::open(dir.join("wumode.db"))?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS docker_actions(at INTEGER NOT NULL,kind TEXT NOT NULL,object BLOB NOT NULL,status TEXT NOT NULL)")?;
         db.execute(
             "INSERT INTO docker_actions VALUES(unixepoch(),?,?,'unconfirmed')",
@@ -472,7 +472,7 @@ fn desktop_mounts_match_checkout_and_ancestors(){
 #[test]
 #[ignore="explicit Docker fixture"]
 fn live_checkout_mount()->Result<()>{
-    let root=std::env::var("WUMODE_TEST_MOUNT")?;
+    let root=crate::names::env_var("WUMODE_TEST_MOUNT", "WITCHUP_TEST_MOUNT")?;
     assert!(checkout_mounted(Path::new(&root),&||true)?);
     Ok(())
 }

@@ -9,6 +9,7 @@ pub mod explanation;
 mod file_checks;
 mod listing;
 pub mod migration;
+pub mod names;
 mod model_http;
 pub mod model_settings;
 pub mod models;

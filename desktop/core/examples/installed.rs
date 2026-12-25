@@ -1,7 +1,7 @@
 //! Manual, offline file identity check. No launcher is executed. Provide
 //! paths and observed versions in pairs, in the order of ALL. Use '-' if absent.
 use std::path::Path;
-use witchup_core::{
+use wumode_core::{
     Result,
     tools::{ALL, Registry},
 };

@@ -17,14 +17,15 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-function Invoke-WitchupDelivery([string]$Operation, [hashtable]$Body) {
+function Invoke-WuModeDelivery([string]$Operation, [hashtable]$Body) {
+    $cli = if (Get-Command wumode -ErrorAction SilentlyContinue) { 'wumode' } else { 'witchup' }
     $reply = $Body | ConvertTo-Json -Compress -Depth 20 |
-        witchup --device $Device --project $Project $Operation | ConvertFrom-Json -Depth 60
+        & $cli --device $Device --project $Project $Operation | ConvertFrom-Json -Depth 60
     if ($reply.device_id -ne $Device.ToString()) { throw 'Device mismatch' }
     return $reply
 }
 $identity = @{ticket_id=$Ticket.ToString()}
-$context = Invoke-WitchupDelivery context $identity
+$context = Invoke-WuModeDelivery context $identity
 $work = $context.context.ticket
 if ($context.state -ne 'in_progress' -or $context.execution_id -ne $Execution.ToString() -or
     $context.snapshot_id -ne $Snapshot.ToString() -or $context.context_changed -or
@@ -48,22 +49,22 @@ if ($pr.state -ne 'MERGED' -or $pr.isCrossRepository -or !$pr.mergeCommit.oid -o
     $pr.headRefOid -ne (git -C $Checkout rev-parse HEAD)) { throw 'PR mismatch' }
 git -C $Checkout fetch --quiet origin main
 git -C $Checkout merge-base --is-ancestor $pr.mergeCommit.oid origin/main
-$book = (Invoke-WitchupDelivery manage @{kind='delivery_status'}).context
+$book = (Invoke-WuModeDelivery manage @{kind='delivery_status'}).context
 $plan = $book.Plans.($Ticket.ToString())
 if (!$plan -or (!$plan.Reason -and !$plan.Units -and $plan.Git -eq 'unknown')) {
-    $null = Invoke-WitchupDelivery manage @{
+    $null = Invoke-WuModeDelivery manage @{
         kind='delivery'; request_id=[guid]::NewGuid().ToString(); row_version=$book.Revision
         task=@{Action='plan'; Tickets=@($Ticket.ToString()); Targets=@{}; Reason=$NoReleaseReason
             Commits=@($pr.headRefOid,$pr.mergeCommit.oid); PRs=@($pr.url)}
     }
 } elseif ($plan.Units -or $plan.Reason -ne $NoReleaseReason) { throw 'Review existing delivery plan' }
-$receipt = Invoke-WitchupDelivery complete @{
+$receipt = Invoke-WuModeDelivery complete @{
     ticket_id=$Ticket.ToString(); execution_id=$Execution.ToString(); snapshot_id=$Snapshot.ToString()
     row_version=$context.row_version; request_id=$RequestId.ToString(); summary=$Summary; evidence=$Evidence
     merges=@(@{pr=$PullRequest;head=$pr.headRefOid;result=$pr.mergeCommit.oid;contribution=$Summary})
 }
-$after = Invoke-WitchupDelivery context $identity
-$outcome = (Invoke-WitchupDelivery evidence $identity).evidence.Outcomes
+$after = Invoke-WuModeDelivery context $identity
+$outcome = (Invoke-WuModeDelivery evidence $identity).evidence.Outcomes
 if ($receipt.state -ne 'done' -or $after.state -ne 'done' -or $outcome.Merges.result -notcontains $pr.mergeCommit.oid) {
     throw 'Check the receipt before any retry'
 }

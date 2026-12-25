@@ -26,7 +26,7 @@ def assistant(repo, rev, dest):
             (dest / path).write_bytes(git(repo, "show", rev + ":" + path))
     subprocess.run(["node", "--input-type=module", "-e",
                     Path(__file__).with_name("followup.mjs").read_text(encoding="utf-8")],
-                   cwd=dest, check=True, env={**os.environ,"WITCHUP_ASSISTANT_HOME":str(dest),
+                   cwd=dest, check=True, env={**os.environ,"WUMODE_ASSISTANT_HOME":str(dest),
                                              "FIXTURE_VARIANT":dest.name})
     # Exercise the actual ledger with a local callback. Keep IDs identical
     # across versions to detect accidental overwrites in the new archive.
@@ -80,7 +80,7 @@ def assistant(repo, rev, dest):
         }
         if(calls!==3)throw Error('repeated inference');
         worker.close();
-    """], cwd=dest, check=True, env={**os.environ,"WITCHUP_ASSISTANT_HOME":str(dest),
+    """], cwd=dest, check=True, env={**os.environ,"WUMODE_ASSISTANT_HOME":str(dest),
                                     "FIXTURE_PROVIDER":"openai" if rev == PUBLIC else "ollama"})
     home = json.loads(git(repo, "show", rev + ":home.example.json"))
     home.update(enabled=True, projectId="11111111-1111-4111-8111-111111111111",
@@ -122,7 +122,7 @@ def vault(dest, project):
     for stamp, value in [(1, 21), (2, 34), (2, 34)]:
         points, changes = engine.history("local", stamp, {"folder": value}, dest)
     assert len(points) == 2 and changes == [("folder", 13, True)]
-    hold = dest / ".witchup-vault-hold"
+    hold = dest / ".wumode-vault-hold"
     hold.mkdir()
     (hold / "item").write_bytes(b"fixture")
     with closing(ops.db()) as con, con:
@@ -254,7 +254,7 @@ def main():
                                               ("public", root / "public"))],
                                     review=str(root / ("review-" + "a" * 64 + ".dpapi")), exclusions=[])
                         for source in plan["sources"][:2]:
-                            source["hold"] = str(root / ".witchup-vault-hold")
+                            source["hold"] = str(root / ".wumode-vault-hold")
                         def preflight(selection, expected=30):
                             result = subprocess.run([desktop, "--migration-preflight"], cwd=root,
                                                     input=json.dumps(selection).encode(), capture_output=True, timeout=60)
@@ -279,7 +279,7 @@ def main():
                         (alternate / "item").write_bytes(b"changed")
                         assert preflight(fault)["holds"]["changed"] == 1
                         assert (alternate / "item").read_bytes() == b"changed"
-                        assert (root / ".witchup-vault-hold" / "item").read_bytes() == b"fixture"
+                        assert (root / ".wumode-vault-hold" / "item").read_bytes() == b"fixture"
                         assert preflight(plan) == report
                         resume = dict(plan, expected_checkpoint=report["checkpoint"])
                         with (root / "writer.lock").open("a+b") as writer:

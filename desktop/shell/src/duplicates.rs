@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
-use witchup_core::duplicates::{Filter, Page, Stats, check};
+use wumode_core::duplicates::{Filter, Page, Stats, check};
 
 pub(super) struct Run {
     token: String,

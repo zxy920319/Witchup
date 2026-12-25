@@ -16,7 +16,7 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 
-const TREE: &str = ".witchup/worktrees/056-codex";
+const TREE: &str = ".wumode/worktrees/056-codex";
 const REF: &str = "refs/heads/codex/assistant-056-codex-turn";
 const REMOTE: &str = "https://github.com/zxy920319/WuMode-Deck.git";
 const FILE: &str = "desktop/core/src/store.rs";
@@ -55,7 +55,7 @@ impl Tree {
         if !cfg!(debug_assertions) {
             return Err("local test builds only".into());
         }
-        let base = option_env!("WITCHUP_CODEX_BASE").ok_or("no authorized source revision")?;
+        let base = crate::compat_option_env!("WUMODE_CODEX_BASE", "WITCHUP_CODEX_BASE").ok_or("no authorized source revision")?;
         if base.len() != 40 || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid head".into());
         }
@@ -66,9 +66,9 @@ impl Tree {
         Self::inspect_task(
             repo,
             base,
-            option_env!("WITCHUP_CODEX_SOURCE"),
+            crate::compat_option_env!("WUMODE_CODEX_SOURCE", "WITCHUP_CODEX_SOURCE"),
             write,
-            option_env!("WITCHUP_CODEX_TASK"),
+            crate::compat_option_env!("WUMODE_CODEX_TASK", "WITCHUP_CODEX_TASK"),
         )
     }
     fn inspect_task(
@@ -81,14 +81,29 @@ impl Tree {
         // Only a build-pinned task name can select a newly prepared checkout.
         // Never take a directory or a ref from an IPC request.
         let (root, reference, name) = match task {
-            None => (repo.join(TREE), REF.to_owned(), "056-codex"),
+            None => {
+                let current = repo.join(TREE);
+                let path = if current.exists() {
+                    current
+                } else {
+                    repo.join(".witchup/worktrees/056-codex")
+                };
+                (path, REF.to_owned(), "056-codex")
+            }
             Some(name) => {
                 let id = name.strip_prefix("task-").ok_or("bad task")?;
                 if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
                     return Err("bad task".into());
                 }
                 (
-                    repo.join(".witchup/worktrees").join(name),
+                    {
+                        let current = repo.join(".wumode/worktrees").join(name);
+                        if current.exists() {
+                            current
+                        } else {
+                            repo.join(".witchup/worktrees").join(name)
+                        }
+                    },
                     format!("refs/heads/codex/{name}"),
                     name,
                 )

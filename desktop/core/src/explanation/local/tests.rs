@@ -8,7 +8,7 @@ fn offline_model_roundtrip() -> Result<()> {
         port: 8080,
     };
     let addr = endpoint.addr()?;
-    let fixture = std::env::var("WITCHUP_TEST_LOCAL_MODEL")?;
+    let fixture = crate::names::env_var("WUMODE_TEST_LOCAL_MODEL", "WITCHUP_TEST_LOCAL_MODEL")?;
     let model = endpoint
         .models()?
         .into_iter()

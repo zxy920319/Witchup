@@ -1,6 +1,6 @@
 //! Disposable, in-process authority simulator. No device pairing or real Hub.
 use std::time::{SystemTime, UNIX_EPOCH};
-use witchup_core::{
+use wumode_core::{
     Result,
     coordinator::Ledger,
     delegation::{Capability, Desktop, Grant, Receipt, Request, Target},

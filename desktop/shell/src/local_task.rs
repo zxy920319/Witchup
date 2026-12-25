@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use witchup_core::edits::task::TaskTree;
+use wumode_core::edits::task::TaskTree;
 
 #[derive(Default)]
 pub(super) struct Scope {
@@ -186,7 +186,7 @@ fn evaluate(
             {
                 return Err("已取消".into());
             }
-            let count = witchup_core::edits::task::stale::review(&d.dir, &repo, active, confirm)
+            let count = wumode_core::edits::task::stale::review(&d.dir, &repo, active, confirm)
                 .map_err(|_| "登记变化或无法核对，请检查备份")?;
             Ok(Reply {
                 id: epoch,
@@ -204,10 +204,12 @@ fn evaluate(
                 .pick_folder()
                 .ok_or("已取消")?;
             let parent = rfd::FileDialog::new()
-                .set_title("选择存放目录。仓内仅支持 .witchup/worktrees，专用于委托建树")
+                .set_title("选择存放目录。仓内仅支持 .wumode/worktrees，专用于委托建树")
                 .pick_folder()
                 .ok_or("已取消")?;
-            if parent == repo.join(".witchup").join("worktrees") {
+            if parent == repo.join(".wumode").join("worktrees")
+                || parent == repo.join(".witchup").join("worktrees")
+            {
                 if !confirm(&format!(
                     "仅在以下仓内目录创建独立受托工作树并记录归属？本次不授权编辑或删除。\n{}",
                     parent.display()
@@ -274,7 +276,7 @@ fn evaluate(
                 if action == "remove" || text.is_empty() || text.len() > 65536 {
                     return Err("不能引用此结果".into());
                 }
-                let saved = witchup_core::tools::proposal::selected(&d.dir, cursor)
+                let saved = wumode_core::tools::proposal::selected(&d.dir, cursor)
                     .map_err(|_| "结果不可用")?;
                 if saved.pending || saved.answer != text || saved.cursor != cursor {
                     return Err("结果已变化或回执尚未送达".into());

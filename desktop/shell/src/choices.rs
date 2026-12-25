@@ -1,5 +1,5 @@
 use super::*;
-use witchup_core::saved::{self, Choice};
+use wumode_core::saved::{self, Choice};
 
 #[derive(serde::Serialize)]
 pub struct DriveChoice {
@@ -446,14 +446,14 @@ pub(super) struct DetailIndex{
     pub git:std::sync::Mutex<Option<(i64,usize,Vec<serde_json::Value>)>>,
     pub agents:std::sync::Mutex<Vec<serde_json::Value>>,
 }
-pub(super) type Index = std::sync::Mutex<Option<(i64, Arc<witchup_core::discovery::Catalog>)>>;
+pub(super) type Index = std::sync::Mutex<Option<(i64, Arc<wumode_core::discovery::Catalog>)>>;
 #[tauri::command]
 pub async fn discover(
     state: State<'_, Arc<Desktop>>,
     index: State<'_, Arc<Index>>,
     window: tauri::WebviewWindow,
     id: i64,
-) -> Result<Arc<witchup_core::discovery::Catalog>, String> {
+) -> Result<Arc<wumode_core::discovery::Catalog>, String> {
     if !visible(&window) {
         return Err("窗口不可用".into());
     }
@@ -466,8 +466,8 @@ pub async fn discover(
         {
             return Ok(value.clone());
         }
-        let mut catalog = witchup_core::discovery::catalog(&dir, id).map_err(|_| "扫描明细不可用，请重新盘点")?;
-        witchup_core::skill_roots::append(&dir, &mut catalog);
+        let mut catalog = wumode_core::discovery::catalog(&dir, id).map_err(|_| "扫描明细不可用，请重新盘点")?;
+        wumode_core::skill_roots::append(&dir, &mut catalog);
         let value = Arc::new(catalog);
         if !visible(&window) {
             return Err("窗口已隐藏".to_string());
@@ -489,7 +489,7 @@ pub async fn agent_usage(
     tauri::async_runtime::spawn_blocking(move||{
         let live=||cleanup::check(&window,&d);
         if !live()||!cleanup::confirm_action(&window,"仅本次统计用户主目录内已知 AI 工具的会话、技能、插件、工作树、日志、缓存和 MCP 配置文件数量与大小？只查看目录项，不读取正文或凭据，不保存明细。",windows_sys::w!("AI 工具目录 · 只读")) || !live(){return Ok(None)}
-        let usage=witchup_core::agent_usage(&d.dir,live).map_err(|_|())?;
+        let usage=wumode_core::agent_usage(&d.dir,live).map_err(|_|())?;
         if !live(){return Err(())}
         let data=serde_json::json!(usage);
         *details.agents.lock().map_err(|_|())?=data.as_array().ok_or(())?.clone();
@@ -517,7 +517,7 @@ pub async fn group_detail(
         let value=if git{
             if group.marker!="Git 仓库" || !cleanup::check(&window,&d){return Err("仓库不可用".into())}
             if !cleanup::confirm_action(&window,&format!("只读查看该仓库的本地分支与工作树登记？不运行 Git，不读取工作区内容，不联网。\n{}",group.path),windows_sys::w!("查看 Git 登记")){return Err("已取消".into())}
-            let rows=witchup_core::review::registrations(std::path::Path::new(&group.path)).map_err(|_|"无法读取本地 Git 登记")?;
+            let rows=wumode_core::review::registrations(std::path::Path::new(&group.path)).map_err(|_|"无法读取本地 Git 登记")?;
             let summaries=rows.iter().map(|(path,branch,locked)|serde_json::json!({
                 "Git 工作树":std::path::Path::new(path).file_name().and_then(|v|v.to_str()),
                 "分支":branch,"锁定":locked
@@ -525,7 +525,7 @@ pub async fn group_detail(
             *details.git.lock().map_err(|_|"登记不可用")?=Some((id,position,summaries));
             serde_json::json!(rows)
         }else{
-            let rows=witchup_core::discovery::contents(&d.dir,id,group,offset).map_err(|_|"明细不可用，请核对扫描范围")?;
+            let rows=wumode_core::discovery::contents(&d.dir,id,group,offset).map_err(|_|"明细不可用，请核对扫描范围")?;
             serde_json::json!(rows)
         };
         if !visible(&window){return Err("窗口不可用".to_owned())}
@@ -579,7 +579,7 @@ pub async fn use_groups(
         if !visible(&window) {return Err("窗口已隐藏".into())}
         if save {
             let failed: Vec<_> = labels.iter().filter(|name|
-                witchup_core::skill_roots::grant(&d.dir,std::path::Path::new(name),false).is_err()
+                wumode_core::skill_roots::grant(&d.dir,std::path::Path::new(name),false).is_err()
             ).cloned().collect();
             if !failed.is_empty() {return Err(unavailable(&failed))}
             if !folder_confirm::confirm(&window, &labels, true, "只保存目录位置，不会开始扫描或开启自动巡检。")? {
@@ -604,7 +604,7 @@ pub async fn use_groups(
         } else {
             let _grant = Grant::local(&paths[0], std::slice::from_ref(&d.dir), false)
                 .map_err(|_| "目录已变化、受保护或不可访问")?;
-            witchup_core::discovery::open_local_folder(&paths[0],crate::vault::open_directory)
+            wumode_core::discovery::open_local_folder(&paths[0],crate::vault::open_directory)
                 .map_err(|_| "无法定位目录")?;
         }
         Ok(())
@@ -665,7 +665,7 @@ pub async fn scan_suggestions(
         }
         let mut failed = Vec::new();
         for p in paths {
-            match witchup_core::skill_roots::grant(&d.dir,&p,hash) {
+            match wumode_core::skill_roots::grant(&d.dir,&p,hash) {
                 Ok(grant) => roots.push(grant),
                 Err(_) => failed.push(p.display().to_string()),
             }

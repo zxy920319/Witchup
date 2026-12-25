@@ -665,15 +665,15 @@ mod tests {
     #[test]
     #[ignore = "requires explicit opt-in to volume-wide nameless USN reads"]
     fn reopen_process() -> Result<()> {
-        const CHILD: &str = "WITCHUP_USN_REOPEN_FIXTURE";
-        if let Some(value) = std::env::var_os(CHILD) {
+        const CHILD: &str = "WUMODE_USN_REOPEN_FIXTURE";
+        if let Some(value) = crate::names::env_var_os(CHILD, "WITCHUP_USN_REOPEN_FIXTURE") {
             let base = PathBuf::from(value);
             let state = base.join("state");
             let root = base.join("root");
             crate::store::recover(&state)?;
             let g = Grant::local(&root, &[], false)?.quick()?.allow_journal();
             let s = scan(&state, &image(), &g, |_| {})?;
-            let expected = std::env::var("WITCHUP_USN_DIRS")?.parse::<usize>()?;
+            let expected = crate::names::env_var("WUMODE_USN_DIRS", "WITCHUP_USN_DIRS")?.parse::<usize>()?;
             assert_eq!(s.journal_directories, Some(expected));
             assert_eq!(
                 crate::history(&state)?[0].journal_directories,
@@ -722,7 +722,7 @@ mod tests {
                         "--nocapture"
                     ])
                     .env(CHILD, base)
-                    .env("WITCHUP_USN_DIRS", dirs.to_string())
+                    .env("WUMODE_USN_DIRS", dirs.to_string())
                     .status()?
                     .success()
             );

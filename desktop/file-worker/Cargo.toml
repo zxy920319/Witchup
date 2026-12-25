@@ -1,5 +1,5 @@
 [package]
-name = "witchup-file-worker"
+name = "wumode-file-worker"
 version = "0.1.45"
 edition = "2024"
 publish = false

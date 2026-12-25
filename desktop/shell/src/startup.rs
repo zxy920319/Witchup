@@ -8,7 +8,7 @@ use winreg::{
     types::ToRegValue,
 };
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const NAME: &str = "Witchup Desktop";
+const NAME: &str = "WuMode Desktop";
 fn command(path: &str) -> Option<String> {
     let cmd = format!("\"{path}\"");
     (path.ends_with(r"\WuMode.exe")
@@ -30,8 +30,11 @@ fn present(key: &RegKey, name: &str, cmd: &str) -> io::Result<bool> {
         Err(e) => Err(e),
     }
 }
+const LEGACY_NAME: &str = "Witchup Desktop";
 fn apply(key: &RegKey, cmd: &str, enable: bool) -> io::Result<()> {
-    if present(key, NAME, cmd)? == enable {
+    let current = present(key, NAME, cmd)?;
+    let legacy = present(key, LEGACY_NAME, cmd)?;
+    if current == enable && !legacy {
         return Ok(());
     }
     if enable {
@@ -40,11 +43,19 @@ fn apply(key: &RegKey, cmd: &str, enable: bool) -> io::Result<()> {
                 return Err(io::Error::other("legacy login entry"));
             }
         }
+        if legacy {
+            key.delete_value(LEGACY_NAME)?;
+        }
         key.set_value(NAME, &cmd)?;
     } else {
-        key.delete_value(NAME)?
+        if current {
+            key.delete_value(NAME)?;
+        }
+        if legacy {
+            key.delete_value(LEGACY_NAME)?;
+        }
     }
-    if present(key, NAME, cmd)? != enable {
+    if present(key, NAME, cmd)? != enable || present(key, LEGACY_NAME, cmd)? {
         return Err(io::Error::other("verification failed"));
     }
     Ok(())
@@ -76,8 +87,19 @@ pub struct LoginTarget {
 fn inspect_target(key: &RegKey, path: &str) -> Result<LoginTarget, String> {
     let cmd = command(path).ok_or("当前程序路径不适用")?;
     let registered = match present(key, NAME, &cmd) {
-        Ok(false) => None,
         Ok(true) => Some(path.to_owned()),
+        Ok(false) => match present(key, LEGACY_NAME, &cmd) {
+            Ok(true) => Some(path.to_owned()),
+            Ok(false) => None,
+            Err(_) => Some(
+                previous(key)
+                    .map_err(
+                        |_| "无法识别 Windows 启动命令，已保留原项。请在 Windows 启动应用中核对。",
+                    )?
+                    .trim_matches('"')
+                    .to_owned(),
+            ),
+        },
         Err(_) => Some(
             previous(key)
                 .map_err(
@@ -172,7 +194,7 @@ fn edit(
     let _pins = if on {
         worker_image().map_err(|_| "文件组件未验证")?;
         Some(
-            witchup_core::tools::package::login_image(WORKER_CERT)
+            wumode_core::tools::package::login_image(WORKER_CERT)
                 .map_err(|_| "当前程序路径、身份或签名未核验")?,
         )
     } else {
@@ -276,14 +298,17 @@ fn handler(root: &RegKey, path: &str, image: &str) -> io::Result<&'static str> {
         "conflict"
     })
 }
-fn current_handler(image: &str) -> witchup_core::Result<&'static str> {
-    let local = handler(HKCU, r"Software\Classes\witchup-core", image)?;
-    let effective = handler(winreg::HKCR, "witchup-core", image)?;
-    Ok(if local == effective {
-        local
-    } else {
-        "conflict"
-    })
+fn current_handler(image: &str) -> wumode_core::Result<&'static str> {
+    let check = |scheme: &str| -> io::Result<&'static str> {
+        let local = handler(HKCU, &format!(r"Software\Classes\{scheme}"), image)?;
+        let effective = handler(winreg::HKCR, scheme, image)?;
+        Ok(if local == effective { local } else { "conflict" })
+    };
+    let current = check(wumode_core::names::URI_SCHEME)?;
+    if current != "missing" {
+        return Ok(current);
+    }
+    check(wumode_core::names::LEGACY_URI_SCHEME).map_err(Into::into)
 }
 #[tauri::command]
 pub async fn uri_entry(
@@ -296,13 +321,13 @@ pub async fn uri_entry(
  let live=||window.label()=="main"&&window.is_visible().unwrap_or(false)&&crate::product_enabled()&&!cfg!(feature="smoke");
  if !live(){return Err("窗口不可用".to_owned())}
  let _guard=d.candidates.try_lock().map_err(|_|"请稍后再试")?;
- witchup_core::tools::skill_sync::uri_handler(current_handler,register,|p|cleanup::confirm_action(&window,&format!("允许此 CLI 为当前 Windows 用户注册 witchup-core 链接？今后浏览器可请求启动 CLI。本次不打开链接。\n{p}"),windows_sys::w!("确认注册启动器")),live).map_err(|_|"无法核验 CLI 或注册结果，请重新检查。".to_owned())
+ wumode_core::tools::skill_sync::uri_handler(current_handler,register,|p|cleanup::confirm_action(&window,&format!("允许此 CLI 为当前 Windows 用户注册 wumode-core 链接？今后浏览器可请求启动 CLI。本次不打开链接。\n{p}"),windows_sys::w!("确认注册启动器")),live).map_err(|_|"无法核验 CLI 或注册结果，请重新检查。".to_owned())
  }).await.map_err(|_|"操作中断")?
 }
 #[test]
 #[ignore = "reads only the registered handler and verifies pinned CLI, no activation"]
-fn installed_handler_readonly() -> witchup_core::Result<()> {
-    let state = witchup_core::tools::skill_sync::uri_handler(
+fn installed_handler_readonly() -> wumode_core::Result<()> {
+    let state = wumode_core::tools::skill_sync::uri_handler(
         current_handler,
         false,
         |_| panic!(),

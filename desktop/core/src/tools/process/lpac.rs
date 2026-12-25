@@ -11,7 +11,7 @@ use std::{
     net::{TcpListener, TcpStream},
 };
 use windows_sys::Win32::Networking::WinSock::*;
-use witchup_file_worker::RuntimeProbe;
+use wumode_file_worker::RuntimeProbe;
 
 #[test]
 #[ignore = "child of dsh_lpac only"]
@@ -21,7 +21,7 @@ fn child() -> Result<()> {
             .map(std::path::PathBuf::from)
             .ok_or("missing")
     };
-    assert!(std::env::var_os("WITCHUP_DSH_SESSION").is_none());
+    assert!(crate::names::env_var_os("WUMODE_DSH_SESSION", "WITCHUP_DSH_SESSION").is_none());
     for name in ["CANARY", "INSTALLED", "ARCHIVE"] {
         let p = path(name)?;
         assert_eq!(File::open(&p).unwrap_err().raw_os_error(), Some(5));

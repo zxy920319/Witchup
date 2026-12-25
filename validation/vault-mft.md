@@ -15,7 +15,7 @@ A cold scan can seed the same cache from the Windows layout projection. The help
 On Windows x64, build the local comparison tool and explicitly select a fixed NTFS drive. Substitute a drive letter only after obtaining consent for **all metadata on that volume**, including names under private and inaccessible directories. The command below uses E as an example.
 
 ```powershell
-cargo build --locked --release -p witchup-core --bin WuMode-MFT
+cargo build --locked --release -p wumode-core --bin WuMode-MFT
 .\target\release\WuMode-MFT.exe --compare E
 ```
 
@@ -42,6 +42,6 @@ These times exclude application and helper startup, manual approval, rendering a
 
 ## Desktop integration
 
-For an opt-in diagnostic build, build the helper with the same WITCHUP_WORKER_CERT_SHA256 publisher pin used by the desktop. Sign it first, set WITCHUP_MFT_IMAGE_SHA256 to the signed binary's SHA-256 at desktop build time and place WuMode-MFT.exe next to the signed WuMode.exe. The desktop verifies the exact image and signer before requesting elevation. The helper checks the server PID and sibling publisher. The comparison tool only pairs with its own image. There is no unsigned desktop bypass. The native confirmation and Windows UAC are distinct. The Preview packaging script signs the helper and sets the optional pin before building the host. No installer, signing credentials or machine policy changes are part of this test.
+For an opt-in diagnostic build, build the helper with the same WUMODE_WORKER_CERT_SHA256 publisher pin used by the desktop. Sign it first, set WUMODE_MFT_IMAGE_SHA256 to the signed binary's SHA-256 at desktop build time and place WuMode-MFT.exe next to the signed WuMode.exe. The desktop verifies the exact image and signer before requesting elevation. The helper checks the server PID and sibling publisher. The comparison tool only pairs with its own image. There is no unsigned desktop bypass. The native confirmation and Windows UAC are distinct. The Preview packaging script signs the helper and sets the optional pin before building the host. No installer, signing credentials or machine policy changes are part of this test.
 
 To disable, omit the optional pin from the build. Existing inventories remain usable. A normal grant uses the existing USN or quick path. A signed desktop pair and installer were not exercised in this comparison.

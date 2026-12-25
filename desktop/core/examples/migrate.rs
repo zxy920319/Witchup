@@ -1,6 +1,6 @@
 //! Driven only by validation/migration.py in disposable directories.
 use std::{cell::Cell, fs};
-use witchup_core::{
+use wumode_core::{
     Result,
     migration::{Freeze, Kind, Stage},
 };
@@ -324,7 +324,7 @@ fn main() -> Result<()> {
         stage.archived([2; 16], "D03", "wal-only")?.unwrap(),
         b"exclude"
     );
-    use witchup_core::migration::{HoldStatus::*, inspect_hold};
+    use wumode_core::migration::{HoldStatus::*, inspect_hold};
     let source = stage.archived([2; 16], "D04", "a")?.unwrap();
     let fields = serde_json::from_slice::<serde_json::Value>(&source)?;
     assert_eq!(fields[1], "restore");
@@ -332,7 +332,7 @@ fn main() -> Result<()> {
     let size = fields[3].as_u64().unwrap();
     assert!(fields[4].is_null());
     let digest = fields[5].as_str().unwrap();
-    let hold = dir.join(".witchup-vault-hold");
+    let hold = dir.join(".wumode-vault-hold");
     assert_eq!(inspect_hold(&hold, "item", size, digest)?, Verified);
     assert_eq!(inspect_hold(&hold, "../item", size, digest)?, Unsafe);
     assert_eq!(inspect_hold(&hold, "absent", size, digest)?, Missing);

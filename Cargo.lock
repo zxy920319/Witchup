@@ -4553,7 +4553,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
-name = "witchup-core"
+name = "wumode-core"
 version = "0.1.45"
 dependencies = [
  "base64 0.23.1",
@@ -4571,11 +4571,11 @@ dependencies = [
  "url",
  "windows",
  "windows-sys 0.61.2",
- "witchup-file-worker",
+ "wumode-file-worker",
 ]
 
 [[package]]
-name = "witchup-desktop"
+name = "wumode-desktop"
 version = "0.1.45"
 dependencies = [
  "rfd",
@@ -4589,11 +4589,11 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "winreg",
- "witchup-core",
+ "wumode-core",
 ]
 
 [[package]]
-name = "witchup-file-worker"
+name = "wumode-file-worker"
 version = "0.1.45"
 dependencies = [
  "rusqlite",

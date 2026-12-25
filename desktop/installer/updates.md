@@ -47,7 +47,7 @@ The separate optional check compares the Client and its Skill with the reviewed 
 
 ## After an interrupted update
 
-Stop new writes and keep the original and updated stores separate. With writers closed, submit `{"operation":"checkpoint","directory":"D:\\test-data"}` before updating. Keep the returned checkpoint outside the directory. Use the same path on recovery. This reads witchup.db, optional inventory.db and their WAL and rollback journals. A busy writer or an unreadable input fails closed. Even ordinary checkpointing can change these bytes. A difference requires inspection and never establishes which version is newer.
+Stop new writes and keep the original and updated stores separate. With writers closed, submit `{"operation":"checkpoint","directory":"D:\\test-data"}` before updating. Keep the returned checkpoint outside the directory. Use the same path on recovery. This reads wumode.db, optional inventory.db and their WAL and rollback journals. A busy writer or an unreadable input fails closed. Even ordinary checkpointing can change these bytes. A difference requires inspection and never establishes which version is newer.
 
 For example, after a lost startup receipt and mismatched Windows registration:
 
@@ -72,8 +72,8 @@ Supply observations from check-machine.ps1, the installed inventory and actual p
 Use the two previously verified 051 lab payloads in ascending version order. The test driver runs only copies of the supplied lab binaries. Verify their source and supply the recorded inventory digests before running it. Do not pass an arbitrary download.
 
 ```powershell
-cargo build --locked --offline -p witchup-file-worker
-cargo build --locked --offline -p witchup-core --example update_check
+cargo build --locked --offline -p wumode-file-worker
+cargo build --locked --offline -p wumode-core --example update_check
 python -I validation/update.py target/debug/examples/update_check.exe $current $target $currentDigest $targetDigest
 ```
 
@@ -89,7 +89,7 @@ Use PowerShell 7.2 or newer. Supply the approved version, package SHA-256 and pu
 ./stage-update.ps1 -Version $version -Sha256 $digest -SignerThumbprint $publisher
 ```
 
-The script requests the x64 MSI from the Witchup GitHub release tagged v followed by the version. It allows HTTPS redirects only to GitHub asset hosts. Add `-OfflineMsi $path` for a local copy. Internal self-signed samples also require `-InternalSigned`. The output identifies a unique per-user staging slot. A staged file does not authorize installation. Recheck the file and publisher before use. An interrupted attempt can leave pending.msi, which must never be treated as ready.
+The script requests the x64 MSI from the WuMode GitHub release tagged v followed by the version. It allows HTTPS redirects only to GitHub asset hosts. Add `-OfflineMsi $path` for a local copy. Internal self-signed samples also require `-InternalSigned`. The output identifies a unique per-user staging slot. A staged file does not authorize installation. Recheck the file and publisher before use. An interrupted attempt can leave pending.msi, which must never be treated as ready.
 
 ### Check the selected version after switching
 

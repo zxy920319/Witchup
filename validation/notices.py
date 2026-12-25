@@ -66,12 +66,12 @@ def rust(release):
     # Keep worker feature resolution independent. A combined workspace build can
     # replace the executable after the shell's build script has read its digest.
     output = b"".join(subprocess.check_output(cmd + ["-p", name], cwd=ROOT)
-                      for name in ("witchup-file-worker", "witchup-desktop"))
+                      for name in ("wumode-file-worker", "wumode-desktop"))
     rows, binaries = {}, {}
     worker_pin = None
     for line in output.splitlines():
         msg = json.loads(line)
-        if msg["reason"] == "build-script-executed" and "witchup-desktop" in msg["package_id"]:
+        if msg["reason"] == "build-script-executed" and "wumode-desktop" in msg["package_id"]:
             source = (Path(msg["out_dir"]) / "worker.rs").read_text("utf8")
             match = re.search(r"const PIN: .*? = Some\(\[([0-9, ]+)\]\);", source)
             if match:
@@ -112,9 +112,9 @@ def rust(release):
         record = dict(kinds=msg["target"]["kind"], features=sorted(msg["features"]))
         if record not in rows[key]["artifacts"]:
             rows[key]["artifacts"].append(record)
-    if set(binaries) != {"witchup-desktop", "witchup-file-worker"}:
+    if set(binaries) != {"wumode-desktop", "wumode-file-worker"}:
         raise ValueError("both binaries required")
-    if binaries["witchup-file-worker"] != worker_pin:
+    if binaries["wumode-file-worker"] != worker_pin:
         raise ValueError("the shell does not pin the worker it would launch")
     return rows, binaries
 

@@ -135,6 +135,7 @@ fn draft_with(
                 || f.split('/').any(|p| {
                     matches!(p, "" | "." | "..")
                         || p.to_lowercase().starts_with(".env")
+                        || p.eq_ignore_ascii_case(".wumode")
                         || p.eq_ignore_ascii_case(".witchup")
                         || p.to_lowercase().ends_with(".pem")
                         || p.to_lowercase().ends_with(".key")

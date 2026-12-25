@@ -646,7 +646,7 @@ mod tests {
     #[ignore = "requires a running local OpenAI-compatible server"]
     fn live_local_review() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let name = std::env::var("WUMODE_TEST_MODEL")?;
+        let name = crate::names::env_var("WUMODE_TEST_MODEL", "WITCHUP_TEST_MODEL")?;
         super::super::update(
             dir.path(),
             Use::Default,
@@ -677,7 +677,7 @@ mod tests {
 #[ignore]
 fn live_project_discovery() -> Result<()> {
     let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
-        .join("app.witchup.desktop.localrc");
+        .join("app.wumode.desktop.localrc");
     let l = load(&dir)?.ok_or("no link")?;
     let rows: Vec<String> =
         serde_json::from_value(l.call(&id()?, &l.root, "projects", json!({}))?)?;

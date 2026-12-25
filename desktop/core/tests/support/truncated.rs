@@ -3,7 +3,7 @@ use std::{
     io::{Read, Write},
     os::windows::io::FromRawHandle,
 };
-use witchup_core::Result;
+use wumode_core::Result;
 pub fn broken_worker() -> Result<()> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();

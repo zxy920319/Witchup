@@ -16,7 +16,7 @@ pub(crate) fn category(path: &Path, bytes: u64, fallback: &'static str) -> &'sta
         .file_name()
         .and_then(|v| v.to_str())
         .unwrap_or_default();
-    if leaf.ends_with(".witchup-vault-disabled") || leaf.ends_with(".disksense-disabled") {
+    if crate::names::is_vault_disabled(leaf) || leaf.ends_with(".disksense-disabled") {
         return "model_disabled";
     }
     let ext = path

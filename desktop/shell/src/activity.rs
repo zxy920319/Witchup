@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use witchup_core::cleanup::activity::{History, Watch, history};
+use wumode_core::cleanup::activity::{History, Watch, history};
 #[derive(Default)]
 pub(super) struct Tracker {
     generation: AtomicU64,

@@ -101,14 +101,14 @@ fn run_checkout(interruption: u8, nested: bool, automatic: Option<bool>) -> Resu
     let dir = state.path();
     let repo = temp.path().join("repo");
     let mut tree = temp.path().join("task");
-    let held = temp.path().join("task.witchup-parked");
+    let held = temp.path().join("task.wumode-parked");
     git(temp.path(), &["init", "-b", "main", "repo"]);
     fs::create_dir(repo.join("src"))?;
     fs::write(repo.join("src/test.txt"), b"data")?;
     fs::write(repo.join("src.md"), b"docs")?;
     if nested {
-        fs::create_dir_all(repo.join(".witchup/worktrees"))?;
-        fs::write(repo.join(".witchup/project.yaml"), "project_slug: demo")?;
+        fs::create_dir_all(repo.join(".wumode/worktrees"))?;
+        fs::write(repo.join(".wumode/project.yaml"), "project_slug: demo")?;
         fs::create_dir(repo.join("desktop"))?;
         fs::write(repo.join("desktop/example.txt"), "tracked")?;
     }
@@ -237,7 +237,7 @@ fn run_checkout(interruption: u8, nested: bool, automatic: Option<bool>) -> Resu
     let db = control(dir)?;
     ledger.receipt(
         &k,
-        witchup_file_worker::Launch {
+        wumode_file_worker::Launch {
             pid: 42,
             created: 123,
         },
@@ -375,7 +375,7 @@ fn run_checkout(interruption: u8, nested: bool, automatic: Option<bool>) -> Resu
         assert!(prepare(&held, None).is_err());
         fs::remove_file(&marker)?;
         fs::rename(&swapped, &marker)?;
-        assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains("locked Witchup"));
+        assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains("locked WuMode"));
         fs::create_dir(&tree)?;
         assert!(prepare(&held, None).is_err());
         fs::remove_dir(&tree)?;
@@ -499,7 +499,7 @@ fn run_checkout(interruption: u8, nested: bool, automatic: Option<bool>) -> Resu
         assert_eq!(fs::read(tree.join("replacement"))?, b"unrelated");
         fs::rename(&tree, tree.with_file_name("replacement"))?;
         fs::rename(&before, &tree)?;
-        let sibling = repo.join(".witchup/worktrees/sibling");
+        let sibling = repo.join(".wumode/worktrees/sibling");
         fs::create_dir(&sibling)?;
         fs::write(sibling.join("keep"), "keep")?;
         let relative = tree.strip_prefix(&repo)?.to_str().unwrap();
@@ -510,7 +510,7 @@ fn run_checkout(interruption: u8, nested: bool, automatic: Option<bool>) -> Resu
                 .is_err()
         );
         git(&repo, &["restore", "--staged", "--", relative]);
-        let extra = tree.join(".witchup/private");
+        let extra = tree.join(".wumode/private");
         fs::write(&extra, "keep")?;
         assert!(
             load()?
@@ -527,7 +527,7 @@ fn run_checkout(interruption: u8, nested: bool, automatic: Option<bool>) -> Resu
         assert_eq!(load()?.status(), "removed");
         assert_eq!(git(&repo, &["rev-parse", &source]), head);
         assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains(&source));
-        assert!(sibling.join("keep").exists() && repo.join(".witchup/project.yaml").exists());
+        assert!(sibling.join("keep").exists() && repo.join(".wumode/project.yaml").exists());
         return Ok(());
     }
     assert!(!load()?.automatic());
@@ -668,7 +668,7 @@ fn local_merged_roundtrip() -> Result<()> {
     let dir = state.path();
     let repo = temp.path().join("repo");
     let tree = temp.path().join("task");
-    let held = temp.path().join("task.witchup-parked");
+    let held = temp.path().join("task.wumode-parked");
     git(temp.path(), &["init", "-b", "main", "repo"]);
     fs::write(repo.join("hello.txt"), b"fixture")?;
     git(&repo, &["add", "."]);
@@ -737,7 +737,7 @@ fn local_merged_roundtrip() -> Result<()> {
     assert!(!tree.exists());
     assert!(repo.join(".git/refs/heads/task").exists());
     assert_eq!(crate::review::registrations(&repo)?.len(), 1);
-    let nested = repo.join(".witchup/worktrees/example");
+    let nested = repo.join(".wumode/worktrees/example");
     git(
         &repo,
         &["worktree", "add", "-b", "example", nested.to_str().unwrap()],

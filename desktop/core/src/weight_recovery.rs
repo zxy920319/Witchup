@@ -133,7 +133,7 @@ pub(super) fn restore_from(
             return Err("insufficient space".into());
         }
         let nonce: String = c.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
-        let tmp = grant.root.join(format!(".witchup-{nonce}.part"));
+        let tmp = grant.root.join(format!(".wumode-{nonce}.part"));
         let file = File::options()
             .write(true)
             .create_new(true)

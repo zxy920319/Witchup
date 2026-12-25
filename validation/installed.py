@@ -29,10 +29,10 @@ def compare(repo):
             digest.update(data)
     expected = ",".join(d.hexdigest() for d in digests)
     current = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "witchup-desktop",
+        ["cargo", "test", "--locked", "-p", "wumode-desktop",
          "installed_totals", "--", "--ignored", "--nocapture"],
         capture_output=True, check=True, timeout=180,
-        env=dict(os.environ, WITCHUP_TEST_INSTALL_COLUMNS=expected),
+        env=dict(os.environ, WUMODE_TEST_INSTALL_COLUMNS=expected),
     )
     match = re.search(rb"^aggregate (\d+) (\d+) (true|false)\r?$", current.stdout, re.M)
     assert match

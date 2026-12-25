@@ -13,7 +13,7 @@ fn main() -> Result<(), String> {
     };
     println!(
         "{}",
-        witchup_core::worktrees::preview(Path::new(&a[1]), &a[2], Path::new(&a[3]), prior)?
+        wumode_core::worktrees::preview(Path::new(&a[1]), &a[2], Path::new(&a[3]), prior)?
     );
     Ok(())
 }

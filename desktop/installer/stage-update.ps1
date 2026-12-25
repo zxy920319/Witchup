@@ -35,7 +35,7 @@ function Get-Release([IO.Stream]$Destination, [Threading.CancellationToken]$Toke
     $handler.UseDefaultCredentials = $false
     $client = [Net.Http.HttpClient]::new($handler)
     try {
-        $client.DefaultRequestHeaders.UserAgent.ParseAdd('Witchup-Desktop-Updater/1')
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd('WuMode-Desktop-Updater/1')
         $url = [uri]"https://github.com/zxy920319/WuMode-Deck/releases/download/v$Version/$name"
         for ($hop=0; $hop -le 3; $hop++) {
             $response = $client.GetAsync($url,[Net.Http.HttpCompletionOption]::ResponseHeadersRead,$Token).GetAwaiter().GetResult()
@@ -61,7 +61,7 @@ function Get-Release([IO.Stream]$Destination, [Threading.CancellationToken]$Toke
         throw 'Too many release redirects'
     } finally { $client.Dispose() }
 }
-$root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Witchup\Updates'
+$root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'WuMode\Updates'
 foreach ($dir in (Split-Path $root),$root) {
     $info = [IO.Directory]::CreateDirectory($dir)
     if ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected staging folder' }

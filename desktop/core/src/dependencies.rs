@@ -3,7 +3,7 @@ use super::*;
 use crate::{Image, cleanup, scan::local_directory, store::control};
 use rusqlite::{OptionalExtension, params};
 use std::os::windows::fs::OpenOptionsExt;
-use witchup_file_worker::{Request, Worker};
+use wumode_file_worker::{Request, Worker};
 
 #[path = "local_git.rs"]
 mod local_git;
@@ -324,7 +324,7 @@ pub struct DependencyPlan<'a> {
     dir: &'a Path,
     image: &'a Image,
     name: &'static str,
-    held: &'static str,
+    held: String,
     manifests: [&'static str; 2],
     restore: bool,
     before: Snapshot,
@@ -343,10 +343,14 @@ impl Selection {
         let (name, held, manifests) = match tool {
             "pnpm" => (
                 "node_modules",
-                ".witchup-held-pnpm",
+                crate::names::held_dir_for(&self.root, "pnpm", restore),
                 ["package.json", "pnpm-lock.yaml"],
             ),
-            "uv" => (".venv", ".witchup-held-uv", ["pyproject.toml", "uv.lock"]),
+            "uv" => (
+                ".venv",
+                crate::names::held_dir_for(&self.root, "uv", restore),
+                ["pyproject.toml", "uv.lock"],
+            ),
             _ => return Err("unknown tool".into()),
         };
         let mut p = DependencyPlan {
@@ -397,7 +401,7 @@ impl DependencyPlan<'_> {
     }
     fn path(&self, held: bool) -> PathBuf {
         if held {
-            self.root.root.join(self.held).join("payload")
+            self.root.root.join(&self.held).join("payload")
         } else {
             self.root.root.join(self.name)
         }
@@ -406,7 +410,7 @@ impl DependencyPlan<'_> {
     // The marker is created only inside a newly created, pinned directory.
     fn wrapper(&self, create: bool) -> Result<Option<(File, File)>> {
         use std::io::{Read, Write};
-        let path = self.root.root.join(self.held);
+        let path = self.root.root.join(&self.held);
         let fresh = absent(&path);
         if fresh {
             if !create {
@@ -475,7 +479,7 @@ impl DependencyPlan<'_> {
                 root.as_path(),
                 admin.as_path(),
                 tip.parent().ok_or("branch")?,
-                &root.join(self.held),
+                &root.join(&self.held),
             ] {
                 f.guard(p)?;
             }
@@ -490,7 +494,7 @@ impl DependencyPlan<'_> {
             out: Snapshot::default(),
         };
         probe.walk(&tip, Path::new(".git/tip"), false, true)?;
-        local_git::untracked(&exclusive(&admin.join("index"))?, self.name, self.held)?;
+        local_git::untracked(&exclusive(&admin.join("index"))?, self.name, &self.held)?;
         for name in ["HEAD", "index"] {
             let path = admin.join(name);
             if !fs::symlink_metadata(&path)?.is_file() {
@@ -601,7 +605,7 @@ impl DependencyPlan<'_> {
                 }
                 // Don't create even the ignore marker for a stale selection.
                 if !self.restore
-                    && absent(&self.root.root.join(self.held))
+                    && absent(&self.root.root.join(&self.held))
                     && self.snapshot(false, live, None)? != self.before
                 {
                     return Err("preview changed".into());
@@ -632,7 +636,7 @@ impl DependencyPlan<'_> {
                 let _tip = exclusive(&tip)?;
                 let _head = exclusive(&admin.join("HEAD"))?;
                 let _index = exclusive(&admin.join("index"))?;
-                local_git::untracked(&_index, self.name, self.held)?;
+                local_git::untracked(&_index, self.name, &self.held)?;
                 if ["index.lock", "HEAD.lock", "locked"]
                     .iter()
                     .any(|name| !absent(&admin.join(name)))

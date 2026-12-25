@@ -35,7 +35,7 @@ impl Scan {
                 ".codex" | ".claude" | ".gemini" | ".opencode" | "private" | "sessions" => {
                     Some("excluded")
                 }
-                ".witchup-vault-hold" | ".disksense-hold" => Some("hold"),
+                ".wumode-vault-hold" | ".disksense-hold" => Some("hold"),
                 "denied" => {
                     self.totals[7] += 1;
                     continue;

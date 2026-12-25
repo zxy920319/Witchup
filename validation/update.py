@@ -27,7 +27,7 @@ def recovery(checker):
     request = recovery_requests(checker)
 
     with tempfile.TemporaryDirectory(prefix="升级 中断 ") as scratch:
-        db = Path(scratch) / "witchup.db"
+        db = Path(scratch) / "wumode.db"
         with closing(sqlite3.connect(db)) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("CREATE TABLE edits(body TEXT)")
@@ -43,7 +43,7 @@ def recovery(checker):
         assert request("manual_reconciliation", **failed)["actions"] == ["review_compatible_repair"]
         # Stop only this disposable Python fixture after commit, before SQLite close.
         code = """import os, sqlite3
-c = sqlite3.connect("witchup.db")
+c = sqlite3.connect("wumode.db")
 c.execute("PRAGMA wal_autocheckpoint=0")
 c.execute("UPDATE edits SET body='after!'")
 c.execute("PRAGMA user_version=2")
@@ -51,7 +51,7 @@ c.commit()
 os._exit(73)
 """
         assert subprocess.run([sys.executable, "-I", "-c", code], cwd=scratch, timeout=15).returncode == 73
-        wal = Path(scratch) / "witchup.db-wal"
+        wal = Path(scratch) / "wumode.db-wal"
         assert wal.stat().st_size > 32
         before = digest(db), digest(wal)
         lost = dict(check, launch="unknown", registered="0.1.1", running=None,
@@ -116,7 +116,10 @@ def main(exe, old, target, old_pin, target_pin):
         if expected == 0:
             probe = subprocess.run([directory / worker, "--version"], env=env, cwd=directory,
                                    capture_output=True, stdin=subprocess.DEVNULL, timeout=30, check=True)
-            assert probe.stdout.decode().strip() == f"witchup-file-worker {version} WF01"
+            assert probe.stdout.decode().strip() in {
+                f"wumode-file-worker {version} WF01",
+                f"witchup-file-worker {version} WF01",
+            }
 
     before = snapshot()
     assert before[2] == old_pin.lower() and before[5] == target_pin.lower()
@@ -133,7 +136,7 @@ def main(exe, old, target, old_pin, target_pin):
         lab = Path(scratch)
         slots = {"previous": old, "candidate": target}
         active = lab / "active"
-        database = lab / "witchup.db"
+        database = lab / "wumode.db"
 
         def choose(label):
             marker = lab / "next"

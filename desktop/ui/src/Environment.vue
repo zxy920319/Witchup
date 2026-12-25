@@ -274,7 +274,7 @@ onBeforeUnmount(() => {
       </template>
     </section>
     <section v-if="selected === 'Skills'">
-      <h2>Witchup Skill</h2>
+      <h2>WuMode Skill</h2>
       <p>独立操作，仅同步当前用户的官方 Skill。不会启动 Agent 或连接 Hub。</p>
       <button
         data-sync-skill

@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::fs;
-use witchup_core::{Grant, Image, Result, history, page, recover, scan};
+use wumode_core::{Grant, Image, Result, history, page, recover, scan};
 
 #[test]
 fn external_sessions_are_outside_scan_and_recovery() -> Result<()> {
@@ -63,13 +63,13 @@ fn external_sessions_are_outside_scan_and_recovery() -> Result<()> {
         assert!(page(state, result.id, marker, 0)?.is_empty());
         recover(state)?;
     }
-    let reconciled = witchup_core::scan_reconciled(state, &image, &grant(true)?, |_| {})?;
+    let reconciled = wumode_core::scan_reconciled(state, &image, &grant(true)?, |_| {})?;
     assert_eq!(reconciled.files, 1);
     assert_eq!(
-        witchup_core::space_page(state, reconciled.id, "", "", false, 0)?[0].name,
+        wumode_core::space_page(state, reconciled.id, "", "", false, 0)?[0].name,
         "visible"
     );
-    assert!(witchup_core::model_page(state, reconciled.id, marker, 0)?.is_empty());
+    assert!(wumode_core::model_page(state, reconciled.id, marker, 0)?.is_empty());
     let g = grant(true)?;
     let held = rusqlite::Connection::open(state.join("inventory.db"))?;
     held.execute_batch("BEGIN IMMEDIATE")?;
@@ -88,7 +88,7 @@ fn external_sessions_are_outside_scan_and_recovery() -> Result<()> {
         let elapsed = start.elapsed();
         assert!(!g.active());
         // Control writes must succeed before the inventory writer is released.
-        let control = rusqlite::Connection::open(state.join("witchup.db"))?;
+        let control = rusqlite::Connection::open(state.join("wumode.db"))?;
         control.execute_batch("BEGIN IMMEDIATE; ROLLBACK")?;
         held.execute_batch("ROLLBACK")?;
         assert!(run.join().unwrap().is_err());
@@ -165,7 +165,7 @@ fn independent_owners() -> Result<()> {
         io::{BufRead, BufReader, Write},
         process::{Command, Stdio},
     };
-    use witchup_core::{
+    use wumode_core::{
         coordinator::Ledger,
         delegation::{Desktop, Target},
         migration::review_backups,
@@ -250,12 +250,12 @@ fn independent_owners() -> Result<()> {
             0
         );
         let grant = Grant::local(root.path(), &[], true)?;
-        let scan = witchup_core::scan_reconciled(dir, &image, &grant, |_| {})?;
+        let scan = wumode_core::scan_reconciled(dir, &image, &grant, |_| {})?;
         assert_eq!((scan.files, scan.excluded, scan.errors), (1, 2, 0));
 
         let config =
             r#"{"mcpServers":{"testing":{"enabled":true}},"mcp":{"testing":{"enabled":true}}}"#;
-        let result = witchup_core::tools::environment::review(dir, scan.id, config)?;
+        let result = wumode_core::tools::environment::review(dir, scan.id, config)?;
         let json = serde_json::to_value(result)?;
         let items = json["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);

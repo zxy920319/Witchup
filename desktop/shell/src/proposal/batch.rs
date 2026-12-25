@@ -1,6 +1,6 @@
 use super::*;
 use std::io::Read;
-use witchup_core::tools::proposal::{BatchTask, pool};
+use wumode_core::tools::proposal::{BatchTask, pool};
 pub struct Slot {
     task: BatchTask,
     host: Arc<Desktop>,

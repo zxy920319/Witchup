@@ -16,7 +16,7 @@ const choices = computed(() =>
     (f) =>
       ["model", "model_disabled"].includes(f.category) &&
       !/[\\/]/.test(f.path) &&
-      /\.(gguf|safetensors|onnx)(\.(witchup-vault|disksense)-disabled)?$/i.test(
+      /\.(gguf|safetensors|onnx)(\.(wumode-vault|witchup-vault|disksense)-disabled)?$/i.test(
         f.path,
       ),
   ),

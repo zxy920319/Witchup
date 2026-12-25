@@ -11,7 +11,7 @@ The MSI is for the current user. The wizard supports a custom installation folde
 
 The manifest records relative paths under INSTALLFOLDER, the source commit, version, architecture, hashes, protocol bounds, Authenticode results, dependency notices and recovery instructions. Rehearsal permits unsigned files for testing but cannot authorize scanning. The project license is unspecified. Confirm redistribution terms and review notices before release.
 
-For a trusted build, pass -ClientHash with the independently reviewed SHA-256 of the supported Client. Also supply -DesktopRpcHash (or WITCHUP_DESKTOP_RPC_V1_SHA256) for the separately approved signed task Client. Follow the [mandatory receiver checks](#receiver-release-checks) below. Rehearsal and internal verification packages remain diagnostic-only. On the authorized signing machine omit `-Rehearsal` and supply `-SignTool` (absolute Windows SDK signtool.exe path), `-SignerThumbprint` (current user's code signing certificate) and `-TimestampServer` (approved RFC 3161 endpoint). Signing requires timestamp service connectivity. The Preview build signs a staged worker and optional-use WuMode-MFT.exe before compiling the host against those exact bytes, then signs the staged host and finally the MSI. Cargo outputs stay unsigned. Pass the independently expected `-SignerThumbprint` to verify.ps1 as well. Verification checks the MSI before extraction and all packaged executables before launch.
+For a trusted build, pass -ClientHash with the independently reviewed SHA-256 of the supported Client. Also supply -DesktopRpcHash (or WUMODE_DESKTOP_RPC_V1_SHA256) for the separately approved signed task Client. Follow the [mandatory receiver checks](#receiver-release-checks) below. Rehearsal and internal verification packages remain diagnostic-only. On the authorized signing machine omit `-Rehearsal` and supply `-SignTool` (absolute Windows SDK signtool.exe path), `-SignerThumbprint` (current user's code signing certificate) and `-TimestampServer` (approved RFC 3161 endpoint). Signing requires timestamp service connectivity. The Preview build signs a staged worker and optional-use WuMode-MFT.exe before compiling the host against those exact bytes, then signs the staged host and finally the MSI. Cargo outputs stay unsigned. Pass the independently expected `-SignerThumbprint` to verify.ps1 as well. Verification checks the MSI before extraction and all packaged executables before launch.
 
 Both packaging and verification inspect the compiled MSI tables with Windows Installer in read-only mode. The original MSI supports maintenance. A separate build with the same version must be blocked to prevent duplicate registrations. Increment the three-part version for upgrades. The checks cover upgrade ranges, downgrade protection, the order of removal within the rollback transaction, per-user registry entries and absence of service or environment tables.
 
@@ -36,11 +36,11 @@ $plan = @{ sources = @(@{role='vault'; root='D:\Old App\Vault-data'}); exclusion
 $plan | ConvertTo-Json -Depth 4 -Compress | & $desktop --migration-preflight
 ```
 
-For flat quarantine stores, explicitly supply a `hold` path on the vault source. Only a direct .witchup-vault-hold or .disksense-hold child is accepted. Missing files, mismatched sizes or hashes, unselected holds and unmatched items are reported by count. No files are moved. Other layouts need separate reconciliation.
+For flat quarantine stores, explicitly supply a `hold` path on the vault source. Only a direct .wumode-vault-hold or .disksense-hold child is accepted. Missing files, mismatched sizes or hashes, unselected holds and unmatched items are reported by count. No files are moved. Other layouts need separate reconciliation.
 
 For a repeat check retain the first report outside both data stores. Add its 64-character `checkpoint` as `expected_checkpoint` to the same selection, preserving source and exclusion order. Exit 32 with `matches_checkpoint: false` takes precedence over pending rows. Stop recovery and reconcile both states. Never silently replace the first checkpoint. Invalid checkpoints or unreadable sources return 31. A match can still return 30. This compares the selected roots, inputs, staged records and quarantine counts across runs. It cannot detect writes outside the import coverage, attest to the target database, lock writers or authorize restoration.
 
-For the two disposable datasets, build the release example with `cargo build --offline --locked --release -p witchup-core --example migrate`. Run the [legacy staging rehearsal](../README.md#legacy-staging-rehearsal) with `--desktop <extracted host>` appended. Only the fixture driver uses Python and pywin32.
+For the two disposable datasets, build the release example with `cargo build --offline --locked --release -p wumode-core --example migrate`. Run the [legacy staging rehearsal](../README.md#legacy-staging-rehearsal) with `--desktop <extracted host>` appended. Only the fixture driver uses Python and pywin32.
 
 ## Independent Client rehearsal
 
@@ -62,7 +62,7 @@ $baseline = Join-Path $PWD 'before.json'
 ./check-machine.ps1 Removed $dir -Baseline $baseline
 ```
 
-Check the original installer in maintenance mode, a blocked same-version rebuild, a newer installer, a blocked downgrade and an interrupted upgrade in separate VM snapshots. After each blocked or interrupted operation check for the previous working version. Run the signed host's `--self-check` separately to confirm the actual runtime version. The baseline fingerprints the user, destination, user PATH, HKCU Run values, Client executable, Witchup Skill entry file and URI command. For optional Client installation take a separate baseline after Client setup. These fingerprints do not cover scheduled tasks, all Skills or running instances. A clean Removed result by itself cannot demonstrate that an install or uninstall took place.
+Check the original installer in maintenance mode, a blocked same-version rebuild, a newer installer, a blocked downgrade and an interrupted upgrade in separate VM snapshots. After each blocked or interrupted operation check for the previous working version. Run the signed host's `--self-check` separately to confirm the actual runtime version. The baseline fingerprints the user, destination, user PATH, HKCU Run values, Client executable, WuMode Skill entry file and URI command. For optional Client installation take a separate baseline after Client setup. These fingerprints do not cover scheduled tasks, all Skills or running instances. A clean Removed result by itself cannot demonstrate that an install or uninstall took place.
 
 Check the Windows Installer registration, the version in the program directory and the actual running version together. An outer multi-package transaction rollback can restore the old files while leaving the newer product registered. Do not wrap this MSI in a multi-package transaction for deployment. Test failure injection only on a disposable VM snapshot. If registration disagrees with the files, stop and retain the log. Do not delete Installer registry keys or shared components.
 
@@ -73,15 +73,15 @@ A signed clean-machine lifecycle test must check install, repair, upgrade, inter
 ### Independent Client build pins
 
 For a separately reviewed CLI build, set both
-`WITCHUP_INDEPENDENT_CLIENT_SHA256` (the signed witchup.exe) and
-`WITCHUP_EMBEDDED_SKILL_SHA256` (the exact witchup/SKILL.md emitted by that
+`WUMODE_INDEPENDENT_CLIENT_SHA256` (the signed witchup.exe) and
+`WUMODE_EMBEDDED_SKILL_SHA256` (the exact wumode/SKILL.md emitted by that
 CLI into an empty disposable profile) to lowercase SHA-256 values before
 building. Only diagnostic builds may omit both. A partial or malformed
 pair fails compilation. Do not derive trust from PATH or an existing user Skill.
 These pins control CLI identity for inspection, native bridge, Skill sync and
 URI registration. Desktop RPC approval and the adjacent package Client retain
 their separate pins. Test the approved pair with
-`cargo test -p witchup-core --lib temporary_skill_sync -- --ignored`.
+`cargo test -p wumode-core --lib temporary_skill_sync -- --ignored`.
 
 ## Receiver release checks
 

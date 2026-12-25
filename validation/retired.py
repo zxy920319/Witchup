@@ -8,7 +8,7 @@ import os
 
 # Track the validation process and all descendants. No limit changes or
 # external process enumeration. Only the test invocation is assigned.
-if os.environ.get("WITCHUP_COUNT_FIXTURE_CHILDREN") == "1":
+if os.environ.get("WUMODE_COUNT_FIXTURE_CHILDREN") == "1":
     import win32api
     import win32job
     import uuid
@@ -33,7 +33,7 @@ for variant, repo in zip(("PUBLIC", "INTERNAL"), sys.argv[1:], strict=True):
     with tempfile.TemporaryDirectory() as work:
         env = {k: os.environ[k] for k in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)")}
         env.update(USERPROFILE=work, TEMP=work, TMP=work, LOCALAPPDATA=work, APPDATA=work,
-                   WITCHUP_ASSISTANT_HOME=work)
+                   WUMODE_ASSISTANT_HOME=work)
         def run(args, code):
             before = launches() if launches else None
             proc = subprocess.run([exe, *args], env=env, cwd=work, stdin=subprocess.DEVNULL,

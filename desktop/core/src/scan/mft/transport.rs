@@ -42,7 +42,7 @@ fn check_host(pid: u32) -> Result<()> {
     if peer != own.with_file_name("WuMode.exe") {
         return Err("unexpected host".into());
     }
-    let hex = option_env!("WITCHUP_WORKER_CERT_SHA256").ok_or("unsigned host")?;
+    let hex = crate::compat_option_env!("WUMODE_WORKER_CERT_SHA256", "WITCHUP_WORKER_CERT_SHA256").ok_or("unsigned host")?;
     if hex.len() != 64 || !hex.is_ascii() {
         return Err("invalid pin".into());
     }

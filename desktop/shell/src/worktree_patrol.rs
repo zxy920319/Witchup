@@ -1,9 +1,9 @@
 use super::*;
-use witchup_core::worktrees::patrol::review;
+use wumode_core::worktrees::patrol::review;
 include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
 use serde_json::{Value, json};
 use std::path::Path;
-use witchup_core::{
+use wumode_core::{
     reports::plan::{self, Config},
     saved,
     worktrees::patrol::{self, Policy},
@@ -211,7 +211,7 @@ fn run_selection(
     rows: &[Value],
     pending: bool,
     visible: &impl Fn() -> bool,
-) -> witchup_core::Result<Value> {
+) -> wumode_core::Result<Value> {
     let state = &d.dir;
     let live = || {
         let j = d.job.lock().unwrap();
@@ -237,7 +237,7 @@ fn run_selection(
         let token = row["token"].as_str().ok_or("快照失效")?;
         *PROGRESS.lock().unwrap() =
             Some(json!({"done":i,"total":rows.len(),"folder":path,"cleaning":true}));
-        let attempt = || -> witchup_core::Result<()> {
+        let attempt = || -> wumode_core::Result<()> {
             if !live() {
                 return Err("已暂停或任务占用".into());
             }
@@ -588,7 +588,7 @@ pub async fn worktree_manager(
                 return Ok(Value::Null);
             }
             "models" => {
-                return witchup_core::model_settings::workspace::choices(state)
+                return wumode_core::model_settings::workspace::choices(state)
                     .map(|v| json!(v))
                     .map_err(err);
             }
@@ -631,19 +631,19 @@ pub async fn worktree_manager(
 }
 
 #[test]
-fn desktop_patrol_reopens_without_duplicate_removal() -> witchup_core::Result<()> {
+fn desktop_patrol_reopens_without_duplicate_removal() -> wumode_core::Result<()> {
     checkout_case(false, false)
 }
 #[test]
-fn selected_git_with_automation_off() -> witchup_core::Result<()> {
+fn selected_git_with_automation_off() -> wumode_core::Result<()> {
     checkout_case(true, false)
 }
 #[test]
-fn pending_git_needs_a_separate_batch_and_keeps_branch() -> witchup_core::Result<()> {
+fn pending_git_needs_a_separate_batch_and_keeps_branch() -> wumode_core::Result<()> {
     checkout_case(true, true)
 }
 #[cfg(test)]
-fn checkout_case(selected: bool, pending: bool) -> witchup_core::Result<()> {
+fn checkout_case(selected: bool, pending: bool) -> wumode_core::Result<()> {
     use std::{
         fs,
         os::windows::fs::OpenOptionsExt,
@@ -711,7 +711,7 @@ fn checkout_case(selected: bool, pending: bool) -> witchup_core::Result<()> {
         delta: 50,
         ..Default::default()
     };
-    let open = || -> witchup_core::Result<Arc<Desktop>> {
+    let open = || -> wumode_core::Result<Arc<Desktop>> {
         let d = Arc::new(Desktop::local(state.clone()));
         d.job.lock().unwrap().patrol.config = plan::restore(&state)?.unwrap();
         Ok(d)
@@ -769,7 +769,7 @@ fn checkout_case(selected: bool, pending: bool) -> witchup_core::Result<()> {
 }
 
 #[test]
-fn workspace_preview_manual_scan_and_two_patrols() -> witchup_core::Result<()> {
+fn workspace_preview_manual_scan_and_two_patrols() -> wumode_core::Result<()> {
     use std::{
         fs,
         os::windows::fs::OpenOptionsExt,
@@ -810,7 +810,7 @@ fn workspace_preview_manual_scan_and_two_patrols() -> witchup_core::Result<()> {
         ..Default::default()
     };
     d.job.lock().unwrap().patrol.config = cfg.clone();
-    let check = |label: &str, expected| -> witchup_core::Result<()> {
+    let check = |label: &str, expected| -> wumode_core::Result<()> {
         let v = review::panel(&state)?;
         let bytes = v["items"]
             .as_array()
@@ -844,7 +844,7 @@ fn workspace_preview_manual_scan_and_two_patrols() -> witchup_core::Result<()> {
 }
 
 #[test]
-fn manual_cleanup_revalidates_and_never_widens_selection() -> witchup_core::Result<()> {
+fn manual_cleanup_revalidates_and_never_widens_selection() -> wumode_core::Result<()> {
     use std::{
         fs,
         os::windows::fs::OpenOptionsExt,

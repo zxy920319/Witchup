@@ -23,6 +23,6 @@ for(const [path,p] of Object.entries(lock.packages)){
   add(name,p.version,p.license,join("desktop/ui",path),"https://www.npmjs.com/package/"+name+"/v/"+p.version);
 }
 writeFileSync(process.argv[2],[
-  "Witchup Desktop dependency inventory. Includes build dependencies.",
+  "WuMode Desktop dependency inventory. Includes build dependencies.",
   readFileSync("desktop/core/THIRD_PARTY.md","utf8"),...records.sort()
 ].join("\n\n-------------------------------------------------\n\n"));

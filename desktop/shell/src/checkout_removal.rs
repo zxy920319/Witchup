@@ -1,5 +1,5 @@
 use super::*;
-use witchup_core::review::CheckoutRemoval;
+use wumode_core::review::CheckoutRemoval;
 
 // Only fixed, localized outcomes are held here. No paths or remote diagnostics.
 static SKIPPED: std::sync::LazyLock<Mutex<std::collections::BTreeMap<String, String>>> =

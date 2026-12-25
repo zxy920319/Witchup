@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use witchup_core::observer::home;
-use witchup_core::observer::{Choice, Menu as Targets, Reading, Watch};
+use wumode_core::observer::home;
+use wumode_core::observer::{Choice, Menu as Targets, Reading, Watch};
 #[derive(Default)]
 pub(super) struct Panel {
     generation: AtomicU64,
@@ -72,7 +72,7 @@ pub struct View {
     home: Option<home::Stats>,
     device: Option<String>,
     summaries: Vec<home::Stats>,
-    assessment: Option<witchup_core::explanation::Assessment>,
+    assessment: Option<wumode_core::explanation::Assessment>,
 }
 #[tauri::command]
 pub fn stop_observing(state: State<Arc<Desktop>>) {
@@ -96,7 +96,7 @@ pub async fn observe_local(
     .await
     .map_err(|_| "读取中断")?
 }
-fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core::Result<View> {
+fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> wumode_core::Result<View> {
     let valid = || {
         crate::product_enabled()
             && w.label() == "main"
@@ -127,7 +127,7 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, a: Action, g: u64) -> witchup_core
             let _guard = d.candidates.try_lock().map_err(|_| "busy")?;
             let sample = report
                 .as_deref()
-                .map(witchup_core::observer::report::Report::parse)
+                .map(wumode_core::observer::report::Report::parse)
                 .transpose()?;
             let scope = sample.as_ref().map(|r| r.scope()).unwrap_or_default();
             let mut watch=m.select_report(&d.dir,&token,sample,|name,path|valid()&&cleanup::confirm_action(w,&format!("{scope}仅在此窗口读取该本机项目的扫描汇总，最多 120 秒？不启动扫描，不读取正文或外发。\n{name}\n{path}"),windows_sys::w!("确认项目观察"))&&valid())?;

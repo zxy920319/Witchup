@@ -40,10 +40,10 @@ fn mobile_binding() -> Result<()> {
         .parent()
         .unwrap()
         .to_owned();
-    let origin = std::env::var("WITCHUP_TEST_ORIGIN")?;
+    let origin = crate::names::env_var("WUMODE_TEST_ORIGIN", "WITCHUP_TEST_ORIGIN")?;
     let b = Binding::bind(path, &origin)?;
-    assert_eq!(b.project, std::env::var("WITCHUP_TEST_PROJECT")?);
-    if let Ok(ticket) = std::env::var("WITCHUP_TEST_TICKET") {
+    assert_eq!(b.project, crate::names::env_var("WUMODE_TEST_PROJECT", "WITCHUP_TEST_PROJECT")?);
+    if let Ok(ticket) = crate::names::env_var("WUMODE_TEST_TICKET", "WITCHUP_TEST_TICKET") {
         let thread = id()?;
         assert_eq!(b.status(&thread)?, b.grant);
         let response = b.query(&thread, "context", json!({"ticket_key":ticket}))?;
@@ -214,7 +214,7 @@ fn run_flow(ask: bool, clarify: bool) -> Result<()> {
             .contains("2 个文件"),
         "{reports:?}"
     );
-    let root = std::fs::read_dir(b.repo.join(".witchup/worktrees"))?
+    let root = std::fs::read_dir(b.repo.join(".wumode/worktrees"))?
         .next()
         .unwrap()?
         .path();

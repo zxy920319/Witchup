@@ -1,5 +1,5 @@
 use super::*;
-use witchup_core::tools::{ALL, Status, Tool, package::Package};
+use wumode_core::tools::{ALL, Status, Tool, package::Package};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

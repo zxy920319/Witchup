@@ -13,7 +13,7 @@ pub fn uri_handler(
     live: impl Fn() -> bool,
 ) -> Result<&'static str> {
     let home = profile()?;
-    let image = home.join(r".local\bin\witchup.exe");
+    let image = crate::names::cli_image(&home);
     let mut pins = Pins::default();
     let _pin = pins.file(&image, CLIENT_SHA256)?;
     let path = image.to_str().ok_or("invalid path")?;
@@ -39,7 +39,7 @@ pub fn uri_handler(
     status(path)
 }
 fn launch(home: &Path, live: impl Fn() -> bool) -> Result<&'static str> {
-    let image = profile()?.join(r".local\bin\witchup.exe");
+    let image = crate::names::cli_image(&profile()?);
     let mut pins = Pins::default();
     pins.file(&image, CLIENT_SHA256)?;
     let cwd = tempfile::tempdir()?;
@@ -62,7 +62,8 @@ fn launch(home: &Path, live: impl Fn() -> bool) -> Result<&'static str> {
     .execute(|_| Ok(()), live)?;
     if output.code == 0
         && output.diagnostics == 0
-        && output.stdout.ends_with(b"witchup sync complete\n")
+        && (output.stdout.ends_with(b"wumode sync complete\n")
+            || output.stdout.ends_with(b"witchup sync complete\n"))
     {
         return Ok("verified");
     }
@@ -110,7 +111,7 @@ fn temporary_skill_sync() -> Result<()> {
     let dir = state.path();
     let home = tmp.path();
     assert_ne!(home, profile()?);
-    let file = home.join(r".agents\skills\witchup\SKILL.md");
+    let file = home.join(r".agents\skills\wumode\SKILL.md");
     assert_eq!(apply(dir, || false, || true)?, "cancelled");
     assert!(history(dir)?.is_empty());
     assert_eq!(apply_to(dir, home, || true)?, "verified");

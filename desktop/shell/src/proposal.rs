@@ -1,8 +1,8 @@
 use super::*;
 pub mod batch;
 use std::io::Read;
-use witchup_core::delegation::Capability;
-use witchup_core::tools::proposal::{Controls, Phase, Preview, Review};
+use wumode_core::delegation::Capability;
+use wumode_core::tools::proposal::{Controls, Phase, Preview, Review};
 
 #[derive(Clone, Serialize)]
 struct Activity {
@@ -332,7 +332,7 @@ pub fn load_schedule(d: Arc<Desktop>) {
             .take(6402)
             .read_to_end(&mut bytes)
             .ok()
-            .and_then(|_| witchup_core::tools::proposal::Schedule::parse(&bytes).ok());
+            .and_then(|_| wumode_core::tools::proposal::Schedule::parse(&bytes).ok());
         let mut job = d.job.lock().unwrap();
         job.binding_event = None;
         job.schedule_error = schedule.is_none();
@@ -353,7 +353,7 @@ fn can_schedule(job: &Job, request: &str) -> bool {
 /// action but cannot replace the plan, pair a device or approve a tool.
 pub fn listen_schedule(d: Arc<Desktop>, app: AppHandle) {
     std::thread::spawn(move || {
-        let _ = witchup_core::client::task::listen(
+        let _ = wumode_core::client::task::listen(
             &d.dir,
             |plan, reply| {
                 show(&app);
@@ -374,11 +374,11 @@ pub fn listen_schedule(d: Arc<Desktop>, app: AppHandle) {
 pub fn serve_schedule(
     d: Arc<Desktop>,
     attached: Option<(
-        witchup_core::tools::proposal::Schedule,
-        witchup_core::client::task::LaunchReply,
+        wumode_core::tools::proposal::Schedule,
+        wumode_core::client::task::LaunchReply,
     )>,
 ) {
-    use witchup_core::{
+    use wumode_core::{
         client::task::{self, Action},
         tools::proposal::Schedule,
     };
@@ -709,7 +709,7 @@ pub fn dispatch(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, reques
 fn launch_plan(d: Arc<Desktop>, plan: Arc<[u8]>) {
     std::thread::spawn(move || {
         let phase =
-            witchup_core::tools::proposal::run(&d.dir, &plan, &*d, None).unwrap_or(Phase::Unknown);
+            wumode_core::tools::proposal::run(&d.dir, &plan, &*d, None).unwrap_or(Phase::Unknown);
         if phase == Phase::StoppedPending
             && let Some(card) = d.job.lock().unwrap().card.as_mut()
         {
@@ -718,7 +718,7 @@ fn launch_plan(d: Arc<Desktop>, plan: Arc<[u8]>) {
         d.display(phase);
     });
 }
-pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::LocalInput>) {
+pub fn start(d: Arc<Desktop>, input: Option<wumode_core::tools::proposal::LocalInput>) {
     d.job.lock().unwrap().card = Some(Card::new());
     std::thread::spawn(move || {
         let (send, recv) = std::sync::mpsc::channel();
@@ -732,7 +732,7 @@ pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::Local
             .recv_timeout(std::time::Duration::from_secs(5))
             .ok()
             .and_then(|bytes| {
-                let phase = witchup_core::tools::proposal::run(&d.dir, &bytes, &*d, input).ok()?;
+                let phase = wumode_core::tools::proposal::run(&d.dir, &bytes, &*d, input).ok()?;
                 if phase == Phase::StoppedPending
                     && let Some(card) = d.job.lock().unwrap().card.as_mut()
                 {
@@ -748,28 +748,28 @@ pub fn start(d: Arc<Desktop>, input: Option<witchup_core::tools::proposal::Local
 pub fn recent_tasks(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
-) -> Result<Vec<witchup_core::tools::proposal::TaskRow>, String> {
+) -> Result<Vec<wumode_core::tools::proposal::TaskRow>, String> {
     if window.label() != "main"
         || !window.is_visible().unwrap_or(false)
         || state.job.lock().unwrap().quitting
     {
         return Err("unavailable".into());
     }
-    witchup_core::tools::proposal::recent(&state.dir).map_err(|_| "unavailable".to_owned())
+    wumode_core::tools::proposal::recent(&state.dir).map_err(|_| "unavailable".to_owned())
 }
 #[tauri::command]
 pub fn selected_answer(
     cursor: [u8; 16],
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
-) -> Result<witchup_core::tools::proposal::Saved, String> {
+) -> Result<wumode_core::tools::proposal::Saved, String> {
     if window.label() != "main"
         || !window.is_visible().unwrap_or(false)
         || state.job.lock().unwrap().quitting
     {
         return Err("unavailable".into());
     }
-    witchup_core::tools::proposal::selected(&state.dir, cursor)
+    wumode_core::tools::proposal::selected(&state.dir, cursor)
         .map_err(|_| "unavailable".to_owned())
 }
 #[tauri::command]
@@ -777,7 +777,7 @@ pub async fn latest_answer(
     before: Option<[u8; 16]>,
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
-) -> Result<Option<witchup_core::tools::proposal::Saved>, String> {
+) -> Result<Option<wumode_core::tools::proposal::Saved>, String> {
     if window.label() != "main"
         || !window.is_visible().unwrap_or(false)
         || state.job.lock().unwrap().quitting
@@ -786,7 +786,7 @@ pub async fn latest_answer(
     }
     let d = state.inner().clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::tools::proposal::latest(&d.dir, before)
+        wumode_core::tools::proposal::latest(&d.dir, before)
     })
     .await
     .map_err(|_| "unavailable")?
@@ -825,7 +825,7 @@ pub fn sync_stop(
         plan
     };
     std::thread::spawn(move || {
-        let phase = witchup_core::tools::proposal::sync_stop(&d.dir, &plan)
+        let phase = wumode_core::tools::proposal::sync_stop(&d.dir, &plan)
             .unwrap_or(Phase::StoppedPending);
         d.display(phase);
     });
@@ -1012,7 +1012,7 @@ mod tests {
     }
 }
 
-use witchup_core::tools::proposal::completion;
+use wumode_core::tools::proposal::completion;
 
 #[tauri::command]
 pub fn auto_finish(
@@ -1071,15 +1071,15 @@ pub fn submit_evidence() -> i32 {
     if !crate::product_enabled()
         || cfg!(feature = "smoke")
         || (!cfg!(debug_assertions)
-            && witchup_core::distribution::inspect(PIN)
-                != witchup_core::distribution::Status::Verified)
+            && wumode_core::distribution::inspect(PIN)
+                != wumode_core::distribution::Status::Verified)
     {
         return 45;
     }
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return 45;
     };
-    let dir = std::path::PathBuf::from(local).join("app.witchup.desktop.preview");
+    let dir = std::path::PathBuf::from(local).join("app.wumode.desktop.preview");
     let Ok(_lock) = std::fs::File::options()
         .read(true)
         .write(true)

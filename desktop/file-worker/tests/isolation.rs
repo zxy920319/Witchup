@@ -6,7 +6,7 @@ use std::{
     os::windows::io::FromRawHandle,
     path::Path,
 };
-use witchup_file_worker::{Request, Worker};
+use wumode_file_worker::{Request, Worker};
 const EXE: &str = env!("CARGO_BIN_EXE_WuMode-File-Worker");
 fn access_probe() -> io::Result<()> {
     let mut lines = io::stdin().lock().lines();
@@ -34,21 +34,24 @@ fn access_probe() -> io::Result<()> {
     Ok(())
 }
 fn main() -> io::Result<()> {
-    if std::env::var_os("WITCHUP_ISOLATED").is_some() {
+    if std::env::var_os("WUMODE_ISOLATED")
+        .or_else(|| std::env::var_os("WITCHUP_ISOLATED"))
+        .is_some()
+    {
         return access_probe();
     }
     let tmp = tempfile::tempdir()?;
     let sample = tmp.path().join("sample");
     fs::write(&sample, b"private")?;
     let _db = rusqlite::Connection::open(tmp.path().join("inventory.db")).unwrap();
-    let _control = rusqlite::Connection::open(tmp.path().join("witchup.db")).unwrap();
+    let _control = rusqlite::Connection::open(tmp.path().join("wumode.db")).unwrap();
     let exe = std::env::current_exe()?;
     let hash = Sha256::digest(fs::read(&exe)?).into();
     let mut worker = Worker::spawn(&exe, hash, |l| {
         assert!(l.created > 0);
         Ok(())
     })?;
-    for name in ["sample", "inventory.db", "witchup.db"] {
+    for name in ["sample", "inventory.db", "wumode.db"] {
         let path = tmp.path().join(name);
         File::options().write(true).open(&path)?;
         writeln!(worker.input, "{}", path.display())?;

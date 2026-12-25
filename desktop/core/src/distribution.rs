@@ -54,7 +54,7 @@ pub fn diagnose(status: Status, runtime: Option<&str>, version: &str) -> i32 {
         _ => 22,
     };
     let report = serde_json::json!({"version":version,"architecture":std::env::consts::ARCH,
- "protocol":std::str::from_utf8(witchup_file_worker::MAGIC).unwrap(),
+ "protocol":std::str::from_utf8(wumode_file_worker::MAGIC).unwrap(),
  "webview2":runtime,"worker":status,"exit_code":code,
  "pairing":"not_checked","model":"not_checked","tool_login":"not_checked","tool_trust":"not_granted"});
     let _ = writeln!(io::stdout().lock(), "{report}");

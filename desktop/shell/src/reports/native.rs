@@ -75,7 +75,7 @@ impl Idle {
 pub fn show_report(app: &AppHandle) {
     show(app);
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.eval("window.dispatchEvent(new Event('witchup-patrol'))");
+        let _ = window.eval("window.dispatchEvent(new Event('wumode-patrol'))");
     }
 }
 pub fn toast(

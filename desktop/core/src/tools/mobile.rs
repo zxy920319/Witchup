@@ -32,7 +32,7 @@ fn turn(
     root: &Path,
     thread: Option<&str>,
     prompt: &str,
-    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     if agent == "dsh" {
@@ -95,7 +95,7 @@ fn client(thread: &str, args: &[&str], body: Value) -> Result<Value> {
     let home = profile()?;
     let mut env = environment(&home)?;
     env.insert("CODEX_THREAD_ID".into(), thread.into());
-    let image = home.join(r".local\bin\witchup.exe");
+    let image = crate::names::cli_image(&home);
     let mut pins = Pins::default();
     pins.file(&image, super::bridge::CLIENT_SHA256)?;
     let cwd = tempfile::tempdir()?;
@@ -475,7 +475,7 @@ fn prompt(context: &Value) -> Result<String> {
     let ticket = &context["ticket"];
     let d = &ticket["definition"];
     let mut s = format!(
-        r#"只在当前工作树开发，不提交、不推送、不派工、不调用 Witchup。完成任务并验证。仅回复一行 JSON {{"state":"done","summary":"结果和测试"}}。state 可为 done（已完成）、continue（还可以继续）、waiting（外部条件暂时未满足，30 秒后重试）或 needs_input（必须由用户决定）。遵循已知约定并自行解决可逆细节、测试和编译问题。先完成不受影响的工作。只有关键选择无法推断、涉及不可逆操作、缺权限或已尝试仍无法解决时才请求用户。此时加 question（一次列全当前必须确认的决定，尽量合并提问）、options（至多五个简短字符串，可空）、recommended（推荐选项原文），summary 说明原因。任何字段禁止泄露隐私或密钥。完成时补充 passed 布尔值表示实际测试结果，未运行则省略。summary 用中文简述结果、测试、如何试用或阻碍，会显示在工单上，禁止包含代码、路径或隐私。
+        r#"只在当前工作树开发，不提交、不推送、不派工、不调用 WuMode。完成任务并验证。仅回复一行 JSON {{"state":"done","summary":"结果和测试"}}。state 可为 done（已完成）、continue（还可以继续）、waiting（外部条件暂时未满足，30 秒后重试）或 needs_input（必须由用户决定）。遵循已知约定并自行解决可逆细节、测试和编译问题。先完成不受影响的工作。只有关键选择无法推断、涉及不可逆操作、缺权限或已尝试仍无法解决时才请求用户。此时加 question（一次列全当前必须确认的决定，尽量合并提问）、options（至多五个简短字符串，可空）、recommended（推荐选项原文），summary 说明原因。任何字段禁止泄露隐私或密钥。完成时补充 passed 布尔值表示实际测试结果，未运行则省略。summary 用中文简述结果、测试、如何试用或阻碍，会显示在工单上，禁止包含代码、路径或隐私。
 任务 {}
 目标 {}
 说明 {}

@@ -183,7 +183,7 @@ async function run(
         >
         <p>
           选择主仓库下已有的
-          <code>.witchup/worktrees</code>
+          <code>.wumode/worktrees</code>
           目录可建立受托工作树。此操作仅建树，不授权删除。
         </p>
         <button data-begin @click="run()">选择仓库与存放目录…</button>

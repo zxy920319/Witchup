@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use witchup_core::resident::{Loaded, loaded};
+use wumode_core::resident::{Loaded, loaded};
 #[derive(Default)]
 pub(super) struct Session {
     next: AtomicU64,
@@ -31,7 +31,7 @@ pub fn close_models(state: State<'_, Arc<Desktop>>, window: tauri::WebviewWindow
 pub async fn read_models(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
-) -> Result<Option<(u64, Vec<witchup_core::resident::Resident>)>, ()> {
+) -> Result<Option<(u64, Vec<wumode_core::resident::Resident>)>, ()> {
     let d = state.inner().clone();
     if window.label() != "main" {
         return Err(());

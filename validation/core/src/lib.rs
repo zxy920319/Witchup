@@ -25,7 +25,7 @@ impl Gate {
 }
 
 pub fn control(dir: &Path) -> Result<Connection> {
-    let c = Connection::open(dir.join("witchup.db"))?;
+    let c = Connection::open(dir.join("wumode.db"))?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS intents(id TEXT PRIMARY KEY, version INTEGER, object TEXT, recovery TEXT, state TEXT);
     CREATE TABLE IF NOT EXISTS audit(event TEXT);")?;

@@ -23,4 +23,4 @@ Only `done` confirms success. If the reply is lost, inspect the original ticket 
 
 ## Checks
 
-Build witchup-file-worker before running the core tests on Windows. The tests in tools/proposal/completion.rs exercise synthetic Hub responses, duplicate delivery, cancellation and restart. The opt-in inspect_live_task check reads status and context only. UI tests mock IPC. Live completion requires an eligible delegated execution with genuine acceptance evidence.
+Build wumode-file-worker before running the core tests on Windows. The tests in tools/proposal/completion.rs exercise synthetic Hub responses, duplicate delivery, cancellation and restart. The opt-in inspect_live_task check reads status and context only. UI tests mock IPC. Live completion requires an eligible delegated execution with genuine acceptance evidence.

@@ -6,7 +6,7 @@ use std::{
     path::Path,
     process::Command,
 };
-use witchup_core::{
+use wumode_core::{
     Result,
     coordinator::{
         Admission, Baseline, Check, Checks,
@@ -15,7 +15,7 @@ use witchup_core::{
     },
     recover,
 };
-use witchup_file_worker::{Launch, Worker};
+use wumode_file_worker::{Launch, Worker};
 
 fn intent() -> Intent {
     Intent {
@@ -289,7 +289,7 @@ fn run(dir: &Path, case: &str) -> Result<()> {
     Ok(())
 }
 fn main() -> Result<()> {
-    if std::env::var_os("WITCHUP_ISOLATED").is_some() {
+    if wumode_core::names::env_var_os("WUMODE_ISOLATED", "WITCHUP_ISOLATED").is_some() {
         return child();
     }
     if let Some(case) = std::env::args()

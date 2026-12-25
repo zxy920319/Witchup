@@ -23,8 +23,8 @@ fn until(test: impl Fn() -> bool) -> bool {
     }
     false
 }
-pub fn directory(tmp: &tempfile::TempDir) -> witchup_core::Result<std::path::PathBuf> {
-    let Ok(id) = std::env::var("WITCHUP_TEST_REOPEN") else {
+pub fn directory(tmp: &tempfile::TempDir) -> wumode_core::Result<std::path::PathBuf> {
+    let Ok(id) = wumode_core::names::env_var("WUMODE_TEST_REOPEN", "WITCHUP_TEST_REOPEN") else {
         return Ok(tmp.path().join("state"));
     };
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -34,7 +34,7 @@ pub fn directory(tmp: &tempfile::TempDir) -> witchup_core::Result<std::path::Pat
     if std::env::args_os().any(|a| a == "--desktop-proposal") {
         std::fs::create_dir(&dir)?;
     } else if !std::env::args_os().any(|a| a == "--restore-test" || a == "--backup-review-smoke")
-        || !dir.join("witchup.db").is_file()
+        || !dir.join("wumode.db").is_file()
     {
         return Err("missing smoke database".into());
     }
@@ -65,7 +65,7 @@ pub fn start(app: AppHandle, tmp: tempfile::TempDir) {
         }
     });
 }
-fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i32> {
+fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> wumode_core::Result<i32> {
     if std::env::args().any(|a| a == "--second") {
         return Ok(71);
     }
@@ -86,7 +86,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         }) {
             return Ok(103);
         }
-        let script = if std::env::var("WITCHUP_TEST_WINDOW").as_deref() == Ok("stale") {
+        let script = if wumode_core::names::env_var("WUMODE_TEST_WINDOW", "WITCHUP_TEST_WINDOW").as_deref() == Ok("stale") {
             "if(document.querySelector('.queue article')?.textContent.includes('无法确认依赖') && document.querySelector('[data-batch-start]')?.disabled)location.hash='batch-result'"
         } else {
             "if(document.querySelector('.queue article')?.textContent.includes('依赖已核对') && document.querySelector('[data-batch-start]')?.disabled===false)location.hash='batch-result'"
@@ -104,7 +104,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     }
     if std::env::args_os().any(|a| a == "--restore-test") {
         let saved =
-            witchup_core::tools::proposal::latest(&state.dir, None)?.ok_or("missing answer")?;
+            wumode_core::tools::proposal::latest(&state.dir, None)?.ok_or("missing answer")?;
         if saved.pending
             || !saved.answer.contains("Orchid")
             || !saved.answer.contains("Cedar")
@@ -132,7 +132,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         );
     }
     if std::env::args_os().any(|a| a == "--desktop-schedule") {
-        if std::env::var("WITCHUP_TEST_WINDOW").as_deref() != Ok("decline") {
+        if wumode_core::names::env_var("WUMODE_TEST_WINDOW", "WITCHUP_TEST_WINDOW").as_deref() != Ok("decline") {
             return Ok(96);
         }
         w.eval("document.querySelector('[data-tasks]')?.click()")?;
@@ -219,7 +219,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
             "document.querySelector('main[aria-labelledby=access-title] [aria-label=关闭设置]')?.click()",
         )?;
     }
-    if app.tray_by_id("witchup").is_none() {
+    if app.tray_by_id("wumode").is_none() {
         return Ok(74);
     }
     // A lost start reply cannot turn into a tray subscription.
@@ -241,7 +241,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         return Ok(80);
     }
     // Give the operator a stable frame on each side of the tray transition.
-    let visual = std::env::var_os("WUMODE_VISUAL_SMOKE").is_some();
+    let visual = wumode_core::names::env_var_os("WUMODE_VISUAL_SMOKE", "WITCHUP_VISUAL_SMOKE").is_some();
     if visual {
         thread::sleep(Duration::from_secs(3));
     }
@@ -353,7 +353,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     if first.files != (if vault_mode { 2 } else { 1 })
         || first.bytes != (if vault_mode { 14 } else { 7 })
         || first.excluded != 3
-        || !witchup_core::page(&state.dir, first.id, marker, 0)?.is_empty()
+        || !wumode_core::page(&state.dir, first.id, marker, 0)?.is_empty()
     {
         return Ok(76);
     }
@@ -367,8 +367,8 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
     if !until(|| matches!(w.is_visible(), Ok(true))) || !second.wait()?.success() {
         return Ok(77);
     }
-    if app.tray_by_id("witchup").is_none()
-        || witchup_core::page(&state.dir, first.id, "", 0)?.len()
+    if app.tray_by_id("wumode").is_none()
+        || wumode_core::page(&state.dir, first.id, "", 0)?.len()
             != (if vault_mode { 2 } else { 1 })
     {
         return Ok(78);
@@ -393,7 +393,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         if !backup_review_only(&w)? {
             return Ok(98);
         }
-        let rows = witchup_core::page(&state.dir, first.id, "file with spaces", 0)?;
+        let rows = wumode_core::page(&state.dir, first.id, "file with spaces", 0)?;
         let entry = rows.first().ok_or("missing fixture")?.entry;
         let renewed = Grant::inventory(&root, &state.dir, &[root.join("custom-home")], false)?;
         let name = root.join("parent/child/file with spaces");
@@ -417,7 +417,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         {
             return Ok(95);
         }
-        use witchup_core::cleanup as holds;
+        use wumode_core::cleanup as holds;
         let folder = tmp.path().join("retention");
         std::fs::create_dir(&folder)?;
         let path = folder.join("example.tmp");
@@ -493,7 +493,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::R
         return Ok(96);
     }
     if app.webview_windows().len() != 1
-        || app.tray_by_id("witchup").is_none()
+        || app.tray_by_id("wumode").is_none()
         || history(&state.dir)?.len() != 1
         || state.monitor.lock().unwrap().active().is_some()
     {
@@ -747,7 +747,7 @@ fn rebuild_during_scan(
     window: &tauri::WebviewWindow,
     root: &std::path::Path,
     baseline: i64,
-) -> witchup_core::Result<i32> {
+) -> wumode_core::Result<i32> {
     use std::sync::mpsc::sync_channel;
     let state = app.state::<Arc<Desktop>>();
     std::fs::write(root.join("second"), b"new")?;
@@ -801,8 +801,8 @@ fn rebuild_during_scan(
         || rows[0].status != "interrupted"
         || rows[1].id != baseline
         || rows[1].status != "complete"
-        || witchup_core::page(&state.dir, id, "", 0).is_ok()
-        || witchup_core::page(&state.dir, baseline, "", 0)?.len() != 1
+        || wumode_core::page(&state.dir, id, "", 0).is_ok()
+        || wumode_core::page(&state.dir, baseline, "", 0)?.len() != 1
         || app.webview_windows().len() != 1
     {
         return Ok(109);
@@ -822,7 +822,7 @@ fn rebuild_during_scan(
 
 // Only the explicitly selected disposable smoke build drives the real buttons.
 
-fn backup_review_only(w: &tauri::WebviewWindow) -> witchup_core::Result<bool> {
+fn backup_review_only(w: &tauri::WebviewWindow) -> wumode_core::Result<bool> {
     w.eval(r#"(() => {
         location.hash = 'staging';
         window.__TAURI_INTERNALS__.invoke('stage_copy').then(
@@ -844,7 +844,7 @@ fn backup_review_only(w: &tauri::WebviewWindow) -> witchup_core::Result<bool> {
     }))
 }
 
-fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i32> {
+fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> wumode_core::Result<i32> {
     if std::env::args().any(|a| a == "--second") {
         return Ok(71);
     }
@@ -862,8 +862,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
             std::fs::create_dir(root)?;
             std::fs::write(root.join("example.txt"),"baseline")?;
         }
-        let ids=witchup_core::saved::remember_all(&d.dir,&roots)?;
-        use witchup_core::reports::plan::{self,Config,Rule};
+        let ids=wumode_core::saved::remember_all(&d.dir,&roots)?;
+        use wumode_core::reports::plan::{self,Config,Rule};
         let cfg=Config{roots:ids.iter().map(|id|Rule{id:*id,threshold:1}).collect(),persistent:true,limit:20,delta:50,..Default::default()};
         plan::persist(&d.dir,Some(&cfg))?;
         {
@@ -962,7 +962,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         // Preserve the regular scan location-stamp regression after quick inventory.
         let grant=Grant::local(&root,std::slice::from_ref(&desktop.dir),false)?;
         let run=scan(&desktop.dir,&worker_image()?,&grant,|_|{})?;
-        let item=witchup_core::map_file(&desktop.dir,run.id,r"A\big.bin")?;
+        let item=wumode_core::map_file(&desktop.dir,run.id,r"A\big.bin")?;
         let expected=std::fs::canonicalize(root.join("A/big.bin"))?;
         grant.locate(&desktop.dir,run.id,item.entry,|path|{
             assert_eq!(path,expected);
@@ -1055,7 +1055,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         }) {
             return Ok(103);
         }
-        let script = if std::env::var("WITCHUP_TEST_WINDOW").as_deref() == Ok("stale") {
+        let script = if wumode_core::names::env_var("WUMODE_TEST_WINDOW", "WITCHUP_TEST_WINDOW").as_deref() == Ok("stale") {
             "if(document.querySelector('.queue article')?.textContent.includes('无法确认依赖') && document.querySelector('[data-batch-start]')?.disabled)location.hash='batch-result'"
         } else {
             "if(document.querySelector('.queue article')?.textContent.includes('依赖已核对') && document.querySelector('[data-batch-start]')?.disabled===false)location.hash='batch-result'"
@@ -1073,7 +1073,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }
     if std::env::args_os().any(|a| a == "--restore-test") {
         let saved =
-            witchup_core::tools::proposal::latest(&state.dir, None)?.ok_or("missing answer")?;
+            wumode_core::tools::proposal::latest(&state.dir, None)?.ok_or("missing answer")?;
         if saved.pending
             || !saved.answer.contains("Orchid")
             || !saved.answer.contains("Cedar")
@@ -1101,7 +1101,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         );
     }
     if std::env::args_os().any(|a| a == "--desktop-schedule") {
-        if std::env::var("WITCHUP_TEST_WINDOW").as_deref() != Ok("decline") {
+        if wumode_core::names::env_var("WUMODE_TEST_WINDOW", "WITCHUP_TEST_WINDOW").as_deref() != Ok("decline") {
             return Ok(96);
         }
         w.eval("document.querySelector('[data-tasks]')?.click()")?;
@@ -1128,7 +1128,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if state.job.lock().unwrap().startup_check != expected {
         return Ok(82);
     }
-    if app.tray_by_id("witchup").is_none() {
+    if app.tray_by_id("wumode").is_none() {
         return Ok(74);
     }
     let generation = state.monitor.lock().unwrap().start();
@@ -1166,9 +1166,9 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     std::fs::write(root.join("parent/child/file with spaces"), b"fixture")?;
     let image = worker_image()?;
     for kind in [
-        witchup_core::cache::Kind::Npm,
-        witchup_core::cache::Kind::Pip,
-        witchup_core::cache::Kind::Uv,
+        wumode_core::cache::Kind::Npm,
+        wumode_core::cache::Kind::Pip,
+        wumode_core::cache::Kind::Uv,
     ] {
         let dir = tmp.path().join("cache-sample").join(kind.location());
         std::fs::create_dir_all(dir.join("nested"))?;
@@ -1176,19 +1176,19 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         std::fs::write(dir.join(".env"), b"private")?;
         std::fs::hard_link(dir.join(".env"), dir.join("alias"))?;
         let grant = Grant::local(&dir, &[], false)?;
-        let result = witchup_core::cache::measure(&grant, &image, &|| true)?;
+        let result = wumode_core::cache::measure(&grant, &image, &|| true)?;
         if result.files != 1
             || result.bytes != 7
             || result.skipped != 2
             || result.truncated
-            || witchup_core::cache::measure(&grant, &image, &|| false).is_ok()
+            || wumode_core::cache::measure(&grant, &image, &|| false).is_ok()
             || std::fs::read(dir.join("nested/sample"))? != b"fixture"
         {
             return Ok(107);
         }
     }
-    let saved = witchup_core::saved::remember(&state.dir, &root)?;
-    let g = witchup_core::saved::authorize(&state.dir, saved, true, |_| true)?;
+    let saved = wumode_core::saved::remember(&state.dir, &root)?;
+    let g = wumode_core::saved::authorize(&state.dir, saved, true, |_| true)?;
     let first = scan(&state.dir, &image, &g, |_| {})?;
     if first.files != 2 || first.bytes != 14 {
         return Ok(76);
@@ -1204,8 +1204,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !until(|| matches!(w.is_visible(), Ok(true))) || !second.wait()?.success() {
         return Ok(77);
     }
-    if app.tray_by_id("witchup").is_none()
-        || witchup_core::page(&state.dir, first.id, "", 0)?.len() != 2
+    if app.tray_by_id("wumode").is_none()
+        || wumode_core::page(&state.dir, first.id, "", 0)?.len() != 2
     {
         return Ok(78);
     }
@@ -1238,7 +1238,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if !backup_review_only(&w)? {
         return Ok(98);
     }
-    let rows = witchup_core::page(&state.dir, first.id, "file with spaces", 0)?;
+    let rows = wumode_core::page(&state.dir, first.id, "file with spaces", 0)?;
     let entry = rows.first().ok_or("missing fixture")?.entry;
     let mismatched = Grant::local(&root, &[], false)?;
     if mismatched
@@ -1268,7 +1268,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     {
         return Ok(95);
     }
-    use witchup_core::cleanup as holds;
+    use wumode_core::cleanup as holds;
     let folder = tmp.path().join("retention");
     std::fs::create_dir(&folder)?;
     let path = folder.join("example.tmp");
@@ -1425,8 +1425,8 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(108);
     }
-    witchup_core::saved::forget(&state.dir, saved)?;
-    if witchup_core::saved::authorize(&state.dir, saved, false, |_| true).is_ok() {
+    wumode_core::saved::forget(&state.dir, saved)?;
+    if wumode_core::saved::authorize(&state.dir, saved, false, |_| true).is_ok() {
         return Ok(109);
     }
     if !until(|| {
@@ -1466,7 +1466,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     }) {
         return Ok(110);
     }
-    let trial = witchup_core::saved::remember(&state.dir, &root)?;
+    let trial = wumode_core::saved::remember(&state.dir, &root)?;
     let count = history(&state.dir)?.len();
     state.job.lock().unwrap().patrol.fixture(trial);
     reports::tick(state.inner());
@@ -1480,7 +1480,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(116);
     }
     state.job.lock().unwrap().patrol = Default::default();
-    witchup_core::saved::forget(&state.dir, trial)?;
+    wumode_core::saved::forget(&state.dir, trial)?;
     w.eval("document.querySelector('[data-report]')?.click()")?;
     if !until(|| {
         let _=w.eval("if(document.querySelector('[data-patrol-title]')&&!document.querySelector('[data-arm]')&&document.querySelector('main meter'))location.hash='patrol-ready'");
@@ -1516,10 +1516,10 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
         return Ok(118);
     }
     let ids = [
-        witchup_core::saved::remember(&state.dir, &root)?,
-        witchup_core::saved::remember(&state.dir, &long)?,
+        wumode_core::saved::remember(&state.dir, &root)?,
+        wumode_core::saved::remember(&state.dir, &long)?,
     ];
-    let mut grants = witchup_core::saved::batch(&state.dir, &ids, false, |_| true)?;
+    let mut grants = wumode_core::saved::batch(&state.dir, &ids, false, |_| true)?;
     let total = history(&state.dir)?.len();
     begin_selected(
         state.inner().clone(),
@@ -1538,7 +1538,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     if state.job.lock().unwrap().model_lists.len() != 2 {
         return Ok(130);
     }
-    let mut reversed = witchup_core::saved::batch(&state.dir, &[ids[1], ids[0]], true, |_| true)?;
+    let mut reversed = wumode_core::saved::batch(&state.dir, &[ids[1], ids[0]], true, |_| true)?;
     let prior = history(&state.dir)?[0].id;
     begin_selected(
         state.inner().clone(),
@@ -1558,20 +1558,20 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> witchup_core::Result<i3
     {
         return Ok(129);
     }
-    witchup_core::saved::forget(&state.dir, ids[0])?;
-    if witchup_core::saved::batch(&state.dir, &ids, false, |_| true).is_ok() {
+    wumode_core::saved::forget(&state.dir, ids[0])?;
+    if wumode_core::saved::batch(&state.dir, &ids, false, |_| true).is_ok() {
         return Ok(128);
     }
     Ok(0)
 }
 
 // Only the explicitly selected disposable smoke build drives the real buttons.
-fn proposal_test(w: &tauri::WebviewWindow, d: &Desktop) -> witchup_core::Result<i32> {
-    use witchup_core::tools::proposal::Phase;
-    let mode = std::env::var("WITCHUP_TEST_WINDOW")?;
+fn proposal_test(w: &tauri::WebviewWindow, d: &Desktop) -> wumode_core::Result<i32> {
+    use wumode_core::tools::proposal::Phase;
+    let mode = wumode_core::names::env_var("WUMODE_TEST_WINDOW", "WITCHUP_TEST_WINDOW")?;
     let expected = match mode.as_str() {
-        "success" if std::env::var_os("WITCHUP_TEST_CODEX_BASELINE").is_some() => Phase::Applied,
-        "unconfirmed" if std::env::var("WITCHUP_TEST_NATIVE_CHECK").as_deref() == Ok("dsh") => {
+        "success" if wumode_core::names::env_var_os("WUMODE_TEST_CODEX_BASELINE", "WITCHUP_TEST_CODEX_BASELINE").is_some() => Phase::Applied,
+        "unconfirmed" if wumode_core::names::env_var("WUMODE_TEST_NATIVE_CHECK", "WITCHUP_TEST_NATIVE_CHECK").as_deref() == Ok("dsh") => {
             Phase::Unknown
         }
         "success" => Phase::Proposed,
@@ -1594,7 +1594,7 @@ fn proposal_test(w: &tauri::WebviewWindow, d: &Desktop) -> witchup_core::Result<
             .as_ref()
             .and_then(|c| c.native_fixture());
         if phase == Phase::Review
-            && native.map(|(t, _)| t) != std::env::var("WITCHUP_TEST_NATIVE_CHECK").ok().as_deref()
+            && native.map(|(t, _)| t) != wumode_core::names::env_var("WUMODE_TEST_NATIVE_CHECK", "WITCHUP_TEST_NATIVE_CHECK").ok().as_deref()
         {
             return Ok(87);
         }

@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use witchup_core::processes::{Outcome, Selection, Snapshot, snapshot};
+use wumode_core::processes::{Outcome, Selection, Snapshot, snapshot};
 
 #[derive(Default)]
 pub(super) struct Session {

@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
     print("legacy risk flags=5, private values withheld, changed skill detected")
 
 for status in (0, 0, 1):
-    output = SimpleNamespace(returncode=status, stdout=b"witchup sync complete\n" if not status else b"",
+    output = SimpleNamespace(returncode=status, stdout=b"wumode sync complete\n" if not status else b"",
                              stderr=b"unmanaged or modified Skill preserved" if status else b"")
     with patch.object(skill.subprocess, "run", return_value=output) as mock:
         ok, _ = skill.sync_skill()

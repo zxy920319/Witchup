@@ -1,7 +1,7 @@
 //! Warm-cache core and owned worker only. No UI, external process or hub.
 use sha2::{Digest, Sha256};
 use std::{env, fs, time::Instant};
-use witchup_core::{Grant, Image, Result, history, page, recover, scan_measured};
+use wumode_core::{Grant, Image, Result, history, page, recover, scan_measured};
 fn main() -> Result<()> {
     let root = env::current_dir()?;
     if !root
@@ -29,7 +29,7 @@ fn main() -> Result<()> {
     let t = Instant::now();
     let mut second = None;
     let grant = Grant::local(&root, &[], true)?;
-    let result = witchup_core::scan_reconciled(dir, &image, &grant, |s| {
+    let result = wumode_core::scan_reconciled(dir, &image, &grant, |s| {
         if s.files == 0 && s.id > 1 {
             second = Some(t.elapsed());
         }

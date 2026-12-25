@@ -58,7 +58,7 @@ fn build_name(name: &str) -> bool {
     ) && !name.split('\\').any(|p| {
         matches!(
             p,
-            "." | ".." | ".git" | "node_modules" | ".witchup-vault-hold"
+            "." | ".." | ".git" | "node_modules" | ".wumode-vault-hold" | ".witchup-vault-hold"
         )
     }) && matches!(
         Path::new(name).extension().and_then(|v| v.to_str()),
@@ -176,6 +176,7 @@ pub fn collect(
                     continue;
                 };
                 if private(&file)
+                    || file.starts_with(".wumode")
                     || file.starts_with(".witchup")
                     || file == ".git"
                     || file == "node_modules"

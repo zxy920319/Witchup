@@ -214,7 +214,7 @@ fn disposable_container() -> Result<()> {
                 "removed"
             );
             assert!(index(&inspect(q)?).is_err());
-            let db = rusqlite::Connection::open(dir.path().join("witchup.db"))?;
+            let db = rusqlite::Connection::open(dir.path().join("wumode.db"))?;
             assert_eq!(db.query_row("SELECT count(*) FROM docker_actions WHERE kind='container' AND status='removed'",[],|r|r.get::<_,i64>(0))?,1);
             Ok(())
         };

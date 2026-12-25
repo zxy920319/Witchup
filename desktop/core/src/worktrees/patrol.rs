@@ -170,6 +170,7 @@ pub fn discover(scope: &Path, live: impl Fn() -> bool) -> R<(Vec<PathBuf>, usize
                     .to_ascii_lowercase()
                     .as_str(),
                 ".git"
+                    | ".wumode"
                     | ".witchup"
                     | "node_modules"
                     | "target"

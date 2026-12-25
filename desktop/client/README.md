@@ -7,10 +7,10 @@ or remote protocol support is implied. Existing handles can still query or
 cancel their live host if the installed Client subsequently disappears.
 
 Release builds require a separately approved lowercase SHA-256 at build time
-in WITCHUP_DESKTOP_RPC_V1_SHA256 for a signed .local\bin\witchup.exe under
+in WUMODE_DESKTOP_RPC_V1_SHA256 for a signed .local\bin\wumode.exe under
 the Windows profile implementing the desktop RPC contract. Leave it unset
 until a compatible Client ships. Never substitute a discovery or fixture pin.
-Debug builds use the adjacent witchup-client.exe and WITCHUP_CLIENT_SHA256.
+Debug builds use the adjacent wumode-client.exe and WUMODE_CLIENT_SHA256.
 A local RC without the independent RPC pin retains the approved adjacent Client
 for the existing native task workflow. Its standalone submission interface
 reports unavailable. With an RPC pin, failure of independent Client validation

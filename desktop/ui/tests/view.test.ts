@@ -1794,7 +1794,7 @@ it("tray scan requests fresh metadata-only consent once and never reuses a saved
   await flushPromises();
   mock.mockClear();
   mock.mockResolvedValueOnce(false);
-  const fire = () => window.dispatchEvent(new Event("witchup-tray-scan"));
+  const fire = () => window.dispatchEvent(new Event("wumode-tray-scan"));
   fire();
   fire();
   await flushPromises();
@@ -2163,7 +2163,7 @@ it("routes a tray or notification activation to the patrol report without enabli
   const view=mount(App);
   try {
     await flushPromises();
-    window.dispatchEvent(new Event("witchup-patrol"));
+    window.dispatchEvent(new Event("wumode-patrol"));
     await flushPromises();
     expect(view.get("[data-patrol-title]").text()).toContain("自动巡检");
     expect(view.text()).toContain("D 盘容量紧张");

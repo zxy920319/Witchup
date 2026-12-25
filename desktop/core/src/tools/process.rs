@@ -20,7 +20,7 @@ use windows_sys::Win32::{
         WindowsProgramming::PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
     },
 };
-use witchup_file_worker::Launch;
+use wumode_file_worker::Launch;
 pub(super) mod channel;
 pub(super) mod dsh_env;
 #[cfg(test)]
@@ -433,7 +433,7 @@ impl Run<'_> {
         record: impl FnOnce(Launch) -> Result<()>,
         live: impl Fn() -> bool,
         running: impl FnOnce() -> Result<()>,
-        isolation: Option<&witchup_file_worker::RuntimeProbe>,
+        isolation: Option<&wumode_file_worker::RuntimeProbe>,
     ) -> Result<Output> {
         self.create_child(record, live, running, isolation, None, 1024 * 1024)
     }
@@ -442,7 +442,7 @@ impl Run<'_> {
         record: impl FnOnce(Launch) -> Result<()>,
         live: impl Fn() -> bool,
         running: impl FnOnce() -> Result<()>,
-        isolation: Option<&witchup_file_worker::RuntimeProbe>,
+        isolation: Option<&wumode_file_worker::RuntimeProbe>,
         approval: Option<dsh_env::LocalInput>,
         stdout_limit: usize,
     ) -> Result<Output> {
@@ -722,7 +722,7 @@ mod tests {
     use super::*;
     #[test]
     fn fixture() {
-        if std::env::var_os("WITCHUP_JOB_FIXTURE").is_none() {
+        if crate::names::env_var_os("WUMODE_JOB_FIXTURE", "WITCHUP_JOB_FIXTURE").is_none() {
             return;
         }
         let mut input = String::new();
@@ -756,7 +756,7 @@ mod tests {
         let cwd = tempfile::tempdir()?;
         let exe = std::env::current_exe()?;
         let mut env = environment(cwd.path())?;
-        env.insert("WITCHUP_JOB_FIXTURE".into(), "1".into());
+        env.insert("WUMODE_JOB_FIXTURE".into(), "1".into());
         let args = ["--exact", "tools::process::tests::fixture", "--nocapture"];
         let mut peer = Command::new(&exe)
             .env_clear()
@@ -817,7 +817,7 @@ mod tests {
         let cwd = tempfile::tempdir()?;
         let exe = std::env::current_exe()?;
         let mut env = environment(cwd.path())?;
-        env.insert("WITCHUP_JOB_FIXTURE".into(), "1".into());
+        env.insert("WUMODE_JOB_FIXTURE".into(), "1".into());
         let run = |input, ms| Run {
             single_process: true,
             image: &exe,
@@ -888,7 +888,7 @@ mod tests {
         let agy = Path::new(r"C:\Users\dev\AppData\Local\agy\bin\agy.exe");
         let grok = Path::new(r"C:\Users\dev\.grok\bin\grok.exe");
         let codex = Path::new(r"C:\Users\dev\AppData\Local\OpenAI\Codex\bin\codex.exe");
-        let client = Path::new(r"C:\Users\dev\.local\bin\witchup.exe");
+        let client = Path::new(r"C:\Users\dev\.local\bin\wumode.exe");
         let other = Path::new(r"C:\Users\dev\tool.exe");
         assert_eq!(
             stdin_limit(
@@ -968,6 +968,7 @@ mod tests {
             "ANTIGRAVITY_CONVERSATION_ID",
             "DSH_SESSION_ID",
             "WITCHUP_DSH_SESSION",
+            "WUMODE_DSH_SESSION",
             "DEEPSEEK_API_KEY",
         ] {
             assert!(!env.contains_key(key), "{key}");

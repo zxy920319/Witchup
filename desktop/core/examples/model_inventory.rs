@@ -1,7 +1,7 @@
 //! T-V37 parity probe. Generated samples only.
 use sha2::{Digest, Sha256};
-use witchup_core::models::review::*;
-use witchup_core::{Grant, Image, Result, model_page, scan};
+use wumode_core::models::review::*;
+use wumode_core::{Grant, Image, Result, model_page, scan};
 fn verify(dir: &std::path::Path, run: i64, write: bool) -> Result<()> {
     let models = model_page(dir, run, "", 0)?;
     let a = models
@@ -108,7 +108,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 fn pair(first: &std::path::Path) -> Result<()> {
-    use witchup_core::saved;
+    use wumode_core::saved;
     let second = std::env::args_os()
         .nth(2)
         .map(std::path::PathBuf::from)

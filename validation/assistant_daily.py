@@ -19,7 +19,7 @@ def check(repo, variant, rev):
         home = root / "empty"
         home.mkdir()
         env = {k: os.environ[k] for k in ("SystemRoot", "PATH", "ComSpec", "PATHEXT", "ProgramFiles")}
-        env.update(WITCHUP_ASSISTANT_HOME=str(home), TEMP=work, TMP=work, USERPROFILE=str(home),
+        env.update(WUMODE_ASSISTANT_HOME=str(home), TEMP=work, TMP=work, USERPROFILE=str(home),
                    APPDATA=str(home), LOCALAPPDATA=str(home))
         # Leave the legacy runtime absent. This checks only the refusal path.
         subprocess.run(["node", "--input-type=module", "-e", """

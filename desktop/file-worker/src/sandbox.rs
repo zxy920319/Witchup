@@ -471,7 +471,7 @@ impl Worker {
                 env.extend(wide(value));
             }
         }
-        env.extend(wide("WITCHUP_ISOLATED=1"));
+        env.extend(wide("WUMODE_ISOLATED=1"));
         env.push(0);
         let mut si = STARTUPINFOEXW::default();
         si.StartupInfo.cb = size_of_val(&si) as u32;

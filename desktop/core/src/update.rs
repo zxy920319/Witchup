@@ -272,7 +272,13 @@ pub fn activity(dir: &std::path::Path) -> Activity {
         }
         Ok(state)
     }
-    read(&dir.join("witchup.db")).unwrap_or(Activity {
+    let db = crate::names::db_path(dir);
+    let db = if db.exists() {
+        db
+    } else {
+        crate::names::legacy_db_path(dir)
+    };
+    read(&db).unwrap_or(Activity {
         unknown: true,
         ..Activity::default()
     })
@@ -359,7 +365,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
         assert!(activity(dir).unknown);
-        assert!(!dir.join("witchup.db").exists());
+        assert!(!dir.join("wumode.db").exists());
         let db = crate::store::control(dir)?;
         assert_eq!(activity(dir), Activity::default());
         db.execute_batch("CREATE TABLE turns(phase TEXT); CREATE TABLE turn_events(ack INTEGER);

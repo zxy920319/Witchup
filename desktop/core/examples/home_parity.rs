@@ -1,5 +1,5 @@
 //! Offline fixed-time comparison. No profile or device access.
-use witchup_core::{Result, observer::home::Session};
+use wumode_core::{Result, observer::home::Session};
 fn main() -> Result<()> {
     for line in std::io::stdin().lines() {
         let session = Session::open(&line?, true, |_| true)?;

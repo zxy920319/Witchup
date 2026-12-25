@@ -242,7 +242,7 @@ fn probe(plan: Plan) -> Result<Report> {
                 || root.parent() != Some(path.as_path())
                 || !matches!(
                     root.file_name().and_then(|v| v.to_str()),
-                    Some(".witchup-vault-hold" | ".disksense-hold")
+                    Some(".wumode-vault-hold" | ".witchup-vault-hold" | ".disksense-hold")
                 ))
         {
             return Err("unbound hold".into());
@@ -427,7 +427,7 @@ pub fn run() -> i32 {
 fn missing_changed_and_extra_holds_stay_in_place() -> Result<()> {
     use sha2::{Digest, Sha256};
     let temp = tempfile::tempdir()?;
-    let root = temp.path().join(".witchup-vault-hold");
+    let root = temp.path().join(".wumode-vault-hold");
     std::fs::create_dir(&root)?;
     let db = rusqlite::Connection::open_in_memory()?;
     db.execute_batch("CREATE TABLE vault(location TEXT,bytes INTEGER,hash TEXT)")?;
