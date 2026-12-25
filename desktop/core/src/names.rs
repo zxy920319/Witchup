@@ -65,25 +65,56 @@ pub fn legacy_db_path(dir: &Path) -> PathBuf {
     dir.join(LEGACY_DB_NAME)
 }
 
-fn copy_if_missing(from: &Path, to: &Path) -> io::Result<bool> {
-    if to.try_exists()? || !from.try_exists()? {
-        return Ok(false);
-    }
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::copy(from, to)?;
-    Ok(true)
+fn is_core_database_file(name: &str) -> bool {
+    [DB_NAME, LEGACY_DB_NAME].iter().any(|database| {
+        name == *database
+            || ["-wal", "-shm", "-journal"]
+                .iter()
+                .any(|suffix| name == format!("{database}{suffix}"))
+    })
 }
 
-fn copy_db_family(from_dir: &Path, from_name: &str, to_dir: &Path, to_name: &str) -> io::Result<()> {
-    copy_if_missing(&from_dir.join(from_name), &to_dir.join(to_name))?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        copy_if_missing(
-            &from_dir.join(format!("{from_name}{suffix}")),
-            &to_dir.join(format!("{to_name}{suffix}")),
-        )?;
+fn sqlite_sidecar_base(name: &str) -> Option<&str> {
+    ["-wal", "-shm", "-journal"].iter().find_map(|suffix| {
+        let base = name.strip_suffix(suffix)?;
+        (base.ends_with(".db") || base.ends_with(".sqlite") || base.ends_with(".sqlite3"))
+            .then_some(base)
+    })
+}
+
+// Take one coherent SQLite snapshot and publish it only after it is complete.
+// Copying a main file and WAL sidecars separately can replay an old WAL onto a
+// newer database on a later launch.
+fn copy_db_family(
+    from_dir: &Path,
+    from_name: &str,
+    to_dir: &Path,
+    to_name: &str,
+) -> crate::Result<()> {
+    let source = from_dir.join(from_name);
+    let target = to_dir.join(to_name);
+    if target.try_exists()? || !source.try_exists()? {
+        return Ok(());
     }
+    fs::create_dir_all(to_dir)?;
+    let temporary = to_dir.join(format!(".{to_name}.migrating"));
+    let _ = fs::remove_file(&temporary);
+    let source_db = rusqlite::Connection::open_with_flags(
+        &source,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    let copied = (|| -> crate::Result<()> {
+        let mut destination = rusqlite::Connection::open(&temporary)?;
+        let backup = rusqlite::backup::Backup::new(&source_db, &mut destination)?;
+        backup.run_to_completion(256, std::time::Duration::from_millis(10), None)?;
+        Ok(())
+    })();
+    drop(source_db);
+    if let Err(error) = copied {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    fs::rename(&temporary, &target)?;
     Ok(())
 }
 
@@ -95,8 +126,22 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         let ty = entry.file_type()?;
         if ty.is_dir() {
             copy_tree(&entry.path(), &dest)?;
-        } else if ty.is_file() && !dest.try_exists()? {
-            fs::copy(entry.path(), dest)?;
+        } else if ty.is_file() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if is_core_database_file(&name) {
+                continue;
+            }
+            // Once the new database exists, its WAL/SHM/journal is owned by
+            // the new application. Never re-attach a retained legacy sidecar.
+            if let Some(base) = sqlite_sidecar_base(&name) {
+                if to.join(base).try_exists()? {
+                    continue;
+                }
+            }
+            if !dest.try_exists()? {
+                fs::copy(entry.path(), dest)?;
+            }
         }
     }
     Ok(())
@@ -124,6 +169,8 @@ pub fn migrate_app_data(new_dir: &Path) -> Result<()> {
     let old_dir = parent.join(legacy_name);
     if old_dir.is_dir() {
         copy_tree(&old_dir, new_dir)?;
+        // The old directory stays as the recovery source. Backup directly from
+        // it instead of reusing whatever copy_tree put in the new directory.
         copy_db_family(&old_dir, LEGACY_DB_NAME, new_dir, DB_NAME)?;
         copy_db_family(&old_dir, DB_NAME, new_dir, DB_NAME)?;
     }
@@ -396,25 +443,56 @@ mod tests {
     #[test]
     fn copies_legacy_database_without_removing_it() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(LEGACY_DB_NAME), b"legacy").unwrap();
+        let legacy = rusqlite::Connection::open(dir.path().join(LEGACY_DB_NAME)).unwrap();
+        legacy
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('legacy');")
+            .unwrap();
         migrate_db(dir.path()).unwrap();
-        assert_eq!(fs::read(dir.path().join(DB_NAME)).unwrap(), b"legacy");
-        assert_eq!(fs::read(dir.path().join(LEGACY_DB_NAME)).unwrap(), b"legacy");
-        fs::write(dir.path().join(DB_NAME), b"current").unwrap();
+        let current = rusqlite::Connection::open(dir.path().join(DB_NAME)).unwrap();
+        current.execute("INSERT INTO t VALUES ('current')", []).unwrap();
+        current.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        drop(current);
         migrate_db(dir.path()).unwrap();
-        assert_eq!(fs::read(dir.path().join(DB_NAME)).unwrap(), b"current");
+        let count: i64 = rusqlite::Connection::open(dir.path().join(DB_NAME))
+            .unwrap()
+            .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2, "a repeated migration discarded new rows");
+        assert!(dir.path().join(LEGACY_DB_NAME).is_file());
+        drop(legacy);
     }
     #[test]
     fn copies_legacy_app_data_directory() {
         let base = tempfile::tempdir().unwrap();
         let old = base.path().join(LEGACY_PREVIEW_ID);
         fs::create_dir(&old).unwrap();
-        fs::write(old.join(LEGACY_DB_NAME), b"auth").unwrap();
+        rusqlite::Connection::open(old.join(LEGACY_DB_NAME))
+            .unwrap()
+            .execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('auth');")
+            .unwrap();
         fs::write(old.join("inventory.db"), b"scan").unwrap();
         let new = base.path().join(PREVIEW_ID);
         migrate_app_data(&new).unwrap();
-        assert_eq!(fs::read(new.join(DB_NAME)).unwrap(), b"auth");
+        let value: String = rusqlite::Connection::open(new.join(DB_NAME))
+            .unwrap()
+            .query_row("SELECT v FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "auth");
         assert_eq!(fs::read(new.join("inventory.db")).unwrap(), b"scan");
         assert!(old.join(LEGACY_DB_NAME).is_file());
+    }
+    #[test]
+    fn does_not_reattach_an_old_sidecar_to_a_current_database() {
+        let base = tempfile::tempdir().unwrap();
+        let old = base.path().join("old");
+        let new = base.path().join("new");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(old.join("inventory.db"), b"old").unwrap();
+        fs::write(old.join("inventory.db-wal"), b"stale").unwrap();
+        fs::write(new.join("inventory.db"), b"current").unwrap();
+        copy_tree(&old, &new).unwrap();
+        assert!(!new.join("inventory.db-wal").exists());
+        assert_eq!(fs::read(new.join("inventory.db")).unwrap(), b"current");
     }
 }
