@@ -113,7 +113,6 @@ pub(super) fn check(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
         && !j.paused
         && !j.draining()
         && j.grant.is_none()
-        && j.backup_review_stop.is_none()
         && !j.delegated()
 }
 fn image() -> Result<Image, String> {

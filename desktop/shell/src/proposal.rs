@@ -346,7 +346,6 @@ fn can_schedule(job: &Job, request: &str) -> bool {
         && !job.quitting
         && !job.pairing_busy
         && job.card.is_none()
-        && job.backup_review_stop.is_none()
         && job.schedule.as_ref().is_some_and(|s| s.request == request)
 }
 /// Only the launcher supplies a plan. The short-lived peer can select an
@@ -454,7 +453,6 @@ pub fn serve_schedule(
                     )
                 })
                 || j.pairing_busy
-                || j.backup_review_stop.is_some()
                 || j.grant.is_some()
                 || j.delegated()
                 || j.schedule.is_some()

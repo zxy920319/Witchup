@@ -62,9 +62,6 @@ interface Snapshot {
     card: import("./Proposal.vue").Proposal | null;
     recipient: string | null;
   }[];
-  backup_review?: {
-    phase: string;
-  };
   schedule?: {
     origin: string | null;
     project: string;

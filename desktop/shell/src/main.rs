@@ -33,12 +33,10 @@ mod cleanup;
 mod diagnostics;
 mod docker;
 mod edits;
-mod environment;
 mod explain;
 mod legacy;
 mod local_task;
 mod model_review;
-mod observe;
 mod processes;
 mod project_link;
 mod projects;
@@ -69,8 +67,6 @@ struct Job {
     patrol: reports::Plan,
     binding_event: Option<proposal::BindingEvent>,
     schedule_error: bool,
-    backup_review: vault::BackupReviewState,
-    backup_review_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     card: Option<proposal::Card>,
     startup_check: Option<Observation>,
     grant: Option<Grant>,
@@ -95,7 +91,6 @@ struct Desktop {
     monitor: Mutex<Local>,
     revoked: Mutex<Option<tauri::ipc::Channel<u64>>>,
     background: Mutex<Option<std::sync::mpsc::Sender<()>>>,
-    observer: observe::Panel,
     editor: edits::Editor,
     local_task: local_task::Scope,
     processes: processes::Session,
@@ -119,7 +114,6 @@ impl Desktop {
             monitor: Mutex::new(Local::with_history(&dir)),
             revoked: Mutex::default(),
             background: Mutex::default(),
-            observer: Default::default(),
             editor: Default::default(),
             local_task: Default::default(),
             processes: Default::default(),
@@ -185,7 +179,6 @@ impl Job {
             || self.draining()
             || self.duplicate.is_some()
             || self.grant.is_some()
-            || self.backup_review_stop.is_some()
         {
             return Err("当前无法开始新扫描".into());
         }
@@ -214,7 +207,7 @@ impl Job {
     }
 
     fn pending_work(&self) -> bool {
-        self.duplicate.is_some() || self.grant.is_some() || self.backup_review_stop.is_some() || self.delegated()
+        self.duplicate.is_some() || self.grant.is_some() || self.delegated()
     }
 
     fn exit_notice(&self) -> Option<&'static str> {
@@ -560,7 +553,6 @@ fn augment_activity(state: &Desktop, activity: &mut wumode_core::update::Activit
     if let Ok(job) = state.job.try_lock() {
         use wumode_core::tools::proposal::Phase;
         activity.scans |= job.grant.is_some() || job.duplicate.is_some();
-        activity.transfers |= job.backup_review_stop.is_some();
         activity.delegations |= job.batch.iter().any(|slot| slot.busy());
         activity.unknown |= job.quitting || job.inspecting || job.pairing_busy;
         if let Some(card) = &job.card {
@@ -978,7 +970,6 @@ struct View {
     pairing: bool,
     binding_event: Option<proposal::BindingEvent>,
     schedule_error: bool,
-    backup_review: vault::BackupReviewState,
     proposal: Option<proposal::Card>,
     startup_check: Option<Observation>,
     busy: bool,
@@ -1020,7 +1011,6 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
         pairing: job.pairing_busy,
         binding_event: job.binding_event,
         schedule_error: job.schedule_error,
-        backup_review: job.backup_review.clone(),
         startup_check: job.startup_check,
         busy: job.grant.is_some(),
         paused: job.paused,
@@ -1483,9 +1473,6 @@ fn tray_action(app: &AppHandle, action: &str) {
                     return;
                 }
                 j.quitting = true;
-                if let Some(stop) = &j.backup_review_stop {
-                    stop.store(true, std::sync::atomic::Ordering::Release)
-                }
                 j.paused = true;
                 j.sequence += 1;
                 j.stop_proposal();
@@ -1995,7 +1982,6 @@ fn main() {
                     state.activity.stop();
                     state.explain.clear();
                     state.editor.clear();
-                    state.observer.stop();
                 }
                 if w.hide().is_ok()
                     && let Some(state) = w.try_state::<Arc<Desktop>>()
@@ -2027,13 +2013,10 @@ fn main() {
             resident::close_models,
             model_review::model_review,
             model_review::model_publishers,
-            observe::observe_local,
-            observe::stop_observing,
             edits::local_edits,
             local_task::local_task,
             local_task::end_local_task,
             edits::close_editor,
-            environment::environment_action,
             explain::ticket_review,
             explain::explain_local,
             explain::space_panel,
@@ -2086,8 +2069,6 @@ fn main() {
             cleanup::cleanup_hold,
             vault::open_index_folder,
             vault::locate,
-            vault::review_backups,
-            vault::cancel_backup_review,
             folders,
             proposal::recent_tasks,
             proposal::auto_finish,
@@ -2112,7 +2093,6 @@ fn main() {
             cancel,
             diagnostics::inspect_install,
             diagnostics::selected_capacity,
-            applications::installed,
             cleanup::quick_inventory,
             cleanup::batch::quick_sources,
             cleanup::batch::quick_outputs,
@@ -2122,7 +2102,6 @@ fn main() {
             applications::cache_preview,
             applications::cache_apply,
             applications::clear_installed,
-            applications::app_settings,
             start_local,
             read_local,
             refresh_services,

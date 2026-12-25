@@ -154,7 +154,7 @@ beforeEach(() => {
   mock.mockReset();
   setActivePinia(createPinia());
 });
-it("keeps sidebar navigation without text editing or the last result shortcut", async () => {
+it("keeps sidebar navigation flat without the removed tool pages or the last result shortcut", async () => {
   mock.mockResolvedValueOnce(init).mockResolvedValueOnce([]);
   const view = mount(App);
   try {
@@ -163,7 +163,18 @@ it("keeps sidebar navigation without text editing or the last result shortcut", 
     expect(rail.find("[data-editor]").exists()).toBe(false);
     expect(rail.text()).not.toContain("文本编辑");
     expect(rail.get("button[data-report]").text()).toContain("巡检与报告");
-    expect(rail.get("button[data-observe]").text()).toBe("授权观察");
+    expect(rail.find("details").exists()).toBe(false);
+    expect(rail.text()).not.toContain("更多本机工具");
+    for (const gone of ["backups", "apps", "environment", "observe"])
+      expect(rail.find(`[data-${gone}]`).exists()).toBe(false);
+    const labels = Array.from(rail.element.querySelectorAll(":scope > button"))
+      .map((button) => button.textContent?.replace(/\s+/g, " ").trim());
+    const cleanup = labels.indexOf("清理与恢复");
+    expect(labels.slice(cleanup + 1, cleanup + 4)).toEqual([
+      "扫描历史",
+      "本机进程",
+      "巡检与报告",
+    ]);
     expect(rail.get("button[data-tasks]").text()).toContain("任务中心");
     expect(rail.get("button[data-access]").text()).toBe("设置");
     expect(rail.find("[data-saved]").exists()).toBe(false);
@@ -1419,39 +1430,15 @@ it("ignores the removed staging link and stale copy state", async () => {
   try {
     await flushPromises();
     expect(v.find("[data-staging]").exists()).toBe(false);
-    await v.get("[data-backups]").trigger("click");
-    expect(v.find("[data-backup-check]").exists()).toBe(true);
+    expect(v.find("aside details").exists()).toBe(false);
+    for (const gone of ["backups", "apps", "environment", "observe"])
+      expect(v.find(`[data-${gone}]`).exists()).toBe(false);
     expect(v.text()).not.toMatch(/跨卷暂存|选择源和目标|迁移或回退缓存/);
     expect(mock.mock.calls.map(([op]) => op)).not.toContain("stage_copy");
   } finally {
     v.unmount();
     window.location.hash = prior;
   }
-});
-it("reviews only user-selected backup counts and retains revoked and pending actions", async () => {
-  mock.mockImplementation(async (op) =>
-    op === "snapshot"
-      ? init
-      : op === "review_backups"
-        ? {
-            records: 3,
-            archived: 1,
-            pending: 2,
-            reasons: { revoked_event: 1, pending_ack: 1 },
-          }
-        : [],
-  );
-  const v = mount(App);
-  await flushPromises();
-  await v.get("[data-backups]").trigger("click");
-  await flushPromises();
-  await v.get("[data-backup-check]").trigger("click");
-  await flushPromises();
-  expect(mock).toHaveBeenCalledWith("review_backups", { internal: false });
-  expect(v.text()).toContain("待核验 2 条");
-  expect(v.text()).toContain("保留撤销状态，不自动重发");
-  expect(v.text()).toContain("交付待确认，不重复发送");
-  v.unmount();
 });
 it("retains monitor filters only and requires a fresh opt-in after visiting Vault", async () => {
   let id = 0;
@@ -2058,7 +2045,7 @@ it("selects the merged inventory, clears search after a scan and preserves indiv
  expect(store.last?.id).toBe(-2)
 })
 
-it("keeps history under tools and folds earlier and unsuccessful scans by drive", async () => {
+it("keeps history in the rail and folds earlier and unsuccessful scans by drive", async () => {
   const scans = ["D", "C", "D", "C"].map((letter,i)=>({...summary,id:4-i,ranges:[letter+":\\"],available:true,status:i===3?"offline":"complete"}));
   mock.mockResolvedValueOnce(init).mockResolvedValueOnce(scans).mockResolvedValueOnce([row]);
   const view=mount(App);
@@ -2066,7 +2053,7 @@ it("keeps history under tools and folds earlier and unsuccessful scans by drive"
   expect(view.findAll("[data-history]")).toHaveLength(1);
   expect(view.find("main").text()).not.toContain("扫描历史");
   expect(view.get(".scan-change").text()).toContain("暂无对比");
-  await view.get("aside details [data-history]").trigger("click");
+  await view.get("aside [data-history]").trigger("click");
   expect(view.findAll(".history-list article>div .history-line")).toHaveLength(2);
   expect(view.findAll(".history-list details:not([open])")).toHaveLength(2);
   expect(view.get(".history-list").text()).toContain("未完成的扫描");

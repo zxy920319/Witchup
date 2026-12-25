@@ -13,12 +13,9 @@ import { Info, ListFilter, X } from "@lucide/vue";
 
 import { invoke } from "@tauri-apps/api/core";
 import Report from "./Report.vue";
-import Environment from "./Environment.vue";
 import ExplainScan from "./ExplainScan.vue";
 import ModelReview from "./ModelReview.vue";
 import Processes from "./Processes.vue";
-import Applications from "./Applications.vue";
-import Observer from "./Observer.vue";
 import LocalEdits from "./LocalEdits.vue";
 import Projects from "./Projects.vue";
 import ScanCatalog from "./ScanCatalog.vue";
@@ -31,8 +28,6 @@ import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
   Activity,
   Cpu,
-  Boxes,
-  FileSearch,
   CopyCheck,
   ListChecks,
   HardDrive,
@@ -120,11 +115,6 @@ onUnmounted(() => {
 });
 function navigateRail(e: MouseEvent) {
   const button = (e.target as HTMLElement).closest("button");
-  const tools = button?.closest("details");
-  if (tools && button?.closest("aside.wu-rail")) {
-    tools.open = false;
-    tools.querySelector("summary")?.focus({preventScroll:true});
-  }
   if (
     button &&
     !button.hasAttribute("data-access") &&
@@ -143,20 +133,15 @@ import TaskHistory from "./TaskHistory.vue";
 
 const saved = ref<InstanceType<typeof SavedAnswer>>();
 import FileReview from "./FileReview.vue";
-import BackupReview from "./BackupReview.vue";
 import Cleanup from "./Cleanup.vue";
 type Section =
   | "files"
   | "history"
   | "monitor"
-  | "backups"
   | "cleanup"
-  | "apps"
   | "tasks"
-  | "observe"
   | "edits"
   | "report"
-  | "environment"
   | "processes";
 const section = ref<Section>("files");
 const ranking = ref(true);
@@ -176,31 +161,11 @@ function modelFiles() {
   );
 }
 const diskPanel = ref<InstanceType<typeof DiskScan>>();
-const scanReason = computed(() => {
-  const r = store.last;
-  if (!r) return "";
-  if (store.archived) return "当前是历史记录";
-  if (r.available === false) return "明细已失效";
-  return [
-    r.status === "partial" || r.errors || r.offline
-      ? "部分完成，" + r.errors + " 项读取失败，" + r.offline + " 项离线"
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-});
 async function prepareCleanup() {
   section.value = "files";
   pane.value = "scope";
   await nextTick();
   await store.start(false, false, false);
-}
-async function selectScanScope() {
-  section.value = "files";
-  pane.value = "disk";
-  await nextTick();
-
-  document.querySelector(".disk-scan")?.scrollIntoView?.({ block: "start" });
 }
 const monitoring = computed(() => section.value === "monitor");
 const monitorActive = ref(false);
@@ -371,10 +336,7 @@ watch(
 );
 const catalogPanel = ref<InstanceType<typeof ScanCatalog>>();
 async function toolsPage() {
-  if (!store.last) {
-    section.value = "apps";
-    return;
-  }
+  if (!store.last) return;
   section.value = "files";
   pane.value = "results";
   await nextTick();
@@ -545,7 +507,6 @@ async function tick() {
       document.hidden
         ? 4000
         : store.busy ||
-            store.state.backup_review?.phase === "backup_checking" ||
             store.state.batch?.some((t) =>
               ["checking", "running", "sending", "syncing"].includes(t.status),
             ) ||
@@ -750,64 +711,32 @@ onUnmounted(() => {
     >
       <ShieldCheck />清理与恢复
     </button>
-    <details>
-      <summary>更多本机工具</summary>
-      <button
-        data-history
-        :class="{ selected: !settings && section === 'history' }"
-        @click="section = 'history'"
+    <button
+      data-history
+      :class="{ selected: !settings && section === 'history' }"
+      @click="section = 'history'"
+    >
+      <History />扫描历史
+    </button>
+    <button
+      data-processes
+      :class="{ selected: !settings && section === 'processes' }"
+      @click="section = 'processes'"
+    >
+      <Cpu />本机进程
+    </button>
+    <button
+      data-report
+      :class="{ selected: !settings && section === 'report' }"
+      @click="section = 'report'"
+    >
+      <Clock3 />巡检与报告<span
+        v-if="patrolAlert"
+        role="alert"
       >
-        <History />扫描历史
-      </button>
-
-      <button
-        data-backups
-        :class="{ selected: !settings && section === 'backups' }"
-        @click="section = 'backups'"
+        · 空间提醒</span
       >
-        <FileSearch />旧版备份核对
-      </button>
-      <button
-        data-apps
-        :class="{ selected: !settings && section === 'apps' }"
-        @click="section = 'apps'"
-      >
-        <Boxes />安装清单
-      </button>
-      <button
-        data-processes
-        :class="{ selected: !settings && section === 'processes' }"
-        @click="section = 'processes'"
-      >
-        <Cpu />本机进程
-      </button>
-      <button
-        data-environment
-        :class="{ selected: !settings && section === 'environment' }"
-        @click="section = 'environment'"
-      >
-        <Boxes />工具环境
-      </button>
-      <button
-        data-report
-        :class="{ selected: !settings && section === 'report' }"
-        @click="section = 'report'"
-      >
-        <Clock3 />巡检与报告<span
-          v-if="patrolAlert"
-          role="alert"
-        >
-          · 空间提醒</span
-        >
-      </button>
-      <button
-        data-observe
-        :class="{ selected: !settings && section === 'observe' }"
-        @click="section = 'observe'"
-      >
-        <Clock3 />授权观察
-      </button>
-    </details>
+    </button>
     <p>Assistant</p>
     <button
       data-tasks
@@ -894,9 +823,7 @@ onUnmounted(() => {
     :native="store.state.proposal?.native"
     :last="store.last"
   />
-  <Observer v-if="section === 'observe'" /><LocalEdits
-    v-else-if="section === 'edits'"
-  />
+  <LocalEdits v-if="section === 'edits'" />
   <Report
     v-else-if="section === 'report'"
     @manage="section = 'files'; scopePanel()"
@@ -911,26 +838,13 @@ onUnmounted(() => {
   >
     <PatrolGrowth v-for="alert in visibleGrowth" :key="alert.scan" :alert="alert" @cleanup="section = 'cleanup'" :history="store.history" :size="size" />
   </Report>
-  <Environment
-    v-else-if="section === 'environment'"
-    :reason="store.state.failure ? '最近扫描中断，请重新扫描' : scanReason"
-    :quick="store.latest?.quick"
-    :ranges="store.latest?.ranges"
-    :scanning="store.busy"
-    @refresh="store.refresh()"
-    @rescan="selectScanScope"
-    :id="store.latest?.id ?? null"
-    :key="store.latest?.id"
-  />
   <Processes v-else-if="section === 'processes'" :size="size" />
-  <Applications v-else-if="section === 'apps'" :size="size" />
   <Cleanup
     ref="cleanupPanel"
     v-else-if="section === 'cleanup'"
     @tools="toolsPage"
     @prepare="prepareCleanup"
   />
-  <BackupReview v-else-if="section === 'backups'" />
   <TaskHistory
     :connected="connected"
     @settings="settings = true"
@@ -1292,8 +1206,6 @@ onUnmounted(() => {
         @models="modelFiles"
         @scope="scopePanel"
         @saved="scopePanel"
-        @tools="section = 'apps'"
-        @environment="section = 'environment'"
       />
       <div v-show="category === 'map'">
         <section class="inventory-results">
