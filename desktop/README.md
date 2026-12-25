@@ -58,6 +58,13 @@ cargo test --locked --workspace --all-targets -- --test-threads=1
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
+For the core library suite use the fixed wrapper instead of calling `cargo test -p wumode-core --lib` directly. It rebuilds the matching debug Worker first, since those tests load `target/debug/WuMode-File-Worker.exe` directly. Extra arguments are passed to the test binary:
+
+```powershell
+./validation/test-core.ps1
+./validation/test-core.ps1 review::dependencies::tree_hold --exact
+```
+
 Start the preview with `target/debug/WuMode.exe`. Use a disposable folder first. Run the tests on an ordinary Windows account that can create a temporary AppContainer. A nested sandbox may reject this operation. The host refuses to fall back to an unrestricted process. The debug image pin verifies local build consistency. Distribution remains disabled pending trusted signing and installation checks.
 
 To run the optional desktop smoke test, close the preview first. Run `cargo run --locked -p wumode-desktop --features smoke`. This build opens a real webview, checks the IPC handshake and tray, hides the window, scans synthetic data, launches a second instance, revokes monitoring, destroys the main window and issues two restore requests. The rebuilt view must query the same completed scan without restarting monitoring or duplicating the window or history row. The smoke identifier is scoped to the build directory so tests in parallel worktrees do not wake each other. The restored WebView also starts monitoring, handles a tray revocation and stops a fresh grant from the page. Rebuild without the smoke feature for interactive use.

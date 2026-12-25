@@ -27,6 +27,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --workspace --locked --all-targets -- --test-threads=1
 ```
 
+For the core library suite use `./validation/test-core.ps1` from the checkout root. It rebuilds the debug file Worker before running the tests; running `cargo test -p wumode-core --lib` directly can use a stale `target/debug/WuMode-File-Worker.exe`. Arguments after the script name are passed to the test binary.
+
 Adjust the relative Vault path to a trusted Git checkout containing the pinned revision. The comparison imports four unmodified files from that revision into a temporary Python module. It does not import the installed Vault package. Source is [Witchup-Vault](https://github.com/zxy920319/Witchup-Vault/tree/96d49c787e21f0d4d57f4f21fabd0e477ac00d46/witchup_vault), MIT, copyright 2026 DiskSense contributors. The files are CDrive.py, DiskCare.py, advice.py and engine.py. The comparison exercises collection, file review and duplicate detection with Python standard library dependencies. No upstream module is distributed here.
 
 ## How to interpret a passing test
