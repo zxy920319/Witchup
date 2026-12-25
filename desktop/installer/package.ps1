@@ -157,7 +157,7 @@ try {
     if ($LASTEXITCODE) {throw 'Dependency notices failed'}
     Copy-Item -LiteralPath desktop/installer/Recovery.txt -Destination $payload
     $manifest = [ordered]@{
-        schema=1; source='https://github.com/zxy920319/Witchup'; source_commit=$source
+        schema=1; source='https://github.com/zxy920319/WuMode-Deck'; source_commit=$source
         version=$version; rehearsal=($Rehearsal -or [bool]$InternalVerifier); components=@($files)
         internal_signed=[bool]$InternalVerifier
         runtime=@{name='Microsoft Edge WebView2 Evergreen'; bundled=$false; repair='https://developer.microsoft.com/microsoft-edge/webview2/'}

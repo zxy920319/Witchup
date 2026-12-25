@@ -11,7 +11,7 @@ use std::{
 };
 
 const NAMES: [&str; 3] = ["WuMode.exe", "WuMode-File-Worker.exe", "WuMode-MFT.exe"];
-const SOURCE: &str = "https://github.com/zxy920319/Witchup";
+const SOURCE: &str = "https://github.com/zxy920319/WuMode-Deck";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -64,7 +64,7 @@ const pair = {
   target: "0.1.1",
   changed: ["WuMode.exe", "WuMode-File-Worker.exe"],
   internal: true,
-  source: "https://github.com/zxy920319/Witchup",
+  source: "https://github.com/zxy920319/WuMode-Deck",
 };
 beforeEach(() => {
   call.mockReset();

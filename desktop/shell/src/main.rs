@@ -1531,7 +1531,7 @@ fn open_witchup_repository(window: tauri::WebviewWindow) -> Result<(), ()> {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
             std::ptr::null_mut(),
             windows_sys::w!("open"),
-            windows_sys::w!("https://github.com/zxy920319/Witchup"),
+            windows_sys::w!("https://github.com/zxy920319/WuMode-Deck"),
             std::ptr::null(),
             std::ptr::null(),
             1,

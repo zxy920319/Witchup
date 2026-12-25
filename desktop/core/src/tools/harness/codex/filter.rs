@@ -18,7 +18,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 
 const TREE: &str = ".witchup/worktrees/056-codex";
 const REF: &str = "refs/heads/codex/assistant-056-codex-turn";
-const REMOTE: &str = "https://github.com/zxy920319/Witchup.git";
+const REMOTE: &str = "https://github.com/zxy920319/WuMode-Deck.git";
 const FILE: &str = "desktop/core/src/store.rs";
 const OLD: &str = "if filter.len() > 512 {\n        return Err(\"filter too long\".into());";
 use crate::review::checkout_identity as identity;

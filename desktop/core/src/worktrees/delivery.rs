@@ -355,7 +355,7 @@ mod tests {
     fn current_patrol_delivery() -> crate::Result<()> {
         use sha2::{Digest, Sha256};
         let pin = Sha256::digest(fs::read(r"C:\Program Files\GitHub CLI\gh.exe")?).into();
-        let repo = "zxy920319/Witchup";
+        let repo = "zxy920319/WuMode-Deck";
         let branch = "codex/wi069-072-inventory";
         let head = "0ba86f43cfde3f4f80958ee0d053bc53d8fb654a";
         let remote = PullRequest::with_api(pin, &|| true, |get| {
