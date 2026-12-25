@@ -245,7 +245,7 @@ async function open(view: string, p: Use = "default") {
   mode.value = view;
   purpose.value = p;
   await nextTick();
-  dialog.value?.showModal();
+  if (!dialog.value?.open) dialog.value?.showModal();
 }
 function add() {
   open("add");
@@ -661,18 +661,34 @@ async function choose(p: Use, source: string) {
       <button class="wu-link" @click="open('tool')">管理</button>
     </div>
   </div>
-  <dialog class="wu-dialog" ref="dialog" @close="mode = ''">
+  <dialog
+    class="wu-dialog"
+    :class="{ 'wu-dialog--model': mode === 'model' }"
+    ref="dialog"
+    aria-labelledby="ai-dialog-title"
+    @close="mode = ''"
+  >
     <header>
-      <h2>
-        {{
-          mode === "tool"
-            ? "命令行工具"
-            : mode === "model"
-              ? "配置模型"
-              : "添加 AI"
-        }}
-      </h2>
-      <button aria-label="关闭" @click="dialog?.close()"><X /></button>
+      <div class="wu-dialog-heading">
+        <h2 id="ai-dialog-title">
+          {{
+            mode === "tool"
+              ? "命令行工具"
+              : mode === "model"
+                ? "配置模型"
+                : "添加 AI"
+          }}
+        </h2>
+        <p v-if="mode === 'model'">选择用于分析与审核的服务和模型。</p>
+      </div>
+      <button
+        class="wu-dialog-close"
+        type="button"
+        aria-label="关闭"
+        @click="dialog?.close()"
+      >
+        <X aria-hidden="true" />
+      </button>
     </header>
     <template v-if="mode === 'add'">
       <div class="wu-row">
@@ -950,6 +966,7 @@ async function choose(p: Use, source: string) {
       v-if="mode === 'model'"
       :initial-purpose="purpose"
       @changed="read"
+      @manage-tools="open('tool')"
     />
   </dialog>
 </template>

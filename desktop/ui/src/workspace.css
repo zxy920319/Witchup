@@ -294,8 +294,72 @@ aside.wu-rail {
   border-radius: 16px;
   color: inherit;
 }
+.wu-dialog:modal {
+  overscroll-behavior: contain;
+}
 .wu-dialog::backdrop {
   background: #21183466;
+  overscroll-behavior: contain;
+}
+.wu-page .wu-dialog--model {
+  width: min(740px, calc(100vw - 32px));
+  max-height: 86vh;
+  max-height: min(88dvh, 820px);
+  padding: 0;
+}
+.wu-dialog--model[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: wu-dialog-model-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.wu-dialog--model::backdrop {
+  background: #21183478;
+  animation: wu-dialog-backdrop-in 160ms ease-out;
+}
+.wu-dialog--model > header {
+  margin: 0;
+  padding: 20px 28px 16px;
+  border-bottom: 1px solid #ece6f4;
+  align-items: flex-start;
+  gap: 18px;
+  flex: 0 0 auto;
+  background: #fff;
+}
+.wu-dialog.wu-dialog--model header h2 {
+  font-size: 22px;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: #211a30;
+}
+.wu-dialog-heading {
+  min-width: 0;
+}
+.wu-dialog-heading > p {
+  margin: 5px 0 0;
+  color: #6c637d;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.wu-dialog--model .wu-dialog-close {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  margin: -4px -6px 0 0;
+  padding: 0;
+  border-radius: 10px;
+  color: #655c78;
+}
+.wu-dialog--model .wu-dialog-close:hover {
+  background: #f0ecf8;
+  color: #2b2340;
+}
+.wu-dialog--model .wu-dialog-close svg {
+  width: 18px;
+  height: 18px;
 }
 .wu-dialog header h2 {
   margin: 0;
@@ -401,18 +465,49 @@ aside.wu-rail {
 .wu-rail .device-foot small {
   color: #d2c8e8;
 }
-.wu-dialog .model-settings {
+.wu-dialog--model .model-settings {
   border: 0;
   margin: 0;
   padding: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
-.wu-dialog details.wide > summary {
-  cursor: pointer;
-  color: var(--purple);
-  padding: 6px 0;
+@keyframes wu-dialog-model-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
-.wu-dialog details.wide > label {
-  margin-top: 10px;
+@keyframes wu-dialog-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (max-width: 620px) {
+  .wu-dialog--model > header {
+    padding: 16px 18px 14px;
+  }
+  .wu-dialog.wu-dialog--model header h2 {
+    font-size: 20px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wu-dialog--model[open],
+  .wu-dialog--model::backdrop {
+    animation: none;
+  }
 }
 
 .wu-page .wu-switch {
