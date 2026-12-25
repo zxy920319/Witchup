@@ -8,7 +8,7 @@ if($cert.Subject -ne 'CN=Witchup'){throw 'Wrong identity'}
 $src=(Resolve-Path $Source).Path
 $out=Join-Path $src "Witchup-RC-$Version-x64.msi"
 if($Worktree042){
-    if($Version.ToString() -notin '0.1.42','0.1.43','0.1.44','0.1.45','0.1.46','0.1.47'){throw 'Expected 0.1.42 through 0.1.47'}
+    if($Version.ToString() -notin '0.1.42','0.1.43','0.1.44','0.1.45','0.1.46','0.1.47','0.1.48'){throw 'Expected 0.1.42 through 0.1.48'}
     $out=Join-Path $src "WuMode-$Version-x64.msi"
 }
 if(Test-Path $out){throw 'Use a new package version'}
