@@ -319,24 +319,35 @@ struct Answer {
     summary: String,
 }
 fn json_object(text: &str) -> Option<String> {
-    let trimmed = text.trim();
-    if serde_json::from_str::<Value>(trimmed).is_ok_and(|v| v.is_object()) {
-        return Some(trimmed.to_owned());
+    harness::unique_json_object(text).ok()
+}
+fn accept_development_answer(
+    text: &str,
+    changes: usize,
+    stalled: u8,
+    agent: &str,
+) -> Result<(String, &'static str, String)> {
+    let parsed = json_object(text).ok_or("invalid result")?;
+    let (label, summary) = decision(&parsed, changes, stalled, agent)?;
+    Ok((parsed, label, summary))
+}
+fn parked_question(text: &str, exhausted: bool) -> Result<Value> {
+    let mut question = question(text)?;
+    if exhausted
+        || question["text"] == question["context"]
+        || (question["context"] == "" && serde_json::from_str::<Value>(text)?["question"].is_null())
+    {
+        question["context"] = question["text"].clone();
+        question["text"] = json!("接下来怎么处理？");
     }
-    if let Some(start) = trimmed.find("```json") {
-        let rest = &trimmed[start + 7..];
-        if let Some(end) = rest.find("```") {
-            let fenced = rest[..end].trim();
-            if serde_json::from_str::<Value>(fenced).is_ok_and(|v| v.is_object()) {
-                return Some(fenced.to_owned());
-            }
-        }
-    }
-    let start = trimmed.find('{')?;
-    let mut values = serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<Value>();
-    match values.next() {
-        Some(Ok(value)) if value.is_object() => Some(value.to_string()),
-        _ => None,
+    Ok(question)
+}
+fn review_tests(answer: &str) -> &'static str {
+    let answer = serde_json::from_str::<Value>(answer).unwrap_or_default();
+    match answer["passed"].as_bool() {
+        Some(true) => "passed",
+        Some(false) => "failed",
+        None => "unverified",
     }
 }
 fn decision(
@@ -1160,9 +1171,8 @@ impl Binding {
                 };
                 previous = fingerprint;
                 fail = "已收到开发输出，结果格式无法确认，请核对本机修改。";
-                let parsed = json_object(&text).unwrap_or_else(|| text.clone());
-                let (mut label, mut summary) =
-                    decision(&parsed, status.lines().count(), stalled, agent_name)?;
+                let (answer, mut label, mut summary) =
+                    accept_development_answer(&text, status.lines().count(), stalled, agent_name)?;
                 let exhausted =
                     label.starts_with("连续两轮") || (label == "继续开发" && round == 6);
                 if exhausted {
@@ -1186,7 +1196,7 @@ impl Binding {
                     git(tree.path(), &["diff", "--shortstat", "HEAD", "--"]).unwrap_or_default();
                 info["diffStats"] = json!(stats);
                 info["changes"] = json!(status);
-                info["answer"] = json!(text);
+                info["answer"] = json!(answer);
                 info["session"] = json!(native);
                 *codex_thread.borrow_mut() = hub_thread(&native).map_or(Value::Null, |t| json!(t));
                 info["blocked"] = json!(label != "待审核");
@@ -1214,15 +1224,7 @@ impl Binding {
                         data["codexThread"] = json!(t);
                     }
                     if phase == "needs_input" {
-                        data["question"] = question(&text)?;
-                        if exhausted
-                            || data["question"]["text"] == data["question"]["context"]
-                            || (data["question"]["context"] == ""
-                                && serde_json::from_str::<Value>(&text)?["question"].is_null())
-                        {
-                            data["question"]["context"] = data["question"]["text"].clone();
-                            data["question"]["text"] = json!("接下来怎么处理？");
-                        }
+                        data["question"] = parked_question(&answer, exhausted)?;
                     }
                     return park(&mut info, phase, data);
                 }
@@ -1302,16 +1304,8 @@ impl Binding {
         if let Some(t) = codex_thread.borrow().as_str().and_then(hub_thread) {
             receipt["codexThread"] = json!(t)
         }
-        let answer = info["answer"]
-            .as_str()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-            .unwrap_or_default();
         if phase == "review" {
-            receipt["tests"] = json!(match answer["passed"].as_bool() {
-                Some(true) => "passed",
-                Some(false) => "failed",
-                None => "unverified",
-            });
+            receipt["tests"] = json!(review_tests(info["answer"].as_str().unwrap_or("")));
         }
         let changes = info["changes"]
             .as_str()

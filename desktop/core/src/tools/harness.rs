@@ -6,6 +6,42 @@ use super::{
 };
 use crate::Result;
 use std::time::Duration;
+
+/// Extract exactly one JSON object from a final agent answer.
+/// A complete array or scalar is rejected. Nested objects and braces inside
+/// strings stay inside that one object. Two independent objects are rejected.
+pub(crate) fn unique_json_object(text: &str) -> crate::Result<String> {
+    let trimmed = text.trim();
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return if value.is_object() {
+            Ok(trimmed.to_owned())
+        } else {
+            Err("invalid result".into())
+        };
+    }
+    let mut found = None;
+    let mut index = 0;
+    while index < trimmed.len() {
+        let Some(rel) = trimmed[index..].find('{') else {
+            break;
+        };
+        let start = index + rel;
+        let mut stream =
+            serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<serde_json::Value>();
+        match stream.next() {
+            Some(Ok(value)) if value.is_object() => {
+                if found.is_some() {
+                    return Err("invalid result".into());
+                }
+                let end = start + stream.byte_offset();
+                found = Some(trimmed[start..end].to_owned());
+                index = end;
+            }
+            _ => index = start + 1,
+        }
+    }
+    found.ok_or_else(|| "invalid result".into())
+}
 pub mod codex;
 pub mod diagnostic;
 pub mod dsh;
@@ -913,35 +949,7 @@ fn grok_uuid(session: &str) -> bool {
     agy_uuid(session)
 }
 fn grok_object(text: &str) -> Result<String> {
-    let trimmed = text.trim();
-    let body = trimmed
-        .strip_prefix("```json")
-        .or_else(|| trimmed.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .map(str::trim)
-        .unwrap_or(trimmed);
-    if serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| v.is_object()) {
-        return Ok(body.to_owned());
-    }
-    if let Some(start) = trimmed.find("```json") {
-        let rest = &trimmed[start + 7..];
-        if let Some(end) = rest.find("```") {
-            let fenced = rest[..end].trim();
-            if serde_json::from_str::<serde_json::Value>(fenced).is_ok_and(|v| v.is_object()) {
-                return Ok(fenced.to_owned());
-            }
-        }
-    }
-    if let Some(start) = trimmed.find('{') {
-        let mut values =
-            serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<serde_json::Value>();
-        if let Some(Ok(value)) = values.next()
-            && value.is_object()
-        {
-            return Ok(value.to_string());
-        }
-    }
-    Err("invalid Grok response".into())
+    unique_json_object(text).map_err(|_| "invalid Grok response".into())
 }
 fn grok_json_answer(bytes: &[u8]) -> Result<String> {
     let v: serde_json::Value = serde_json::from_slice(bytes)?;
@@ -1568,6 +1576,31 @@ mod grok_tests {
         assert!(grok_checkout_answer(stream.trim_end().as_bytes(), None).is_err());
         let mismatch = stream.replace(id, "223e4567-e89b-12d3-a456-426614174000");
         assert!(grok_checkout_answer(mismatch.as_bytes(), Some(id)).is_err());
+        Ok(())
+    }
+
+    fn pr41_grok(text: &str) -> Result<String> {
+        grok_json_answer(&serde_json::to_vec(&serde_json::json!({
+            "text": text,
+            "stopReason": "end_turn",
+            "is_error": false
+        }))?)
+    }
+
+    #[test]
+    fn pr41_a3_grok_rubric_rejects_two_statuses() -> Result<()> {
+        let ready = r#"{"status":"R","reason":"可以开始"}"#;
+        let ask = r#"{"status":"D","reason":"目标未确定","question":"使用哪个目标？"}"#;
+        assert!(pr41_grok(&format!("{ready}\n{ask}")).is_err());
+        assert!(pr41_grok(&format!("{ask}\n{ready}")).is_err());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&pr41_grok(ready)?)?["status"],
+            "R"
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&pr41_grok(ask)?)?["status"],
+            "D"
+        );
         Ok(())
     }
 }
