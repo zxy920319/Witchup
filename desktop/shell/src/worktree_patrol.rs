@@ -336,8 +336,29 @@ fn batch(
     if message.encode_utf16().count() > 1800 {
         return Err("请减少选择数量，以便完整核对路径".into());
     }
-    if !visible() || !cleanup::confirm_action(w, &message, windows_sys::w!("确认永久删除？"))
-    {
+    let action_label = if pending {
+        "永久删除所选目录"
+    } else {
+        "清理所选目录"
+    };
+    let result = rfd::MessageDialog::new()
+        .set_title(if pending {
+            "确认永久删除所选目录？"
+        } else {
+            "确认清理所选目录？"
+        })
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            action_label.into(),
+            "取消".into(),
+        ))
+        .show();
+    let confirmed = match result {
+        rfd::MessageDialogResult::Ok => true,
+        rfd::MessageDialogResult::Custom(label) => label == action_label,
+        _ => false,
+    };
+    if !visible() || !confirmed {
         return Ok(Value::Null);
     }
     patrol::cleanup_task(true, || run_selection(d, &rows, pending, &visible))
