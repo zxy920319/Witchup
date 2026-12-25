@@ -1,5 +1,5 @@
 # Run from the repository root with PowerShell 7. Uses the official WiX 3.14.1 NuGet archive.
-param([Parameter(Mandatory)][string]$Source,[Parameter(Mandatory)][string]$Thumbprint,[version]$Version='0.1.1',[switch]$Worktree042)
+param([Parameter(Mandatory)][string]$Source,[Parameter(Mandatory)][string]$Thumbprint,[version]$Version='0.1.1',[switch]$Worktree042,[switch]$StageOnly)
 $ErrorActionPreference='Stop'
 $env:DEEPSEEK_API_KEY=$null
 if($Thumbprint -notmatch '^[A-Fa-f0-9]{40}$'){throw 'Invalid signing pin'}
@@ -8,8 +8,9 @@ if($cert.Subject -ne 'CN=Witchup'){throw 'Wrong identity'}
 $src=(Resolve-Path $Source).Path
 $out=Join-Path $src "Witchup-RC-$Version-x64.msi"
 if($Worktree042){
-    if($Version.ToString() -notin '0.1.42','0.1.43','0.1.44','0.1.45','0.1.46','0.1.47','0.1.48'){throw 'Expected 0.1.42 through 0.1.48'}
+    if($Version.ToString() -ne (Get-Content 'desktop/shell/tauri.conf.json' -Raw | ConvertFrom-Json).version){throw 'Use the current desktop version'}
     $out=Join-Path $src "WuMode-$Version-x64.msi"
+    if($StageOnly){$out=Join-Path $src "WuMode-$Version-x64-candidate.msi"}
 }
 if(Test-Path $out){throw 'Use a new package version'}
 $stage=(New-Item -ItemType Directory -Path "$src/build-$Version-$([guid]::NewGuid())").FullName
@@ -23,7 +24,17 @@ foreach($file in 'WuMode.exe','WuMode-File-Worker.exe'){
     if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $Thumbprint){throw 'Unexpected signer'}
 }
 $report=& "$src/WuMode.exe" doctor | Out-String
-if($LASTEXITCODE -ne 0 -or $report -notmatch 'Client=true'){throw "Self check failed $report"}
+if($LASTEXITCODE -ne 0 -or $report -notmatch 'WebView2=true Worker=true signedPolicy=true' -or
+   (!($Worktree042 -and $StageOnly) -and $report -notmatch 'Client=true')){throw "Self check failed $report"}
+if($Worktree042){
+    . "$PSScriptRoot/../desktop/installer/receiver-gate.ps1"
+    $cli=Join-Path $src 'wumode-client.exe'
+    $signature=Get-AuthenticodeSignature -LiteralPath $cli
+    if($signature.Status -ne 'Valid'){throw 'CLIENT_SIGNATURE_INVALID'}
+    $policy=Get-Content "$PSScriptRoot/../desktop/installer/client-policy.json" -Raw | ConvertFrom-Json
+    Assert-ClientPolicy $policy (Get-FileHash $cli).Hash $signature.SignerCertificate.Thumbprint
+    Assert-LocalReceiver $src -StageOnly:$StageOnly
+}
 $template='validation/LocalRC.wxs'
 if($Worktree042){
     # Keep the existing desktop shortcut and isolate upgrades from the generic RC.
@@ -47,7 +58,7 @@ if($Worktree042){
     $template=Join-Path $stage 'WuMode.wxs'
     $xml.Save($template)
 }
-& "$stage/wix/tools/candle.exe" -nologo "-dSource=$src" "-dVersion=$Version" -out "$stage/rc.wixobj" $template
+& "$stage/wix/tools/candle.exe" -nologo "-dSource=$src" "-dVersion=$Version" "-dVersioned=$([int]$Worktree042.IsPresent)" -out "$stage/rc.wixobj" $template
 if($LASTEXITCODE){throw 'Candle failed'}
 & "$stage/wix/tools/light.exe" -nologo -out $out "$stage/rc.wixobj"
 if($LASTEXITCODE){throw 'Light failed'}

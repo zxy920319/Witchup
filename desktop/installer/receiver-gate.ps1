@@ -28,6 +28,25 @@ function Assert-ReceiverReport([string]$Text, [int]$ExitCode) {
     }
 }
 
+function Assert-LocalReceiver([string]$Directory, [switch]$StageOnly) {
+    $app=Join-Path $Directory 'WuMode.exe'
+    $staged=& $app --verify-staged-rpc | Out-String
+    if($LASTEXITCODE -ne 0 -or $staged.Trim() -cne 'staged_rpc_verified=true'){
+        throw 'Staged RPC Client verification failed'
+    }
+    $report=& $app --local-client-info | Out-String
+    $code=$LASTEXITCODE
+    if($StageOnly){
+        $check=ConvertFrom-Json -InputObject $report -ErrorAction Stop
+        if($code -eq 45 -and $check.protocol -eq 1 -and $check.ready -eq $false -and
+           $check.reason -in 'CLIENT_HASH_MISMATCH','CLIENT_NOT_FOUND'){
+            Write-Warning "Offline candidate only. Installed receiver not verified ($($check.reason))."
+            return
+        }
+    }
+    Assert-ReceiverReport $report $code
+}
+
 function Assert-TaskReceiver([string]$Directory, $Manifest) {
     $bin = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local\bin'
     $client = Join-Path $bin 'wumode.exe'

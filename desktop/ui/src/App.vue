@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ProjectStar from "./ProjectStar.vue";
+import { receptionReady } from "./receiver";
 import AskIcon from "./AskIcon.vue";
 import ScanHistory from "./ScanHistory.vue";
 import ScanChanges from "./ScanChanges.vue";
@@ -53,6 +54,7 @@ import type { SpaceSelection } from "./space";
 import AccessSettings from "./AccessSettings.vue";
 const settings = ref(false);
 const connected = ref<boolean>();
+const canReceive = ref(false);
 const monitorLink = ref("checking");
 const projectScope = ref("正在检查…");
 const pendingDevice = ref("");
@@ -62,6 +64,8 @@ async function checkDevice() {
   try {
     const link = await invoke<{
       projects: number;
+      receiverCheck?: string;
+      model?: string;
       phase?: string;
       monitor?: boolean;
       monitorCheck?: string;
@@ -71,6 +75,7 @@ async function checkDevice() {
       open: false,
     });
     connected.value = !!link?.projects;
+    canReceive.value = receptionReady(link?.receiverCheck, link?.model);
     if (connected.value && !disposed) void development.refresh();
     monitorLink.value = !link
       ? "unbound"
@@ -762,13 +767,13 @@ onUnmounted(() => {
     <button data-access class="device-foot" @click="settings = true">
       <HardDrive /><span
         >这台电脑<small
-          ><i :class="{ online: connected && !store.state.paused }" />{{
+          ><i :class="{ online: connected && canReceive && !store.state.paused }" />{{
             store.state.paused
               ? "已暂停"
               : connected === undefined
                 ? "待检查"
                 : connected
-                  ? "已连接"
+                  ? canReceive ? "Hub 已连接 · 可接收" : "Hub 已连接 · 接收未就绪"
                   : pendingDevice
                     ? pendingDevice
                     : "未连接"
