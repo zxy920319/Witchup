@@ -127,6 +127,22 @@ pub struct Selection {
     _pins: Vec<File>,
     store: Option<PathBuf>,
 }
+fn private_selection_path(path: &Path) -> bool {
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
+        let name = component.as_os_str().to_string_lossy();
+        if private(&name) {
+            let last = components.peek().is_none();
+            let normalized = name.trim_end_matches([' ', '.']).to_ascii_lowercase();
+            let parked = normalized.ends_with(".wumode-parked")
+                || normalized.ends_with(".witchup-parked");
+            if !(last && parked) {
+                return true;
+            }
+        }
+    }
+    false
+}
 #[derive(PartialEq, Eq)]
 pub struct Preview {
     facts: GitFacts,
@@ -134,12 +150,7 @@ pub struct Preview {
 }
 impl Selection {
     pub fn finished(path: &Path, confirmed: bool) -> Result<Self> {
-        if !confirmed
-            || !path.is_absolute()
-            || path
-                .components()
-                .any(|c| private(&c.as_os_str().to_string_lossy()))
-        {
+        if !confirmed || !path.is_absolute() || private_selection_path(path) {
             return Err("selection required".into());
         }
         let pins = crate::scan::local_directory(path)?;
@@ -147,9 +158,7 @@ impl Selection {
         let s = root.to_str().ok_or("unknown path")?;
         if !s.starts_with(r"\\?\")
             || s.as_bytes().get(5) != Some(&b':')
-            || root
-                .components()
-                .any(|c| private(&c.as_os_str().to_string_lossy()))
+            || private_selection_path(&root)
         {
             return Err("outside local scope".into());
         }

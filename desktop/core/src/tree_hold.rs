@@ -472,8 +472,10 @@ impl<'a> TreeHold<'a> {
         } else {
             crate::names::parked_path(&original)
         };
+        let restoring_parked = crate::names::is_parked(name);
         if !live()
-            || (!nested && (cleanup::blocked(path) || cleanup::blocked(&original)))
+            || (!nested
+                && ((!restoring_parked && cleanup::blocked(path)) || cleanup::blocked(&original)))
             || (nested
                 && (path != &original
                     || evidence.is_none()
