@@ -36,7 +36,7 @@ function Get-Release([IO.Stream]$Destination, [Threading.CancellationToken]$Toke
     $client = [Net.Http.HttpClient]::new($handler)
     try {
         $client.DefaultRequestHeaders.UserAgent.ParseAdd('Witchup-Desktop-Updater/1')
-        $url = [uri]"https://github.com/zxy920319/Witchup/releases/download/v$Version/$name"
+        $url = [uri]"https://github.com/zxy920319/WuMode-Deck/releases/download/v$Version/$name"
         for ($hop=0; $hop -le 3; $hop++) {
             $response = $client.GetAsync($url,[Net.Http.HttpCompletionOption]::ResponseHeadersRead,$Token).GetAwaiter().GetResult()
             try {

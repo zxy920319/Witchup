@@ -23,7 +23,7 @@ git(repo,'commit','-m','fixture')
 const job={
   project:randomUUID(),ticket:randomUUID(),execution:randomUUID(),snapshot:randomUUID(),
   device:randomUUID(),request:randomUUID(),repo,target:'main',base:git(repo,'rev-parse','HEAD'),
-  remote:'https://github.com/zxy920319/Witchup.git',branch:'codex/assistant-056-codex-turn',
+  remote:'https://github.com/zxy920319/WuMode-Deck.git',branch:'codex/assistant-056-codex-turn',
   prompt:'validate filter',expires:Date.now()+60000
 }
 git(repo,'remote','add','origin',job.remote)

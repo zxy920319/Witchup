@@ -755,7 +755,7 @@ mod tests {
     fn read_known_pulls() -> Result<()> {
         let pin = Sha256::digest(fs::read(GH)?).into();
         for n in [2, 3] {
-            let p = PullRequest::parse(&format!("https://github.com/zxy920319/Witchup/pull/{n}"))?;
+            let p = PullRequest::parse(&format!("https://github.com/zxy920319/WuMode-Deck/pull/{n}"))?;
             assert!(p.lookup(pin, || false).is_err());
             let dir = tempfile::tempdir()?;
             let e = p.delivery(pin, dir.path(), || true)?;
