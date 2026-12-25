@@ -432,6 +432,20 @@ fn pinned_client(pins: &mut Pins) -> Result<std::path::PathBuf> {
 pub fn check_client() -> Result<()> {
     pinned_client(&mut Pins::default()).map(|_| ())
 }
+
+/// Read-only packaging probe. Never select the staged file for execution.
+#[cfg(feature = "local-rc")]
+pub fn check_staged_rpc() -> Result<()> {
+    let digest = crate::compat_option_env!("WUMODE_DESKTOP_RPC_V1_SHA256", "WITCHUP_DESKTOP_RPC_V1_SHA256")
+        .ok_or("missing client protocol pin")?;
+    if digest != super::bridge::CLIENT_SHA256 {
+        return Err("discovery and RPC client differ".into());
+    }
+    let image = std::env::current_exe()?.with_file_name("wumode-client.exe");
+    let mut pins = Pins::default();
+    let file = pins.file(&image, digest)?;
+    super::package::signed(&image, &file)
+}
 fn receiver_failure(error: &(dyn std::error::Error + 'static)) -> &'static str {
     if error.is::<InvalidClientSignature>() {
         "CLIENT_SIGNATURE_INVALID"

@@ -24,6 +24,21 @@ it.each([
   expect(v.text()).not.toContain("连接这台电脑");
   v.unmount();
 });
+it("keeps live Hub projects visible when the receiver fails without enabling actions", async () => {
+  invoke.mockReset().mockResolvedValueOnce({
+    projects: 5, origin: "https://hub.test", model: "fixture", development: "demo",
+  });
+  const v = mount(AssistantLink, { props: { check: "RPC_PIN_MISSING" } });
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("assistant_connection", {
+    start: null, forget: null, open: false,
+  });
+  expect(v.text()).toContain("Hub 已连接");
+  expect(v.text()).toContain("5 个项目");
+  expect(v.text()).toContain("暂不能接收任务");
+  expect(v.text()).not.toMatch(/暂停新任务|关闭手机开发授权|忘记本机连接/);
+  v.unmount();
+});
 it("requires a local action to enable development independent of the review model", async () => {
   const link = { projects: 1, device: "fixture", phase: "online", model: "" };
   invoke.mockReset().mockResolvedValueOnce(link)

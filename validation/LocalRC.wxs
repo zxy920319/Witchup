@@ -5,6 +5,16 @@
     <MajorUpgrade DowngradeErrorMessage="A newer WuMode RC is installed." Schedule="afterInstallInitialize"/>
     <MediaTemplate EmbedCab="yes"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
+    <?if $(var.Versioned) = 1 ?>
+    <!-- Capture the installed version before RemoveExistingProducts. -->
+    <Property Id="PREVIOUS_WUMODE_VERSION" Secure="yes">
+      <RegistrySearch Id="PreviousVersion" Root="HKCU" Key="Software\Witchup\WuMode042" Name="Version" Type="raw" Win64="yes"/>
+    </Property>
+    <CustomAction Id="MigrateLogin" FileKey="Desktop" ExeCommand="--upgrade-login &quot;[PREVIOUS_WUMODE_VERSION]&quot;" Execute="immediate" Return="check"/>
+    <InstallExecuteSequence>
+      <Custom Action="MigrateLogin" After="InstallFinalize">NOT Installed AND WIX_UPGRADE_DETECTED AND PREVIOUS_WUMODE_VERSION</Custom>
+    </InstallExecuteSequence>
+    <?endif?>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramMenuFolder"/>
       <Directory Id="LocalAppDataFolder">

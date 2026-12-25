@@ -12,3 +12,7 @@ export function receiverMessage(code?: string) {
     ? receiverFailures[code as keyof typeof receiverFailures]
     : "";
 }
+
+export function receptionReady(check?: string, model?: string) {
+  return check === "verified" && !!model;
+}

@@ -31,6 +31,71 @@ fn present(key: &RegKey, name: &str, cmd: &str) -> io::Result<bool> {
     }
 }
 const LEGACY_NAME: &str = "Witchup Desktop";
+
+// Only follow the exact old per-user MSI command. Never create consent,
+// reinterpret arguments, change legacy entries or clear Windows' disabled bit.
+#[cfg(any(feature = "local-rc", test))]
+fn migrate_registered(
+    key: &RegKey,
+    programs: &std::path::Path,
+    old: &str,
+    current: &str,
+) -> io::Result<bool> {
+    let Some(patch) = old.strip_prefix("0.1.").and_then(|v| v.parse::<u16>().ok()) else {
+        return Ok(false);
+    };
+    let current_patch = current
+        .strip_prefix("0.1.")
+        .and_then(|v| v.parse::<u16>().ok());
+    if patch < 42 || old != format!("0.1.{patch}") || current_patch.is_none_or(|v| patch >= v) {
+        return Ok(false);
+    }
+    let target = |version: &str| {
+        programs
+            .join(format!("WuMode {version}"))
+            .join("WuMode.exe")
+            .to_str()
+            .and_then(command)
+            .ok_or_else(|| io::Error::other("invalid MSI path"))
+    };
+    let expected = target(old)?;
+    match key.get_raw_value(NAME) {
+        Ok(value) if value == expected.to_reg_value() => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let new = target(current)?;
+    key.set_value(NAME, &new)?;
+    if !present(key, NAME, &new)? {
+        return Err(io::Error::other("login migration unconfirmed"));
+    }
+    Ok(true)
+}
+
+#[cfg(feature = "local-rc")]
+pub fn upgrade_login(old: &str) -> io::Result<()> {
+    // main has already pinned this executable and verified its worker.
+    let current = env!("CARGO_PKG_VERSION");
+    let local = std::env::var_os("LOCALAPPDATA").ok_or_else(|| io::Error::other("no profile"))?;
+    let programs = std::path::PathBuf::from(local).join("Programs");
+    let expected = programs
+        .join(format!("WuMode {current}"))
+        .join("WuMode.exe");
+    if std::env::current_exe()? != expected {
+        return Err(io::Error::other("unexpected install directory"));
+    }
+    let tx = Transaction::new()?;
+    let key =
+        match HKCU.open_subkey_transacted_with_flags(RUN, &tx, KEY_QUERY_VALUE | KEY_SET_VALUE) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
+    if migrate_registered(&key, &programs, old, current)? {
+        tx.commit()?;
+    }
+    Ok(())
+}
 fn apply(key: &RegKey, cmd: &str, enable: bool) -> io::Result<()> {
     let current = present(key, NAME, cmd)?;
     let legacy = present(key, LEGACY_NAME, cmd)?;
@@ -233,6 +298,35 @@ fn login_enabled(key: &RegKey, cmd: &str) -> io::Result<bool> {
 mod tests {
     use super::*;
     #[test]
+    fn upgrade_preserves_opt_out_and_unrelated_paths() -> io::Result<()> {
+        let tx = Transaction::new()?;
+        let (key, _) = HKCU.create_subkey_transacted(
+            format!("Software\\WuModeUpgradeTest{}", std::process::id()),
+            &tx,
+        )?;
+        let programs = std::path::Path::new(r"C:\Profile\Programs");
+        let migrate = |old| migrate_registered(&key, programs, old, "0.1.49");
+        assert!(!migrate("0.1.48")?);
+        assert!(key.get_raw_value(NAME).is_err());
+        let other = r#""D:\Programs\WuMode 0.1.48\WuMode.exe""#;
+        key.set_value(NAME, &other)?;
+        assert!(!migrate("0.1.48")?);
+        assert!(present(&key, NAME, other)?);
+        let old = r#""C:\Profile\Programs\WuMode 0.1.48\WuMode.exe""#;
+        key.set_value(NAME, &old)?;
+        assert!(!migrate("0.1.47")?);
+        assert!(!migrate_registered(&key, programs, "0.1.48", "0.1.47")?);
+        assert!(!migrate(r"0.1.48\..")?);
+        assert!(migrate("0.1.48")?);
+        assert!(present(
+            &key,
+            NAME,
+            r#""C:\Profile\Programs\WuMode 0.1.49\WuMode.exe""#
+        )?);
+        assert!(!migrate("0.1.48")?);
+        tx.rollback()
+    }
+    #[test]
     fn fixed_command() {
         assert_eq!(
             command(r"C:\Program Files\Witchup\WuMode.exe").unwrap(),
@@ -316,7 +410,11 @@ fn current_handler(image: &str) -> wumode_core::Result<&'static str> {
     let check = |scheme: &str| -> io::Result<&'static str> {
         let local = handler(HKCU, &format!(r"Software\Classes\{scheme}"), image)?;
         let effective = handler(winreg::HKCR, scheme, image)?;
-        Ok(if local == effective { local } else { "conflict" })
+        Ok(if local == effective {
+            local
+        } else {
+            "conflict"
+        })
     };
     let current = check(wumode_core::names::URI_SCHEME)?;
     if current != "verified" {
@@ -347,12 +445,8 @@ pub async fn uri_entry(
 #[test]
 #[ignore = "reads only the registered handler and verifies pinned CLI, no activation"]
 fn installed_handler_readonly() -> wumode_core::Result<()> {
-    let state = wumode_core::tools::skill_sync::uri_handler(
-        current_handler,
-        false,
-        |_| panic!(),
-        || true,
-    )?;
+    let state =
+        wumode_core::tools::skill_sync::uri_handler(current_handler, false, |_| panic!(), || true)?;
     println!("handler={state}");
     Ok(())
 }
@@ -399,11 +493,7 @@ fn login_target_distinguishes_disabled_same_other_and_unknown() -> io::Result<()
     assert!(login_enabled(&key, &command(current).unwrap())?);
     assert_eq!(previous(&key)?, command(current).unwrap());
     assert!(inspect_target(&key, current).unwrap().matches);
-    replace(
-        &key,
-        &command(current).unwrap(),
-        &command(other).unwrap(),
-    )?;
+    replace(&key, &command(current).unwrap(), &command(other).unwrap())?;
     assert!(present(&key, NAME, &command(other).unwrap())?);
     assert!(!present(&key, LEGACY_NAME, &command(other).unwrap())?);
     tx.rollback()
