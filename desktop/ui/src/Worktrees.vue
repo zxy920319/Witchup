@@ -3,6 +3,7 @@ import { computed, nextTick, ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
 type Item = {
+  cache?: boolean;
   kind?: string;
   size?: { bytes: number; partial: boolean; note?: string };
   reviewPaths?: string[];
@@ -24,6 +25,11 @@ type Item = {
   protected: boolean;
   held: boolean;
   facts?: {
+    estimate?: number;
+    singleBytes?: number;
+    shared?: number;
+    retained?: number;
+    selectedFiles?: number;
     local: number;
     localBytes: number;
     localTypes: Record<string, number>;
@@ -48,6 +54,7 @@ type RecordRow = {
   branchReason: string;
   pending?: boolean;
   freed?: number;
+  estimate?: number;
 };
 type Panel = {
   paused?: boolean;
@@ -86,6 +93,7 @@ type ConfirmationItem = {
   modified?: number;
   ignored?: number;
   bytes?: number;
+  estimate?: number;
   files?: number;
   local?: number;
   localBytes?: number;
@@ -209,7 +217,18 @@ function sizeFor(r: Item) {
   return "大小未统计";
 }
 function rowBytes(r: Item) {
-  return r.size?.bytes ?? r.facts?.bytes ?? 0;
+  return r.facts?.estimate ?? r.size?.bytes ?? r.facts?.bytes ?? 0;
+}
+function cacheInfo(r: Item) {
+  const f = r.facts;
+  if (f?.singleBytes == null) return "空间未核实，已保留";
+  return [
+    "逻辑大小 " + format(f.bytes),
+    "单链接占用 " + format(f.singleBytes),
+    "共享链接 " + f.shared + " 项",
+    r.eligible ? "预计释放 " + format(f.estimate ?? 0) : "仅盘点",
+    r.eligible ? "保留 " + f.retained + " 个文件" : "",
+  ].filter(Boolean).join(" · ");
 }
 function hasKnownSize(r: Item) {
   return Boolean(r.facts) || Boolean(r.size && !r.size.partial);
@@ -251,6 +270,9 @@ const eligible = computed(() =>
       !r.held &&
       !r.registration,
   ),
+);
+const retainedCaches = computed(() =>
+  data.value.items.filter((r) => r.cache && !r.eligible),
 );
 const estimate = computed(() =>
   eligible.value.some((r) => !hasKnownSize(r))
@@ -466,6 +488,7 @@ function ensureModels() {
   if (!models.value.length && !loadingModels.value) void refreshModels();
 }
 function applyPanelResult(action: string, values: string[], result: Panel) {
+  const includesCache = eligible.value.some((r) => r.cache && values.includes(r.token));
   const hadCandidates = eligible.value.length > 0;
   const first =
     !data.value.summary &&
@@ -480,7 +503,7 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
       !checked.value.length &&
       tab.value === "可以清理")
   )
-    checked.value = eligible.value.map((r) => r.token);
+    checked.value = eligible.value.filter((r) => !r.cache).map((r) => r.token);
   else checked.value = chosen.value.map((r) => r.token);
   if (first) {
     if (pending.value.length) {
@@ -496,7 +519,7 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
       notice.value =
         "已清理 " +
         o.removed +
-        " 个目录 · " +
+        (includesCache ? " 项 · 逻辑大小 " : " 个目录 · 逻辑大小 ") +
         format(o.bytes) +
         "，跳过 " +
         o.skips.length +
@@ -766,7 +789,7 @@ onMounted(() => {
                 ? "下次预计 " + fmtTime(data.next)
                 : "等待空闲巡检"
             }}
-            · 近 30 天已回收 {{ recent.length }} 个 · {{ total(recent) }}
+            · 近 30 天已回收 {{ recent.length }} 个项目 · 逻辑大小 {{ total(recent) }}
           </template>
           <template v-else-if="data.paused">恢复巡检后，才会自动清理。</template>
           <template v-else
@@ -1319,6 +1342,18 @@ onMounted(() => {
 
       <!-- 可以清理 -->
       <template v-else-if="tab === '可以清理'">
+        <details v-if="retainedCaches.length" class="category">
+          <summary>已保留的 Rust 缓存 · {{ retainedCaches.length }} 项</summary>
+          <article v-for="r in retainedCaches" :key="r.token" class="line candidate">
+            <strong>{{ r.branch }} · {{ reason(r) }}
+              <small>{{ r.path }}</small>
+              <small>{{ cacheInfo(r) }}</small>
+            </strong>
+          </article>
+        </details>
+        <p v-if="eligible.some((r) => r.cache)" class="section-hint">
+          Rust 缓存由本机规则核验，需手动勾选。只清理已验证的编译单元，保留共享文件和未知内容。下次编译可能更慢。
+        </p>
         <div v-if="eligible.length" class="line cleanbar">
           <label
             ><input
@@ -1381,12 +1416,12 @@ onMounted(() => {
                   :aria-label="r.path"
                 />
                 <strong
-                  >{{ short(r.path) }}<small>{{ r.path }}</small
+                  >{{ r.cache ? r.branch : short(r.path) }}<small>{{ r.path }}</small
                   ><small>{{
                     r.kind
                       ? r.reason
                       : r.branch + " → " + r.target + " · 已确认合并满 24 小时"
-                  }}</small></strong
+                  }}</small><small v-if="r.cache">{{ cacheInfo(r) }}</small></strong
                 >
                 <b>{{ sum([r]) }}</b>
                 <button type="button" @click="run('open', [r.token])">
@@ -1500,7 +1535,7 @@ onMounted(() => {
       <!-- 回收记录 -->
       <template v-else-if="tab === '回收记录'">
         <section class="history-panel">
-          <h2>近 30 天 · 已回收 {{ recent.length }} 个目录</h2>
+          <h2>近 30 天 · 已回收 {{ recent.length }} 项</h2>
           <p class="section-hint">
             已移除文件的逻辑大小
             {{ format(recent.reduce((n, r) => n + r.bytes, 0)) }}。卷空间变化还会受其他写入影响。
@@ -1556,7 +1591,9 @@ onMounted(() => {
                 {{ r.branch }} {{ r.branchReason }}
               </p>
               <p>
-                逻辑大小 {{ format(r.bytes) }} · 卷可用空间变化
+                逻辑大小 {{ format(r.bytes) }} ·
+                <template v-if="r.estimate != null">预计释放 {{ format(r.estimate) }} · </template>
+                卷可用空间变化
                 {{
                   r.freed == null
                     ? "未测量"
@@ -1612,6 +1649,7 @@ onMounted(() => {
                 {{ r.path
                 }}<template v-if="r.head"> · {{ r.head.slice(0, 8) }}</template>
               </p>
+              <p v-if="r.cache">{{ cacheInfo(r) }}</p>
               <p v-if="r.merge">
                 {{ r.merge
                 }}<template v-if="r.modified">
@@ -1769,7 +1807,8 @@ onMounted(() => {
               </p>
               <p class="confirm-item-path">{{ item.path }}</p>
               <div class="confirm-item-facts">
-                <span v-if="item.bytes != null"
+                <span v-if="item.estimate != null">预计释放 {{ format(item.estimate) }}</span>
+                <span v-else-if="item.bytes != null"
                   >目录大小 {{ format(item.bytes) }}</span
                 >
                 <span v-if="item.files != null">{{ item.files }} 个文件</span>

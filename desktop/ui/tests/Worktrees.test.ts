@@ -641,3 +641,46 @@ it("keeps batch deletion feedback local and never asks for a repository Star", a
   expect(w.find(".star-note").exists()).toBe(false);
   w.unmount();
 });
+
+it("keeps broken registrations read-only and selects only local Rust plans", async () => {
+  const cache = {
+    ...item, cache: true, pending: false, kind: "Rust 构建缓存",
+    branch: "Rust 增量缓存", reason: "已核验", eligible: true,
+    token: "rust", path: "D:/example/target/debug/incremental",
+    facts: { files: 9, bytes: 10485760, singleBytes: 5242880, estimate: 3145728,
+      retained: 4, shared: 2, types: [] },
+  };
+  const broken = { ...cache, token: "broken", eligible: false,
+    path: "D:/old/target/debug/build", reason: "Git 工作树仍指向旧路径，仅盘点缓存" };
+  call.mockResolvedValueOnce({ ...data, items: [cache, broken] });
+  const { w, click } = await screen();
+  expect(w.text()).toContain("已选 0 项");
+  expect(w.text()).toContain("Git 工作树仍指向旧路径");
+  expect(w.text()).toContain("逻辑大小 10.0 MiB");
+  expect(w.text()).toContain("单链接占用 5.0 MiB");
+  expect(w.text()).toContain("共享链接 2 项");
+  expect(w.text()).toContain("预计释放 3.0 MiB");
+  expect(w.find('[aria-label="D:/old/target/debug/build"]').exists()).toBe(false);
+  await w.get('[aria-label="全选可清理目录"]').setValue(true);
+  expect(w.text()).toContain("已选 1 项 · 3.0 MiB");
+  await click("立即清理");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "confirm_preview", values: ["clean", "rust"],
+  });
+  expect(call.mock.calls.some(([, a]) => ["ask","models"].includes((a as any)?.action))).toBe(false);
+  w.unmount();
+});
+
+it("keeps estimates separate from measured free-space changes", async () => {
+  const history = [
+    { ...data.history[0], estimate: 2097152, freed: -1024 },
+    { ...data.history[0], path: "D:/unknown", estimate: 1024, freed: null },
+  ];
+  call.mockResolvedValueOnce({ ...data, history, items: [] });
+  const { w, click } = await screen();
+  await click("回收记录");
+  expect(w.text()).toContain("预计释放 2.0 MiB");
+  expect(w.text()).toContain("−1.0 KiB");
+  expect(w.text()).toContain("未测量");
+  w.unmount();
+});
