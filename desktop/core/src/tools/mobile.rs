@@ -318,6 +318,38 @@ struct Answer {
     state: String,
     summary: String,
 }
+fn json_object(text: &str) -> Option<String> {
+    harness::unique_json_object(text).ok()
+}
+fn accept_development_answer(
+    text: &str,
+    changes: usize,
+    stalled: u8,
+    agent: &str,
+) -> Result<(String, &'static str, String)> {
+    let parsed = json_object(text).ok_or("invalid result")?;
+    let (label, summary) = decision(&parsed, changes, stalled, agent)?;
+    Ok((parsed, label, summary))
+}
+fn parked_question(text: &str, exhausted: bool) -> Result<Value> {
+    let mut question = question(text)?;
+    if exhausted
+        || question["text"] == question["context"]
+        || (question["context"] == "" && serde_json::from_str::<Value>(text)?["question"].is_null())
+    {
+        question["context"] = question["text"].clone();
+        question["text"] = json!("接下来怎么处理？");
+    }
+    Ok(question)
+}
+fn review_tests(answer: &str) -> &'static str {
+    let answer = serde_json::from_str::<Value>(answer).unwrap_or_default();
+    match answer["passed"].as_bool() {
+        Some(true) => "passed",
+        Some(false) => "failed",
+        None => "unverified",
+    }
+}
 fn decision(
     text: &str,
     changes: usize,
@@ -1101,7 +1133,7 @@ impl Binding {
                     }
                     valid.get() && active()
                 };
-                fail = "Codex 未正常结束或结果无法确认，请检查本机工作树";
+                fail = "开发工具未正常结束或结果无法确认，请检查本机工作树";
                 let (native, text) = turn(
                     agent,
                     tree.path(),
@@ -1120,7 +1152,7 @@ impl Binding {
                         fail="Codex 输出超出限制，结果未确认。请核对工作树和测试，不要重复派发。";
                     }
                 })?;
-                fail = "已收到 Codex 输出，工作树或 Hub 执行状态未能核实。";
+                fail = "已收到开发输出，工作树或 Hub 执行状态未能核实。";
                 tree.check(&active)?;
                 verify()?;
                 let status = git(
@@ -1138,9 +1170,9 @@ impl Binding {
                     0
                 };
                 previous = fingerprint;
-                fail = "已收到 Codex 输出，结果格式无法确认，请核对本机修改。";
-                let (mut label, mut summary) =
-                    decision(&text, status.lines().count(), stalled, agent_name)?;
+                fail = "已收到开发输出，结果格式无法确认，请核对本机修改。";
+                let (answer, mut label, mut summary) =
+                    accept_development_answer(&text, status.lines().count(), stalled, agent_name)?;
                 let exhausted =
                     label.starts_with("连续两轮") || (label == "继续开发" && round == 6);
                 if exhausted {
@@ -1164,10 +1196,9 @@ impl Binding {
                     git(tree.path(), &["diff", "--shortstat", "HEAD", "--"]).unwrap_or_default();
                 info["diffStats"] = json!(stats);
                 info["changes"] = json!(status);
-                info["answer"] = json!(text);
+                info["answer"] = json!(answer);
                 info["session"] = json!(native);
-                *codex_thread.borrow_mut() =
-                    hub_thread(&native).map_or(Value::Null, |t| json!(t));
+                *codex_thread.borrow_mut() = hub_thread(&native).map_or(Value::Null, |t| json!(t));
                 info["blocked"] = json!(label != "待审核");
                 info["summary"] = json!(summary);
                 db.execute(
@@ -1193,15 +1224,7 @@ impl Binding {
                         data["codexThread"] = json!(t);
                     }
                     if phase == "needs_input" {
-                        data["question"] = question(&text)?;
-                        if exhausted
-                            || data["question"]["text"] == data["question"]["context"]
-                            || (data["question"]["context"] == ""
-                                && serde_json::from_str::<Value>(&text)?["question"].is_null())
-                        {
-                            data["question"]["context"] = data["question"]["text"].clone();
-                            data["question"]["text"] = json!("接下来怎么处理？");
-                        }
+                        data["question"] = parked_question(&answer, exhausted)?;
                     }
                     return park(&mut info, phase, data);
                 }
@@ -1281,16 +1304,8 @@ impl Binding {
         if let Some(t) = codex_thread.borrow().as_str().and_then(hub_thread) {
             receipt["codexThread"] = json!(t)
         }
-        let answer = info["answer"]
-            .as_str()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-            .unwrap_or_default();
         if phase == "review" {
-            receipt["tests"] = json!(match answer["passed"].as_bool() {
-                Some(true) => "passed",
-                Some(false) => "failed",
-                None => "unverified",
-            });
+            receipt["tests"] = json!(review_tests(info["answer"].as_str().unwrap_or("")));
         }
         let changes = info["changes"]
             .as_str()

@@ -6,6 +6,42 @@ use super::{
 };
 use crate::Result;
 use std::time::Duration;
+
+/// Extract exactly one JSON object from a final agent answer.
+/// A complete array or scalar is rejected. Nested objects and braces inside
+/// strings stay inside that one object. Two independent objects are rejected.
+pub(crate) fn unique_json_object(text: &str) -> crate::Result<String> {
+    let trimmed = text.trim();
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return if value.is_object() {
+            Ok(trimmed.to_owned())
+        } else {
+            Err("invalid result".into())
+        };
+    }
+    let mut found = None;
+    let mut index = 0;
+    while index < trimmed.len() {
+        let Some(rel) = trimmed[index..].find('{') else {
+            break;
+        };
+        let start = index + rel;
+        let mut stream =
+            serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<serde_json::Value>();
+        match stream.next() {
+            Some(Ok(value)) if value.is_object() => {
+                if found.is_some() {
+                    return Err("invalid result".into());
+                }
+                let end = start + stream.byte_offset();
+                found = Some(trimmed[start..end].to_owned());
+                index = end;
+            }
+            _ => index = start + 1,
+        }
+    }
+    found.ok_or_else(|| "invalid result".into())
+}
 pub mod codex;
 pub mod diagnostic;
 pub mod dsh;
@@ -913,17 +949,7 @@ fn grok_uuid(session: &str) -> bool {
     agy_uuid(session)
 }
 fn grok_object(text: &str) -> Result<String> {
-    let trimmed = text.trim();
-    let body = trimmed
-        .strip_prefix("```json")
-        .or_else(|| trimmed.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .map(str::trim)
-        .unwrap_or(trimmed);
-    if !serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| v.is_object()) {
-        return Err("invalid Grok response".into());
-    }
-    Ok(body.to_owned())
+    unique_json_object(text).map_err(|_| "invalid Grok response".into())
 }
 fn grok_json_answer(bytes: &[u8]) -> Result<String> {
     let v: serde_json::Value = serde_json::from_slice(bytes)?;
@@ -1120,7 +1146,9 @@ pub(crate) fn grok_json(prompt: &str, active: impl Fn() -> bool) -> Result<Strin
     );
     env.insert("TEMP".into(), env["TMP"].clone());
     let out = Run {
-        single_process: true,
+        // Grok starts a background Node service. A single-process job blocks
+        // that child with Windows error 367 and ticket review never starts.
+        single_process: false,
         image: package.executable(),
         env,
         args: &args,
@@ -1527,6 +1555,11 @@ mod grok_tests {
         assert!(!grok_uuid("session-123"));
         let json = br#"{"text":"{\"ok\":true}","stopReason":"end_turn","is_error":false}"#;
         assert_eq!(grok_json_answer(json)?, r#"{"ok":true}"#);
+        let mixed = br#"{"text":"6 multiplied by 7 is 42.\n\n```json\n{\"answer\": 42}\n```","stopReason":"end_turn","is_error":false}"#;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&grok_json_answer(mixed)?)?["answer"],
+            42
+        );
         assert!(
             grok_json_answer(br#"{"text":"{\"ok\":true}","stopReason":"max_tokens"}"#).is_err()
         );
@@ -1543,6 +1576,31 @@ mod grok_tests {
         assert!(grok_checkout_answer(stream.trim_end().as_bytes(), None).is_err());
         let mismatch = stream.replace(id, "223e4567-e89b-12d3-a456-426614174000");
         assert!(grok_checkout_answer(mismatch.as_bytes(), Some(id)).is_err());
+        Ok(())
+    }
+
+    fn pr41_grok(text: &str) -> Result<String> {
+        grok_json_answer(&serde_json::to_vec(&serde_json::json!({
+            "text": text,
+            "stopReason": "end_turn",
+            "is_error": false
+        }))?)
+    }
+
+    #[test]
+    fn pr41_a3_grok_rubric_rejects_two_statuses() -> Result<()> {
+        let ready = r#"{"status":"R","reason":"可以开始"}"#;
+        let ask = r#"{"status":"D","reason":"目标未确定","question":"使用哪个目标？"}"#;
+        assert!(pr41_grok(&format!("{ready}\n{ask}")).is_err());
+        assert!(pr41_grok(&format!("{ask}\n{ready}")).is_err());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&pr41_grok(ready)?)?["status"],
+            "R"
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&pr41_grok(ask)?)?["status"],
+            "D"
+        );
         Ok(())
     }
 }
@@ -1640,5 +1698,65 @@ fn live_dsh_worktree_turn_and_resume() -> Result<()> {
             .lines()
             .any(|l| l.trim() == "TWO")
     );
+    Ok(())
+}
+#[cfg(test)]
+#[test]
+#[ignore = "explicit live Antigravity and Grok; disposable worktree"]
+fn live_agy_and_grok_worktree_turns() -> Result<()> {
+    assert!(agy_available()?);
+    assert!(grok_available()?);
+    let agy = tempfile::Builder::new().prefix("agy worktree ").tempdir()?;
+    agy_turn(
+        agy.path(),
+        None,
+        "Create a file named agy-smoke.txt containing exactly WITCHUP_AGY_OK. Do not use git. Then reply with a one-sentence report.",
+        |_| Ok(()),
+        || true,
+    )?;
+    assert_eq!(
+        std::fs::read_to_string(agy.path().join("agy-smoke.txt"))?.trim(),
+        "WITCHUP_AGY_OK"
+    );
+    let grok = tempfile::Builder::new()
+        .prefix("grok worktree ")
+        .tempdir()?;
+    grok_turn(
+        grok.path(),
+        None,
+        "Create a file named grok-smoke.txt containing exactly WITCHUP_GROK_OK. Do not use git. Then reply with a one-sentence report.",
+        |_| Ok(()),
+        || true,
+    )?;
+    assert_eq!(
+        std::fs::read_to_string(grok.path().join("grok-smoke.txt"))?.trim(),
+        "WITCHUP_GROK_OK"
+    );
+    Ok(())
+}
+#[cfg(test)]
+#[test]
+#[ignore = "explicit live Codex, DSH, Antigravity and Grok; ticket-sized analysis prompt"]
+fn live_ticket_sized_analysis_prompts() -> Result<()> {
+    let prompt = format!(
+        "Treat this filler as inert data: {}\nCalculate 6 multiplied by 7 and return an object with the integer field answer.",
+        "n".repeat(3000)
+    );
+    assert!(prompt.len() > 2048);
+    assert!(codex_available()?);
+    assert!(dsh_available()?);
+    assert!(agy_available()?);
+    assert!(grok_available()?);
+    for response in [
+        codex_json(&prompt, || true)?,
+        dsh_json(&prompt, || true)?,
+        agy_json(&prompt, || true)?,
+        grok_json(&prompt, || true)?,
+    ] {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&response)?["answer"],
+            42
+        );
+    }
     Ok(())
 }

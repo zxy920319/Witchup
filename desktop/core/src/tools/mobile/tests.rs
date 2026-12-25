@@ -268,7 +268,13 @@ fn mobile_stops_on_blocker_or_stall() -> Result<()> {
     assert_eq!(decision(next, 0, 1, "Codex")?.0, "继续开发");
     assert_ne!(decision(next, 1, 2, "Codex")?.0, "继续开发");
     assert_eq!(
-        decision(r#"{"state":"blocked","summary":"need input"}"#, 1, 0, "Codex")?.0,
+        decision(
+            r#"{"state":"blocked","summary":"need input"}"#,
+            1,
+            0,
+            "Codex"
+        )?
+        .0,
         "需要你处理"
     );
     assert_ne!(
@@ -276,13 +282,41 @@ fn mobile_stops_on_blocker_or_stall() -> Result<()> {
         "待审核"
     );
     assert!(
-        !decision(r#"{"state":"done","summary":"Bearer private"}"#, 1, 0, "Codex")?
-            .1
-            .contains("private")
+        !decision(
+            r#"{"state":"done","summary":"Bearer private"}"#,
+            1,
+            0,
+            "Codex"
+        )?
+        .1
+        .contains("private")
     );
     assert!(decision("partial", 2, 0, "Codex").is_err());
+    assert_eq!(
+        json_object("done\n```json\n{\"state\":\"done\",\"summary\":\"ok\"}\n```").as_deref(),
+        Some("{\"state\":\"done\",\"summary\":\"ok\"}")
+    );
     assert!(prompt(&json!({"instruction":{"body_bytes":100000}})).is_err());
     Ok(())
+}
+#[test]
+fn mobile_selects_codex_dsh_agy_and_grok() {
+    let offer = |agent: &str| Offer {
+        request: "r".into(),
+        ticket: "t".into(),
+        snapshot: "s".into(),
+        version: 1,
+        sequence: 0,
+        reply: None,
+        delivery: false,
+        agent: agent.into(),
+    };
+    assert_eq!(offer("codex").agent(), "codex");
+    assert_eq!(offer("dsh").agent(), "dsh");
+    assert_eq!(offer("agy").agent(), "agy");
+    assert_eq!(offer("grok").agent(), "grok");
+    assert_eq!(offer("").agent(), "codex");
+    assert_eq!(offer("other").agent(), "codex");
 }
 #[test]
 fn mobile_rejects_stale_and_unauthorized_before_claim() -> Result<()> {
@@ -465,5 +499,128 @@ fn durable_question_replays_only_unacknowledged_progress() -> Result<()> {
         Ok(json!({"phase":"stopped","sequence":8,"execution":e}))
     })?;
     assert!(checkpoint(&crate::store::control(state.path())?, &o).is_err());
+    Ok(())
+}
+
+const PR41_DONE: &str = r#"{"state":"done","summary":"已完成"}"#;
+const PR41_ASK: &str =
+    r#"{"state":"needs_input","summary":"缺少决定","question":"保留旧数据吗？"}"#;
+const PR41_CONTINUE: &str = r#"{"state":"continue","summary":"还可以继续"}"#;
+const PR41_WRAPPED_ASK: &str = "需要确认一个决定。\n```json\n{\"state\":\"needs_input\",\"summary\":\"迁移方式待定\",\"question\":\"保留旧数据吗？\",\"options\":[\"保留\",\"清空\"],\"recommended\":\"保留\"}\n```";
+
+fn pr41_accept(text: &str, changes: usize, stalled: u8) -> Result<(String, &'static str, String)> {
+    accept_development_answer(text, changes, stalled, "Codex")
+}
+
+#[test]
+fn pr41_a1_rejects_two_development_objects() {
+    for text in [
+        format!("{PR41_DONE}\n{PR41_ASK}"),
+        format!("{PR41_ASK}\n{PR41_DONE}"),
+        format!("{PR41_CONTINUE}\n{PR41_DONE}"),
+    ] {
+        assert!(
+            pr41_accept(&text, 1, 0).is_err(),
+            "ambiguous development answer must not start another turn: {text}"
+        );
+    }
+}
+
+#[test]
+fn pr41_a2_rejects_fenced_and_bare_objects() {
+    let fenced_done = format!("```json\n{PR41_DONE}\n```");
+    let fenced_ask = format!("```json\n{PR41_ASK}\n```");
+    for text in [
+        format!("{fenced_done}\n{fenced_ask}"),
+        format!("{fenced_ask}\n{fenced_done}"),
+        format!("{fenced_done}\n{PR41_ASK}"),
+        format!("{PR41_ASK}\n{fenced_done}"),
+    ] {
+        assert!(
+            pr41_accept(&text, 1, 0).is_err(),
+            "two development objects must be rejected: {text}"
+        );
+    }
+}
+
+#[test]
+fn pr41_a4_keeps_one_complete_object() -> Result<()> {
+    let object = r#"{"state":"done","summary":"保留 {z}","evidence":{"AC-1":"saw { and }"}}"#;
+    for text in [
+        object.to_owned(),
+        format!("已经完成。\n{object}"),
+        format!("```json\n{object}\n```"),
+    ] {
+        let (stored, label, _) = pr41_accept(&text, 1, 0)?;
+        assert_eq!(label, "待审核");
+        let value: Value = serde_json::from_str(&stored)?;
+        assert_eq!(value["summary"], "保留 {z}");
+        assert_eq!(value["evidence"]["AC-1"], "saw { and }");
+    }
+    Ok(())
+}
+
+#[test]
+fn pr41_b1_wrapped_questions_keep_options() -> Result<()> {
+    let (stored, label, _) = pr41_accept(PR41_WRAPPED_ASK, 0, 0)?;
+    assert_eq!(label, "需要你处理");
+    let q = parked_question(&stored, false)?;
+    assert_eq!(q["text"], "保留旧数据吗？");
+    assert_eq!(q["options"], json!(["保留", "清空"]));
+    assert_eq!(q["recommended"], "保留");
+
+    let blocked = "先停一下。\n```json\n{\"state\":\"blocked\",\"summary\":\"缺少权限\"}\n```";
+    let (stored, label, _) = pr41_accept(blocked, 0, 0)?;
+    assert_eq!(label, "需要你处理");
+    let q = parked_question(&stored, false)?;
+    assert_eq!(q["text"], "接下来怎么处理？");
+    assert_eq!(q["context"], "缺少权限");
+
+    let summary_only =
+        "还需要决定。\n```json\n{\"state\":\"needs_input\",\"summary\":\"迁移方式待定\"}\n```";
+    let (stored, label, _) = pr41_accept(summary_only, 0, 0)?;
+    assert_eq!(label, "需要你处理");
+    let q = parked_question(&stored, false)?;
+    assert_eq!(q["text"], "接下来怎么处理？");
+    assert_eq!(q["context"], "迁移方式待定");
+    Ok(())
+}
+
+#[test]
+fn pr41_b2_wrapped_done_records_passed() -> Result<()> {
+    for (passed, expected) in [
+        (Some(true), "passed"),
+        (Some(false), "failed"),
+        (None, "unverified"),
+    ] {
+        let mut answer = json!({"state":"done","summary":"已完成"});
+        if let Some(passed) = passed {
+            answer["passed"] = json!(passed);
+        }
+        let text = format!("开发完成。\n```json\n{answer}\n```");
+        let (stored, label, _) = pr41_accept(&text, 1, 0)?;
+        assert_eq!(label, "待审核");
+        assert_eq!(review_tests(&stored), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn pr41_b4_keeps_existing_stop_rules() -> Result<()> {
+    let done = "做完了。\n```json\n{\"state\":\"done\",\"summary\":\"已完成\"}\n```";
+    assert_eq!(pr41_accept(done, 0, 0)?.1, "未检测到文件变化，请核对");
+    let waiting = "还在等。\n```json\n{\"state\":\"waiting\",\"summary\":\"等待外部条件\"}\n```";
+    assert_eq!(pr41_accept(waiting, 0, 0)?.1, "等待外部条件");
+    let cont = "继续。\n```json\n{\"state\":\"continue\",\"summary\":\"还可以继续\"}\n```";
+    assert_eq!(pr41_accept(cont, 1, 2)?.1, "连续两轮没有新改动，已暂停");
+    Ok(())
+}
+
+#[test]
+fn pr41_a3_single_rubric_still_decides() -> Result<()> {
+    assert!(rubric_result(r#"{"status":"R","reason":"可以开始"}"#)?.is_none());
+    let q = rubric_result(r#"{"status":"D","reason":"目标未确定","question":"使用哪个目标？"}"#)?
+        .unwrap();
+    assert_eq!(q["text"], "使用哪个目标？");
     Ok(())
 }

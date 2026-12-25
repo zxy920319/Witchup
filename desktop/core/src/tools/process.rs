@@ -26,6 +26,31 @@ pub(super) mod dsh_env;
 #[cfg(test)]
 mod lpac;
 
+pub(super) fn stdin_limit(image: &Path, args: &[&str]) -> usize {
+    if image.ends_with("codex.exe")
+        && args.contains(&"exec")
+        && ((args.contains(&"workspace-write") && !args.contains(&"--ephemeral"))
+            || (args.contains(&"read-only") && args.contains(&"--ephemeral")))
+    {
+        65536
+    } else if image.ends_with("DeepSeek Harness.exe") && args.contains(&"headless") {
+        // Worktree turns use workspace-write. Ticket rubric uses the pinned
+        // read-only analysis route, whose prompt already exceeds 2048 bytes.
+        131072
+    } else if image.ends_with("agy.exe")
+        && args.contains(&"--input-format")
+        && args.contains(&"stream-json")
+    {
+        131072
+    } else if image.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n.eq_ignore_ascii_case("witchup.exe") || n.eq_ignore_ascii_case("wumode.exe")
+    }) && args.last() == Some(&"complete")
+    {
+        65536
+    } else {
+        2048
+    }
+}
 pub(super) fn environment(home: &Path) -> Result<BTreeMap<String, String>> {
     let mut env = BTreeMap::new();
     for k in ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PROGRAMDATA"] {
@@ -249,9 +274,38 @@ fn exact_model_catalog_notice() {
         assert_ne!(classify(text.as_bytes()), Diagnostic::CatalogLoaded)
     }
 }
+#[cfg(test)]
+#[test]
+fn grok_windows_sandbox_notice_is_informational() {
+    let notice = "warning: sandbox could not be applied: this build has no sandbox enforcement for this platform; child processes only get proxy settings that refuse the network. The 'read-only' profile is not in effect.\ngrok: still waiting for Grok's background service to start (5s)\n";
+    assert_eq!(classify(notice.as_bytes()), Diagnostic::None);
+    assert_eq!(classify(b"sandbox denied write\n"), Diagnostic::Sandbox);
+}
+fn grok_windows_notice(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let mut saw = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line
+            == "warning: sandbox could not be applied: this build has no sandbox enforcement for this platform; child processes only get proxy settings that refuse the network. The 'read-only' profile is not in effect."
+            || line.starts_with("grok: still waiting for Grok's background service to start")
+        {
+            saw = true;
+            continue;
+        }
+        return false;
+    }
+    saw
+}
 fn classify(bytes: &[u8]) -> Diagnostic {
     if catalog_loaded(bytes) {
         return Diagnostic::CatalogLoaded;
+    }
+    if grok_windows_notice(bytes) {
+        return Diagnostic::None;
     }
     let s = String::from_utf8_lossy(bytes).to_ascii_lowercase();
     if s.is_empty() {
@@ -402,26 +456,7 @@ impl Run<'_> {
             return Err("wrong transfer target".into());
         }
         if !live()
-            || self.input.len()
-                > if self.image.ends_with("codex.exe")
-                    && self.args.contains(&"exec")
-                    && ((self.args.contains(&"workspace-write")
-                        && !self.args.contains(&"--ephemeral"))
-                        || (self.args.contains(&"read-only") && self.args.contains(&"--ephemeral")))
-                {
-                    65536
-                } else if self.image.ends_with("DeepSeek Harness.exe")
-                    && self.args.contains(&"headless")
-                    && self.args.contains(&"workspace-write")
-                {
-                    131072
-                } else if self.image.ends_with("witchup.exe")
-                    && self.args.last() == Some(&"complete")
-                {
-                    65536
-                } else {
-                    2048
-                }
+            || self.input.len() > stdin_limit(self.image, self.args)
             || !self.cwd.is_absolute()
             || !self.image.is_absolute()
         {
@@ -845,6 +880,112 @@ mod tests {
                 .is_err()
         );
         assert!(run(&[0; 2049], 100).execute(|_| panic!(), || true).is_err());
+        Ok(())
+    }
+    #[test]
+    fn hosted_turns_accept_ticket_sized_prompts() {
+        let dsh = Path::new(r"C:\Program Files\DeepSeek Harness\DeepSeek Harness.exe");
+        let agy = Path::new(r"C:\Users\dev\AppData\Local\agy\bin\agy.exe");
+        let grok = Path::new(r"C:\Users\dev\.grok\bin\grok.exe");
+        let codex = Path::new(r"C:\Users\dev\AppData\Local\OpenAI\Codex\bin\codex.exe");
+        let client = Path::new(r"C:\Users\dev\.local\bin\witchup.exe");
+        let other = Path::new(r"C:\Users\dev\tool.exe");
+        assert_eq!(
+            stdin_limit(
+                dsh,
+                &[
+                    "--profile",
+                    "headless",
+                    "--permission-mode",
+                    "read-only",
+                    "-"
+                ]
+            ),
+            131072
+        );
+        assert_eq!(
+            stdin_limit(
+                dsh,
+                &[
+                    "--profile",
+                    "headless",
+                    "--permission-mode",
+                    "workspace-write",
+                    "-"
+                ]
+            ),
+            131072
+        );
+        assert_eq!(
+            stdin_limit(
+                agy,
+                &[
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "--sandbox"
+                ]
+            ),
+            131072
+        );
+        assert_eq!(
+            stdin_limit(
+                codex,
+                &["exec", "--ephemeral", "--sandbox", "read-only", "-"]
+            ),
+            65536
+        );
+        assert_eq!(
+            stdin_limit(codex, &["exec", "--sandbox", "workspace-write", "-"]),
+            65536
+        );
+        assert_eq!(stdin_limit(client, &["complete"]), 65536);
+        assert_eq!(stdin_limit(grok, &["--prompt-file", "prompt.txt"]), 2048);
+        assert_eq!(stdin_limit(agy, &["--help"]), 2048);
+        assert_eq!(stdin_limit(other, &["exec"]), 2048);
+        assert!(stdin_limit(dsh, &["--profile", "headless", "-"]) > 8637);
+        assert!(
+            stdin_limit(
+                agy,
+                &[
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json"
+                ]
+            ) > 8637
+        );
+    }
+    #[test]
+    fn hosted_environment_omits_session_and_device_secrets() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let env = environment(home.path())?;
+        for key in [
+            "CODEX_THREAD_ID",
+            "WITCHUP_SESSION_ID",
+            "WUMODE_SESSION_ID",
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "DSH_SESSION_ID",
+            "WITCHUP_DSH_SESSION",
+            "DEEPSEEK_API_KEY",
+        ] {
+            assert!(!env.contains_key(key), "{key}");
+        }
+        assert_eq!(
+            env.keys().cloned().collect::<Vec<_>>(),
+            [
+                "APPDATA",
+                "LOCALAPPDATA",
+                "PATH",
+                "PROGRAMDATA",
+                "SYSTEMROOT",
+                "TEMP",
+                "TMP",
+                "USERPROFILE",
+                "WINDIR"
+            ]
+        );
         Ok(())
     }
 }

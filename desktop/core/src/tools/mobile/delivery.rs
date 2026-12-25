@@ -492,6 +492,33 @@ impl Binding {
     }
 }
 #[test]
+fn pr41_b3_wrapped_delivery_keeps_evidence_checks() -> Result<()> {
+    let ticket = json!({"type":"code","definition":{"acceptance":[{"id":"AC-1"}]}});
+    let complete = json!({"state":"done","summary":"已完成","passed":true,"files":["first.txt"],"evidence":{"AC-1":"verified first"}});
+    let (stored, label, _) = accept_development_answer(
+        &format!("可以交付。\n```json\n{complete}\n```"),
+        1,
+        0,
+        "Codex",
+    )?;
+    assert_eq!(label, "待审核");
+    assert!(evidence(&ticket, &serde_json::from_str(&stored)?).is_ok());
+
+    let mut missing = complete.clone();
+    missing["evidence"] = json!({});
+    let (stored, _, _) =
+        accept_development_answer(&format!("```json\n{missing}\n```"), 1, 0, "Codex")?;
+    assert!(evidence(&ticket, &serde_json::from_str(&stored)?).is_err());
+
+    let mut failed = complete;
+    failed["passed"] = json!(false);
+    let (stored, _, _) =
+        accept_development_answer(&format!("```json\n{failed}\n```"), 1, 0, "Codex")?;
+    assert!(evidence(&ticket, &serde_json::from_str(&stored)?).is_err());
+    Ok(())
+}
+
+#[test]
 fn incomplete_evidence_never_publishes() {
     let t = json!({"type":"code","definition":{"acceptance":[{"id":"AC-1"}],"goal":"test"}});
     let mut a = json!({"state":"done","passed":true,"evidence":{"AC-1":"ok"}});
@@ -574,9 +601,10 @@ fn draft_and_merge_receipt_in_disposable_checkout() -> Result<()> {
     );
     std::fs::write(tree.path().join("first.txt"), "first\n")?;
     let ctx = json!({"execution_id":e,"ticket_key":"TEST-001","row_version":3,"state":"in_progress","assigned_to_caller":true,"ticket_id":o.ticket,"snapshot_id":o.snapshot,"device_id":b.device,"context":{"leaf":true,"ready":true,"dependencies":[],"repository":{"canonical_url":remote,"integration_branch":"main"},"ticket":{"project_id":b.project,"id":o.ticket,"title":"fixture","type":"code","target_branch":"main","work_branch":branch,"definition":{"acceptance":[{"id":"AC-1"}]}}}});
-    let answer = json!({"passed":true,"state":"done","files":["first.txt"],"evidence":{"AC-1":"verified first"}});
-    let mut info =
-        json!({"version":3,"answer":answer.to_string(),"summary":"result","branch":branch});
+    let answer = json!({"passed":true,"state":"done","summary":"已完成 first.txt","files":["first.txt"],"evidence":{"AC-1":"verified first"}});
+    let wrapped = format!("开发完成。\n```json\n{answer}\n```");
+    let (stored, _, _) = accept_development_answer(&wrapped, 1, 0, "Codex")?;
+    let mut info = json!({"version":3,"answer":stored,"summary":"result","branch":branch});
     info["packet"] = draft_with(
         &b,
         &tree,
