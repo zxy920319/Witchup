@@ -77,7 +77,6 @@ pub fn load(d: Arc<Desktop>) {
         j.schedule_error = tasks.is_none();
         for task in tasks.unwrap_or_default() {
             let host = Arc::new(Desktop {
-                observer: Default::default(),
                 editor: Default::default(),
                 local_task: Default::default(),
                 dir: d.dir.clone(),
@@ -163,7 +162,7 @@ pub fn batch_start(state: State<Arc<Desktop>>, window: tauri::WebviewWindow, lim
     }
     let d = state.inner().clone();
     let mut j = d.job.lock().unwrap();
-    if j.paused || j.draining() || j.quitting || j.backup_review_stop.is_some() || j.delegated() {
+    if j.paused || j.draining() || j.quitting || j.delegated() {
         return false;
     }
     if j.batch.iter().any(|slot| {

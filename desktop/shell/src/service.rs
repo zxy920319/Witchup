@@ -27,7 +27,7 @@ impl Ticket {
     }
 }
 fn call(j: &mut Job, frame: &[u8]) -> Reply {
-    let busy = j.grant.is_some() || j.backup_review_stop.is_some() || j.quitting;
+    let busy = j.grant.is_some() || j.quitting;
     j.service.call(frame, busy)
 }
 pub(super) fn listen(d: Arc<Desktop>) {

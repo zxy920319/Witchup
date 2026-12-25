@@ -33,7 +33,7 @@ pub fn directory(tmp: &tempfile::TempDir) -> wumode_core::Result<std::path::Path
     let dir = std::env::temp_dir().join(format!("witchup-smoke-{id}"));
     if std::env::args_os().any(|a| a == "--desktop-proposal") {
         std::fs::create_dir(&dir)?;
-    } else if !std::env::args_os().any(|a| a == "--restore-test" || a == "--backup-review-smoke")
+    } else if !std::env::args_os().any(|a| a == "--restore-test")
         || !dir.join("wumode.db").is_file()
     {
         return Err("missing smoke database".into());
@@ -390,7 +390,7 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> wumode_core::Re
         }) {
             return Ok(94);
         }
-        if !backup_review_only(&w)? {
+        if !removed_tools_only(&w)? {
             return Ok(98);
         }
         let rows = wumode_core::page(&state.dir, first.id, "file with spaces", 0)?;
@@ -547,7 +547,6 @@ fn monitor_exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> wumode_core::Re
             activity.querySelector('summary')?.click();
             if (activity.open) {
                 const historyButton = document.querySelector('aside [data-history]');
-                historyButton.closest('details').open = true;
                 historyButton.click();
             }
         }
@@ -822,25 +821,18 @@ fn rebuild_during_scan(
 
 // Only the explicitly selected disposable smoke build drives the real buttons.
 
-fn backup_review_only(w: &tauri::WebviewWindow) -> wumode_core::Result<bool> {
+fn removed_tools_only(w: &tauri::WebviewWindow) -> wumode_core::Result<bool> {
     w.eval(r#"(() => {
-        location.hash = 'staging';
-        window.__TAURI_INTERNALS__.invoke('stage_copy').then(
-          () => location.hash = 'unexpected-command',
-          error => {
-            if (/not found/i.test(String(error)) && !document.querySelector('[data-staging]')) {
-              document.querySelector('[data-backups]')?.click();
-              location.hash = 'command-removed';
-            }
-          }
-        );
+        const rail = document.querySelector('aside.wu-rail');
+        const gone = ['data-backups', 'data-apps', 'data-environment', 'data-observe'];
+        const kept = ['data-history', 'data-processes', 'data-report'];
+        if (!rail || gone.some(name => rail.querySelector('[' + name + ']')) ||
+            Array.from(rail.querySelectorAll('details')).some(d => d.textContent?.includes('更多本机工具')) ||
+            !kept.every(name => rail.querySelector(':scope > [' + name + ']'))) return;
+        location.hash = 'removed-tools';
     })()"#)?;
     Ok(until(|| {
-        let _ = w.eval(r#"if(location.hash === '#command-removed' &&
-            document.querySelector('[data-backup-check]') &&
-            !document.querySelector('[data-stage-cache], [data-stage-checkout]') &&
-            !document.body.textContent.includes('选择源和目标')) location.hash='backups'"#);
-        w.url().is_ok_and(|s| s.fragment() == Some("backups"))
+        w.url().is_ok_and(|s| s.fragment() == Some("removed-tools"))
     }))
 }
 
@@ -888,9 +880,6 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> wumode_core::Result<i32
         }){return Ok(170)}
         if plan::restore(&d.dir)?.is_some() || history(&d.dir)?.len()!=3{return Ok(171)}
         return Ok(0)
-    }
-    if std::env::args_os().skip(1).eq(["--backup-review-smoke"]) {
-        return Ok(if backup_review_only(&w)? { 0 } else { 98 });
     }
     let reveal=std::env::args_os().skip(1).eq(["--space-reveal"]);
     if reveal || std::env::args_os().skip(1).eq(["--space-smoke"]) {
@@ -1227,15 +1216,7 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> wumode_core::Result<i32
     }) {
         return Ok(94);
     }
-    w.eval("document.querySelector('[data-environment]')?.click()")?;
-    if !until(|| {
-        let _=w.eval("if(document.querySelector('[data-env-review]')&&document.querySelector('[data-sync-skill]')&&document.querySelectorAll('main nav button').length===8)location.hash='environment-idle'");
-        w.url()
-            .is_ok_and(|s| s.fragment() == Some("environment-idle"))
-    }) {
-        return Ok(114);
-    }
-    if !backup_review_only(&w)? {
+    if !removed_tools_only(&w)? {
         return Ok(98);
     }
     let rows = wumode_core::page(&state.dir, first.id, "file with spaces", 0)?;
@@ -1411,13 +1392,6 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> wumode_core::Result<i32
     }) {
         return Ok(105);
     }
-    w.eval("document.querySelector('[data-apps]')?.click()")?;
-    if !until(|| {
-        let _=w.eval("if(document.querySelector('main h1')?.innerText==='安装清单' && document.querySelector('main')?.innerText.includes('读取清单') && !document.querySelector('main table'))location.hash='apps-idle'");
-        w.url().is_ok_and(|s| s.fragment() == Some("apps-idle"))
-    }) {
-        return Ok(106);
-    }
     w.eval("document.querySelector('aside button')?.click()")?;
     if !until(|| {
         let _=w.eval("var panelChoice=document.querySelector('[data-scan-choices]');if(panelChoice){panelChoice.open=true;if(panelChoice.querySelector('.choice')?.innerText.includes('sample'))location.hash='saved-root'}");
@@ -1487,18 +1461,6 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> wumode_core::Result<i32
         w.url().is_ok_and(|s| s.fragment() == Some("patrol-ready"))
     }) {
         return Ok(117);
-    }
-    w.eval("document.querySelector('[data-observe]')?.click()")?;
-    if !until(|| {
-        let _=w.eval(r#"(() => {
-            const main=document.querySelector('main');
-            if(!main||main.querySelector('article'))return;
-            if(main.querySelector('[data-list]'))main.querySelector('button').click();
-            else if(main.querySelector('[data-open]')?.disabled&&main.querySelector('input')?.checked===false)location.hash='home-disabled';
-        })()"#);
-        w.url().is_ok_and(|s| s.fragment() == Some("home-disabled"))
-    }) {
-        return Ok(125);
     }
     w.eval("document.querySelector('[data-editor]')?.click()")?;
     if !until(|| {

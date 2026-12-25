@@ -36,8 +36,6 @@ const emit = defineEmits<{
   settings: [];
   saved: [];
   scope: [];
-  tools: [];
-  environment: [];
   tab: [string];
   quick: [];
   models: [boolean];
@@ -581,15 +579,6 @@ async function use(indices: number[], save: boolean) {
         @click="query = ''"
       >
         清除
-      </button>
-      <button v-if="tab === 'cache'" @click="emit('tools')">
-        查看安装清单
-      </button>
-      <button
-        v-if="['skills', 'plugins', 'agents', 'mcp'].includes(tab)"
-        @click="emit('environment')"
-      >
-        核对工具环境
       </button>
       <button
         v-if="!store.archived"

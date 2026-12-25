@@ -7,9 +7,7 @@ aside.wu-rail {
 .wu-rail ~ main {
   margin-left: 210px;
 }
-.wu-rail > button,
-.wu-rail details button,
-.wu-rail summary {
+.wu-rail > button {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -30,17 +28,9 @@ aside.wu-rail {
   padding: 0;
   color: #bbafce;
 }
-.wu-rail .selected,
-.wu-rail summary:hover {
+.wu-rail .selected {
   background: #493368;
   color: white;
-}
-.wu-rail details {
-  flex-shrink: 0;
-}
-.wu-rail details button {
-  font-size: 14px;
-  padding-left: 22px;
 }
 .wu-rail .device-foot {
   margin-top: auto;
@@ -392,8 +382,7 @@ aside.wu-rail {
   }
 }
 @media (max-height: 760px) {
-  .wu-rail > button,
-  .wu-rail summary {
+  .wu-rail > button {
     min-height: 34px;
     padding: 5px 10px;
   }

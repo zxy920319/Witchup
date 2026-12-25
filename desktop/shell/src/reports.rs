@@ -388,7 +388,7 @@ fn tick_ready(d: &Arc<Desktop>, idle: bool) {
     }
     {
         let mut j = d.job.lock().unwrap();
-        if j.grant.is_some() || j.backup_review_stop.is_some() || j.quitting || j.paused {
+        if j.grant.is_some() || j.quitting || j.paused {
             return;
         }
         j.patrol.check_at = t + 60;
