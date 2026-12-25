@@ -61,12 +61,15 @@ fn apply(key: &RegKey, cmd: &str, enable: bool) -> io::Result<()> {
     Ok(())
 }
 fn previous(key: &RegKey) -> io::Result<String> {
-    let value: String = key.get_value(NAME)?;
+    let (name, value) = match key.get_value::<String, _>(NAME) {
+        Ok(value) => (NAME, value),
+        Err(_) => (LEGACY_NAME, key.get_value::<String, _>(LEGACY_NAME)?),
+    };
     let path = value
         .strip_prefix('"')
         .and_then(|v| v.strip_suffix('"'))
         .ok_or_else(|| io::Error::other("not quoted"))?;
-    if command(path).as_deref() != Some(&value) || !present(key, NAME, &value)? {
+    if command(path).as_deref() != Some(&value) || !present(key, name, &value)? {
         return Err(io::Error::other("unknown command"));
     }
     Ok(value)
@@ -75,7 +78,11 @@ fn replace(key: &RegKey, old: &str, new: &str) -> io::Result<()> {
     if previous(key)? != old {
         return Err(io::Error::other("changed"));
     }
-    key.delete_value(NAME)?;
+    if key.get_value::<String, _>(NAME).is_ok() {
+        key.delete_value(NAME)?;
+    } else {
+        key.delete_value(LEGACY_NAME)?;
+    }
     apply(key, new, true)
 }
 #[derive(Serialize)]
@@ -156,7 +163,7 @@ fn edit(
         .ok_or("程序路径不适用")?;
     let read = || {
         HKCU.open_subkey_with_flags(RUN, KEY_QUERY_VALUE)
-            .and_then(|key| present(&key, NAME, &cmd))
+            .and_then(|key| login_enabled(&key, &cmd))
             .map_err(|_| "登录项不可用或属于其他安装".to_string())
     };
     let old = if repair && enable == Some(true) {
@@ -215,6 +222,13 @@ fn edit(
     tx.commit().map_err(|_| "设置未确认，请重新读取")?;
     read()
 }
+fn login_enabled(key: &RegKey, cmd: &str) -> io::Result<bool> {
+    if present(key, NAME, cmd)? {
+        return Ok(true);
+    }
+    present(key, LEGACY_NAME, cmd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,10 +319,16 @@ fn current_handler(image: &str) -> wumode_core::Result<&'static str> {
         Ok(if local == effective { local } else { "conflict" })
     };
     let current = check(wumode_core::names::URI_SCHEME)?;
-    if current != "missing" {
+    if current != "verified" {
         return Ok(current);
     }
-    check(wumode_core::names::LEGACY_URI_SCHEME).map_err(Into::into)
+    // The CLI now registers both schemes. Do not report the pair as ready
+    // while legacy links still point at a missing or replaced old client.
+    if check(wumode_core::names::LEGACY_URI_SCHEME)? == "verified" {
+        Ok("verified")
+    } else {
+        Ok("missing")
+    }
 }
 #[tauri::command]
 pub async fn uri_entry(
@@ -321,7 +341,7 @@ pub async fn uri_entry(
  let live=||window.label()=="main"&&window.is_visible().unwrap_or(false)&&crate::product_enabled()&&!cfg!(feature="smoke");
  if !live(){return Err("窗口不可用".to_owned())}
  let _guard=d.candidates.try_lock().map_err(|_|"请稍后再试")?;
- wumode_core::tools::skill_sync::uri_handler(current_handler,register,|p|cleanup::confirm_action(&window,&format!("允许此 CLI 为当前 Windows 用户注册 wumode-core 链接？今后浏览器可请求启动 CLI。本次不打开链接。\n{p}"),windows_sys::w!("确认注册启动器")),live).map_err(|_|"无法核验 CLI 或注册结果，请重新检查。".to_owned())
+  wumode_core::tools::skill_sync::uri_handler(current_handler,register,|p|cleanup::confirm_action(&window,&format!("允许此 CLI 为当前 Windows 用户注册 WuMode / Witchup 链接？今后浏览器可请求启动 CLI。本次不打开链接。\n{p}"),windows_sys::w!("确认注册启动器")),live).map_err(|_|"无法核验 CLI 或注册结果，请重新检查。".to_owned())
  }).await.map_err(|_|"操作中断")?
 }
 #[test]
@@ -374,5 +394,17 @@ fn login_target_distinguishes_disabled_same_other_and_unknown() -> io::Result<()
     assert_eq!(result.registered.as_deref(), Some(other));
     key.set_value(NAME, &"unrecognized")?;
     assert!(inspect_target(&key, current).is_err());
+    key.delete_value(NAME)?;
+    key.set_value(LEGACY_NAME, &command(current).unwrap())?;
+    assert!(login_enabled(&key, &command(current).unwrap())?);
+    assert_eq!(previous(&key)?, command(current).unwrap());
+    assert!(inspect_target(&key, current).unwrap().matches);
+    replace(
+        &key,
+        &command(current).unwrap(),
+        &command(other).unwrap(),
+    )?;
+    assert!(present(&key, NAME, &command(other).unwrap())?);
+    assert!(!present(&key, LEGACY_NAME, &command(other).unwrap())?);
     tx.rollback()
 }

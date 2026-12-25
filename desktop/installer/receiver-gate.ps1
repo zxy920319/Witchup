@@ -29,7 +29,9 @@ function Assert-ReceiverReport([string]$Text, [int]$ExitCode) {
 }
 
 function Assert-TaskReceiver([string]$Directory, $Manifest) {
-    $client = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local\bin\wumode.exe'
+    $bin = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local\bin'
+    $client = Join-Path $bin 'wumode.exe'
+    if (!(Test-Path -LiteralPath $client -PathType Leaf)) { $client = Join-Path $bin 'witchup.exe' }
     if (!(Test-Path -LiteralPath $client -PathType Leaf)) { throw 'CLIENT_NOT_FOUND' }
     $file = [IO.File]::Open($client,'Open','Read','Read')
     try {
