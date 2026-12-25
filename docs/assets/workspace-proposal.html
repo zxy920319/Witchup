@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace 管理 · 交互方案示意</title>
+<style>
+  :root {
+    --ink: #211a30;
+    --muted: #6f667f;
+    --line: #e7e2ef;
+    --purple: #6142b8;
+    --purple-soft: #f1ecfb;
+    --amber: #9a5700;
+    --amber-line: #efd2aa;
+    --amber-soft: #fff6e8;
+    --red: #b33a32;
+  }
+  * { box-sizing: border-box; }
+  html, body { width: 1443px; height: 1030px; margin: 0; overflow: hidden; }
+  body {
+    background:
+      radial-gradient(1100px 520px at 100% -10%, #eee9fa 0%, rgba(238,233,250,0) 62%),
+      #f7f5fb;
+    color: var(--ink);
+    font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .titlebar {
+    height: 44px; background: #24212b; color: #e9e3f2;
+    display: flex; align-items: center; gap: 10px; padding: 0 18px;
+  }
+  .wmark {
+    width: 23px; height: 23px; border-radius: 7px; display: grid; place-items: center;
+    background: linear-gradient(145deg, #7d57dd, #49318e); color: white;
+    font: 800 13px/1 "Segoe UI", sans-serif; letter-spacing: -1px;
+  }
+  .window-name { font-size: 13px; color: #ddd6eb; letter-spacing: .01em; }
+  .win-actions { margin-left: auto; display: flex; align-items: center; gap: 22px; color: #b8b1c6; font-size: 13px; }
+  .page { max-width: 1210px; margin: 0 auto; padding: 26px 0 18px; }
+  header.top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; }
+  .kicker { margin: 0 0 2px; font-size: 12px; font-weight: 700; letter-spacing: .08em; color: var(--purple); }
+  h1 { margin: 0; font-size: 29px; line-height: 1.25; letter-spacing: -.025em; font-weight: 760; }
+  header.top p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  .outline {
+    display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 15px;
+    border: 1px solid #d9d2e6; border-radius: 10px; background: #fff; color: #372f4b;
+    font: 600 13.5px "Microsoft YaHei", sans-serif;
+  }
+  .outline .rotate { font-size: 18px; color: #6d5a9c; line-height: 1; }
+
+  .overview { display: grid; grid-template-columns: 1.28fr 1fr 1fr; gap: 13px; margin-bottom: 13px; }
+  .stat {
+    position: relative; min-height: 104px; padding: 15px 19px 13px; border-radius: 15px;
+    background: #fff; border: 1px solid var(--line);
+  }
+  .stat.attention { background: linear-gradient(135deg, #fffaf1, #fff4e3); border-color: var(--amber-line); }
+  .stat .label { font-size: 12.5px; color: #776c84; font-weight: 600; }
+  .stat.attention .label { color: #8b5a1a; }
+  .stat .main { margin-top: 4px; font-size: 25px; font-weight: 750; letter-spacing: -.02em; line-height: 1.25; font-variant-numeric: tabular-nums; }
+  .stat.attention .main { color: #743f04; }
+  .stat .main small { font-size: 14px; font-weight: 500; letter-spacing: 0; color: #675f77; }
+  .stat .note { margin-top: 2px; font-size: 12px; color: #766d85; }
+  .stat .corner { position: absolute; right: 15px; top: 15px; color: var(--purple); font-size: 12.5px; font-weight: 600; }
+
+  .tabs { display: flex; align-items: stretch; gap: 28px; height: 44px; border-bottom: 1px solid #ded8e9; margin-bottom: 16px; }
+  .tab { display: inline-flex; align-items: center; gap: 7px; padding: 0 2px 11px; color: #6d657c; font-size: 14.5px; font-weight: 600; border-bottom: 3px solid transparent; white-space: nowrap; }
+  .tab.selected { color: var(--purple); border-bottom-color: var(--purple); font-weight: 720; }
+  .count { min-width: 21px; height: 20px; display: inline-grid; place-items: center; padding: 0 6px; border-radius: 99px; background: #e9e2f6; color: #5b418e; font-size: 11.5px; font-weight: 700; }
+  .view-all { margin-left: auto; align-self: center; padding-bottom: 8px; color: #75668f; font-size: 12.5px; text-decoration: none; }
+
+  .workspace { display: grid; grid-template-columns: 389px 1fr; gap: 20px; align-items: start; }
+  .queue { position: relative; padding: 0 3px 0 0; display: flex; flex-direction: column; }
+  .queue-head { display: flex; justify-content: space-between; align-items: center; height: 26px; margin-bottom: 8px; padding: 0 62px 0 2px; color: #51485f; font-size: 12.5px; }
+  .queue-head b { color: #332b44; font-size: 13px; }
+  .queue-head span { color: #81778e; }
+  .group-label { display: flex; align-items: center; gap: 8px; padding: 6px 0 7px; color: var(--amber); font-size: 12.5px; font-weight: 700; }
+  .group-label::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #d18a32; }
+  .carditem {
+    position: relative; background: #fff; border: 1px solid var(--line); border-radius: 14px;
+    padding: 15px 16px 15px 21px; margin-bottom: 11px; min-height: 124px;
+  }
+  .carditem.active { border-color: var(--purple); box-shadow: 0 0 0 2px rgba(97,66,184,.08), 0 10px 26px rgba(52,36,93,.08); }
+  .carditem.active::before { content: ""; position: absolute; left: -1px; top: 16px; bottom: 16px; width: 4px; border-radius: 0 4px 4px 0; background: var(--purple); }
+  .carditem .row { display: flex; gap: 10px; align-items: center; }
+  .carditem h3 { margin: 0; font-size: 16.5px; font-weight: 740; letter-spacing: -.01em; }
+  .pill { display: inline-flex; align-items: center; height: 23px; padding: 0 9px; border-radius: 99px; background: #fff0d9; color: var(--amber); font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+  .carditem .row .pill { margin-left: auto; }
+  .branch { margin-top: 6px; color: #4e465e; font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .carditem .meta { margin-top: 8px; color: #7a7286; font-size: 12px; }
+  .carditem .meta b { color: #494156; font-weight: 650; }
+
+  .detail { position: relative; display: flex; flex-direction: column; padding: 22px 25px 18px; background: #fff; border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 14px 36px rgba(52,36,93,.055); }
+  .detail-head { display: flex; align-items: flex-start; gap: 12px; }
+  .detail-head h2 { margin: 0 0 1px; font-size: 23px; line-height: 1.35; letter-spacing: -.02em; font-weight: 760; }
+  .detail-head .sub { color: #746b82; font-size: 13px; }
+  .detail-head .pill { margin-top: 4px; }
+  .detail-head .open { margin-left: auto; height: 34px; padding: 0 12px; font-size: 12.5px; }
+  .pathline { display: flex; align-items: center; gap: 7px; margin-top: 12px; padding: 8px 11px; border-radius: 8px; background: #f8f6fb; color: #655d75; font: 12.5px/1.4 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; white-space: nowrap; overflow: hidden; }
+  .pathline .copy { margin-left: auto; color: #756693; font: 600 12px "Microsoft YaHei", sans-serif; }
+  .why { margin-top: 18px; }
+  .eyebrow { margin: 0; color: #756b87; font-size: 12px; font-weight: 700; letter-spacing: .04em; }
+  .why h3 { margin: 5px 0 0; color: #282034; font-size: 21.5px; line-height: 1.45; letter-spacing: -.02em; font-weight: 750; }
+  .why h3 span { color: var(--amber); }
+  .facts { display: grid; grid-template-columns: 1.05fr 1fr; gap: 10px; margin-top: 13px; }
+  .fact { padding: 9px 12px; background: #fbf9fd; border: 1px solid #ede8f4; border-radius: 10px; }
+  .fact small { display: block; color: #81778f; font-size: 11.5px; font-weight: 600; }
+  .fact strong { display: block; margin-top: 2px; color: #372f48; font-size: 14px; font-weight: 700; }
+  .fact strong em { font-style: normal; color: #715e96; }
+
+  .ai { position: relative; margin-top: 14px; padding: 13px 16px 12px; border-radius: 14px; border: 1px solid #e2d9f2; background: linear-gradient(135deg, #f8f4ff 0%, #f3eefb 100%); }
+  .ai-head { display: flex; align-items: center; gap: 8px; }
+  .ai-title { font-size: 13.5px; font-weight: 750; color: #493679; }
+  .tiny-pill { display: inline-flex; height: 21px; align-items: center; padding: 0 8px; border-radius: 99px; background: #e8def8; color: #60448f; font-size: 10.5px; font-weight: 700; }
+  .model { margin-left: auto; color: #76678f; font-size: 11.5px; }
+  .ai p { margin: 7px 0 5px; color: #463b5e; font-size: 13.5px; line-height: 1.62; }
+  .ai a { color: #6042a6; font-size: 12.5px; font-weight: 650; text-decoration: none; }
+
+  .impact { margin-top: 14px; padding: 11px 15px 12px; border: 1px solid #ebe5f2; border-radius: 12px; background: #fcfbfd; }
+  .impact-title { margin-bottom: 8px; color: #7c718e; font-size: 11.5px; font-weight: 700; letter-spacing: .04em; }
+  .outcomes { display: grid; grid-template-columns: 1fr 1.05fr 1.22fr; gap: 15px; }
+  .outcome { position: relative; padding-left: 13px; }
+  .outcome::before { content: ""; position: absolute; left: 0; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: #b9aacb; }
+  .outcome.primary::before { background: var(--purple); }
+  .outcome.danger::before { background: #c97069; }
+  .outcome b { display: block; color: #372f48; font-size: 12px; font-weight: 750; }
+  .outcome span { display: block; margin-top: 2px; color: #766c87; font-size: 11.5px; line-height: 1.55; }
+
+  .action-zone { position: relative; margin-top: 14px; padding-top: 14px; border-top: 1px solid #ece7f3; }
+  .action-row { display: flex; align-items: center; gap: 9px; padding-top: 3px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; height: 40px; padding: 0 17px; border: 0; border-radius: 10px; font: 650 13.5px "Microsoft YaHei", sans-serif; white-space: nowrap; }
+  .btn.primary { background: var(--purple); color: white; box-shadow: 0 4px 12px rgba(97,66,184,.2); }
+  .btn.secondary { background: #fff; color: #473663; border: 1px solid #d8d0e7; }
+  .btn.quiet { padding-left: 6px; color: #6b4aa7; background: transparent; }
+  .danger-sep { margin-left: auto; padding-left: 15px; border-left: 1px solid #ded8e8; }
+  .btn.destructive { padding: 0 2px; background: transparent; color: var(--red); font-weight: 650; }
+  .declutter { margin: 8px 0 0; color: #776e86; font-size: 12px; line-height: 1.55; }
+
+  .mark { position: absolute; z-index: 3; display: inline-grid; place-items: center; height: 25px; min-width: 31px; padding: 0 7px; border-radius: 8px; background: #5d3ea9; color: #fff; font: 700 11.5px "Segoe UI", sans-serif; letter-spacing: .03em; box-shadow: 0 3px 8px rgba(57,37,105,.18); }
+  .overview .mark { top: -10px; right: 11px; }
+  .queue > .mark { top: -8px; right: 5px; }
+  .detail > .mark { top: -11px; right: 18px; }
+  .ai > .mark { top: -12px; right: 12px; }
+  .action-zone > .mark { top: -13px; right: 16px; }
+</style>
+</head>
+<body>
+<div class="titlebar">
+  <span class="wmark">W</span>
+  <span class="window-name">Workspace 管理 · WuMode</span>
+  <span class="win-actions"><span>—</span><span>□</span><span>×</span></span>
+</div>
+<div class="page">
+  <header class="top">
+    <div>
+      <p class="kicker">本地工作区</p>
+      <h1>Workspace 管理</h1>
+      <p>最近扫描 12 月 25 日 21:48 · 4 个常用目录 · 6 个仓库</p>
+    </div>
+    <button class="outline"><span class="rotate">↻</span>重新扫描</button>
+  </header>
+
+  <section class="overview">
+    <span class="mark">01</span>
+    <div class="stat attention">
+      <div class="label">现在需要你决定</div>
+      <div class="main">2 项需要你确认</div>
+      <div class="note">先看原因，再决定是保留还是删除。</div>
+    </div>
+    <div class="stat">
+      <div class="label">可以清理</div>
+      <div class="main">8 项 <small>· 约 2.1 MiB</small></div>
+      <div class="note">只处理你勾选的目录。</div>
+    </div>
+    <div class="stat">
+      <div class="label">自动清理</div>
+      <div class="main">已关闭</div>
+      <div class="note">下面的手动清理不受影响。</div>
+      <span class="corner">设置 →</span>
+    </div>
+  </section>
+
+  <nav class="tabs">
+    <span class="tab selected">需要你确认 <span class="count">2</span></span>
+    <span class="tab">可以清理</span>
+    <span class="tab">受保护</span>
+    <span class="tab">回收记录</span>
+    <a class="view-all" href="#">查看全部目录 →</a>
+  </nav>
+
+  <section class="workspace">
+    <div class="queue">
+      <span class="mark">02</span>
+      <div class="queue-head"><b>按「为什么还需要你」分组</b><span>共 2 项 · 534.4 KiB</span></div>
+
+      <div class="group-label">本地还有未提交的改动 · 1 项</div>
+      <article class="carditem active">
+        <div class="row"><h3>Witchup-Assistant</h3><span class="pill">需要确认</span></div>
+        <div class="branch">codex/shared-rp4-mqtt → main</div>
+        <div class="meta"><b>235.1 KiB</b> · 本地状态 53 项变化</div>
+      </article>
+
+      <div class="group-label">本地状态仍有变化 · 1 项</div>
+      <article class="carditem">
+        <div class="row"><h3>Witchup-Messenger</h3><span class="pill">需要确认</span></div>
+        <div class="branch">…ed-rp4-mqtt → main</div>
+        <div class="meta"><b>299.3 KiB</b> · 本地状态 1 项变化</div>
+      </article>
+    </div>
+
+    <article class="detail">
+      <span class="mark">03</span>
+      <div class="detail-head">
+        <div>
+          <h2>Witchup-Assistant</h2>
+          <div class="sub">codex/shared-rp4-mqtt → main</div>
+        </div>
+        <span class="pill">需要确认</span>
+        <button class="outline open">打开文件夹</button>
+      </div>
+      <div class="pathline"><span>…\worktrees\Witchup-Assistant</span><span class="copy">复制完整路径</span></div>
+
+      <div class="why">
+        <p class="eyebrow">为什么还在这里？</p>
+        <h3>还有未提交的文件，<span>自动清理不会动它。</span></h3>
+      </div>
+      <div class="facts">
+        <div class="fact"><small>相对共同祖先</small><strong>36 处变动 · 72 个文件</strong></div>
+        <div class="fact"><small>本地状态</small><strong>53 项变化 · <em>1 个未跟踪文件</em></strong></div>
+      </div>
+
+      <section class="ai">
+        <span class="mark">04</span>
+        <div class="ai-head">
+          <span class="ai-title">AI 参考</span>
+          <span class="tiny-pill">仅为建议</span>
+          <span class="model">qwen3:8b · 本机</span>
+        </div>
+        <p>它可能用于共享 MQTT / Docker 的并行工作，不宜只凭目录位置判断为临时副本。建议先核对，再决定是否保留。</p>
+        <a href="#">查看依据、风险与未知项 ↓</a>
+      </section>
+
+      <div class="impact">
+        <div class="impact-title">结果预览</div>
+        <div class="outcomes">
+          <div class="outcome primary"><b>本次先保留</b><span>不改文件；状态变化时再提醒。</span></div>
+          <div class="outcome"><b>保护此目录</b><span>以后自动跳过它，可随时解除。</span></div>
+          <div class="outcome danger"><b>永久删除</b><span>删除目录及未提交文件，无法撤销；分支保留。</span></div>
+        </div>
+      </div>
+
+      <div class="action-zone">
+        <span class="mark">05</span>
+        <div class="action-row">
+          <button class="btn primary">本次先保留</button>
+          <button class="btn secondary">保护此目录</button>
+          <span class="danger-sep"><button class="btn destructive">永久删除…</button></span>
+        </div>
+        <p class="declutter">拿不准时，先选「本次先保留」；之后仍可改为保护或删除。</p>
+      </div>
+    </article>
+  </section>
+</div>
+</body>
+</html>

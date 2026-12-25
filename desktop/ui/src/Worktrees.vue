@@ -2,8 +2,6 @@
 import { computed, ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
-import ProjectStar from "./ProjectStar.vue";
-import AskIcon from "./AskIcon.vue";
 type Item = {
   kind?: string;
   size?: { bytes: number; partial: boolean; note?: string };
@@ -121,13 +119,40 @@ async function refreshModels() {
   }
 }
 const data = ref<Panel>({ rules: [], items: [], notes: [], history: [] });
-const tab = ref("可清理"),
+const tab = ref("可以清理"),
   path = ref(""),
   busy = ref(""),
   error = ref(""),
   selected = ref<string[]>([]),
   answers = ref<Record<string, Answer>>({});
+const activeToken = ref("");
+const askingKey = ref("");
 const pending = computed(() => data.value.items.filter((r) => r.pending));
+const pendingGroups = computed(() => {
+  const map = new Map<string, Item[]>();
+  for (const row of pending.value) {
+    const key = reason(row);
+    const rows = map.get(key) || [];
+    rows.push(row);
+    map.set(key, rows);
+  }
+  return [...map]
+    .map(([key, rows]) => ({
+      key,
+      rows,
+      tokens: rows.map((r) => r.token),
+    }))
+    .sort((a, b) => b.rows.length - a.rows.length || a.key.localeCompare(b.key, "zh-CN"));
+});
+const activeItem = computed(
+  () => pending.value.find((r) => r.token === activeToken.value) || pending.value[0] || null,
+);
+const counts = computed<Record<string, number>>(() => ({
+  需要你确认: pending.value.length,
+  可以清理: eligible.value.length,
+  受保护: data.value.rules.length,
+  回收记录: data.value.history.filter((r) => !r.pending && !r.skipped).length,
+}));
 const query = ref(""),
   folderPick = ref<string[]>([]),
   notice = ref("");
@@ -141,6 +166,17 @@ const format = (n: number) =>
       : n < 1073741824
         ? (n / 1048576).toFixed(1) + " MiB"
         : (n / 1073741824).toFixed(1) + " GiB";
+function sizeFor(r: Item) {
+  if (r.size) return (r.size.partial ? "至少 " : "") + format(r.size.bytes);
+  if (r.facts) return format(r.facts.bytes);
+  return "大小未统计";
+}
+function rowBytes(r: Item) {
+  return r.size?.bytes ?? r.facts?.bytes ?? 0;
+}
+function hasKnownSize(r: Item) {
+  return Boolean(r.facts) || Boolean(r.size && !r.size.partial);
+}
 const folders = computed(() =>
   (data.value.folders || []).filter(
     (f) =>
@@ -164,7 +200,7 @@ const breakdown = computed(() =>
       label,
       rows,
       count: rows.length,
-      size: format(rows.reduce((n, r) => n + (r.facts?.bytes || 0), 0)),
+      size: format(rows.reduce((n, r) => n + rowBytes(r), 0)),
     };
   }),
 );
@@ -180,9 +216,9 @@ const eligible = computed(() =>
   ),
 );
 const estimate = computed(() =>
-  eligible.value.some((r) => !r.facts)
+  eligible.value.some((r) => !hasKnownSize(r))
     ? "大小未知"
-    : format(eligible.value.reduce((n, r) => n + (r.facts?.bytes || 0), 0)),
+    : format(eligible.value.reduce((n, r) => n + rowBytes(r), 0)),
 );
 const success = computed(() =>
   data.value.history.filter((r) => !r.pending && !r.skipped),
@@ -195,9 +231,9 @@ const chosen = computed(() =>
   eligible.value.filter((r) => checked.value.includes(r.token)),
 );
 const sum = (rows: Item[]) =>
-  rows.some((r) => !r.facts)
+  rows.some((r) => !hasKnownSize(r))
     ? "大小待核对"
-    : format(rows.reduce((n, r) => n + (r.facts?.bytes || 0), 0));
+    : format(rows.reduce((n, r) => n + rowBytes(r), 0));
 const total = (rows: RecordRow[]) =>
   format(rows.reduce((n, r) => n + r.bytes, 0));
 const batches = computed(() => {
@@ -225,18 +261,20 @@ function checkRows(rows: Item[], on: boolean) {
   checked.value = [...ids];
 }
 function changeTab(name: string) {
+  if (tab.value === name) return;
   tab.value = name;
   selected.value = [];
-  notice.value = "";
-  error.value = "";
-  if (name === "待确认" && !models.value.length) void refreshModels();
+  activeToken.value = "";
+  if (name === "需要你确认") {
+    if (!models.value.length) void refreshModels();
+  }
 }
 const mode = computed(() =>
   data.value.enabled
     ? data.value.paused
-      ? "自动删除已暂停"
-      : "自动删除已开启"
-    : "自动删除已关闭",
+      ? "已暂停"
+      : "已开启"
+    : "已关闭",
 );
 const monthly = computed(() =>
   ["Git 工作树", "临时项目副本", "开发缓存"].map((label, i) => {
@@ -256,13 +294,71 @@ const reasons: Record<string, string> = {
   缺少独立开发或合并记录: "没有足够证据确认工作已交付",
   "无法唯一确定集成分支，保留": "没有可靠的合并目标，已保留整个项目",
   已锁定: "Git 已锁定这个目录",
+  "位于另一个常用目录，不自动删除": "位于另一个常用目录，未自动处理",
+  "包含构建或依赖目录，未证明可重建": "包含构建或依赖目录，尚未确认能否重建",
+  含嵌套仓库: "里面还有嵌套仓库，可能含有独立工作",
+  "合并后仍有本地内容，需确认": "已合并，但本地仍有内容需要你确认",
+  合入后相关文件已变化: "合入后本地文件又发生变化，需要核对",
+  "内容等价，需复核": "内容看起来等价，仍需你复核",
 };
-const reason = (r: Item) =>
-  r.protected
+function reason(r: Item) {
+  return r.protected
     ? "已受保护"
     : r.held
       ? "已暂时保留"
-      : reasons[r.reason] || r.reason;
+      : reasons[r.reason] || r.reason || "状态待确认";
+}
+function headline(r: Item) {
+  if (r.protected) return "已受保护，自动清理会跳过它。";
+  if (r.held) return "已在本轮保留，状态变化后会再提醒。";
+  if (r.active) return "正在被使用，暂时不会处理。";
+  if (r.kind) return r.reason || "这个项目副本还需要你确认。";
+  const why = r.reason || "";
+  if (/未提交|未跟踪|本地有修改/.test(why)) return "还有未提交的文件，自动清理不会动它。";
+  if (why.includes("忽略")) return "还有被 Git 忽略的本地文件，自动清理不会动它。";
+  if (why.includes("构建或依赖")) return "这里有尚未确认能否重建的目录，自动清理不会动它。";
+  if (why.includes("嵌套仓库")) return "里面还有嵌套仓库，自动清理不会动它。";
+  if (why.includes("尚未合入") || why.includes("等价") || why.includes("已变化")) return "还没有确认成果已完整交付，自动清理不会动它。";
+  if (why.includes("另一个常用目录")) return "它位于另一个常用目录，自动清理不会动它。";
+  if (why.includes("集成分支") || why.includes("无法唯一确定")) return "没有可靠的集成分支，先保留整个项目。";
+  if (why.includes("已锁定")) return "Git 已锁定这个目录，自动清理不会动它。";
+  return "这条目录还需要你确认，自动清理不会动它。";
+}
+function factsFor(r: Item) {
+  const facts: { label: string; value: string }[] = [];
+  if (r.merge) {
+    facts.push({
+      label: "合并情况",
+      value:
+        r.merge +
+        (r.modified ? ` · 本地 ${r.modified} 项变化` : ""),
+    });
+  } else if (r.modified) {
+    facts.push({ label: "本地状态", value: `${r.modified} 项变化` });
+  }
+  if (r.ignored && !r.facts?.local) {
+    facts.push({ label: "忽略文件", value: `${r.ignored} 个` });
+  }
+  if (r.facts?.local) {
+    facts.push({
+      label: "未跟踪（含忽略）",
+      value: `${r.facts.local} 个 · ${format(r.facts.localBytes)}`,
+    });
+  }
+  if (r.facts) {
+    facts.push({
+      label: "目录大小",
+      value: `${r.facts.files} 个文件 · ${sizeFor(r)}`,
+    });
+  } else if (r.size) {
+    facts.push({
+      label: "目录大小",
+      value: `${r.size.partial ? "至少 " : ""}${format(r.size.bytes)}`,
+    });
+  }
+  if (r.active) facts.unshift({ label: "当前状态", value: "正在使用" });
+  return facts.slice(0, 3);
+}
 const status = (r: Item) =>
   r.protected
     ? "已保护"
@@ -277,7 +373,7 @@ const status = (r: Item) =>
             : "已保留";
 const groups = computed(() => {
   const projects = new Map<string, Map<string, Item[]>>();
-  for (const row of tab.value === "待确认" ? pending.value : data.value.items) {
+  for (const row of data.value.items) {
     if (!projects.has(row.repo)) projects.set(row.repo, new Map());
     const sections = projects.get(row.repo)!,
       k = reason(row);
@@ -329,18 +425,10 @@ async function tick() {
   }
 }
 onUnmounted(() => clearInterval(timer));
-const showStar = ref(false);
-function offerStarOnce() {
-  const key = "workspace-star-offered";
-  try {
-    if (localStorage.getItem(key)) return;
-    localStorage.setItem(key, "1");
-    showStar.value = true;
-  } catch {
-    // A storage failure must never turn a successful deletion into an error.
-  }
+function ensureModels() {
+  if (!models.value.length && !loadingModels.value) void refreshModels();
 }
-async function run(action: string, values: string[] = []) {
+async function run(action: string, values: string[] = [], answerKey = "") {
   if (busy.value) return;
   busy.value = action;
   error.value = "";
@@ -362,10 +450,10 @@ async function run(action: string, values: string[] = []) {
       path.value = (await call<string | null>()) ?? path.value;
     else if (action === "ask") {
       const answer = await call<Answer>();
-      answers.value[values.length > 1 ? "group:" + values[0] : values[0]] =
-        answer;
-      if (values.length > 1 && values === selected.value)
-        answers.value.batch = answer;
+      const key =
+        answerKey || (values.length > 1 ? "group:" + values[0] : values[0]);
+      answers.value[key] = answer;
+      if (key === "batch") answers.value.batch = answer;
     } else if (action === "open") await call();
     else {
       const result = await call<Panel | null>();
@@ -385,13 +473,16 @@ async function run(action: string, values: string[] = []) {
         (action === "read" &&
           !hadCandidates &&
           !checked.value.length &&
-          tab.value === "可清理")
+          tab.value === "可以清理")
       )
         checked.value = eligible.value.map((r) => r.token);
       else checked.value = chosen.value.map((r) => r.token);
-      if (first && !eligible.value.length && pending.value.length)
-        changeTab("待确认");
-      if (action === "scan" && eligible.value.length) tab.value = "可清理";
+      if (first) {
+        if (pending.value.length) {
+          tab.value = "需要你确认";
+          ensureModels();
+        } else if (eligible.value.length) tab.value = "可以清理";
+      }
       if (action === "clean" || action === "discard") {
         progress.value = null;
         const o = result.outcome;
@@ -407,26 +498,22 @@ async function run(action: string, values: string[] = []) {
             o.skips.length +
             " 个。";
       }
-      if (
-        action === "remove" ||
-        (action === "discard" && (result.outcome?.removed ?? 0) > 0)
-      )
-        offerStarOnce();
       if (action === "remove")
-        notice.value = "已删除所选目录，详情见回收记录。";
+        notice.value = "已永久删除所选目录；分支和远端仓库仍然保留。";
       if (action === "outputs")
-        notice.value = "已清理构建产物，保留了工作树和分支。";
+        notice.value = "已清理构建产物；工作树和分支保留。";
       if (action === "protect") {
         path.value = "";
         folderPick.value = [];
-        notice.value = "已添加 " + values.length + " 个保护目录";
+        notice.value =
+          "已保护 " + values.length + " 个目录，可在「受保护」中解除。";
       }
       if (action === "release") notice.value = "已解除保护，下次巡检再判断。";
       if (action === "hold")
-        notice.value = "已暂时保留 " + values.length + " 项";
+        notice.value = "已保留 " + values.length + " 项；状态变化时会再提醒。";
       if (action === "scan") {
         progress.value = null;
-        notice.value = "扫描完成，本次只检查，未执行删除。";
+        notice.value = "扫描完成，没有删除任何文件。";
       }
       if (action === "scan") answers.value = {};
       delete answers.value.batch;
@@ -437,6 +524,17 @@ async function run(action: string, values: string[] = []) {
   } finally {
     busy.value = "";
   }
+}
+async function ask(values: string[], key: string) {
+  askingKey.value = key;
+  try {
+    await run("ask", values, key);
+  } finally {
+    askingKey.value = "";
+  }
+}
+function dismissNotice() {
+  notice.value = "";
 }
 function toggle(rows: Item[]) {
   const ids = rows.map((r) => r.token);
@@ -454,73 +552,110 @@ onMounted(() => {
 </script>
 <template>
   <main class="trees">
-    <header>
-      <div>
+    <header class="page-head">
+      <div class="head-copy">
+        <p class="eyebrow">本地工作区</p>
         <h1>Workspace 管理</h1>
-        <p v-if="data.summary">
+        <p v-if="data.summary" class="scan-meta">
           最近扫描 {{ fmtTime(data.summary.time) }} ·
           {{ data.summary.roots }} 个常用目录 · {{ data.summary.repos }} 个仓库
           <template v-if="data.summary.skipped">
             · {{ data.summary.skipped }} 个目录不可用</template
           >
         </p>
-        <p v-else>
-          检查常用目录中的工作树、临时副本和开发缓存，手动扫描不会删除文件。
+        <p v-else class="scan-meta">
+          检查常用目录中的工作树、临时副本和开发缓存；手动扫描不会删除文件。
         </p>
       </div>
-      <button :disabled="!!busy || !!progress" @click="run('scan')">
-        <RefreshCw :size="16" />重新扫描
-      </button>
+      <div class="head-actions">
+        <span v-if="busy && busy !== 'scan'" role="status" class="busy-chip">
+          {{ busy === "ask" ? "AI 参考生成中…" : "正在处理…" }}
+        </span>
+        <button
+          type="button"
+          class="outline"
+          :disabled="!!busy || !!progress"
+          @click="run('scan')"
+        >
+          <RefreshCw :size="16" />重新扫描
+        </button>
+      </div>
     </header>
-    <div class="metrics">
-      <div>
-        <div class="caption">
-          {{ data.enabled ? "近 30 天已回收" : "预计可释放" }}
-        </div>
-        <strong>{{ data.enabled ? total(recent) : estimate }}</strong>
-        {{
-          data.enabled
-            ? "已清理 " + recent.length + " 个目录"
-            : eligible.length + " 个目录符合清理规则"
-        }}
-        · 文件逻辑大小
-      </div>
-      <div class="right">
-        <b>{{ mode }}</b>
-        <p v-if="data.enabled && !data.paused">
-          {{
-            data.next && data.next * 1000 > Date.now()
-              ? "下次预计 " + fmtTime(data.next)
-              : "等待空闲巡检"
-          }}
-        </p>
-        <p v-else-if="data.paused">请恢复巡检后再清理。</p>
-        <p v-else>可单独手动清理，无需开启自动删除。</p>
-        <button v-if="data.enabled" @click="changeTab('回收记录')">
+
+    <section class="overview" aria-label="工作区概览">
+      <button
+        type="button"
+        class="overview-card attention"
+        :class="{ quiet: !pending.length }"
+        @click="changeTab('需要你确认')"
+      >
+        <span class="overview-label">现在需要你决定</span>
+        <strong class="overview-main">{{
+          pending.length ? pending.length + " 项需要你确认" : "现在没有待确认项"
+        }}</strong>
+        <span class="overview-note">{{
+          pending.length
+            ? "先看原因，再决定保留还是删除。"
+            : "有新变化时，会自动出现在这里。"
+        }}</span>
+      </button>
+      <button type="button" class="overview-card" @click="changeTab('可以清理')">
+        <span class="overview-label">可以清理 · {{ eligible.length }} 项</span>
+        <strong class="overview-main">{{ estimate }}</strong>
+        <span class="overview-note">{{
+          eligible.length
+            ? "预计可释放 · 只处理你勾选的目录。"
+            : "当前没有符合清理规则的目录。"
+        }}</span>
+      </button>
+      <div class="overview-card mode-card">
+        <span class="overview-label">自动清理</span>
+        <strong class="overview-main">{{ mode }}</strong>
+        <span class="overview-note">
+          <template v-if="data.enabled && !data.paused">
+            {{
+              data.next && data.next * 1000 > Date.now()
+                ? "下次预计 " + fmtTime(data.next)
+                : "等待空闲巡检"
+            }}
+            · 近 30 天已回收 {{ recent.length }} 个 · {{ total(recent) }}
+          </template>
+          <template v-else-if="data.paused">恢复巡检后，才会自动清理。</template>
+          <template v-else
+            >手动清理只处理你在「可以清理」里勾选的目录。</template
+          >
+        </span>
+        <button
+          v-if="data.enabled"
+          type="button"
+          class="overview-link"
+          @click="changeTab('回收记录')"
+        >
           查看回收记录 →
         </button>
       </div>
-    </div>
-    <div class="breakdown" v-if="data.enabled && recent.length">
-      <div v-for="m in monthly" :key="m.label">
+    </section>
+
+    <div v-if="data.enabled && recent.length" class="submetrics">
+      <span v-for="m in monthly" :key="m.label">
         {{ m.label }} · {{ m.count }} 个 · {{ m.size }}
-      </div>
+      </span>
     </div>
-    <div class="result" v-if="data.enabled">
+    <div v-if="data.enabled" class="page-note">
       {{
         eligible.length
-          ? "还有 " + eligible.length + " 个目录可清理 · " + estimate
+          ? "还有 " + eligible.length + " 个目录可以清理 · " + estimate
           : data.summary
-            ? "当前没有符合自动清理条件的目录"
+            ? "当前没有符合自动清理条件的目录。"
             : "等待首次扫描"
       }}
     </div>
-    <div v-if="progress && !progress.cleaning" class="result">
+    <div v-if="progress && !progress.cleaning" class="page-note">
       下方显示上次扫描结果，完成后会自动更新。
     </div>
-    <div v-if="progress || busy === 'scan'" role="status" class="scan">
+    <div v-if="progress || busy === 'scan'" role="status" class="scan-box">
       <progress :value="progress?.done" :max="progress?.total || 1"></progress>
-      {{
+      <span>{{
         progress
           ? progress.cleaning
             ? "正在复核并清理 " +
@@ -539,31 +674,53 @@ onMounted(() => {
               progress.repos +
               " 个仓库"
           : "正在核对常用目录…"
-      }}
+      }}</span>
     </div>
-    <p v-else-if="busy || notice" role="status">
-      {{
-        busy
-          ? busy === "ask"
-            ? "AI 正在核对用途和删除风险…"
-            : "正在处理…"
-          : notice
-      }}
-    </p>
-    <div v-if="showStar" class="star-note" role="status">
-      <span>WuMode 帮你省了时间？欢迎在 GitHub 上给项目点个 Star。</span>
-      <ProjectStar @opened="showStar = false" />
-      <button type="button" @click="showStar = false">关闭提示</button>
+
+    <nav class="tabs" aria-label="Workspace 视图">
+      <div class="tablist">
+        <button
+          v-for="name in ['需要你确认', '可以清理', '受保护', '回收记录']"
+          :key="name"
+          type="button"
+          class="tab-btn"
+          :aria-pressed="tab === name"
+          @click="changeTab(name)"
+        >
+          {{ name }}
+          <span v-if="name !== '回收记录'" class="tab-count">{{
+            counts[name]
+          }}</span>
+        </button>
+      </div>
+      <button
+        v-if="tab !== '全部目录'"
+        type="button"
+        class="view-all"
+        @click="changeTab('全部目录')"
+      >
+        查看全部目录 <span v-if="data.items.length">{{ data.items.length }}</span> →
+      </button>
+      <button
+        v-else
+        type="button"
+        class="view-all"
+        @click="changeTab(pending.length ? '需要你确认' : '可以清理')"
+      >
+        ← 返回待决策
+      </button>
+    </nav>
+
+    <div v-if="tab === '全部目录'" class="view-banner">
+      <b>全部目录</b>
+      <span>包括可以清理、需要确认和已受保护的全部记录。</span>
     </div>
-    <button
-      v-if="data.outcome && !busy && tab !== '回收记录'"
-      @click="changeTab('回收记录')"
-    >
-      查看此次清理记录 →
-    </button>
-    <p v-if="error" role="alert">
-      {{ error }}
-      <button :disabled="!!busy" @click="run('read')">刷新列表</button>
+
+    <p v-if="error" role="alert" class="error-banner">
+      <span>{{ error }}</span>
+      <button type="button" :disabled="!!busy" @click="run('read')">
+        刷新列表
+      </button>
     </p>
     <details v-if="data.outcome?.skips.length" class="log">
       <summary>查看跳过原因</summary>
@@ -571,60 +728,449 @@ onMounted(() => {
         {{ r.path }} · {{ r.reason }}
       </p>
     </details>
-    <div v-if="tab === '待确认'" class="model-picker">
-      <b>AI 分析 <small>Beta</small></b>
-      <select
-        aria-label="分析模型"
-        v-model="model"
-        :disabled="loadingModels || !!busy"
-        @change="saveModel"
-      >
-        <option value="" disabled>
-          {{ loadingModels ? "正在读取模型…" : "选择分析模型" }}
-        </option>
-        <option v-for="m in models" :key="m.id" :value="m.id">
-          {{ m.label }}
-        </option>
-      </select>
-      <button :disabled="loadingModels || !!busy" @click="refreshModels">
-        刷新模型
-      </button>
-      <span
-        >{{
-          selectedModel?.status || "可在 AI 设置中添加模型"
-        }}。发送前需确认，是否删除由你决定。</span
-      >
+
+    <div v-if="notice" class="notice-toast" role="status">
+      <span>{{ notice }}</span>
+      <button type="button" aria-label="关闭提示" @click="dismissNotice">×</button>
     </div>
-    <nav>
-      <button
-        v-for="name in [
-          '可清理',
-          '待确认',
-          '全部目录',
-          '受保护的目录',
-          '回收记录',
-        ]"
-        :key="name"
-        :aria-pressed="tab === name"
-        @click="changeTab(name)"
-        :disabled="!!busy"
-      >
-        {{ name }}
-        {{
-          name === "可清理"
-            ? eligible.length
-            : name === "待确认"
-              ? pending.length
-              : name === "受保护的目录"
-                ? data.rules.length
-                : name === "全部目录"
-                  ? data.items.length
-                  : success.length
-        }}
-      </button>
-    </nav>
-    <fieldset :disabled="!!busy">
-      <template v-if="tab === '可清理'">
+
+    <fieldset class="panel-body" :disabled="!!busy">
+      <!-- 需要你确认：原因队列 + 单条决定区 -->
+      <template v-if="tab === '需要你确认'">
+        <details v-if="pending.length" class="model-picker" :open="!selectedModel">
+          <summary>
+            <span>AI 分析模型</span>
+            <b>{{
+              selectedModel
+                ? selectedModel.label
+                : loadingModels
+                  ? "正在读取模型…"
+                  : "选择分析模型"
+            }}</b>
+            <small v-if="selectedModel" class="model-status">{{
+              selectedModel.status
+            }}</small>
+          </summary>
+          <div class="model-controls">
+            <select
+              v-model="model"
+              aria-label="分析模型"
+              :disabled="loadingModels || !!busy"
+              @change="saveModel"
+            >
+              <option value="" disabled>
+                {{ loadingModels ? "正在读取模型…" : "选择分析模型" }}
+              </option>
+              <option v-for="m in models" :key="m.id" :value="m.id">
+                {{ m.label }}
+              </option>
+            </select>
+            <button
+              type="button"
+              class="outline small"
+              :disabled="loadingModels || !!busy"
+              @click="refreshModels"
+            >
+              刷新模型
+            </button>
+            <span v-if="!loadingModels && !models.length"
+              >还没有可用的 AI 模型，可在 AI 设置中添加；不影响手动决定。</span
+            >
+            <span v-else
+              >AI 只供你参考，不会自动改变目录状态；发送前还会再次确认。</span
+            >
+          </div>
+        </details>
+
+        <section v-if="answers.batch" class="batch-advice" aria-label="所选目录的 AI 参考">
+          <div class="ai-head">
+            <div>
+              <b>所选目录的 AI 参考</b>
+              <span class="ai-pill">仅为建议</span>
+            </div>
+            <span class="ai-model">{{ answers.batch.model }}</span>
+          </div>
+          <div class="ai-fields">
+            <p><b>可能用途</b>{{ answers.batch.answer.decision }}</p>
+            <p><b>依据</b>{{ answers.batch.answer.evidence }}</p>
+            <p><b>风险与未知</b>{{ answers.batch.answer.limits }}</p>
+            <p><b>建议下一步</b>{{ answers.batch.answer.next }}</p>
+          </div>
+          <small>AI 不会改变目录状态，也不会自动执行。</small>
+        </section>
+
+        <div v-if="pending.length" class="workbench">
+          <section class="queue" aria-label="需要确认的目录">
+            <div class="queue-head">
+              <div>
+                <b>按「为什么还需要你」分组</b>
+                <span>共 {{ pending.length }} 项 · {{ sum(pending) }}</span>
+              </div>
+            </div>
+            <div v-for="g in pendingGroups" :key="g.key" class="queue-group">
+              <div class="group-label">
+                <span>{{ g.key }} · {{ g.rows.length }} 项</span>
+                <button
+                  v-if="g.rows.length > 1"
+                  type="button"
+                  class="text-link"
+                  @click="toggle(g.rows)"
+                >
+                  {{
+                    g.rows.every((r) => selected.includes(r.token))
+                      ? "取消此组"
+                      : "选择此组"
+                  }}
+                </button>
+              </div>
+              <article
+                v-for="r in g.rows"
+                :key="r.token"
+                class="queue-item"
+                :class="{ active: activeItem?.token === r.token }"
+              >
+                <label class="item-check" :title="'选择 ' + short(r.repo)">
+                  <input
+                    v-model="selected"
+                    type="checkbox"
+                    :value="r.token"
+                    :aria-label="r.path"
+                  />
+                </label>
+                <button
+                  type="button"
+                  class="item-open"
+                  @click="activeToken = r.token"
+                >
+                  <span class="item-title-row">
+                    <strong>{{ short(r.repo) }}</strong>
+                    <span class="status-pill">{{ status(r) }}</span>
+                  </span>
+                  <span class="item-branch"
+                    >{{ r.branch
+                    }}<template v-if="!r.registration && !r.kind">
+                      → {{ r.target }}</template
+                    ></span
+                  >
+                  <span class="item-meta">{{ sizeFor(r) }} · {{ g.key }}</span>
+                </button>
+              </article>
+            </div>
+
+            <div v-if="picked.length" class="selection-bar">
+              <div class="selection-copy">
+                <b>已选 {{ picked.length }} 项</b>
+                <span>{{ sum(picked) }}</span>
+              </div>
+              <div class="selection-actions">
+                <button
+                  type="button"
+                  class="outline small"
+                  :disabled="!!busy"
+                  @click="ask(picked.map((r) => r.token), 'batch')"
+                >
+                  {{
+                    askingKey === "batch" ? "正在分析…" : "AI 帮我判断"
+                  }}
+                </button>
+                <button
+                  type="button"
+                  class="primary"
+                  @click="run('hold', picked.map((r) => r.token))"
+                >
+                  本次先保留
+                </button>
+                <button
+                  type="button"
+                  class="outline"
+                  @click="run('protect', picked.map((r) => r.path))"
+                >
+                  保护所选
+                </button>
+                <span class="danger-sep">
+                  <button
+                    type="button"
+                    class="danger"
+                    :disabled="!!progress || data.paused"
+                    @click="run('discard', picked.map((r) => r.token))"
+                  >
+                    永久删除所选…
+                  </button>
+                </span>
+              </div>
+            </div>
+          </section>
+
+          <section
+            v-if="activeItem"
+            class="detail"
+            :aria-label="'目录：' + short(activeItem.repo)"
+          >
+            <div class="detail-head">
+              <div class="detail-title">
+                <h2>{{ short(activeItem.repo) }}</h2>
+                <p>
+                  {{ activeItem.branch
+                  }}<template v-if="!activeItem.registration && !activeItem.kind">
+                    → {{ activeItem.target }}</template
+                  >
+                </p>
+              </div>
+              <span class="status-pill">{{ status(activeItem) }}</span>
+              <button
+                type="button"
+                class="outline small detail-open"
+                @click="run('open', [activeItem.token])"
+              >
+                打开文件夹
+              </button>
+            </div>
+
+            <div class="pathline">
+              {{ activeItem.path
+              }}<template v-if="activeItem.head">
+                · {{ activeItem.head.slice(0, 8) }}</template
+              >
+            </div>
+
+            <div class="why">
+              <p class="eyebrow">为什么还在这里？</p>
+              <h3>{{ headline(activeItem) }}</h3>
+            </div>
+
+            <div v-if="factsFor(activeItem).length" class="fact-grid">
+              <div
+                v-for="fact in factsFor(activeItem)"
+                :key="fact.label"
+                class="fact"
+              >
+                <small>{{ fact.label }}</small>
+                <strong>{{ fact.value }}</strong>
+              </div>
+            </div>
+            <p v-if="activeItem.size?.partial" class="support-line">
+              {{ activeItem.size.note }}
+            </p>
+
+            <details class="evidence">
+              <summary>查看完整证据</summary>
+              <dl class="evidence-grid">
+                <template v-if="activeItem.path">
+                  <dt>完整路径</dt>
+                  <dd>{{ activeItem.path }}</dd>
+                </template>
+                <template v-if="activeItem.merge || activeItem.modified">
+                  <dt>提交与合并</dt>
+                  <dd>
+                    {{ activeItem.merge || "合并状态未说明"
+                    }}<template v-if="activeItem.modified">
+                      · 本地状态 {{ activeItem.modified }} 项变化</template
+                    ><template v-if="activeItem.ignored">
+                      · {{ activeItem.ignored }} 个忽略项</template
+                    >
+                  </dd>
+                </template>
+                <template v-if="activeItem.head">
+                  <dt>当前提交</dt>
+                  <dd>{{ activeItem.head.slice(0, 8) }}</dd>
+                </template>
+                <template v-if="activeItem.facts">
+                  <dt>目录证据</dt>
+                  <dd>
+                    全目录 {{ activeItem.facts.files }} 个文件{{
+                      activeItem.facts.types.length ? " · " : ""
+                    }}{{
+                      activeItem.facts.types
+                        .map(([ext, n]) => ext + " × " + n)
+                        .join("　")
+                    }}
+                  </dd>
+                </template>
+                <template v-if="activeItem.facts?.local">
+                  <dt>未跟踪（含忽略文件）</dt>
+                  <dd>
+                    {{ activeItem.facts.local }} 个 ·
+                    {{ format(activeItem.facts.localBytes) }} ·
+                    {{
+                      Object.entries(activeItem.facts.localTypes)
+                        .map(([ext, n]) => ext + " × " + n)
+                        .join("　")
+                    }}
+                  </dd>
+                </template>
+                <template
+                  v-if="
+                    !activeItem.facts &&
+                    !activeItem.size &&
+                    !activeItem.registration
+                  "
+                >
+                  <dt>目录大小</dt>
+                  <dd>大小未统计</dd>
+                </template>
+                <template v-if="activeItem.reviewPaths?.length">
+                  <dt>请核对</dt>
+                  <dd>{{ activeItem.reviewPaths.join("、") }}</dd>
+                </template>
+                <template v-if="activeItem.outputs?.length">
+                  <dt>可单独清理的构建产物</dt>
+                  <dd>{{ activeItem.outputs.join("、") }}</dd>
+                </template>
+              </dl>
+              <p v-if="activeItem.registration" class="evidence-note">
+                {{
+                  activeItem.reason === "不在授权目录内"
+                    ? "如需检查，可把所在目录加入常用目录。"
+                    : activeItem.reason === "失效登记"
+                      ? "可能已移动或手动移除。未清理 Git 记录。"
+                      : "已保留，不执行自动删除。"
+                }}
+              </p>
+            </details>
+
+            <section class="ai-advice" aria-label="AI 参考">
+              <div class="ai-head">
+                <div>
+                  <b>AI 参考</b>
+                  <span class="ai-pill">仅为建议</span>
+                </div>
+                <span v-if="selectedModel" class="ai-model">
+                  {{ selectedModel.label }} · {{ selectedModel.status }}
+                </span>
+              </div>
+              <template v-if="answers[activeItem.token]">
+                <div class="ai-fields">
+                  <p>
+                    <b>可能用途</b
+                    >{{ answers[activeItem.token].answer.decision }}
+                  </p>
+                  <p>
+                    <b>依据</b>{{ answers[activeItem.token].answer.evidence }}
+                  </p>
+                  <p>
+                    <b>风险与未知</b
+                    >{{ answers[activeItem.token].answer.limits }}
+                  </p>
+                  <p>
+                    <b>建议下一步</b
+                    >{{ answers[activeItem.token].answer.next }}
+                  </p>
+                </div>
+                <small>这是模型建议，不是核验结论；目录仍然保留。</small>
+              </template>
+              <p
+                v-else-if="askingKey === activeItem.token"
+                role="status"
+                class="ai-wait"
+              >
+                正在分析此目录…
+              </p>
+              <p v-else class="ai-hint">
+                {{
+                  selectedModel
+                    ? "让模型帮你梳理可能用途、依据和风险。它不会替你做决定，也不会自动执行。"
+                    : "还没有可选的 AI 模型。你可以继续手动判断；AI 不是必需步骤。"
+                }}
+              </p>
+              <button
+                type="button"
+                class="text-link ask-action"
+                :disabled="!!busy || !selectedModel"
+                @click="ask([activeItem.token], activeItem.token)"
+              >
+                {{
+                  askingKey === activeItem.token
+                    ? "正在分析…"
+                    : answers[activeItem.token]
+                      ? "重新分析此目录"
+                      : "AI 帮我判断"
+                }}
+              </button>
+            </section>
+
+            <div class="outcome-preview">
+              <p class="preview-label">结果预览</p>
+              <div class="preview-grid">
+                <div>
+                  <b>本次先保留</b>
+                  <span>不改文件；状态变化时再提醒。</span>
+                </div>
+                <div>
+                  <b>保护此目录</b>
+                  <span>以后自动清理都跳过它，可随时解除。</span>
+                </div>
+                <div class="preview-danger">
+                  <b>永久删除</b>
+                  <span>删除目录及未提交文件，无法撤销；分支保留。</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="detail-actions">
+              <button
+                type="button"
+                class="primary"
+                @click="run('hold', [activeItem.token])"
+              >
+                本次先保留
+              </button>
+              <button
+                type="button"
+                class="outline"
+                @click="run('protect', [activeItem.path])"
+              >
+                保护此目录
+              </button>
+              <button
+                v-if="
+                  activeItem.outputs?.length &&
+                  !activeItem.protected &&
+                  !activeItem.held &&
+                  !activeItem.active
+                "
+                type="button"
+                class="outline"
+                @click="run('outputs', [activeItem.token])"
+              >
+                仅清理构建产物
+              </button>
+              <span class="danger-sep">
+                <button
+                  type="button"
+                  class="danger"
+                  :disabled="!!progress || data.paused"
+                  @click="run('remove', [activeItem.token])"
+                >
+                  永久删除…
+                </button>
+              </span>
+            </div>
+            <p class="action-hint">
+              拿不准时，先选「本次先保留」；之后仍可改为保护或删除。
+            </p>
+          </section>
+        </div>
+
+        <div v-else class="empty-state">
+          <b>现在没有需要你确认的目录。</b>
+          <p>
+            上次扫描：{{
+              data.summary ? fmtTime(data.summary.time) : "尚未扫描"
+            }}。有新变化时可以重新扫描。
+          </p>
+          <button
+            type="button"
+            class="outline"
+            :disabled="!!busy || !!progress"
+            @click="run('scan')"
+          >
+            <RefreshCw :size="16" />重新扫描
+          </button>
+        </div>
+      </template>
+
+      <!-- 可以清理 -->
+      <template v-else-if="tab === '可以清理'">
         <div v-if="eligible.length" class="line cleanbar">
           <label
             ><input
@@ -642,7 +1188,7 @@ onMounted(() => {
           <strong>已选 {{ chosen.length }} 项 · {{ sum(chosen) }}</strong>
           <button
             class="primary"
-            :disabled="!chosen.length || !!progress || data.paused"
+            :disabled="!chosen.length || !!progress || data.paused || !!busy"
             @click="
               run(
                 'clean',
@@ -653,8 +1199,8 @@ onMounted(() => {
             立即清理
           </button>
         </div>
-        <p v-if="eligible.length">
-          仅清理勾选的目录。确认后会逐项复核，跳过已变化、受保护或正在使用的目录。
+        <p v-if="eligible.length" class="section-hint">
+          仅清理勾选的目录。确认后会逐项复核，跳过已变化、受保护或正在使用的目录。手动清理不会开启自动清理。
         </p>
         <template v-for="b in breakdown" :key="b.label">
           <div v-if="b.count" class="category">
@@ -695,261 +1241,225 @@ onMounted(() => {
                   }}</small></strong
                 >
                 <b>{{ sum([r]) }}</b>
-                <button @click="run('open', [r.token])">打开文件夹</button
-                ><button @click="run('protect', [r.path])">保护此目录</button>
+                <button type="button" @click="run('open', [r.token])">
+                  打开文件夹</button
+                ><button type="button" @click="run('protect', [r.path])">
+                  保护此目录
+                </button>
               </article>
             </details>
           </div>
         </template>
-        <p v-if="!eligible.length && !data.enabled">
-          {{
+        <div class="empty-state small-empty" v-if="!eligible.length">
+          <b>{{
             data.summary
-              ? "本次没有符合规则的目录，可在全部目录查看原因。"
+              ? "现在没有符合清理规则的目录。"
               : "请先扫描常用目录。"
-          }}
-        </p>
+          }}</b>
+          <p v-if="data.summary">
+            可以在「查看全部目录」里核对每个目录保留的原因。
+          </p>
+          <button
+            type="button"
+            class="outline"
+            @click="changeTab('全部目录')"
+          >
+            查看全部目录 →
+          </button>
+        </div>
         <button
           v-if="pending.length"
           class="review-link"
-          @click="changeTab('待确认')"
+          @click="changeTab('需要你确认')"
         >
-          另有 {{ pending.length }} 个目录需要确认，不会自动删除　查看 →
+          还有 {{ pending.length }} 个目录需要你确认，自动清理不会动它们 →
         </button>
       </template>
-      <template v-else-if="tab === '受保护的目录'">
-        <p>保护范围覆盖父目录和子目录。解除保护后不会立即删除。</p>
-        <form @submit.prevent="run('protect', [path.trim()])">
-          <input
-            v-model="path"
-            aria-label="文件夹路径"
-            placeholder="输入本机文件夹的完整路径"
-          /><button type="button" @click="run('pick')">
-            <FolderOpen :size="16" />选择文件夹</button
-          ><button class="primary" :disabled="!path.trim()">添加保护</button>
-        </form>
-        <article v-for="r in data.rules" :key="r.id">
-          <div class="line">
-            <ShieldCheck :size="18" /><strong>{{ r.path }}</strong
-            ><button @click="run('release', [r.id])">解除保护</button>
-          </div>
-        </article>
-        <p v-if="!data.rules.length">尚未添加保护目录。</p>
-        <div class="line shelf">
-          <h2>常用目录</h2>
-          <button
-            v-if="folderPick.length"
-            class="primary"
-            @click="run('protect', folderPick)"
-          >
-            保护所选 {{ folderPick.length }} 个目录
-          </button>
-        </div>
-        <input
-          class="filter"
-          v-model="query"
-          type="search"
-          aria-label="搜索常用目录"
-          placeholder="搜索名称或路径"
-        />
-        <p v-if="!folders.length">没有其他匹配的常用目录。</p>
-        <div v-for="f in folders" :key="f" class="line folder">
-          <input
-            type="checkbox"
-            v-model="folderPick"
-            :value="f"
-            :aria-label="f"
-          />
-          <strong
-            >{{ short(f) }}<small>{{ f }}</small></strong
-          >
-          <button @click="run('protect', [f])">保护</button>
-        </div>
-      </template>
-      <template v-else-if="tab === '回收记录'">
-        <h2>近 30 天 · 已回收 {{ recent.length }} 个目录</h2>
-        <p>
-          已移除文件的逻辑大小
-          {{
-            format(recent.reduce((n, r) => n + r.bytes, 0))
-          }}。卷空间变化还会受其他写入影响。
-        </p>
-        <details v-if="data.history.some((r) => r.pending)">
-          <summary>操作中断，结果待核对</summary>
-          <p v-for="r in data.history.filter((r) => r.pending)" :key="r.time">
-            {{ fmtTime(r.time) }} · {{ r.path }} · 请核对目录和分支
+
+      <!-- 受保护：规则与常用目录 -->
+      <template v-else-if="tab === '受保护'">
+        <section class="settings-panel">
+          <h2>保护规则</h2>
+          <p class="section-hint">
+            保护范围覆盖父目录和子目录。解除保护后不会立即删除，下次巡检才会重新判断。
           </p>
-        </details>
-        <p v-if="!success.length">
-          暂无确认成功的回收。{{
-            data.enabled
-              ? "上次扫描的保留原因见全部目录。"
-              : "自动删除已关闭，手动扫描只检查。"
-          }}
-        </p>
-        <details class="batch" v-for="g in batches" :key="g.id">
-          <summary>
-            {{ fmtTime(g.first.time) }} ·
-            {{
-              g.first.manual
-                ? "手动清理"
-                : g.first.task
-                  ? "自动清理"
-                  : "历史清理"
-            }}
-            · {{ g.ok.length }} 个已清理 · {{ g.fail.length }} 个跳过
-            <b class="amount">{{ total(g.ok) }}</b>
-          </summary>
-          <p v-for="r in g.fail" :key="r.path">
-            {{ r.path }} · 跳过 · {{ r.reason }}
-          </p>
-          <article v-for="(r, i) in g.ok" :key="i">
-            <strong>{{ r.path }}</strong>
-            <p>
-              {{ new Date(r.time * 1000).toLocaleString() }} · {{ r.repo }}
-              <template v-if="r.target"> · 已合入 {{ r.target }}</template>
-            </p>
-            <p v-if="r.kind">{{ r.kind }} · {{ r.branchReason }}</p>
-            <p v-else>
-              {{
-                r.pending
-                  ? "操作中断或尚未核实，请检查目录与分支"
-                  : r.branchDeleted
-                    ? "已删除本地分支"
-                    : "已保留本地分支"
-              }}
-              {{ r.branch }} {{ r.branchReason }}
-            </p>
-            <p>
-              逻辑大小 {{ format(r.bytes) }} · 卷可用空间变化
-              {{
-                r.freed == null
-                  ? "未测量"
-                  : (r.freed < 0 ? "−" : "+") + format(Math.abs(r.freed))
-              }}
-            </p>
+          <form @submit.prevent="run('protect', [path.trim()])">
+            <input
+              v-model="path"
+              aria-label="文件夹路径"
+              placeholder="输入本机文件夹的完整路径"
+            /><button type="button" @click="run('pick')">
+              <FolderOpen :size="16" />选择文件夹</button
+            ><button class="primary" :disabled="!path.trim() || !!busy">
+              添加保护
+            </button>
+          </form>
+          <article v-for="r in data.rules" :key="r.id" class="rule-row">
+            <div class="line">
+              <ShieldCheck :size="18" /><strong>{{ r.path }}</strong
+              ><button
+                type="button"
+                :disabled="!!busy"
+                @click="run('release', [r.id])"
+              >
+                解除保护
+              </button>
+            </div>
           </article>
-        </details>
+          <p v-if="!data.rules.length" class="section-hint">
+            尚未添加保护目录。
+          </p>
+        </section>
+
+        <section class="settings-panel folder-panel">
+          <div class="line shelf">
+            <h2>常用目录</h2>
+            <button
+              v-if="folderPick.length"
+              type="button"
+              class="primary"
+              :disabled="!!busy"
+              @click="run('protect', folderPick)"
+            >
+              保护所选 {{ folderPick.length }} 个目录
+            </button>
+          </div>
+          <input
+            class="filter"
+            v-model="query"
+            type="search"
+            aria-label="搜索常用目录"
+            placeholder="搜索名称或路径"
+          />
+          <p v-if="!folders.length" class="section-hint">
+            没有其他匹配的常用目录。
+          </p>
+          <div v-for="f in folders" :key="f" class="line folder">
+            <input
+              type="checkbox"
+              v-model="folderPick"
+              :value="f"
+              :aria-label="f"
+            />
+            <strong
+              >{{ short(f) }}<small>{{ f }}</small></strong
+            >
+            <button type="button" @click="run('protect', [f])">保护</button>
+          </div>
+        </section>
       </template>
+
+      <!-- 回收记录 -->
+      <template v-else-if="tab === '回收记录'">
+        <section class="history-panel">
+          <h2>近 30 天 · 已回收 {{ recent.length }} 个目录</h2>
+          <p class="section-hint">
+            已移除文件的逻辑大小
+            {{ format(recent.reduce((n, r) => n + r.bytes, 0)) }}。卷空间变化还会受其他写入影响。
+          </p>
+          <details v-if="data.history.some((r) => r.pending)">
+            <summary>操作中断，结果待核对</summary>
+            <p v-for="r in data.history.filter((r) => r.pending)" :key="r.time">
+              {{ fmtTime(r.time) }} · {{ r.path }} · 请核对目录和分支
+            </p>
+          </details>
+          <p v-if="!success.length" class="section-hint">
+            暂无确认成功的回收。{{
+              data.enabled
+                ? "上次扫描的保留原因见全部目录。"
+                : "自动清理已关闭，手动扫描只检查。"
+            }}
+          </p>
+          <details
+            class="batch"
+            v-for="g in batches"
+            :key="g.id"
+          >
+            <summary>
+              {{ fmtTime(g.first.time) }} ·
+              {{
+                g.first.manual
+                  ? "手动清理"
+                  : g.first.task
+                    ? "自动清理"
+                    : "历史清理"
+              }}
+              · {{ g.ok.length }} 个已清理 · {{ g.fail.length }} 个跳过
+              <b class="amount">{{ total(g.ok) }}</b>
+            </summary>
+            <p v-for="r in g.fail" :key="r.path">
+              {{ r.path }} · 跳过 · {{ r.reason }}
+            </p>
+            <article v-for="(r, i) in g.ok" :key="i">
+              <strong>{{ r.path }}</strong>
+              <p>
+                {{ new Date(r.time * 1000).toLocaleString() }} · {{ r.repo }}
+                <template v-if="r.target"> · 已合入 {{ r.target }}</template>
+              </p>
+              <p v-if="r.kind">{{ r.kind }} · {{ r.branchReason }}</p>
+              <p v-else>
+                {{
+                  r.pending
+                    ? "操作中断或尚未核实，请检查目录与分支"
+                    : r.branchDeleted
+                      ? "已删除本地分支"
+                      : "已保留本地分支"
+                }}
+                {{ r.branch }} {{ r.branchReason }}
+              </p>
+              <p>
+                逻辑大小 {{ format(r.bytes) }} · 卷可用空间变化
+                {{
+                  r.freed == null
+                    ? "未测量"
+                    : (r.freed < 0 ? "−" : "+") + format(Math.abs(r.freed))
+                }}
+              </p>
+            </article>
+          </details>
+        </section>
+      </template>
+
+      <!-- 全部目录：次级浏览视图 -->
       <template v-else>
-        <button
-          v-if="tab === '待确认' && pending.length"
-          @click="toggle(pending)"
-        >
-          {{ picked.length === pending.length ? "取消全选" : "全选待确认项" }}
-        </button>
-        <p v-if="tab === '待确认'">
-          未处理的项目会保留。暂时保留后，状态变化时会重新评估。即使已合并，其他项目也可能仍引用这里的文件。
-        </p>
-        <div v-if="picked.length" class="line selection">
-          <strong>已选 {{ picked.length }} 项</strong>
-          <button @click="run('ask', selected)">分析所选</button>
-          <button
-            class="danger"
-            :disabled="!!progress || data.paused"
-            @click="run('discard', selected)"
-          >
-            删除所选</button
-          ><button @click="run('hold', selected)">暂时保留</button
-          ><button
-            class="primary"
-            @click="
-              run(
-                'protect',
-                picked.map((r) => r.path),
-              )
-            "
-          >
-            批量保护
-          </button>
-        </div>
-        <aside v-if="tab === '待确认' && answers.batch">
-          <b>所选目录分析 · {{ answers.batch.model }}</b>
-          <p v-for="(line, k) in answers.batch.answer" :key="k">{{ line }}</p>
-        </aside>
-        <p v-if="!groups.length && !busy">
-          {{ tab === "待确认" ? "当前没有待确认项。" : "还没有目录记录。" }}
-          点击「重新扫描」核对最新状态。
-        </p>
-        <details v-if="tab === '全部目录'" class="log">
+        <details v-if="data.notes?.length" class="log scan-log">
           <summary>扫描详情和跳过原因</summary>
           <p v-for="(n, i) in data.notes" :key="i">
             {{ n.startsWith("@") ? fmtTime(Number(n.slice(1))) : n }}
           </p>
         </details>
-        <section v-for="g in groups" :key="g.repo">
+        <div v-if="!groups.length && !busy" class="empty-state small-empty">
+          <b>还没有目录记录。</b>
+          <p>点击「重新扫描」核对最新状态。</p>
+        </div>
+        <section v-for="g in groups" :key="g.repo" class="all-project">
           <div class="line project">
             <h2>
-              {{ short(g.repo) }} · {{ g.rows.length }} 项<small>{{
-                g.repo
-              }}</small>
+              {{ short(g.repo) }} · {{ g.rows.length }} 项
+              <small>{{ g.repo }}</small>
             </h2>
-            <button
-              v-if="tab === '待确认' && g.tokens.length > 1"
-              @click="run('ask', g.tokens)"
-            >
-              AI 分析这个项目
-            </button>
-            <button
-              v-if="tab === '待确认' && g.rows.length > 1"
-              @click="
-                run(
-                  'protect',
-                  g.rows.map((r) => r.path),
-                )
-              "
-            >
-              全部保护
-            </button>
-            <button
-              v-if="tab === '待确认' && g.rows.length > 1"
-              @click="run('hold', g.tokens)"
-            >
-              暂时保留全部
-            </button>
           </div>
-          <aside v-if="answers['group:' + g.tokens[0]]">
-            <b>AI · 项目分析 · {{ answers["group:" + g.tokens[0]].model }}</b>
-            <p
-              v-for="(line, k) in answers['group:' + g.tokens[0]].answer"
-              :key="k"
-            >
-              {{ line }}
-            </p>
-          </aside>
-          <div v-for="[key, rows] in g.sections" :key="key">
+          <div v-for="[key, rows] in g.sections" :key="key" class="all-section">
             <div class="line reason">
-              <strong>{{ key }} · {{ rows.length }} 项</strong
-              ><button
-                v-if="tab === '待确认' && rows.length > 1"
-                @click="toggle(rows)"
-              >
-                选择此组
-              </button>
+              <strong>{{ key }} · {{ rows.length }} 项</strong>
             </div>
-            <article v-for="r in rows" :key="r.token">
+            <article v-for="r in rows" :key="r.token" class="all-row">
               <div class="line">
-                <input
-                  v-if="tab === '待确认'"
-                  v-model="selected"
-                  type="checkbox"
-                  :value="r.token"
-                  :aria-label="r.path"
-                /><strong
+                <strong
                   >{{ r.branch
                   }}<template v-if="!r.registration && !r.kind">
                     → {{ r.target }}</template
                   ></strong
-                ><strong class="tree-size" title="目录总大小（文件逻辑大小）"
-                  >{{ r.size?.partial ? "至少 " : ""
-                  }}{{
-                    r.size || r.facts
-                      ? format(r.size?.bytes ?? r.facts!.bytes)
-                      : "大小未统计"
-                  }}</strong
-                ><span v-if="r.kind">{{ r.kind }}</span
-                ><span>{{ status(r) }}</span>
+                ><strong class="tree-size">{{
+                  r.size?.partial ? "至少 " : ""
+                }}{{
+                  r.size || r.facts
+                    ? format(r.size?.bytes ?? r.facts!.bytes)
+                    : "大小未统计"
+                }}</strong
+                ><span class="status-pill">{{ status(r) }}</span
+                ><span v-if="r.kind">{{ r.kind }}</span>
               </div>
-              <p v-if="r.size?.partial">{{ r.size.note }}</p>
               <p>
                 {{ r.path
                 }}<template v-if="r.head"> · {{ r.head.slice(0, 8) }}</template>
@@ -1001,33 +1511,67 @@ onMounted(() => {
                   v-if="
                     r.outputs?.length && !r.protected && !r.held && !r.active
                   "
+                  type="button"
                   @click="run('outputs', [r.token])"
                 >
                   仅清理构建产物
                 </button>
-                <button @click="run('open', [r.token])">打开文件夹</button
-                ><button v-if="!r.protected" @click="run('protect', [r.path])">
-                  保护此目录</button
-                ><button v-if="r.pending" @click="run('hold', [r.token])">
-                  暂时保留</button
-                ><button
+                <button
+                  type="button"
+                  @click="run('open', [r.token])"
+                >
+                  打开文件夹
+                </button>
+                <button
+                  v-if="!r.protected"
+                  type="button"
+                  @click="run('protect', [r.path])"
+                >
+                  保护此目录
+                </button>
+                <button
+                  v-if="r.pending"
+                  type="button"
+                  @click="run('hold', [r.token])"
+                >
+                  本次先保留
+                </button>
+                <button
                   v-if="r.pending && !r.protected && !r.held"
+                  type="button"
                   class="danger"
                   @click="run('remove', [r.token])"
                 >
-                  {{ r.kind ? "删除目录" : "删除工作树" }}</button
-                ><AskIcon
-                  v-if="tab === '待确认' && r.pending"
-                  @click="run('ask', [r.token])"
-                />
+                  {{ r.kind ? "永久删除目录…" : "永久删除…" }}
+                </button>
+                <button
+                  v-if="r.pending"
+                  type="button"
+                  class="text-link"
+                  @click="changeTab('需要你确认')"
+                >
+                  去确认 →
+                </button>
               </div>
-              <aside v-if="answers[r.token]">
-                <b>AI · {{ answers[r.token].model }} · 仅供参考，目录仍保留</b>
-                <p>{{ answers[r.token].answer.decision }}</p>
-                <p>依据　{{ answers[r.token].answer.evidence }}</p>
-                <p>风险　{{ answers[r.token].answer.limits }}</p>
-                <p>建议　{{ answers[r.token].answer.next }}</p>
-              </aside>
+              <section
+                v-if="answers[r.token]"
+                class="ai-advice compact"
+                aria-label="AI 参考"
+              >
+                <div class="ai-head">
+                  <div>
+                    <b>AI 参考</b>
+                    <span class="ai-pill">仅为建议</span>
+                  </div>
+                  <span class="ai-model">{{ answers[r.token].model }}</span>
+                </div>
+                <div class="ai-fields">
+                  <p><b>可能用途</b>{{ answers[r.token].answer.decision }}</p>
+                  <p><b>依据</b>{{ answers[r.token].answer.evidence }}</p>
+                  <p><b>风险与未知</b>{{ answers[r.token].answer.limits }}</p>
+                  <p><b>建议下一步</b>{{ answers[r.token].answer.next }}</p>
+                </div>
+              </section>
             </article>
           </div>
         </section>
@@ -1035,385 +1579,1595 @@ onMounted(() => {
     </fieldset>
   </main>
 </template>
-<style scoped>
-.star-note {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 14px;
-  background: #f3efff;
-  color: #483677;
-  border-radius: 10px;
-}
-.star-note span {
-  flex: 1 1 240px;
-}
 
-.breakdown {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 26px;
-  color: #514676;
-  font-size: 14px;
-  margin: 12px 0;
-}
-.model-picker {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 13px;
-  margin: 18px 0;
-  color: #57556d;
-}
-.model-picker small {
-  color: #6444ae;
-  background: #f2edff;
-  border-radius: 5px;
-  padding: 2px 6px;
-}
-.model-picker select {
-  max-width: min(100%, 520px);
-  padding: 6px;
-  border-radius: 6px;
-  border: 1px solid #dadbe4;
-  background: white;
-}
-.tree-size {
-  flex: none;
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.actions .danger {
-  color: #aa2828;
-}
+<style scoped>
 .trees {
+  --ink: #211a30;
+  --muted: #6f667f;
+  --line: #e7e2ef;
+  --purple: #6142b8;
+  --amber: #8a5209;
+  --amber-line: #efd2aa;
+  --red: #b33a32;
   margin: 0;
   max-width: none;
   width: 100%;
   height: 100vh;
   overflow: auto;
-  background: white;
-  color: #232638;
-  padding: 32px 40px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
   box-sizing: border-box;
-  display: block;
+  padding: 27px clamp(22px, 3.25vw, 46px) 64px;
+  background:
+    radial-gradient(1050px 500px at 100% -10%, #eee9fa 0%, rgba(238, 233, 250, 0) 62%),
+    #f7f5fb;
+  color: var(--ink);
+  font: 14px/1.55 "Microsoft YaHei", "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
-header,
-nav,
-form,
-.line,
-button {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.trees * {
+  box-sizing: border-box;
 }
-header {
-  justify-content: space-between;
+.trees > *:not(.notice-toast) {
+  width: 100%;
+  max-width: 1260px;
+  margin-left: auto;
+  margin-right: auto;
 }
-h1 {
-  font-size: 23px;
+.panel-body {
+  min-width: 0;
   margin: 0;
-}
-h2,
-strong {
-  flex: 1;
-  font-size: 15px;
-  margin: 0;
-}
-h2 {
-  color: #565172;
-  font-size: 14px;
-}
-p {
-  font-size: 14px;
-  color: #626677;
-  margin: 6px 0 12px;
-}
-nav {
-  margin: 20px 0;
-  border-bottom: 1px solid #e6e5ec;
-}
-fieldset {
-  border: 0;
   padding: 0;
-  min-width: 0;
-  margin: 0;
-}
-button,
-summary {
-  cursor: pointer;
-  color: #6144a9;
-  background: transparent;
   border: 0;
-  padding: 8px;
-  font-size: 14px;
-  white-space: nowrap;
 }
-button:hover,
-aside,
-.selection {
-  background: #f5f2fb;
+:is(button, input, select) {
+  font: inherit;
 }
-button[aria-pressed="true"] {
-  border-bottom: 2px solid #6741b6;
-  border-radius: 0;
-  font-weight: 650;
-}
-button.primary {
-  color: white;
-  background: #6645ad;
-  border-radius: 7px;
-  padding: 8px 14px;
-}
-.favorites {
-  display: grid;
-  gap: 6px;
-  margin-top: 18px;
-  font-size: 14px;
-}
-.favorites select {
-  width: 100%;
-  min-width: 0;
-  padding: 9px;
-  border-radius: 6px;
-  border: 1px solid #d5d3df;
-  background: white;
-}
-form input {
-  flex: 1;
-  min-width: 0;
-  border: 1px solid #d5d3df;
-  border-radius: 7px;
-  padding: 10px;
-}
-section,
-form {
-  margin-top: 22px;
-}
-article {
-  padding: 16px 0;
-  border-bottom: 1px solid #ecebf0;
-}
-.actions {
-  gap: 4px;
-}
-aside,
-.selection {
-  padding: 12px;
-  border-radius: 8px;
-}
-.selection {
-  position: sticky;
-  top: 0;
-}
-span {
-  font-size: 13px;
-  color: #775322;
-}
-[role="alert"] {
-  color: #a63626;
-}
-input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-}
-.metrics {
-  display: grid;
-  grid-template-columns: 1fr auto;
+button {
+  display: inline-flex;
   align-items: center;
-  padding: 16px 0;
-  border-block: 1px solid #ecebf0;
-  color: #666575;
-  font-size: 13px;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
 }
-.metrics strong {
-  display: block;
-  color: #222333;
-  font-size: 34px;
-  font-variant-numeric: tabular-nums;
+button:hover {
+  background: #f1ecfb;
 }
-.metrics div:last-child strong {
-  color: #6941ad;
+button:disabled {
+  opacity: 0.48;
+  cursor: default;
 }
-.result {
-  margin: 12px 0;
-  font-size: 13px;
+:is(button, input, select, summary):focus-visible {
+  outline: 3px solid #855bdb;
+  outline-offset: 2px;
 }
-.result span {
-  color: #605f70;
-}
-.project {
-  padding: 10px 0;
-  border-bottom: 1px solid #e8e5ee;
-}
-.project h2 {
-  color: #282434;
-  font-size: 17px;
-}
-.reason {
-  padding: 10px 0;
-}
-.reason strong {
-  font-weight: 500;
-  color: #715423;
-  font-size: 14px;
-}
-.folder {
-  padding: 10px 0;
-  border-bottom: 1px solid #f0eef4;
-}
-.filter {
-  width: 100%;
-  padding: 10px;
-  border: 1px solid #dbd8e6;
-  border-radius: 8px;
-}
-.shelf {
-  margin: 24px 0 10px;
-}
-small {
-  display: block;
-  color: #717183;
+.trees small {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  color: inherit;
   font-size: 12px;
   font-weight: 400;
 }
-.scan {
-  font-size: 13px;
-  color: #6144a9;
+.trees strong {
+  display: inline;
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
 }
-.scan progress {
-  display: block;
-  width: 100%;
-  accent-color: #6645ad;
-}
-.log {
-  max-height: 210px;
-  overflow: auto;
-}
-nav {
-  gap: 4px;
-}
-nav button {
-  padding-inline: 10px;
-}
-.trees button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-.trees {
-  padding: 22px 30px;
-}
-.trees fieldset {
+.trees p {
   margin: 0;
 }
-.project {
-  flex-wrap: wrap;
+.trees .primary {
+  border: 1px solid var(--purple);
+  background: var(--purple);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(97, 66, 184, 0.16);
 }
-.right {
-  text-align: right;
+.trees .primary:hover {
+  background: #4c3298;
+  border-color: #4c3298;
 }
-.right button {
+.trees .outline {
+  border: 1px solid #d9d2e6;
+  background: #fff;
+  color: #3a304f;
+}
+.trees .outline:hover {
+  background: #f8f4ff;
+  border-color: #c9badd;
+}
+.trees .outline.small {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+}
+.trees .danger {
+  color: var(--red);
+}
+.trees button.danger:hover {
+  background: #fdf0ee;
+}
+.trees .text-link {
   margin-left: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #6042a6;
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
 }
-.right b {
-  color: #504279;
+.trees .text-link:hover {
+  background: transparent;
+  text-decoration: underline;
 }
-.right p {
-  margin: 4px 0;
+.trees .danger-sep {
+  margin-left: auto;
+  padding-left: 13px;
+  border-left: 1px solid #ded8e8;
 }
-.cleanbar {
-  background: #f5f2fb;
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  border-radius: 10px;
-  padding: 12px 16px;
-  margin-bottom: 10px;
+
+/* Header */
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
 }
-.cleanbar label,
-.category {
+.head-copy {
+  min-width: 0;
+}
+.trees .eyebrow {
+  margin: 0 0 3px;
+  color: var(--purple);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.page-head h1 {
+  margin: 0;
+  font-size: 29px;
+  font-weight: 760;
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+}
+.scan-meta {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.head-actions {
   display: flex;
   align-items: center;
+  gap: 10px;
+  flex: none;
+}
+.busy-chip {
+  color: #5f4a8e;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.head-actions .outline {
+  min-height: 38px;
+  padding: 6px 14px;
+}
+
+/* Stable overview */
+.overview {
+  display: grid;
+  grid-template-columns: 1.25fr 0.95fr 1.1fr;
+  gap: 13px;
+  margin-bottom: 13px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+.overview-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 0;
+  min-height: 106px;
+  padding: 15px 18px 13px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: #fff;
+  color: var(--ink);
+  text-align: left;
+  white-space: normal;
+  line-height: 1.4;
+  font-weight: 400;
+  box-shadow: none;
+}
+.overview-card:hover {
+  border-color: #cabbe4;
+  background: #fff;
+}
+.overview-card.attention {
+  border-color: var(--amber-line);
+  background: linear-gradient(135deg, #fffaf1, #fff4e3);
+}
+.overview-card.attention:hover {
+  border-color: #e5bd86;
+  background: linear-gradient(135deg, #fffaf1, #fff4e3);
+}
+.overview-card.attention.quiet {
+  border-color: var(--line);
+  background: #fcfbfd;
+}
+.overview-label {
+  color: #786e86;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.overview-card.attention .overview-label {
+  color: #8b5a1a;
+}
+.overview-main {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink);
+  font-size: 24px;
+  font-weight: 750;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+.overview-card.attention .overview-main {
+  color: #743f04;
+}
+.overview-card.attention.quiet .overview-main {
+  color: #3c344a;
+  font-size: 22px;
+}
+.overview-note {
+  display: block;
+  margin-top: 2px;
+  color: #766d85;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.mode-card {
+  cursor: default;
+}
+.mode-card:hover {
+  background: #fff;
+  border-color: var(--line);
+}
+.overview-link {
+  margin-top: auto;
+  padding: 0;
+  min-height: 0;
+  color: #5d459c;
+  font-size: 12px;
+}
+.overview-link:hover {
+  background: transparent;
+  text-decoration: underline;
+}
+.submetrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-bottom: 6px;
+  color: #6e6383;
+  font-size: 12px;
+}
+.page-note {
+  margin-bottom: 8px;
+  color: #766d85;
+  font-size: 12.5px;
+}
+
+/* Scan progress */
+.scan-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 12px;
+  padding: 11px 14px;
+  border: 1px solid #dfd6f1;
+  border-radius: 10px;
+  background: #f5f1fd;
+  color: #564275;
+  font-size: 12.5px;
+}
+.scan-box progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  accent-color: var(--purple);
+}
+
+/* Tabs */
+.tabs {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: stretch;
+  gap: 18px;
+  margin: 5px 0 15px;
+  padding: 8px 0 0;
+  border-bottom: 1px solid #ded8e9;
+  background: #f7f5fb;
+}
+.tablist {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 26px;
+}
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 0;
+  padding: 5px 2px 11px;
+  border-radius: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: #6b637b;
+  font-size: 14.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.tab-btn:hover {
+  background: none;
+  color: #4d3985;
+}
+.tab-btn[aria-pressed="true"] {
+  border-bottom-color: var(--purple);
+  color: var(--purple);
+  font-weight: 720;
+}
+.tab-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 21px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: #e9e2f6;
+  color: #5b418e;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.view-all {
+  flex: none;
+  align-self: flex-start;
+  gap: 4px;
+  min-height: 0;
+  margin-left: auto;
+  padding: 5px 0 11px;
+  border-radius: 4px;
+  background: transparent;
+  color: #6e5c8f;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.view-all:hover {
+  background: transparent;
+  color: var(--purple);
+}
+.view-all span {
+  color: #8c7ca5;
+  font-weight: 500;
+}
+.view-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 9px 13px;
+  border: 1px solid #e1d8f3;
+  border-radius: 10px;
+  background: #f4f0fc;
+  color: #625278;
+  font-size: 12.5px;
+}
+.view-banner b {
+  color: #443266;
+  font-size: 13px;
+}
+
+/* Feedback */
+.error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 13px;
+  border: 1px solid #f0cdc7;
+  border-radius: 10px;
+  background: #fdf2ef;
+  color: #8b2e24;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.error-banner button {
+  flex: none;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid #e6b5ae;
+  background: #fff;
+  color: #873025;
+  font-size: 12px;
+}
+.log {
+  margin-bottom: 12px;
+  padding: 10px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: #62586f;
+  font-size: 12.5px;
+}
+.log summary,
+.evidence summary,
+.model-picker summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.log p {
+  margin-top: 7px;
+  word-break: break-word;
+  line-height: 1.6;
+}
+.notice-toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(440px, calc(100vw - 48px));
+  padding: 10px 12px 10px 16px;
+  border-left: 4px solid #a58be8;
+  border-radius: 12px;
+  background: #2a223b;
+  color: #fff;
+  box-shadow: 0 12px 32px rgba(34, 21, 68, 0.24);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.notice-toast button {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 18px;
+  line-height: 1;
+}
+.notice-toast button:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* Shared AI result */
+.ai-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ai-head > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.ai-head b {
+  color: #493679;
+  font-size: 13.5px;
+}
+.ai-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 99px;
+  background: #e8def8;
+  color: #60448f;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.ai-model {
+  color: #76678f;
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: right;
+}
+.ai-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 18px;
+  margin: 7px 0 5px;
+}
+.ai-fields p {
+  color: #463b5e;
+  font-size: 13px;
+  line-height: 1.62;
+  word-break: break-word;
+}
+.ai-fields b {
+  display: block;
+  margin: 4px 0 0;
+  color: #72658a;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.ai-fields p:first-child b {
+  margin-top: 0;
+}
+
+/* Model picker */
+.model-picker {
+  margin-bottom: 13px;
+  padding: 8px 13px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #fcfbfd;
+  color: #665b78;
+  font-size: 12.5px;
+}
+.model-picker summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #6c617e;
+  line-height: 1.55;
+}
+.model-picker summary b {
+  color: #45336a;
+  font-size: 12.5px;
+}
+.model-picker .model-status {
+  margin-left: auto;
+  color: #77608f;
+  font-size: 11.5px;
+}
+.model-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #ede8f4;
+}
+.model-controls select {
+  min-height: 34px;
+  max-width: min(100%, 380px);
+  padding: 5px 10px;
+  border: 1px solid #d9d2e6;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+}
+.model-controls > span {
+  flex: 1 1 260px;
+  color: #776e86;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+/* Batch AI reference */
+.batch-advice {
+  margin-bottom: 13px;
+  padding: 13px 16px 11px;
+  border: 1px solid #e2d9f2;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #f8f4ff, #f3eefb);
+  overflow: visible;
+}
+.batch-advice > small {
+  display: block;
+  color: #7d7290;
+  font-size: 11.5px;
+}
+
+/* Workbench */
+.workbench {
+  display: grid;
+  grid-template-columns: clamp(270px, 30%, 340px) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  padding-bottom: 36px;
+}
+.queue {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+.queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  margin: 1px 2px 6px;
+  color: #5f556f;
+  font-size: 12px;
+}
+.queue-head > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.queue-head b {
+  color: #40364f;
+  font-size: 12.5px;
+}
+.queue-head span {
+  color: #80748f;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.group-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 1px 7px;
+  color: var(--amber);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.group-label::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d18a32;
+}
+.group-label > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.queue-item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 9px;
+  padding: 12px 13px 12px 9px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #fff;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.queue-item:hover {
+  border-color: #d0c2e5;
+}
+.queue-item.active {
+  border-color: var(--purple);
+  box-shadow: 0 0 0 2px rgba(97, 66, 184, 0.08), 0 9px 22px rgba(52, 36, 93, 0.07);
+}
+.queue-item.active::before {
+  content: "";
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: -1px;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background: var(--purple);
+}
+.item-check {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  margin: 3px 0 0 0;
+  padding: 0;
+  cursor: pointer;
+}
+.item-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--purple);
+  cursor: pointer;
+}
+.item-open {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+}
+.item-open:hover {
+  background: transparent;
+}
+.item-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  width: 100%;
+}
+.item-title-row strong {
+  min-width: 0;
+  overflow: hidden;
+  color: #282034;
+  font-size: 16px;
+  font-weight: 730;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 99px;
+  background: #fff0d9;
+  color: #8a5209;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+.item-title-row .status-pill {
+  margin-left: auto;
+}
+.item-branch {
+  display: block;
+  max-width: 100%;
+  margin-top: 3px;
+  overflow: hidden;
+  color: #514661;
+  font: 12.5px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item-meta {
+  display: block;
+  max-width: 100%;
+  margin-top: 4px;
+  color: #7c718a;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.selection-bar {
+  position: sticky;
+  bottom: 14px;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 11px 12px;
+  border: 1px solid #d7c9ee;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 12px 30px rgba(42, 28, 78, 0.17);
+}
+.selection-copy {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: #6f647f;
+  font-size: 12px;
+}
+.selection-copy b {
+  color: #382d4d;
+  font-size: 13px;
+}
+.selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.selection-actions > button {
+  min-height: 32px;
+  padding: 5px 9px;
+  font-size: 12px;
+}
+.selection-actions .danger {
+  padding-right: 2px;
+  padding-left: 2px;
+  font-size: 12px;
+}
+.selection-actions .danger-sep {
+  padding-left: 8px;
+}
+
+/* Detail */
+.detail {
+  min-width: 0;
+  margin: 0;
+  padding: 21px 24px 17px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 14px 36px rgba(52, 36, 93, 0.055);
+  overflow: visible;
+}
+.detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.detail-title {
+  flex: 1;
+  min-width: 0;
+}
+.detail-title h2 {
+  margin: 0;
+  color: #282034;
+  font-size: 23px;
+  font-weight: 760;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.detail-title p {
+  margin-top: 2px;
+  color: #746b82;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.detail-head > .status-pill {
+  margin-top: 4px;
+}
+.detail-open {
+  flex: none;
+  margin-left: auto;
+}
+.pathline {
+  margin-top: 11px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: #f8f6fb;
+  color: #655d75;
+  font: 12px/1.55 "Cascadia Code", Consolas, "Microsoft YaHei", monospace;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.why {
+  margin-top: 16px;
+}
+.why .eyebrow {
+  margin: 0;
+  color: #756b87;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.why h3 {
+  margin: 5px 0 0;
+  color: #282034;
+  font-size: 21px;
+  font-weight: 750;
+  line-height: 1.48;
+  letter-spacing: -0.02em;
+}
+.fact-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 9px;
+  margin-top: 12px;
+}
+.fact {
+  min-width: 0;
+  padding: 8px 11px;
+  border: 1px solid #ede8f4;
+  border-radius: 10px;
+  background: #fbf9fd;
+}
+.fact small {
+  display: block;
+  color: #81778f;
+  font-size: 11px;
+  font-weight: 600;
+}
+.fact strong {
+  display: block;
+  margin-top: 2px;
+  color: #372f48;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.support-line {
+  margin-top: 7px;
+  color: #776e86;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.evidence {
+  margin-top: 11px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fcfbfd;
+  color: #655c76;
+  font-size: 12px;
+}
+.evidence summary {
+  padding: 8px 0;
+  color: #5e4a86;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.evidence-grid {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  gap: 5px 10px;
+  margin: 0 0 10px;
+}
+.evidence-grid dt {
+  color: #80748f;
+}
+.evidence-grid dd {
+  margin: 0;
+  color: #54495f;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.evidence-note {
+  margin: 0 0 10px;
+  color: #655c76;
+  line-height: 1.6;
+}
+.ai-advice {
+  margin-top: 13px;
+  padding: 12px 15px 11px;
+  border: 1px solid #e2d9f2;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #f8f4ff, #f3eefb);
+  overflow: visible;
+}
+.ai-advice > small {
+  display: block;
+  color: #7d7290;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.ai-hint,
+.ai-wait {
+  margin: 7px 0 4px;
+  color: #5d5172;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.ai-wait {
+  color: #6042a6;
+  font-weight: 600;
+}
+.trees .ask-action {
+  margin-top: 4px;
+  font-size: 12.5px;
+}
+.outcome-preview {
+  margin-top: 12px;
+  padding: 10px 13px 11px;
+  border: 1px solid #ebe5f2;
+  border-radius: 12px;
+  background: #fcfbfd;
+}
+.preview-label {
+  margin: 0 0 6px;
+  color: #7c718e;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.preview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
+.preview-grid > div {
+  min-width: 0;
+  padding-left: 9px;
+  border-left: 3px solid #d8cce9;
+}
+.preview-grid > div.preview-danger {
+  border-left-color: #e0a6a0;
+}
+.preview-grid b {
+  display: block;
+  color: #372f48;
+  font-size: 12px;
+  font-weight: 750;
+}
+.preview-grid span {
+  display: block;
+  margin-top: 2px;
+  color: #766c87;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 13px;
+  border-top: 1px solid #ece7f3;
+}
+.detail-actions > button {
+  min-height: 38px;
+  padding: 7px 14px;
+  font-size: 13px;
+}
+.detail-actions .danger {
+  padding-right: 2px;
+  padding-left: 2px;
+}
+.action-hint {
+  margin-top: 7px;
+  color: #776e86;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+/* Empty state */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 34px 24px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+  text-align: center;
+}
+.empty-state b {
+  color: #342b46;
+  font-size: 17px;
+}
+.empty-state p {
+  max-width: 560px;
+  color: #6e657f;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.empty-state .outline {
+  margin-top: 5px;
+}
+.small-empty {
+  margin-bottom: 14px;
+  padding: 24px 20px;
+}
+
+/* Can-clean view */
+.line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.cleanbar {
+  position: sticky;
+  top: 57px;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 11px 14px;
+  border: 1px solid #ddd2ef;
+  border-radius: 12px;
+  background: #f3effb;
+}
+.cleanbar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: #46385f;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cleanbar label input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--purple);
+}
+.cleanbar strong {
+  color: #3b3052;
+  font-size: 13px;
+  font-weight: 700;
+}
+.cleanbar > button {
+  margin-left: auto;
+  min-height: 36px;
+  padding: 6px 15px;
+}
+.section-hint {
+  margin: 0 0 12px 2px;
+  color: #756c84;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
 .category {
+  display: flex;
   align-items: flex-start;
-  padding: 0 16px;
-  border-bottom: 1px solid #eeebf3;
+  gap: 11px;
+  margin-bottom: 10px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
 }
 .category > input {
-  margin-top: 22px;
-  flex-shrink: 0;
+  flex: none;
+  margin-top: 21px;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--purple);
 }
 .category details {
   flex: 1;
   min-width: 0;
 }
-.category summary,
-.batch summary {
+.category summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 15px 0;
+  color: #372f48;
+  font-size: 14px;
+  font-weight: 600;
   cursor: pointer;
-  padding: 18px 0;
-  color: #42375c;
-  font-size: 15px;
 }
-.amount {
-  float: right;
-  font-variant-numeric: tabular-nums;
-}
-.candidate strong {
-  min-width: 160px;
-}
-.candidate small {
-  font-weight: 400;
+.category summary .amount {
+  margin-left: auto;
+  color: #4d4263;
+  font-weight: 700;
 }
 .candidate {
   flex-wrap: wrap;
+  padding: 12px 0;
+  border-top: 1px solid #efebf5;
+  gap: 9px;
+}
+.candidate > input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--purple);
+}
+.candidate > strong {
+  flex: 1;
+  min-width: 170px;
+  color: #3d344e;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.candidate > strong small {
+  display: block;
+  margin-top: 1px;
+  color: #7d728c;
+  font-size: 11.5px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.candidate > b {
+  color: #4b4261;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.candidate button {
+  min-height: 30px;
+  padding: 4px 8px;
+  color: #6042a6;
+  font-size: 12px;
 }
 .review-link {
-  margin-top: 20px;
-  white-space: normal;
+  display: block;
+  width: 100%;
+  margin-top: 14px;
+  padding: 11px 14px;
+  border: 1px solid #ead8bd;
+  border-radius: 10px;
+  background: #fff9ef;
+  color: #7d4b09;
+  font-size: 12.5px;
   text-align: left;
+  white-space: normal;
 }
-.danger {
-  color: #ac3434;
+.review-link:hover {
+  background: #fff4e1;
 }
-nav,
-.selection {
+
+/* Protection and history */
+.settings-panel,
+.history-panel {
+  margin: 0 0 14px;
+  padding: 19px 22px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+  overflow: visible;
+}
+.settings-panel h2,
+.history-panel h2 {
+  margin: 0 0 6px;
+  color: #312940;
+  font-size: 18px;
+  line-height: 1.4;
+}
+.settings-panel form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 13px;
+}
+.settings-panel form input {
+  flex: 1 1 250px;
+  min-width: 0;
+}
+.rule-row {
+  padding: 11px 0;
+  border-top: 1px solid #efebf5;
+}
+.rule-row .line {
+  align-items: flex-start;
   flex-wrap: wrap;
 }
-.caption {
-  font-size: 14px;
+.rule-row svg {
+  flex: none;
+  margin-top: 3px;
+  color: #6647ac;
 }
-.batch {
-  border-bottom: 1px solid #eee;
+.rule-row strong {
+  flex: 1;
+  min-width: 180px;
+  color: #413650;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
-button:disabled {
-  opacity: 0.55;
-  cursor: default;
+.rule-row button {
+  min-height: 30px;
+  padding: 4px 8px;
+  color: #6042a6;
+  font-size: 12px;
 }
-@media (max-width: 700px) {
+.folder-panel .shelf {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.folder-panel .shelf h2 {
+  margin: 0;
+}
+.filter {
+  width: 100%;
+  margin-bottom: 10px;
+}
+.folder {
+  flex-wrap: wrap;
+  padding: 10px 0;
+  border-top: 1px solid #efebf5;
+  margin: 0;
+}
+.folder > input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--purple);
+}
+.folder > strong {
+  flex: 1;
+  min-width: 160px;
+  color: #3d344e;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.folder > strong small {
+  display: block;
+  margin-top: 1px;
+  color: #7d728c;
+  font-size: 11.5px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.folder button {
+  min-height: 30px;
+  padding: 4px 8px;
+  color: #6042a6;
+  font-size: 12px;
+}
+.history-panel details {
+  padding: 8px 0;
+  border-top: 1px solid #efebf5;
+}
+.history-panel summary {
+  padding: 5px 0;
+  color: #3c334e;
+  font-size: 13.5px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.history-panel .amount {
+  margin-left: 10px;
+  color: #5b4b7d;
+  font-weight: 650;
+}
+.history-panel details p {
+  margin-top: 5px;
+  color: #6d627d;
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.history-panel article {
+  padding: 11px 0 4px;
+  border-top: 1px dashed #ebe5f3;
+}
+.history-panel article > strong {
+  display: block;
+  color: #463b58;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.history-panel article p {
+  margin-top: 4px;
+  color: #71677f;
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* All directories */
+.scan-log {
+  margin-bottom: 12px;
+}
+.all-project {
+  margin: 0 0 14px;
+  padding: 15px 20px 8px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+  overflow: visible;
+}
+.all-project .project {
+  padding-bottom: 10px;
+  border-bottom: 1px solid #eae5f1;
+}
+.project h2 {
+  margin: 0;
+  color: #282434;
+  font-size: 17px;
+  font-weight: 720;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.project h2 small {
+  display: block;
+  margin-top: 2px;
+  color: #7f758f;
+  font-size: 11.5px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.all-section + .all-section {
+  border-top: 1px solid #f0ecf5;
+}
+.all-section .reason {
+  padding: 9px 0 3px;
+  color: var(--amber);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.all-section .reason strong {
+  font-weight: 700;
+}
+.all-row {
+  padding: 11px 0 13px;
+  border-top: 1px solid #f3eff7;
+}
+.all-row .line {
+  flex-wrap: wrap;
+  gap: 5px 8px;
+}
+.all-row .line > strong:first-child {
+  color: #40364f;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.all-row .tree-size {
+  margin-left: auto;
+  color: #3b334d;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.all-row .status-pill {
+  margin-left: 0;
+}
+.all-row > p {
+  margin-top: 4px;
+  color: #6d627c;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.all-row .actions {
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 7px;
+}
+.all-row .actions button {
+  min-height: 29px;
+  padding: 4px 8px;
+  color: #6042a6;
+  font-size: 12px;
+}
+.all-row .actions button.danger {
+  color: var(--red);
+}
+.all-row .ai-advice.compact {
+  margin-top: 9px;
+  padding: 10px 13px 8px;
+  border-radius: 11px;
+}
+
+@media (max-width: 980px) {
   .trees {
-    padding: 18px;
+    padding-top: 22px;
   }
-  .metrics {
+  .overview {
+    gap: 9px;
+  }
+  .overview-card {
+    padding: 13px 14px 11px;
+  }
+  .overview-main {
+    font-size: 21px;
+  }
+  .overview-note {
+    font-size: 11.5px;
+  }
+  .workbench {
+    gap: 14px;
+  }
+  .detail {
+    padding: 18px 18px 15px;
+  }
+  .detail-title h2 {
+    font-size: 21px;
+  }
+  .why h3 {
+    font-size: 19px;
+  }
+}
+@media (max-width: 860px) {
+  .workbench {
     grid-template-columns: 1fr;
   }
-  .right {
-    text-align: left;
+}
+@media (max-width: 760px) {
+  .trees {
+    padding: 18px 14px 56px;
   }
-  .right button {
-    margin-left: 0;
-  }
-  .cleanbar {
+  .page-head {
     flex-wrap: wrap;
   }
-  nav {
-    gap: 2px;
+  .overview {
+    grid-template-columns: 1fr;
+  }
+  .overview-card {
+    min-height: 0;
+  }
+  .overview-link {
+    margin-top: 4px;
+  }
+  .tabs {
+    flex-wrap: wrap;
+    gap: 0 12px;
+  }
+  .tablist {
+    flex-basis: 100%;
+    gap: 18px;
+  }
+  .view-all {
+    align-self: flex-start;
+    margin-left: 0;
+    padding-top: 0;
+  }
+  .detail-open {
+    display: none;
+  }
+  .selection-bar {
+    position: static;
+  }
+  .evidence-grid {
+    grid-template-columns: 1fr;
+  }
+  .evidence-grid dt {
+    margin-top: 4px;
+  }
+  .notice-toast {
+    right: 14px;
+    bottom: 14px;
+    max-width: calc(100vw - 28px);
+  }
+}
+@media (max-width: 620px) {
+  .ai-fields {
+    grid-template-columns: 1fr;
+  }
+  .preview-grid {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  .preview-grid > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+  }
+  .preview-grid span {
+    margin-top: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .queue-item {
+    transition: none;
   }
 }
 </style>

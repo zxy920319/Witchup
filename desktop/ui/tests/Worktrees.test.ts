@@ -95,20 +95,23 @@ it("selects a group and sends only identifiers on hold", async () => {
   const { w, click } = await screen();
   expect(w.text()).toContain("png × 93");
   await click("选择此组");
-  await click("暂时保留");
+  expect(w.text()).toContain("已选 2 项");
+  await click("本次先保留");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
     action: "hold",
     values: ["a", "b"],
   });
   await click("选择此组");
-  await click("批量保护");
+  await click("保护所选");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
     action: "protect",
     values: ["D:/a", "D:/b"],
   });
 });
-it("renders local advice as text and never treats it as an action", async () => {
+it("renders advice inside the active record, as text, with no navigation aside", async () => {
   const { w } = await screen();
+  expect(w.find("aside").exists()).toBe(false);
+  expect(w.get(".ai-advice").text()).toContain("仅为建议");
   call.mockResolvedValueOnce({
     model: "local",
     answer: {
@@ -118,19 +121,22 @@ it("renders local advice as text and never treats it as an action", async () => 
       next: "先核对",
     },
   });
-  await w.get(".ask-icon").trigger("click");
+  await w.get(".ask-action").trigger("click");
   await flushPromises();
-  expect(w.get("aside").text()).toContain("<b>模型</b>");
+  expect(w.get(".ai-advice").text()).toContain("<b>模型</b>");
+  expect(w.get(".ai-advice").text()).toContain("这是模型建议，不是核验结论");
+  expect(w.get(".ai-advice").text()).toContain("目录仍然保留");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
     action: "ask",
     model: "local",
     values: ["a"],
   });
+  await w.findAll(".item-open")[1].trigger("click");
   call.mockRejectedValueOnce("模型不可用");
-  await w.findAll(".ask-icon")[1].trigger("click");
+  await w.get(".ask-action").trigger("click");
   await flushPromises();
   expect(w.get('[role="alert"]').text()).toContain("不可用");
-  expect(w.findAll("article")).toHaveLength(2);
+  expect(w.findAll(".queue-item")).toHaveLength(2);
 });
 it("shows retained branch, reasons and volume delta", async () => {
   const { w, click } = await screen();
@@ -155,7 +161,7 @@ it("reviews a 90-tree batch without 90 dialogs", async () => {
   const { w, click } = await screen();
   expect(w.text()).toContain("未跟踪（含忽略文件）");
   await click("选择此组");
-  await click("批量保护");
+  await click("保护所选");
   expect(
     call.mock.calls.filter(([, a]) => (a as any)?.action !== "models"),
   ).toHaveLength(2);
@@ -194,14 +200,15 @@ it("counts only verified eligible rows, separates pending operations and skips",
     },
   });
   const { w, click } = await screen();
-  expect(w.get(".metrics").text()).toContain("1.0 KiB");
-  await click("全部目录");
+  expect(w.get(".overview").text()).toContain("1.0 KiB");
+  expect(w.get(".overview").text()).toContain("1 项需要你确认");
+  await click("查看全部目录");
   expect(w.text()).toContain("已保护");
   await click("回收记录");
   expect(w.text()).toContain("结果待核对");
   expect(w.findAll("article")).toHaveLength(0);
 });
-it("requests local group advice only for this project", async () => {
+it("scopes AI analysis to the active directory instead of sending the whole group", async () => {
   const { w, click } = await screen();
   call.mockResolvedValueOnce({
     model: "local",
@@ -212,13 +219,14 @@ it("requests local group advice only for this project", async () => {
       next: "保留",
     },
   });
-  await click("AI 分析这个项目");
+  await click("AI 帮我判断");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
     action: "ask",
     model: "local",
-    values: ["a", "b"],
+    values: ["a"],
   });
-  expect(w.get("aside").text()).toContain("建议核查");
+  expect(w.get(".ai-advice").text()).toContain("建议核查");
+  expect(w.findAll(".queue-item")).toHaveLength(2);
 });
 it("batch protects selected saved directories", async () => {
   call.mockResolvedValueOnce({ ...data, folders: ["D:/a", "D:/b", "D:/c"] });
@@ -241,7 +249,7 @@ it("keeps artifact cleanup separate from confirmed worktree removal", async () =
   });
   const { w, click } = await screen();
   call.mockResolvedValueOnce(null);
-  await click("删除工作树");
+  await click("永久删除…");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
     action: "remove",
     values: ["a"],
@@ -260,7 +268,7 @@ it("uses the chosen installed model and never sends it to a deletion action", as
     { id: "local-b", label: "Codex · OpenAI", status: "确认后发送给 OpenAI" },
   ]);
   const { w, click } = await screen();
-  expect(w.text()).toContain("Beta");
+  expect(w.get(".ai-advice").text()).toContain("AI 参考");
   await w.get("select").setValue("local-b");
   expect(w.text()).toContain("确认后发送给 OpenAI");
   call.mockResolvedValueOnce({
@@ -272,11 +280,11 @@ it("uses the chosen installed model and never sends it to a deletion action", as
       next: "保留",
     },
   });
-  await click("AI 分析这个项目");
+  await click("AI 帮我判断");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
     action: "ask",
     model: "local-b",
-    values: ["a", "b"],
+    values: ["a"],
   });
   await click("保护此目录");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
@@ -295,8 +303,9 @@ it("cleans only selected eligible tokens while automatic cleanup is off", async 
   call.mockResolvedValueOnce({ ...data, items, enabled: false });
   const { w, click } = await screen();
   expect(w.text()).toContain("预计可释放");
+  await click("可以清理");
   expect(w.text()).toContain("已选 2 项");
-  expect(w.text()).not.toContain("Beta");
+  expect(w.text()).not.toContain("AI 参考");
   await w.get('[aria-label="选择全部开发缓存"]').setValue(false);
   call.mockResolvedValueOnce(null);
   await click("立即清理");
@@ -305,9 +314,9 @@ it("cleans only selected eligible tokens while automatic cleanup is off", async 
     values: ["a"],
   });
   expect(w.text()).toContain("已取消");
-  await click("待确认");
-  expect(w.text()).toContain("Beta");
-  expect(w.findAll("article")).toHaveLength(1);
+  await click("需要你确认");
+  expect(w.text()).toContain("AI 参考");
+  expect(w.findAll(".queue-item")).toHaveLength(1);
   w.unmount();
 });
 it("reports completed batches and skips without counting failures or expired bytes", async () => {
@@ -329,8 +338,8 @@ it("reports completed batches and skips without counting failures or expired byt
     ],
   });
   const { w, click } = await screen();
-  expect(w.get(".metrics").text()).toContain("近 30 天已回收");
-  expect(w.get(".metrics").text()).toContain("3.0 MiB");
+  expect(w.get(".overview").text()).toContain("近 30 天已回收");
+  expect(w.get(".overview").text()).toContain("3.0 MiB");
   await click("回收记录");
   expect(w.text()).toContain("手动清理");
   expect(w.text()).toContain("1 个跳过");
@@ -342,7 +351,7 @@ it("offers explicit approval for pending selections separately", async () => {
   const { w, click } = await screen();
   await click("选择此组");
   call.mockResolvedValueOnce(null);
-  await click("删除所选");
+  await click("永久删除所选…");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
     action: "discard",
     values: ["a", "b"],
@@ -372,42 +381,133 @@ it("does not include existing cleanup in the default enable action", async () =>
   w.unmount();
 });
 
-it("offers a voluntary Star only after a successful deletion, once across visits", async () => {
+it("keeps the overview meaning stable when automatic cleanup is enabled", async () => {
+  call.mockResolvedValueOnce({
+    ...data,
+    enabled: true,
+    history: [
+      {
+        ...data.history[0],
+        manual: true,
+        time: Math.floor(Date.now() / 1000),
+      },
+    ],
+  });
+  const { w } = await screen();
+  const overview = w.get(".overview").text();
+  expect(overview).toContain("2 项需要你确认");
+  expect(overview).toContain("可以清理 · 0 项");
+  expect(overview).toContain("已开启");
+  expect(overview).toContain("近 30 天已回收 1 个");
+  w.unmount();
+});
+
+it("keeps result feedback visible when moving to another tab", async () => {
   const { w, click } = await screen();
-  expect(w.find(".star-note").exists()).toBe(false);
   call.mockResolvedValueOnce(null);
-  await click("删除工作树");
+  await click("永久删除…");
+  expect(w.get(".notice-toast").text()).toContain("已取消");
+  await click("可以清理");
+  expect(w.get(".notice-toast").text()).toContain("已取消");
+  await w.get(".notice-toast button").trigger("click");
+  expect(w.find(".notice-toast").exists()).toBe(false);
+  w.unmount();
+});
+
+it("folds complete evidence until the user asks to see it", async () => {
+  const { w } = await screen();
+  const evidence = w.get("details.evidence");
+  expect(evidence.attributes("open")).toBeUndefined();
+  expect(evidence.text()).toContain("png × 93");
+  expect(w.get(".detail").text()).toContain("还有被 Git 忽略的本地文件");
+  expect(w.text()).not.toContain("工作树在常用目录之外");
+  w.unmount();
+});
+
+it("uses the same size basis in the queue, detail and selection bar", async () => {
+  call.mockResolvedValueOnce({
+    ...data,
+    items: [
+      {
+        ...item,
+        path: "D:/big",
+        token: "big",
+        size: { bytes: 2048, partial: false },
+        facts: { ...item.facts, bytes: 4096 },
+      },
+    ],
+  });
+  const { w } = await screen();
+  expect(w.get(".queue-item").text()).toContain("2.0 KiB");
+  expect(w.get(".detail").text()).toContain("2.0 KiB");
+  await w.get(".queue-item input").setValue(true);
+  await flushPromises();
+  expect(w.get(".selection-bar").text()).toContain("2.0 KiB");
+  expect(w.get(".selection-bar").text()).not.toContain("4.0 KiB");
+  w.unmount();
+});
+
+it("keeps other views reachable while an inline AI answer is pending", async () => {
+  let settle: ((value: unknown) => void) | undefined;
+  const pending = new Promise((resolve) => {
+    settle = resolve;
+  });
+  call.mockImplementation(async (_cmd, args) => {
+    const action = (args as any)?.action;
+    if (action === "models")
+      return [{ id: "local", label: "local", status: "本机", name: "local" }];
+    if (action === "ask") return pending;
+    return data;
+  });
+  const w = mount(Worktrees);
+  await flushPromises();
+  await w.get(".ask-action").trigger("click");
+  await Promise.resolve();
+  expect(w.get(".ai-advice").text()).toContain("正在分析此目录");
+  const cleanTab = w
+    .findAll(".tab-btn")
+    .find((b) => b.text().includes("可以清理"))!;
+  expect(cleanTab.attributes("disabled")).toBeUndefined();
+  await cleanTab.trigger("click");
+  expect(w.find(".queue-item").exists()).toBe(false);
+  expect(w.get('[aria-label="Workspace 视图"]').text()).toContain("可以清理");
+  settle?.({
+    model: "local",
+    answer: {
+      decision: "建议核查",
+      limits: "未知",
+      evidence: "图片",
+      next: "保留",
+    },
+  });
+  await flushPromises();
+  w.unmount();
+});
+
+it("confirms deletion without adding a repository Star ask to the result", async () => {
+  const { w, click } = await screen();
+  call.mockResolvedValueOnce(null);
+  await click("永久删除…");
+  expect(w.text()).toContain("已取消，未删除任何文件。");
+  call.mockResolvedValueOnce({
+    ...data,
+    outcome: { removed: 1, bytes: 42, skips: [] },
+  });
+  await click("永久删除…");
+  expect(w.text()).toContain("已永久删除所选目录；分支和远端仓库仍然保留。");
   expect(w.find(".star-note").exists()).toBe(false);
-  call.mockRejectedValueOnce("删除失败");
-  await click("删除工作树");
-  expect(w.find(".star-note").exists()).toBe(false);
-  await click("删除工作树");
-  expect(w.get(".star-note").text()).toContain("GitHub Star");
-  expect(call).not.toHaveBeenCalledWith("open_wumode_repository");
-  await click("关闭提示");
+  expect(localStorage.getItem("workspace-star-offered")).toBeNull();
+  w.unmount();
+});
+it("keeps batch deletion feedback local and never asks for a repository Star", async () => {
+  const { w, click } = await screen();
+  await click("选择此组");
+  call.mockResolvedValueOnce({
+    ...data,
+    outcome: { removed: 1, bytes: 42, skips: [] },
+  });
+  await click("永久删除所选…");
+  expect(w.text()).toContain("已清理 1 个目录");
   expect(w.find(".star-note").exists()).toBe(false);
   w.unmount();
-  const next = await screen();
-  await next.click("删除工作树");
-  expect(next.w.find(".star-note").exists()).toBe(false);
-  next.w.unmount();
 });
-it.each([0, 1])(
-  "offers a Star only for a nonempty batch deletion (%i removed)",
-  async (removed) => {
-    const { w, click } = await screen();
-    await click("选择此组");
-    call.mockResolvedValueOnce({
-      ...data,
-      outcome: { removed, bytes: 42, skips: [] },
-    });
-    await click("删除所选");
-    expect(w.find(".star-note").exists()).toBe(removed > 0);
-    if (removed) {
-      await click("GitHub Star");
-      expect(call).toHaveBeenLastCalledWith("open_wumode_repository");
-      expect(w.find(".star-note").exists()).toBe(false);
-    }
-    w.unmount();
-  },
-);

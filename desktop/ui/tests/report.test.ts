@@ -280,7 +280,10 @@ it("keeps a single recycling switch and a deletion history even after patrol sto
   });
   const manager = mount(Worktrees);
   await flushPromises();
-  await manager.findAll("nav button").at(-1)!.trigger("click");
+  await manager
+    .findAll("nav button")
+    .find((b) => b.text().includes("回收记录"))!
+    .trigger("click");
   for (const text of [
     "D:/work/feature",
     "已删除本地分支 topic",
