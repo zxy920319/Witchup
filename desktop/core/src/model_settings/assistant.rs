@@ -24,6 +24,7 @@ struct Link {
 }
 use crate::monitor::mqtt::{self, Broker};
 struct Heartbeat {
+    development_project: Option<String>,
     monitor: Option<Broker>,
     device: String,
     projects: usize,
@@ -107,6 +108,74 @@ fn target(input: &str) -> Result<(String, String)> {
     Ok((u.origin().ascii_serialization(), project))
 }
 pub type Status = Value;
+/// Read only the currently authorized development binding, including on an
+/// offline desktop. A new pairing or a change during the read invalidates it.
+pub fn tool_instances(dir: &Path, refresh: bool) -> Result<Value> {
+    use rusqlite::{Connection, OpenFlags, OptionalExtension};
+    let path = crate::names::db_path(dir);
+    if !path.try_exists()? {
+        return Ok(Value::Null);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if !db.table_exists(None, "assistant_link")? {
+        return Ok(Value::Null);
+    }
+    let current = || -> Result<Option<Vec<u8>>> {
+        Ok(db
+            .query_row("SELECT sealed FROM assistant_link WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    };
+    let Some(blob) = current()? else {
+        return Ok(Value::Null);
+    };
+    let link: Link = serde_json::from_slice(&local_data(entropy(), &blob, false)?)?;
+    let Some(binding) = link.development else {
+        return Ok(Value::Null);
+    };
+    let allowed = || {
+        STATUS.lock().is_ok_and(|status| {
+            status.as_ref().is_none_or(|s| {
+                s.device != link.device
+                    || s.failure == Some("unavailable")
+                    || s.development_project.as_ref() == Some(&binding.project)
+            })
+        })
+    };
+    if !allowed() {
+        return Ok(Value::Null);
+    }
+    let result = binding.instances(&db, refresh)?;
+    if !allowed() || current()?.as_ref() != Some(&blob) {
+        return Ok(Value::Null);
+    }
+    Ok(result)
+}
+
+#[test]
+fn instances_hide_everything_after_local_revocation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    assert!(tool_instances(path, false)?.is_null());
+    assert!(!crate::names::db_path(path).exists());
+    let project = id()?;
+    let device = id()?;
+    let link = json!({
+        "origin":"https://example.invalid","root":project,"device":device,"token":"private",
+        "development":{"project":project,"device":id()?,"grant":id()?,"repo":"unused",
+            "remote":"unused","target":"main","github":1}
+    });
+    let sealed = local_data(entropy(), &serde_json::to_vec(&link)?, true)?;
+    db(path)?.execute("INSERT INTO assistant_link VALUES(1,?)", [sealed])?;
+    let snapshot = tool_instances(path, false)?;
+    assert_eq!(snapshot["project"], project);
+    assert_eq!(snapshot["items"], json!([]));
+    development(path, &device, None, |_| false)?;
+    assert!(tool_instances(path, false)?.is_null());
+    Ok(())
+}
+
 pub fn development_history(dir: &Path, sync: bool) -> Result<Value> {
     let binding = if sync {
         load(dir)?.and_then(|l| l.development)
@@ -276,12 +345,13 @@ impl Receiver {
         let at = std::time::Instant::now();
         self.monitor = None;
         let result = self.refresh(dir, &l, active);
-        let (n, m) = result.as_ref().cloned().unwrap_or_default();
+        let (n, m, development_project) = result.as_ref().cloned().unwrap_or_default();
         let mut status = STATUS.lock().unwrap();
         if !load(dir)?.is_some_and(|current| current.device == l.device) {
             return Ok(());
         }
         *status = Some(Heartbeat {
+            development_project,
             monitor: self.monitor.take(),
             device: l.device,
             projects: n,
@@ -296,13 +366,14 @@ impl Receiver {
         dir: &Path,
         l: &Link,
         active: impl Fn() -> bool,
-    ) -> Result<(usize, String)> {
+    ) -> Result<(usize, String, Option<String>)> {
         let projects: Vec<String> =
             serde_json::from_value(l.call(&self.instance, &l.root, "projects", json!({}))?)?;
         self.leases.retain(|p, _| projects.contains(p));
         let model = local_model(dir).ok();
         let name = model.as_ref().map(|m| m.1.as_str()).unwrap_or("");
         let mut count = 0;
+        let mut development_project = None;
         for p in projects {
             if !active() || !load(dir)?.is_some_and(|s| s.device == l.device) {
                 break;
@@ -345,6 +416,7 @@ impl Receiver {
                 let lease = json!({"leaseId":v["leaseId"],"generation":v["generation"]});
                 self.leases.insert(p.clone(), lease.clone());
                 if let Some(b) = binding {
+                    development_project = Some(b.project.clone());
                     if op == "register" {
                         self.until.store(0, Ordering::Release);
                         self.until = Arc::default();
@@ -453,7 +525,7 @@ impl Receiver {
                 }
             }
         }
-        Ok((count, name.to_owned()))
+        Ok((count, name.to_owned(), development_project))
     }
 }
 fn now() -> u64 {

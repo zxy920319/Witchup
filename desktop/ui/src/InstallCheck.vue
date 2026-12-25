@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import ToolInstances from "./ToolInstances.vue";
 const tools = {
   codex: "Codex",
   dsh: "DSH",
@@ -106,6 +107,7 @@ async function check(action: "default" | "select" | "recheck") {
       {{ labels[finding.status] }}
     </p>
   </details>
+  <ToolInstances :tools="tools" :finding="finding" />
 </template>
 <style scoped>
 .install {
