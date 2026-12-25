@@ -300,7 +300,7 @@ fn mobile_stops_on_blocker_or_stall() -> Result<()> {
     Ok(())
 }
 #[test]
-fn mobile_selects_codex_dsh_agy_and_grok() {
+fn mobile_selects_codex_dsh_agy_grok_and_codebuddy() {
     let offer = |agent: &str| Offer {
         request: "r".into(),
         ticket: "t".into(),
@@ -315,6 +315,7 @@ fn mobile_selects_codex_dsh_agy_and_grok() {
     assert_eq!(offer("dsh").agent(), "dsh");
     assert_eq!(offer("agy").agent(), "agy");
     assert_eq!(offer("grok").agent(), "grok");
+    assert_eq!(offer("codebuddy").agent(), "codebuddy");
     assert_eq!(offer("").agent(), "codex");
     assert_eq!(offer("other").agent(), "codex");
 }

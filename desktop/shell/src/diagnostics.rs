@@ -55,7 +55,7 @@ pub async fn inspect_install(
 ) -> Result<Option<Finding>, ()> {
     let tool = ALL
         .into_iter()
-        .chain([Tool::Grok])
+        .chain([Tool::Grok, Tool::Codebuddy])
         .find(|t| t.name() == tool)
         .ok_or(())?;
     let desktop = Arc::clone(state.inner());
@@ -85,7 +85,20 @@ fn inspect(
     };
     let name = tool.name();
     let finding = if matches!(action, Action::Default) {
-        if profile(tool).is_none() {
+        if tool == Tool::Codebuddy {
+            if !confirm(&format!(
+                "检查 PATH 上的 {name} 命令与无头开关？不会启动对话或读取登录信息。"
+            )) {
+                return Ok(None);
+            }
+            let ready = wumode_core::tools::harness::codebuddy_available().unwrap_or(false);
+            return Ok(Some(Finding {
+                tool: name,
+                status: if ready { "path_verified" } else { "unverified" },
+                version: None,
+                source: "CodeBuddy on PATH",
+            }));
+        } else if profile(tool).is_none() {
             return Ok(Some(describe(tool, None)));
         }
         if !confirm(&format!(

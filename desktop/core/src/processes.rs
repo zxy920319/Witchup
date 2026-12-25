@@ -286,6 +286,7 @@ impl Guard {
                     | "claude"
                     | "agy"
                     | "grok"
+                    | "codebuddy"
                     | "deepseek harness"
                     | "dsh"
                     | "gemini"

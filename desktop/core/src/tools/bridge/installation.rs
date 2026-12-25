@@ -183,7 +183,15 @@ pub fn optional_versions() -> serde_json::Value {
             .ok()
             .filter(|_| Package::verify(tool).is_ok());
         serde_json::json!({"tool":tool.name(),"matched_version":version})
-    });
+    })
+    .into_iter()
+    .chain([serde_json::json!({
+        "tool": Tool::Codebuddy.name(),
+        "matched_version": crate::tools::harness::codebuddy_available()
+            .unwrap_or(false)
+            .then_some("PATH"),
+    })]);
+    let tools: Vec<_> = tools.collect();
     serde_json::json!({"installation":client,"tools":tools,"protocol":"not_probed","tool_trust":"not_granted","changes":0})
 }
 pub fn run() -> i32 {

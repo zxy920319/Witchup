@@ -58,6 +58,15 @@ const grok = {
 };
 const grokReady = ref<boolean>(),
   grokChecking = ref(false);
+const codebuddy = {
+  protocol: "codebuddy",
+  endpoint: "codebuddy://local",
+  model: "CodeBuddy (Tencent)",
+  credential: "anonymous",
+  timeout_seconds: 90,
+};
+const codebuddyReady = ref<boolean>(),
+  codebuddyChecking = ref(false);
 const chosen = computed(() =>
   uses.filter((k) => saved.value[k]?.preference?.protocol === "codex"),
 );
@@ -79,6 +88,12 @@ const chosenGrok = computed(() =>
 );
 const grokIncluded = computed(
   () => grokReady.value || chosenGrok.value.length > 0,
+);
+const chosenCodebuddy = computed(() =>
+  uses.filter((k) => saved.value[k]?.preference?.protocol === "codebuddy"),
+);
+const codebuddyIncluded = computed(
+  () => codebuddyReady.value || chosenCodebuddy.value.length > 0,
 );
 async function checkCodex() {
   if (checking.value) return;
@@ -124,6 +139,17 @@ async function checkGrok() {
     grokChecking.value = false;
   }
 }
+async function checkCodebuddy() {
+  if (codebuddyChecking.value) return;
+  codebuddyChecking.value = true;
+  try {
+    codebuddyReady.value = (await invoke("codebuddy_available")) === true;
+  } catch {
+    codebuddyReady.value = false;
+  } finally {
+    codebuddyChecking.value = false;
+  }
+}
 function describe(m: Model) {
   return m.protocol === "codex"
     ? "本机命令行 · 使用 Codex 登录，内容发送给 OpenAI"
@@ -133,13 +159,16 @@ function describe(m: Model) {
         ? "本机命令行 · 使用 Antigravity 登录，内容发送给 Google"
         : m.protocol === "grok"
           ? "本机命令行 · 使用 Grok 登录，内容发送给 xAI"
-          : m.endpoint;
+          : m.protocol === "codebuddy"
+            ? "本机命令行 · 使用 CodeBuddy 登录，内容发送给腾讯"
+            : m.endpoint;
 }
 function same(a?: Model | null, b?: Model | null) {
   return a?.protocol === "codex" ||
     a?.protocol === "dsh" ||
     a?.protocol === "agy" ||
-    a?.protocol === "grok"
+    a?.protocol === "grok" ||
+    a?.protocol === "codebuddy"
     ? a.protocol === b?.protocol
     : JSON.stringify(a) === JSON.stringify(b);
 }
@@ -154,6 +183,7 @@ const models = computed(() => {
     ...(dshIncluded.value ? [dsh] : []),
     ...(agyIncluded.value ? [agy] : []),
     ...(grokIncluded.value ? [grok] : []),
+    ...(codebuddyIncluded.value ? [codebuddy] : []),
   ]) {
     if (m && !list.some((item) => same(m, item))) list.push(m);
   }
@@ -203,6 +233,7 @@ onMounted(() => {
   void checkDsh();
   void checkAgy();
   void checkGrok();
+  void checkCodebuddy();
 });
 function name(p: Use) {
   const s = saved.value[p];
@@ -244,11 +275,14 @@ async function choose(p: Use, source: string) {
             ? agy
             : source === "grok"
               ? grok
-              : models.value[Number(source)];
+              : source === "codebuddy"
+                ? codebuddy
+                : models.value[Number(source)];
     if (preference?.protocol === "codex" && !codexReady.value) return;
     if (preference?.protocol === "dsh" && !dshReady.value) return;
     if (preference?.protocol === "agy" && !agyReady.value) return;
     if (preference?.protocol === "grok" && !grokReady.value) return;
+    if (preference?.protocol === "codebuddy" && !codebuddyReady.value) return;
     if (
       source !== "-1" &&
       (!preference || preference.credential !== "anonymous")
@@ -303,12 +337,13 @@ async function choose(p: Use, source: string) {
             (m.protocol === 'codex' && !codexReady) ||
             (m.protocol === 'dsh' && !dshReady) ||
             (m.protocol === 'agy' && !agyReady) ||
-            (m.protocol === 'grok' && !grokReady)
+            (m.protocol === 'grok' && !grokReady) ||
+            (m.protocol === 'codebuddy' && !codebuddyReady)
           "
         >
           {{ m.model }} ·
           {{
-            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy" || m.protocol === "grok"
+            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy" || m.protocol === "grok" || m.protocol === "codebuddy"
               ? "本机命令行"
               : m.endpoint
           }}
@@ -331,7 +366,7 @@ async function choose(p: Use, source: string) {
       <div class="wu-grow">
         <b>开发任务</b>
         <p>
-          本机工作树任务可选择 Codex、DeepSeek Harness、Antigravity 或 Grok。Hub
+          本机工作树任务可选择 Codex、DeepSeek Harness、Antigravity、Grok 或 CodeBuddy。Hub
           受托任务沿用手机上选择的工具。
         </p>
       </div>
@@ -367,12 +402,13 @@ async function choose(p: Use, source: string) {
             (m.protocol === 'codex' && !codexReady) ||
             (m.protocol === 'dsh' && !dshReady) ||
             (m.protocol === 'agy' && !agyReady) ||
-            (m.protocol === 'grok' && !grokReady)
+            (m.protocol === 'grok' && !grokReady) ||
+            (m.protocol === 'codebuddy' && !codebuddyReady)
           "
         >
           {{ m.model }} ·
           {{
-            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy" || m.protocol === "grok"
+            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy" || m.protocol === "grok" || m.protocol === "codebuddy"
               ? "本机命令行"
               : m.endpoint
           }}
@@ -391,6 +427,7 @@ async function choose(p: Use, source: string) {
         checkDsh();
         checkAgy();
         checkGrok();
+        checkCodebuddy();
       "
     >
       重新检查
@@ -549,6 +586,45 @@ async function choose(p: Use, source: string) {
       >
       <button class="wu-link" @click="open('tool')">管理</button>
     </div>
+    <div class="wu-row">
+      <Terminal />
+      <div class="wu-grow">
+        <b>CodeBuddy</b>
+        <p>
+          {{ describe(codebuddy) }}。{{
+            chosenCodebuddy.length
+              ? chosenCodebuddy
+                  .map(
+                    (k) =>
+                      ({
+                        default: "默认 AI",
+                        explain: "本机分析",
+                        ticket_review: "工单审核",
+                      })[k],
+                  )
+                  .join("、")
+              : "开发、分析与审核"
+          }}
+        </p>
+      </div>
+      <span :class="codebuddyReady ? 'wu-ok' : 'wu-muted'">{{
+        codebuddyChecking
+          ? "检查中"
+          : codebuddyReady
+            ? "已安装"
+            : "需检查安装"
+      }}</span>
+      <label v-if="codebuddyReady" class="wu-default"
+        ><input
+          type="checkbox"
+          aria-label="将本机 CodeBuddy 设为默认 AI"
+          :checked="chosenCodebuddy.includes('default')"
+          :disabled="busy || !saved.default || chosenCodebuddy.includes('default')"
+          @change="choose('default', 'codebuddy')"
+        />设为默认</label
+      >
+      <button class="wu-link" @click="open('tool')">管理</button>
+    </div>
     <div
       class="wu-row"
       v-for="(m, i) in models.filter(
@@ -556,7 +632,8 @@ async function choose(p: Use, source: string) {
           x.protocol !== 'codex' &&
           x.protocol !== 'dsh' &&
           x.protocol !== 'agy' &&
-          x.protocol !== 'grok',
+          x.protocol !== 'grok' &&
+          x.protocol !== 'codebuddy',
       )"
       :key="i"
     >
@@ -602,7 +679,7 @@ async function choose(p: Use, source: string) {
         <Terminal />
         <div>
           命令行工具
-          <p>Codex、DSH、Antigravity、Grok 等开发工具</p>
+          <p>Codex、DSH、Antigravity、Grok、CodeBuddy 等开发工具</p>
         </div>
         <button class="outline" @click="open('tool')">选择工具</button>
       </div>
@@ -807,6 +884,56 @@ async function choose(p: Use, source: string) {
             (k === 'default' && chosenGrok.includes(k))
           "
           @change="choose(k, chosenGrok.includes(k) ? '-1' : 'grok')"
+        />
+        <span class="wu-grow">{{
+          {
+            default: "设为默认 AI",
+            explain: "单独用于本机分析",
+            ticket_review: "单独用于工单审核",
+          }[k]
+        }}</span><small>{{ name(k) }}</small>
+      </label>
+      <div class="wu-row">
+        <Terminal />
+        <div class="wu-grow">
+          <b>本机 CodeBuddy</b>
+          <p>
+            {{
+              codebuddyChecking
+                ? "正在检查…"
+                : codebuddyReady
+                  ? "已核验 PATH 上的 CodeBuddy · 使用本机已登录的账号"
+                  : "请检查 CodeBuddy 命令行是否安装并登录。"
+            }}
+          </p>
+        </div>
+        <button class="outline" @click="checkCodebuddy" :disabled="codebuddyChecking">
+          重新检查
+        </button>
+      </div>
+      <p>
+        使用 CodeBuddy 时，所选用途的内容会通过本机命令行发送给
+        腾讯，可能消耗账号额度。跟随默认的用途也会一起切换。
+      </p>
+      <label class="wu-row" v-for="k in uses" :key="'codebuddy-' + k">
+        <input
+          type="checkbox"
+          :aria-label="
+            'CodeBuddy · ' +
+            {
+              default: '默认 AI',
+              explain: '本机分析',
+              ticket_review: '工单审核',
+            }[k]
+          "
+          :checked="chosenCodebuddy.includes(k)"
+          :disabled="
+            busy ||
+            !saved[k] ||
+            (!codebuddyReady && !chosenCodebuddy.includes(k)) ||
+            (k === 'default' && chosenCodebuddy.includes(k))
+          "
+          @change="choose(k, chosenCodebuddy.includes(k) ? '-1' : 'codebuddy')"
         />
         <span class="wu-grow">{{
           {

@@ -17,7 +17,9 @@ defineProps<{ run: Run }>();
               ? "Antigravity"
               : run.agent === "grok"
                 ? "Grok"
-                : "Codex"
+                : run.agent === "codebuddy"
+                  ? "CodeBuddy"
+                  : "Codex"
         }} ·
         {{ stage(run) }}
       </p>
@@ -31,7 +33,7 @@ defineProps<{ run: Run }>();
         {{
           run.phase === "done"
             ? run.summary.replace(
-                /^(Codex|DeepSeek Harness|Antigravity|Grok) · 待审核 · /,
+                /^(Codex|DeepSeek Harness|Antigravity|Grok|CodeBuddy) · 待审核 · /,
                 "执行结果 · ",
               )
             : run.summary

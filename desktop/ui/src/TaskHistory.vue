@@ -332,7 +332,7 @@ function locate(id: string) {
           </div>
           <select aria-label="工具" v-model="tool">
             <option value="">全部工具</option>
-            <option v-for="v in ['codex', 'dsh', 'agy', 'grok']" :key="v" :value="v">
+            <option v-for="v in ['codex', 'dsh', 'agy', 'grok', 'codebuddy']" :key="v" :value="v">
               {{ v.toUpperCase() }}
             </option>
           </select>

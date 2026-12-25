@@ -804,6 +804,17 @@ async fn grok_available(window: tauri::WebviewWindow) -> Result<bool, ()> {
     .map_err(|_| ())?
 }
 #[tauri::command]
+async fn codebuddy_available(window: tauri::WebviewWindow) -> Result<bool, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        wumode_core::tools::harness::codebuddy_available().map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
+#[tauri::command]
 async fn ai_catalog(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
@@ -2000,7 +2011,7 @@ fn main() {
             access_status,
             local_models,
             assistant_boards, assistant_pause, assistant_connection, mobile_development, development_history,
-            show_tray_menu, codex_available, dsh_available, agy_available, grok_available, ai_catalog, model_settings_read,
+            show_tray_menu, codex_available, dsh_available, agy_available, grok_available, codebuddy_available, ai_catalog, model_settings_read,
             model_settings_update,
             invalidate_binding,
             recheck_binding,

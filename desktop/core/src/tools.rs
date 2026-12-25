@@ -31,6 +31,7 @@ pub enum Tool {
     Agy,
     OpenCode,
     Grok,
+    Codebuddy,
 }
 pub const ALL: [Tool; 6] = [
     Tool::Codex,
@@ -50,6 +51,7 @@ impl Tool {
             Tool::Agy => "agy",
             Tool::OpenCode => "opencode",
             Tool::Grok => "grok",
+            Tool::Codebuddy => "codebuddy",
         }
     }
 }

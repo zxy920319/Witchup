@@ -6,12 +6,14 @@ const tools = {
   dsh: "DSH",
   agy: "AGY",
   grok: "Grok",
+  codebuddy: "CodeBuddy",
   claude: "Claude",
   gemini: "Gemini",
   opencode: "OpenCode",
 };
 const labels = {
   verified: "安装文件已核验 · 支持单轮和取消",
+  path_verified: "已核验 PATH 命令与无头开关",
   unverified: "未找到匹配的安装或完整性核验失败",
   unsupported: "暂无已核验版本，安装状态未知",
   missing: "尚未选择候选文件",
