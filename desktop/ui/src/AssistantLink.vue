@@ -10,10 +10,18 @@ type Link = {
   device: string;
   development?: string | null;
   phase?: string;
+  reviewProblem?: string | null;
   origin: string;
   code: string;
   projects: number;
   model: string;
+};
+const reviewProblems: Record<string, string> = {
+  login: "上次审核未完成，请在所选命令行工具中重新登录。",
+  format: "上次审核的工单或回复格式不完整，未提交报告。",
+  length: "上次审核的输入超出命令行限制，请精简工单内容。",
+  interrupted: "上次审核中断或超时，请检查模型登录和网络。",
+  delivery: "上次审核未确认送达，请到 Hub 核对工单状态。",
 };
 type LinkCandidate = {
   project_id: string;
@@ -326,6 +334,9 @@ onUnmounted(() => {
             ? "Hub 工单审核使用 " + link?.model
             : "请检查审核 AI 的服务或登录状态。"
         }}
+      </p>
+      <p v-if="ready && link?.reviewProblem" role="status">
+        {{ reviewProblems[link.reviewProblem] }}
       </p>
       <div class="wu-actions">
         <button v-if="!verified" class="primary" @click="emit('advanced')">
