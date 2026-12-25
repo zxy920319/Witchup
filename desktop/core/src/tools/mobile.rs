@@ -44,6 +44,9 @@ fn turn(
     if agent == "grok" {
         return harness::grok_turn(root, thread, prompt, record, live);
     }
+    if agent == "codebuddy" {
+        return harness::codebuddy_turn(root, thread, prompt, record, live);
+    }
     let pkg = Package::verify(Tool::Codex)?;
     let mut args = harness::write_args()?;
     if let Some(i) = args
@@ -208,7 +211,8 @@ impl Binding {
         let dsh = harness::dsh_available().unwrap_or(false);
         let agy = harness::agy_available().unwrap_or(false);
         let grok = harness::grok_available().unwrap_or(false);
-        if !codex && !dsh && !agy && !grok {
+        let codebuddy = harness::codebuddy_available().unwrap_or(false);
+        if !codex && !dsh && !agy && !grok && !codebuddy {
             return Err("codex unavailable".into());
         }
         result.ok_or_else(|| "no matching project".into())
@@ -255,6 +259,7 @@ impl Offer {
             "dsh" => "dsh",
             "agy" => "agy",
             "grok" => "grok",
+            "codebuddy" => "codebuddy",
             _ => "codex",
         }
     }
@@ -678,6 +683,7 @@ impl Binding {
             "dsh" => "DeepSeek Harness",
             "agy" => "Antigravity",
             "grok" => "Grok",
+            "codebuddy" => "CodeBuddy",
             _ => "Codex",
         };
         if !resuming && !admit(&db, &o)? {
@@ -855,6 +861,7 @@ impl Binding {
                     "dsh" => harness::dsh_available()?,
                     "agy" => harness::agy_available()?,
                     "grok" => harness::grok_available()?,
+                    "codebuddy" => harness::codebuddy_available()?,
                     _ => harness::codex_available()?,
                 };
                 if !ready {
@@ -1058,6 +1065,7 @@ impl Binding {
                         "dsh" => harness::dsh_json(&rubric, rubric_live)?,
                         "agy" => harness::agy_json(&rubric, rubric_live)?,
                         "grok" => harness::grok_json(&rubric, rubric_live)?,
+                        "codebuddy" => harness::codebuddy_json(&rubric, rubric_live)?,
                         _ => harness::codex_json(&rubric, rubric_live)?,
                     };
                     verify()?;

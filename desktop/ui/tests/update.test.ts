@@ -40,6 +40,7 @@ it("reports preserved Skill differences and unknown optional tools without grant
     tools: [
       { tool: "codex", matched_version: "0.175.0" },
       { tool: "grok", matched_version: "2.0.25" },
+      { tool: "codebuddy", matched_version: "npm-global" },
       { tool: "gemini", matched_version: null },
     ],
   });
@@ -51,6 +52,7 @@ it("reports preserved Skill differences and unknown optional tools without grant
   expect(view.text()).toContain("0.175.0");
   expect(view.text()).toContain("Grok");
   expect(view.text()).toContain("2.0.25");
+  expect(view.text()).toContain("CodeBuddy");
   expect(view.text()).not.toContain("Claude Code");
   expect(view.text()).toContain("未核实");
   expect(view.text()).toContain("未授予调用权限");

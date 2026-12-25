@@ -42,10 +42,13 @@ pub(crate) fn unique_json_object(text: &str) -> crate::Result<String> {
     }
     found.ok_or_else(|| "invalid result".into())
 }
+pub mod codebuddy;
 pub mod codex;
 pub mod diagnostic;
 pub mod dsh;
 pub mod native;
+pub use codebuddy::codebuddy_available;
+pub(crate) use codebuddy::{codebuddy_edit_checkout, codebuddy_json, codebuddy_turn};
 
 enum Access {
     Empty,

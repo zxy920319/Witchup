@@ -89,6 +89,17 @@ impl Preference {
                 Err("invalid Grok configuration".into())
             };
         }
+        if self.protocol == Protocol::Codebuddy {
+            return if self.endpoint == "codebuddy://local"
+                && self.model == "CodeBuddy (Tencent)"
+                && matches!(self.credential, Credential::Anonymous)
+                && self.timeout_seconds == 90
+            {
+                Ok(())
+            } else {
+                Err("invalid CodeBuddy configuration".into())
+            };
+        }
         let endpoint = &self.endpoint;
         if endpoint.len() > 512
             || !endpoint.is_ascii()
@@ -168,6 +179,7 @@ pub fn catalog(dir: &Path, remove: Option<Preference>) -> Result<Vec<Preference>
                 && p.protocol != Protocol::Dsh
                 && p.protocol != Protocol::Agy
                 && p.protocol != Protocol::Grok
+                && p.protocol != Protocol::Codebuddy
                 && matches!(p.credential, Credential::Anonymous)
                 && p.validate().is_ok()
             {
@@ -230,6 +242,9 @@ pub fn update(
         }
         if p.protocol == Protocol::Grok && !crate::tools::harness::grok_available()? {
             return Err("Grok unavailable".into());
+        }
+        if p.protocol == Protocol::Codebuddy && !crate::tools::harness::codebuddy_available()? {
+            return Err("CodeBuddy unavailable".into());
         }
     }
     let raw = preference.as_ref().map(serde_json::to_string).transpose()?;

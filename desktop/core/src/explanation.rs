@@ -37,6 +37,7 @@ pub enum Protocol {
     Dsh,
     Agy,
     Grok,
+    Codebuddy,
     OpenAiCompatible,
     Ollama,
 }

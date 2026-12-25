@@ -151,3 +151,154 @@ it("requires a fresh read after a lost write reply and ignores a late result", a
     vi.useRealTimers();
   }
 });
+it("shows a command-line preference as managed and hands off to the tools dialog", async () => {
+  call.mockResolvedValueOnce({
+    revision: 3,
+    preference: {
+      protocol: "grok",
+      endpoint: "grok://local",
+      model: "Grok (xAI)",
+      timeout_seconds: 90,
+      credential: "anonymous",
+    },
+  });
+  const v = mount(ModelSettings);
+  try {
+    await v.get("[data-model-settings]").trigger("click");
+    await flushPromises();
+    expect(v.text()).toContain("由本机命令行工具管理");
+    expect(v.text()).toContain("Grok (xAI)");
+    expect(v.find("[data-model]").exists()).toBe(false);
+    expect(v.find("[data-save-profile]").exists()).toBe(false);
+    expect(v.find("[data-clear-profile]").exists()).toBe(true);
+    await v.get("[data-manage-tools]").trigger("click");
+    expect(v.emitted("manage-tools")).toHaveLength(1);
+    expect(call).toHaveBeenCalledTimes(1);
+  } finally {
+    v.unmount();
+  }
+});
+it("fills a local preset, lists discovered models and saves the one the user picks", async () => {
+  call
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce(["qwen3:8b", "llama3.1:8b"])
+    .mockResolvedValueOnce({ revision: 1, preference: null });
+  const v = mount(ModelSettings);
+  try {
+    await v.get("[data-model-settings]").trigger("click");
+    await flushPromises();
+    await v.get('[data-preset="11434"]').trigger("click");
+    await flushPromises();
+    expect(call).toHaveBeenCalledWith("local_models", { port: 11434 });
+    expect((v.get("[data-endpoint]").element as HTMLInputElement).value).toBe(
+      "http://127.0.0.1:11434",
+    );
+    expect((v.get("[data-protocol]").element as HTMLSelectElement).value).toBe(
+      "ollama",
+    );
+    expect((v.get("[data-model]").element as HTMLInputElement).value).toBe("");
+    expect(v.text()).toContain("已发现 2 个模型");
+    await v.get("[data-model-pick]").setValue("llama3.1:8b");
+    expect((v.get("[data-model]").element as HTMLInputElement).value).toBe(
+      "llama3.1:8b",
+    );
+    await v.get("[data-save-profile]").trigger("click");
+    await flushPromises();
+    expect(call).toHaveBeenLastCalledWith("model_settings_update", {
+      purpose: "default",
+      expected: 0,
+      edit: {
+        action: "save",
+        preference: {
+          protocol: "ollama",
+          endpoint: "http://127.0.0.1:11434",
+          model: "llama3.1:8b",
+          timeout_seconds: 30,
+          credential: "anonymous",
+        },
+      },
+    });
+  } finally {
+    v.unmount();
+  }
+});
+it("marks the first invalid field after an attempted save and moves focus to it", async () => {
+  call.mockResolvedValueOnce({ revision: 1, preference: profile });
+  const v = mount(ModelSettings, { attachTo: document.body });
+  try {
+    await v.get("[data-model-settings]").trigger("click");
+    await flushPromises();
+    await v.get("[data-endpoint]").setValue("https://model.invalid/sk-test");
+    await v.get("[data-save-profile]").trigger("click");
+    await flushPromises();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(v.get("[data-endpoint]").attributes("aria-invalid")).toBe("true");
+    expect(v.get("[data-model]").attributes("aria-invalid")).toBe("false");
+    expect(document.activeElement).toBe(
+      v.get("[data-endpoint]").element,
+    );
+    expect(v.text()).toContain("请检查模型、地址和超时");
+    await v.get("[data-endpoint]").setValue(profile.endpoint);
+    expect(v.get("[data-endpoint]").attributes("aria-invalid")).toBe("false");
+    expect(v.find(".model-error").exists()).toBe(false);
+  } finally {
+    v.unmount();
+    document.body.innerHTML = "";
+  }
+});
+it("keeps the purpose visible while loading and makes it available after a read failure", async () => {
+  let rejectRead!: (reason?: unknown) => void;
+  call.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectRead = reject;
+      }),
+  );
+  const v = mount(ModelSettings);
+  try {
+    await v.get("[data-model-settings]").trigger("click");
+    await v.vm.$nextTick();
+    expect(v.get("[data-purpose]").exists()).toBe(true);
+    expect(
+      (v.get("[data-purpose]").element as HTMLSelectElement).disabled,
+    ).toBe(true);
+    expect(v.text()).toContain("正在核对配置");
+    rejectRead(new Error("host error"));
+    await flushPromises();
+    expect(v.text()).toContain("配置读取失败，请重试。");
+    expect(v.text()).toContain("读取失败，请重试");
+    expect(
+      (v.get("[data-purpose]").element as HTMLSelectElement).disabled,
+    ).toBe(false);
+    expect(v.find("[data-save-profile]").exists()).toBe(false);
+    expect(call).toHaveBeenCalledTimes(1);
+  } finally {
+    v.unmount();
+  }
+});
+it("opens the advanced section and marks its summary when a time-out blocks save", async () => {
+  call.mockResolvedValueOnce({
+    revision: 1,
+    preference: { ...profile, credential: "anonymous" },
+  });
+  const v = mount(ModelSettings, {
+    props: { initialPurpose: "default" },
+    attachTo: document.body,
+  });
+  try {
+    await flushPromises();
+    const details = v.get("details.model-advanced");
+    expect((details.element as HTMLDetailsElement).open).toBe(false);
+    await v.get("[data-timeout]").setValue("0");
+    await v.get("[data-save-profile]").trigger("click");
+    await flushPromises();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect((v.get("details.model-advanced").element as HTMLDetailsElement).open).toBe(true);
+    expect(v.get("[data-timeout]").attributes("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(v.get("[data-timeout]").element);
+    expect(v.get("summary").text()).toContain("请检查超时");
+  } finally {
+    v.unmount();
+    document.body.innerHTML = "";
+  }
+});

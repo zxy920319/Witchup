@@ -37,6 +37,10 @@ pub enum Request {
         id: u64,
         prompt: String,
     },
+    Codebuddy {
+        id: u64,
+        prompt: String,
+    },
     LatestCodex,
     Install {
         id: u64,
@@ -122,7 +126,8 @@ fn evaluate(
         | Request::Codex { id, .. }
         | Request::Dsh { id, .. }
         | Request::Agy { id, .. }
-        | Request::Grok { id, .. } => {
+        | Request::Grok { id, .. }
+        | Request::Codebuddy { id, .. } => {
             let active = || live() && d.job.lock().is_ok_and(|j| !j.delegated());
             if id != epoch || !active() || slot.as_ref().is_none_or(|(key, _, _)| *key != id) {
                 return Err("任务已变化或仍在使用".into());
@@ -155,6 +160,9 @@ fn evaluate(
                     .map_err(|_| "调用未确认，请核对本机工作树")?,
                 Request::Grok { prompt, .. } => tree
                     .grok(&d.dir, &prompt, confirm, active)
+                    .map_err(|_| "调用未确认，请核对本机工作树")?,
+                Request::Codebuddy { prompt, .. } => tree
+                    .codebuddy(&d.dir, &prompt, confirm, active)
                     .map_err(|_| "调用未确认，请核对本机工作树")?,
                 _ => tree
                     .install(confirm, active)

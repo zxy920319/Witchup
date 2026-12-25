@@ -40,6 +40,7 @@ fn marker(
         ".git" if directory => "Git 仓库",
         ".git" => "Git 工作树或子模块",
         ".codex" | ".dsh" | ".claude" | ".gemini" | ".opencode" | ".antigravity" | ".grok"
+        | ".codebuddy"
         | ".codex-home" | ".dsh-home" | ".hermes" | ".cursor" | ".windsurf" | ".cline" | ".roo"
         | ".aider" | ".continue" | ".kiro" | ".qwen" | ".trae" | ".kilo" | ".copilot"
         | ".openclaw"
@@ -174,6 +175,7 @@ pub(crate) const AGENT_NAMES: &[&str] = &[
     ".dsh",
     ".dsh-home",
     ".grok",
+    ".codebuddy",
     ".cursor",
     ".opencode",
     ".windsurf",
@@ -301,6 +303,7 @@ pub(crate) fn private(name: &str) -> bool {
             | ".opencode"
             | ".antigravity"
             | ".grok"
+            | ".codebuddy"
             | ".ssh"
             | ".aws"
             | ".gnupg"

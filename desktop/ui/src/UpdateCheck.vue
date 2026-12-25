@@ -114,6 +114,7 @@ const names = {
   dsh: "DeepSeek Harness",
   agy: "Antigravity CLI",
   grok: "Grok",
+  codebuddy: "CodeBuddy",
   gemini: "Gemini CLI",
   opencode: "OpenCode",
 };

@@ -55,7 +55,7 @@ pub async fn inspect_install(
 ) -> Result<Option<Finding>, ()> {
     let tool = ALL
         .into_iter()
-        .chain([Tool::Grok])
+        .chain([Tool::Grok, Tool::Codebuddy])
         .find(|t| t.name() == tool)
         .ok_or(())?;
     let desktop = Arc::clone(state.inner());
@@ -84,7 +84,22 @@ fn inspect(
             && visible()
     };
     let name = tool.name();
-    let finding = if matches!(action, Action::Default) {
+    let finding = if tool == Tool::Codebuddy {
+        // This route has no pinned package, so candidate selection and
+        // recheck do not apply; every action only probes the fixed command.
+        if !confirm(&format!(
+            "检查本机 CodeBuddy 命令行与无头开关？不会启动对话或读取登录信息。"
+        )) {
+            return Ok(None);
+        }
+        let ready = wumode_core::tools::harness::codebuddy_available().unwrap_or(false);
+        Finding {
+            tool: name,
+            status: if ready { "path_verified" } else { "unverified" },
+            version: None,
+            source: "CodeBuddy on PATH",
+        }
+    } else if matches!(action, Action::Default) {
         if profile(tool).is_none() {
             return Ok(Some(describe(tool, None)));
         }

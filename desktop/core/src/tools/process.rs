@@ -42,6 +42,12 @@ pub(super) fn stdin_limit(image: &Path, args: &[&str]) -> usize {
         && args.contains(&"stream-json")
     {
         131072
+    } else if image.ends_with("node.exe")
+        && args.first().is_some_and(|a| a.ends_with("codebuddy"))
+        && args.contains(&"--print")
+    {
+        // Worktree turns and the ticket rubric pass the prompt on stdin.
+        131072
     } else if image.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
         n.eq_ignore_ascii_case("witchup.exe") || n.eq_ignore_ascii_case("wumode.exe")
     }) && args.last() == Some(&"complete")
@@ -215,6 +221,7 @@ pub(super) struct Run<'a> {
 pub(super) struct Output {
     pub agy_flags: bool,
     pub grok_flags: bool,
+    pub codebuddy_flags: bool,
     pub code: u32,
     pub stdout: Vec<u8>,
     pub diagnostics: usize,
@@ -699,9 +706,23 @@ impl Run<'_> {
                             ]
                             .iter()
                             .all(|flag| help.contains(flag));
+                        let codebuddy_flags = self.args.len() == 2
+                            && self.args[0].ends_with("codebuddy")
+                            && self.args[1] == "--help"
+                            && self.image.ends_with("node.exe")
+                            && [
+                                "--print",
+                                "--output-format",
+                                "--session-id",
+                                "--permission-mode",
+                                "--resume",
+                            ]
+                            .iter()
+                            .all(|flag| help.contains(flag));
                         return Ok(Output {
                             agy_flags,
                             grok_flags,
+                            codebuddy_flags,
                             code,
                             stdout,
                             diagnostics,
