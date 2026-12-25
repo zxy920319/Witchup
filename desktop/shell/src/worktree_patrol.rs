@@ -3,6 +3,7 @@ use wumode_core::worktrees::patrol::review;
 include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
 use serde_json::{Value, json};
 use std::path::Path;
+use std::time::{Duration, Instant};
 use wumode_core::{
     reports::plan::{self, Config},
     saved,
@@ -19,6 +20,160 @@ impl Drop for Scanning {
     fn drop(&mut self) {
         *PROGRESS.lock().unwrap() = None;
     }
+}
+
+const CONFIRM_TTL: Duration = Duration::from_secs(300);
+#[derive(Debug)]
+struct ConfirmIntent {
+    id: String,
+    action: String,
+    tokens: Vec<String>,
+    expected: String,
+    created: Instant,
+}
+static CONFIRM: Mutex<Option<ConfirmIntent>> = Mutex::new(None);
+static CONFIRM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn remember_confirm(action: &str, tokens: &[String], expected: &str) -> String {
+    let id = format!(
+        "workspace-{}",
+        CONFIRM_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    *CONFIRM.lock().unwrap() = Some(ConfirmIntent {
+        id: id.clone(),
+        action: action.to_string(),
+        tokens: tokens.to_vec(),
+        expected: expected.to_string(),
+        created: Instant::now(),
+    });
+    id
+}
+
+fn take_confirm(id: &str) -> Result<ConfirmIntent, String> {
+    let mut slot = CONFIRM.lock().unwrap();
+    let expired = slot
+        .as_ref()
+        .is_some_and(|intent| intent.created.elapsed() > CONFIRM_TTL);
+    if expired {
+        *slot = None;
+    }
+    match slot.as_ref() {
+        Some(intent) if intent.id == id => Ok(slot.take().expect("checked intent")),
+        Some(_) => Err("确认已失效，请重新核对后再试。".into()),
+        None if expired => Err("确认已过期，请关闭后重新核对。".into()),
+        None => Err("确认已失效，请重新核对后再试。".into()),
+    }
+}
+
+fn cancel_confirm(id: &str) -> bool {
+    let mut slot = CONFIRM.lock().unwrap();
+    if slot.as_ref().is_some_and(|intent| intent.id == id) {
+        *slot = None;
+        true
+    } else {
+        false
+    }
+}
+
+fn row_bytes(row: &Value) -> u64 {
+    row["size"]["bytes"]
+        .as_u64()
+        .or_else(|| row["facts"]["bytes"].as_u64())
+        .unwrap_or(0)
+}
+
+fn confirm_item(row: &Value) -> Value {
+    json!({
+        "path": row["path"].clone(),
+        "branch": row["branch"].clone(),
+        "target": row["target"].clone(),
+        "kind": row["kind"].clone(),
+        "merge": row["merge"].clone(),
+        "modified": row["modified"].clone(),
+        "ignored": row["ignored"].clone(),
+        "bytes": row_bytes(row),
+        "files": row["facts"]["files"].clone(),
+        "local": row["facts"]["local"].clone(),
+        "localBytes": row["facts"]["localBytes"].clone(),
+        "outputs": row["outputs"].clone(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn confirmation_json(
+    id: String,
+    action: &str,
+    title: String,
+    confirm_label: &str,
+    message: &str,
+    rows: &[Value],
+    lose: &str,
+    keep: &[&str],
+    recovery: &str,
+    warning: &str,
+) -> Value {
+    json!({
+        "id": id,
+        "action": action,
+        "title": title,
+        "confirmLabel": confirm_label,
+        "message": message,
+        "items": rows.iter().map(confirm_item).collect::<Vec<_>>(),
+        "count": rows.len(),
+        "totalBytes": rows.iter().map(row_bytes).sum::<u64>(),
+        "lose": lose,
+        "keep": keep,
+        "recovery": recovery,
+        "warning": warning,
+        "expiresInSeconds": CONFIRM_TTL.as_secs(),
+    })
+}
+
+fn directory_authorized(state: &Path, dir: &Path) -> bool {
+    saved::list(state).is_ok_and(|choices| {
+        choices.into_iter().any(|choice| {
+            saved::authorize(state, choice.id, false, |root| {
+                Path::new(root)
+                    .canonicalize()
+                    .is_ok_and(|root| dir.starts_with(root))
+            })
+            .is_ok()
+        })
+    })
+}
+
+fn selection_message(rows: &[Value], pending: bool) -> Result<String, String> {
+    let count = rows.len();
+    let git = rows.iter().filter(|v| v["kind"].is_null()).count();
+    let copies = rows.iter().filter(|v| v["kind"] == "临时项目副本").count();
+    let bytes = rows.iter().map(row_bytes).sum::<u64>();
+    let warning = if pending {
+        if rows.iter().any(|r| r["facts"].is_null()) {
+            return Err("存在未核实的目录，请逐项确认".into());
+        }
+        format!(
+            "可能永久丢失未提交或独有文件。保留 Git 分支。请逐项核对以下路径，路径过多时请分批选择。\n{}",
+            rows.iter()
+                .filter_map(|r| r["path"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    } else {
+        "仅删除已勾选且复核通过的目录及符合条件的已合并本地分支。远端分支、待确认项及受保护目录保留。".into()
+    };
+    let amount = if bytes >= 1073741824 {
+        format!("{:.1} GiB", bytes as f64 / 1073741824.)
+    } else {
+        format!("{:.2} MiB", bytes as f64 / 1048576.)
+    };
+    let message = format!(
+        "永久删除 {count} 个目录，合计约 {amount}？\nGit 工作树 {git} 个，临时副本 {copies} 个，开发缓存 {} 个。\n{warning}\n操作无法撤销。",
+        count - git - copies
+    );
+    if message.encode_utf16().count() > 1800 {
+        return Err("请减少选择数量，以便完整核对路径".into());
+    }
+    Ok(message)
 }
 fn inspect(d: &Desktop, config: &Config, execute: bool) -> Vec<String> {
     let mut lines = Vec::new();
@@ -303,39 +458,7 @@ fn batch(
     if d.job.lock().unwrap().paused || !d.local_task.idle() {
         return Err("巡检已暂停或有任务正在运行".into());
     }
-    let count = rows.len();
-    let git = rows.iter().filter(|v| v["kind"].is_null()).count();
-    let copies = rows.iter().filter(|v| v["kind"] == "临时项目副本").count();
-    let bytes = rows
-        .iter()
-        .filter_map(|v| v["facts"]["bytes"].as_u64())
-        .sum::<u64>();
-    let warning = if pending {
-        if rows.iter().any(|r| r["facts"].is_null()) {
-            return Err("存在未核实的目录，请逐项确认".into());
-        }
-        format!(
-            "可能永久丢失未提交或独有文件。保留 Git 分支。请逐项核对以下路径，路径过多时请分批选择。\n{}",
-            rows.iter()
-                .filter_map(|r| r["path"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        )
-    } else {
-        "仅删除已勾选且复核通过的目录及符合条件的已合并本地分支。远端分支、待确认项及受保护目录保留。".into()
-    };
-    let amount = if bytes >= 1073741824 {
-        format!("{:.1} GiB", bytes as f64 / 1073741824.)
-    } else {
-        format!("{:.2} MiB", bytes as f64 / 1048576.)
-    };
-    let message = format!(
-        "永久删除 {count} 个目录，合计约 {amount}？\nGit 工作树 {git} 个，临时副本 {copies} 个，开发缓存 {} 个。\n{warning}\n操作无法撤销。",
-        count - git - copies
-    );
-    if message.encode_utf16().count() > 1800 {
-        return Err("请减少选择数量，以便完整核对路径".into());
-    }
+    let message = selection_message(&rows, pending)?;
     let action_label = if pending {
         "永久删除所选目录"
     } else {
@@ -364,6 +487,218 @@ fn batch(
     patrol::cleanup_task(true, || run_selection(d, &rows, pending, &visible))
         .map_err(|e| e.to_string())
 }
+
+fn single_confirm_preview(
+    d: &Desktop,
+    visible: &impl Fn() -> bool,
+    action: &str,
+    token: &str,
+) -> Result<Value, String> {
+    let _lock = d
+        .candidates
+        .try_lock()
+        .map_err(|_| "巡检正在运行，请稍后再试")?;
+    let state = &d.dir;
+    let row = review::current(state, token).map_err(|e| e.to_string())?;
+    let dir = Path::new(row["path"].as_str().ok_or("路径不可用")?)
+        .canonicalize()
+        .map_err(|_| "目录不可用")?;
+    if !directory_authorized(state, &dir) {
+        return Err("请核对常用目录授权".into());
+    }
+    let only = action == "outputs";
+    let mut preview_text = String::new();
+    let done = review::manual(
+        state,
+        token,
+        only,
+        || visible() && d.local_task.idle() && !d.job.lock().unwrap().paused,
+        |preview| {
+            preview_text = preview.to_string();
+            false
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    if done || preview_text.is_empty() {
+        return Err("无法生成确认预览，请刷新后重试".into());
+    }
+    let id = remember_confirm(action, &[token.to_string()], &preview_text);
+    let rows = [row];
+    if only {
+        Ok(confirmation_json(
+            id,
+            "outputs",
+            "仅清理构建产物？".into(),
+            "清理构建产物",
+            &preview_text,
+            &rows,
+            "仅列出的构建产物",
+            &["工作树", "其他文件", "本地及远端分支"],
+            "无法撤销；需要时只能重新生成",
+            "只删除列出的构建目录，不会删除其他文件。",
+        ))
+    } else {
+        let is_worktree = rows[0]["kind"].is_null();
+        let (title, label, lose, keep, warning) = if is_worktree {
+            (
+                "永久删除这个工作树？",
+                "永久删除工作树",
+                "这个目录，以及其中未提交、未跟踪或被忽略的文件",
+                vec!["本地分支", "远端分支", "未选中的目录"],
+                "未提交的改动和本地独有文件无法恢复。",
+            )
+        } else {
+            (
+                "永久删除这个目录？",
+                "永久删除目录",
+                "这个目录及其中未提交或独有文件",
+                vec!["未选中的目录"],
+                "目录中的未提交或独有文件无法恢复。",
+            )
+        };
+        Ok(confirmation_json(
+            id,
+            "remove",
+            title.into(),
+            label,
+            &preview_text,
+            &rows,
+            lose,
+            &keep,
+            "无法撤销",
+            warning,
+        ))
+    }
+}
+
+fn batch_confirm_preview(d: &Desktop, tokens: &[String], pending: bool) -> Result<Value, String> {
+    let _lock = d
+        .candidates
+        .try_lock()
+        .map_err(|_| "巡检正在运行，请稍后再试")?;
+    let state = &d.dir;
+    let panel = review::panel(state).map_err(|e| e.to_string())?;
+    let rows = selected_rows(&panel, tokens, pending)?;
+    if d.job.lock().unwrap().paused || !d.local_task.idle() {
+        return Err("巡检已暂停或有任务正在运行".into());
+    }
+    let message = selection_message(&rows, pending)?;
+    let (action, title, label, lose, keep) = if pending {
+        (
+            "discard",
+            format!("永久删除这 {} 个目录？", rows.len()),
+            "永久删除所选目录",
+            "所选目录，以及其中未提交、未跟踪或独有文件",
+            vec!["本地 Git 分支", "远端仓库", "未选中的目录"],
+        )
+    } else {
+        (
+            "clean",
+            format!("清理这 {} 个目录？", rows.len()),
+            "清理所选目录",
+            "所选目录；符合条件的已合并本地分支也会一并清理",
+            vec!["远端分支", "待确认项", "受保护目录", "未选中的目录"],
+        )
+    };
+    let id = remember_confirm(action, tokens, &message);
+    Ok(confirmation_json(
+        id,
+        action,
+        title,
+        label,
+        &message,
+        &rows,
+        lose,
+        &keep,
+        "无法撤销",
+        if pending {
+            "可能永久丢失未提交或独有文件。请核对下面列出的每一个目录。"
+        } else {
+            "只会处理复核通过的目录，但删除后无法撤销。"
+        },
+    ))
+}
+
+fn commit_confirmed(
+    d: &Desktop,
+    visible: &impl Fn() -> bool,
+    intent: ConfirmIntent,
+) -> Result<(Value, Vec<String>), String> {
+    let state = &d.dir;
+    let action = intent.action.clone();
+    match action.as_str() {
+        "remove" | "outputs" => {
+            let _lock = d
+                .candidates
+                .try_lock()
+                .map_err(|_| "巡检正在运行，请稍后再试")?;
+            let only = action == "outputs";
+            let token = intent.tokens.first().ok_or("请选择目录")?;
+            let row = review::open_item(state, token).map_err(|e| e.to_string())?;
+            let dir = Path::new(row["path"].as_str().ok_or("路径不可用")?)
+                .canonicalize()
+                .map_err(|_| "目录不可用")?;
+            if !directory_authorized(state, &dir) {
+                return Err("常用目录授权已变化，未删除".into());
+            }
+            let expected = intent.expected;
+            let mut differs = false;
+            let mut revoked = false;
+            let done = patrol::cleanup_task(true, || {
+                review::manual(
+                    state,
+                    token,
+                    only,
+                    || visible() && d.local_task.idle() && !d.job.lock().unwrap().paused,
+                    |preview| {
+                        if preview != expected {
+                            differs = true;
+                            return false;
+                        }
+                        if !directory_authorized(state, &dir) {
+                            revoked = true;
+                            return false;
+                        }
+                        true
+                    },
+                )
+            })
+            .map_err(|e| e.to_string())?;
+            if differs {
+                return Err("目录内容或状态已变化，请关闭后重新核对。".into());
+            }
+            if revoked {
+                return Err("常用目录授权已变化，未删除".into());
+            }
+            if !done {
+                return Err("状态已变化，未执行删除。".into());
+            }
+            let mut notes = vec![];
+            if only {
+                let cfg = d.job.lock().unwrap().patrol.config.clone();
+                notes = inspect(d, &cfg, false);
+            }
+            Ok((Value::Null, notes))
+        }
+        "discard" | "clean" => {
+            let _lock = d
+                .candidates
+                .try_lock()
+                .map_err(|_| "巡检正在运行，请稍后再试")?;
+            let pending = action == "discard";
+            let panel = review::panel(state).map_err(|e| e.to_string())?;
+            let rows = selected_rows(&panel, &intent.tokens, pending)?;
+            if d.job.lock().unwrap().paused || !d.local_task.idle() {
+                return Err("巡检已暂停或有任务正在运行".into());
+            }
+            let outcome = patrol::cleanup_task(true, || run_selection(d, &rows, pending, visible))
+                .map_err(|e| e.to_string())?;
+            Ok((outcome, vec![]))
+        }
+        _ => Err("未知确认操作".into()),
+    }
+}
+
 #[tauri::command]
 pub async fn worktree_patrol(
     state: State<'_, Arc<Desktop>>,
@@ -483,6 +818,34 @@ pub async fn worktree_manager(
         let mut notes = vec![];
         let mut outcome=Value::Null;
         match action.as_str() {
+            "confirm_preview" => {
+                let target = values.first().ok_or("缺少确认动作")?.as_str();
+                if target == "remove" || target == "outputs" {
+                    return single_confirm_preview(
+                        &d,
+                        &visible,
+                        target,
+                        values.get(1).ok_or("请选择目录")?,
+                    );
+                }
+                if target == "discard" || target == "clean" {
+                    let tokens = if values.len() > 1 {
+                        values[1..].to_vec()
+                    } else {
+                        vec![]
+                    };
+                    return batch_confirm_preview(&d, &tokens, target == "discard");
+                }
+                return Err("未知确认操作".into());
+            }
+            "confirm_cancel" => return Ok(json!(cancel_confirm(first()?))),
+            "confirm_commit" => {
+                let id = first()?.clone();
+                let intent = take_confirm(&id)?;
+                let (result, fresh_notes) = commit_confirmed(&d, &visible, intent)?;
+                outcome = result;
+                notes = fresh_notes;
+            }
             "progress" => return Ok(PROGRESS.lock().unwrap().clone().unwrap_or_else(||{let j=d.job.lock().unwrap();json!({"enabled":j.patrol.config.recycle,"paused":j.paused,"next":NEXT.load(std::sync::atomic::Ordering::Relaxed)})})),
             "clean"|"discard"=>{
                 outcome=batch(&d,&window,&values,action=="discard")?;
@@ -652,19 +1015,85 @@ pub async fn worktree_manager(
 }
 
 #[test]
+fn confirmation_intents_are_scoped_single_use_and_expire() {
+    let first = remember_confirm("remove", &["one".into()], "preview one");
+    assert!(!cancel_confirm("other"));
+    let taken = take_confirm(&first).expect("current intent");
+    assert_eq!(taken.action, "remove");
+    assert_eq!(taken.tokens, vec!["one"]);
+    assert_eq!(taken.expected, "preview one");
+    assert!(take_confirm(&first).unwrap_err().contains("失效"));
+
+    let second = remember_confirm("discard", &["two".into()], "preview two");
+    assert!(take_confirm(&first).is_err());
+    let second_taken = take_confirm(&second).expect("mismatched id must not consume");
+    assert_eq!(second_taken.action, "discard");
+
+    let stale = remember_confirm("clean", &["three".into()], "preview three");
+    CONFIRM.lock().unwrap().as_mut().unwrap().created =
+        Instant::now() - CONFIRM_TTL - Duration::from_secs(1);
+    assert!(take_confirm(&stale).unwrap_err().contains("过期"));
+    assert!(CONFIRM.lock().unwrap().is_none());
+
+    let cancelled = remember_confirm("clean", &[], "preview four");
+    assert!(cancel_confirm(&cancelled));
+    assert!(!cancel_confirm(&cancelled));
+    assert!(take_confirm(&cancelled).is_err());
+}
+
+#[test]
+fn confirmation_preview_uses_the_same_display_size_as_the_queue() {
+    let rows = [json!({
+        "path": "D:/x",
+        "branch": "topic",
+        "target": "main",
+        "size": {"bytes": 2048},
+        "facts": {"bytes": 4096, "files": 2, "local": 1, "localBytes": 10}
+    })];
+    let preview = confirmation_json(
+        "id".into(),
+        "remove",
+        "永久删除这个工作树？".into(),
+        "永久删除工作树",
+        "message",
+        &rows,
+        "lose",
+        &["keep"],
+        "无法撤销",
+        "warning",
+    );
+    assert_eq!(preview["totalBytes"], 2048);
+    assert_eq!(preview["items"][0]["bytes"], 2048);
+    assert_eq!(preview["items"][0]["local"], 1);
+    assert_eq!(preview["expiresInSeconds"], CONFIRM_TTL.as_secs());
+}
+
+#[test]
 fn desktop_patrol_reopens_without_duplicate_removal() -> wumode_core::Result<()> {
-    checkout_case(false, false)
+    checkout_case(false, false, None)
 }
 #[test]
 fn selected_git_with_automation_off() -> wumode_core::Result<()> {
-    checkout_case(true, false)
+    checkout_case(true, false, None)
 }
 #[test]
 fn pending_git_needs_a_separate_batch_and_keeps_branch() -> wumode_core::Result<()> {
-    checkout_case(true, true)
+    checkout_case(true, true, None)
+}
+#[test]
+fn pending_git_is_removed_only_after_a_confirmed_intent() -> wumode_core::Result<()> {
+    checkout_case(true, true, Some("remove"))
+}
+#[test]
+fn pending_batch_is_removed_only_after_a_confirmed_intent() -> wumode_core::Result<()> {
+    checkout_case(true, true, Some("discard"))
 }
 #[cfg(test)]
-fn checkout_case(selected: bool, pending: bool) -> wumode_core::Result<()> {
+fn checkout_case(
+    selected: bool,
+    pending: bool,
+    confirmed: Option<&str>,
+) -> wumode_core::Result<()> {
     use std::{
         fs,
         os::windows::fs::OpenOptionsExt,
@@ -753,7 +1182,37 @@ fn checkout_case(selected: bool, pending: bool) -> wumode_core::Result<()> {
         let tokens = [row["token"].as_str().unwrap().to_string()];
         assert!(selected_rows(&v, &tokens, !pending).is_err());
         let rows = selected_rows(&v, &tokens, pending)?;
-        let res = patrol::cleanup_task(true, || run_selection(&d, &rows, pending, &|| true))?;
+        let res = if let Some(kind) = confirmed {
+            let preview = match kind {
+                "remove" => single_confirm_preview(&d, &|| true, "remove", &tokens[0]).unwrap(),
+                "discard" => batch_confirm_preview(&d, &tokens, true).unwrap(),
+                other => panic!("unsupported confirmed fixture mode: {other}"),
+            };
+            assert!(tree.exists(), "preview must not remove anything");
+            assert_eq!(preview["action"], kind);
+            assert_eq!(preview["count"], 1);
+            assert_eq!(preview["items"][0]["path"], rows[0]["path"]);
+            let id = preview["id"].as_str().unwrap().to_owned();
+            let intent = take_confirm(&id).expect("fresh intent");
+            assert_eq!(intent.action, kind);
+            assert!(take_confirm(&id).is_err(), "intent is single-use");
+            let (result, _) = commit_confirmed(&d, &|| true, intent).unwrap();
+            assert!(
+                take_confirm(&id).is_err(),
+                "committed intent cannot be replayed"
+            );
+            if kind == "remove" {
+                assert!(
+                    result.is_null(),
+                    "single removal reports through the panel, not an outcome"
+                );
+                json!({"removed": 1})
+            } else {
+                result
+            }
+        } else {
+            patrol::cleanup_task(true, || run_selection(&d, &rows, pending, &|| true))?
+        };
         if pending {
             git(&repo, &["rev-parse", "--verify", "refs/heads/topic"]);
         }

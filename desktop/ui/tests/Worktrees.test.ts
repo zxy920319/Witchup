@@ -6,6 +6,14 @@ import Worktrees from "../src/Worktrees.vue";
 import Report from "../src/Report.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
+if (typeof HTMLDialogElement !== "undefined") {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute("open");
+  };
+}
 const item = {
   repo: "Project",
   branch: "topic",
@@ -32,16 +40,63 @@ const data = {
     },
   ],
 };
+let confirmSeq = 0;
+function previewFor(values: any) {
+  const action = values?.[0] as string;
+  const tokens = (values ?? []).slice(1) as string[];
+  const [title, confirmLabel] =
+    action === "remove"
+      ? ["永久删除这个工作树？", "永久删除工作树"]
+      : action === "outputs"
+        ? ["仅清理构建产物？", "清理构建产物"]
+        : action === "discard"
+          ? [
+              `永久删除这 ${tokens.length} 个目录？`,
+              "永久删除所选目录",
+            ]
+          : [`清理这 ${tokens.length} 个目录？`, "清理所选目录"];
+  return {
+    id: `preview-${++confirmSeq}`,
+    action,
+    title,
+    confirmLabel,
+    message: "完整核对文本",
+    items: tokens.map((token) => ({
+      path: "D:/" + token,
+      branch: "topic",
+      target: "develop",
+      bytes: 1024,
+      files: 93,
+    })),
+    count: tokens.length,
+    totalBytes: tokens.length * 1024,
+    lose: "目录和其中的未提交文件",
+    keep:
+      action === "discard"
+        ? ["本地 Git 分支", "远端仓库", "未选中的目录"]
+        : action === "clean"
+          ? ["远端分支", "待确认项", "受保护目录", "未选中的目录"]
+          : ["本地分支", "远端分支", "未选中的目录"],
+    recovery: "无法撤销",
+    warning: "未提交的改动和本地独有文件无法恢复。",
+    expiresInSeconds: 300,
+  };
+}
 beforeEach(() => {
   localStorage.clear();
+  confirmSeq = 0;
   call
     .mockReset()
-    .mockImplementation(
-      async (_cmd, args) =>
-        ((args as any)?.action === "models"
-          ? [{ id: "local", label: "local", status: "本机", name: "local" }]
-          : data) as any,
-    );
+    .mockImplementation(async (_cmd, args) => {
+      const action = (args as any)?.action;
+      if (action === "models")
+        return [
+          { id: "local", label: "local", status: "本机", name: "local" },
+        ] as any;
+      if (action === "confirm_preview") return previewFor((args as any).values);
+      if (action === "confirm_cancel") return true as any;
+      return data as any;
+    });
 });
 async function screen() {
   const w = mount(Worktrees);
@@ -53,6 +108,14 @@ async function screen() {
         .findAll("button")
         .find((b) => b.text().includes(text))!
         .trigger("click");
+      await flushPromises();
+    },
+    async confirm() {
+      await w.get(".confirm-actions .danger-solid").trigger("click");
+      await flushPromises();
+    },
+    async cancel() {
+      await w.get(".confirm-actions .outline").trigger("click");
       await flushPromises();
     },
   };
@@ -243,23 +306,49 @@ it("batch protects selected saved directories", async () => {
 });
 
 it("keeps artifact cleanup separate from confirmed worktree removal", async () => {
-  call.mockResolvedValue({
+  call.mockResolvedValueOnce({
     ...data,
     items: [{ ...data.items[0], outputs: ["target"] }],
   });
-  const { w, click } = await screen();
-  call.mockResolvedValueOnce(null);
+  const { w, click, confirm, cancel } = await screen();
   await click("永久删除…");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
-    action: "remove",
-    values: ["a"],
+    action: "confirm_preview",
+    values: ["remove", "a"],
   });
-  expect(w.text()).toContain("已取消");
+  expect(w.get(".confirm-dialog").text()).toContain("永久删除这个工作树？");
+  expect(w.get(".confirm-dialog").text()).toContain("将保留");
+  expect(w.get(".confirm-dialog").text()).toContain("无法撤销");
+  expect(w.get(".confirm-dialog").element.hasAttribute("open")).toBe(true);
+  expect(
+    call.mock.calls.some(
+      ([, args]) => (args as any)?.action === "confirm_commit",
+    ),
+  ).toBe(false);
+  await cancel();
+  expect(w.find(".confirm-dialog").exists()).toBe(false);
+  expect(w.get(".notice-toast").text()).toContain("已取消");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "confirm_cancel",
+    values: ["preview-1"],
+  });
+  expect(
+    call.mock.calls.some(
+      ([, args]) => (args as any)?.action === "confirm_commit",
+    ),
+  ).toBe(false);
+
   await click("仅清理构建产物");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
-    action: "outputs",
-    values: ["a"],
+    action: "confirm_preview",
+    values: ["outputs", "a"],
   });
+  await confirm();
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "confirm_commit",
+    values: ["preview-2"],
+  });
+  expect(w.text()).toContain("已清理构建产物；工作树和分支保留。");
 });
 
 it("uses the chosen installed model and never sends it to a deletion action", async () => {
@@ -301,18 +390,20 @@ it("cleans only selected eligible tokens while automatic cleanup is off", async 
     { ...data.items[0], token: "manual", path: "D:/manual" },
   ];
   call.mockResolvedValueOnce({ ...data, items, enabled: false });
-  const { w, click } = await screen();
+  const { w, click, cancel } = await screen();
   expect(w.text()).toContain("预计可释放");
   await click("可以清理");
   expect(w.text()).toContain("已选 2 项");
   expect(w.text()).not.toContain("AI 参考");
   await w.get('[aria-label="选择全部开发缓存"]').setValue(false);
-  call.mockResolvedValueOnce(null);
   await click("立即清理");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
-    action: "clean",
-    values: ["a"],
+    action: "confirm_preview",
+    values: ["clean", "a"],
   });
+  expect(w.get(".confirm-dialog").text()).toContain("清理这 1 个目录？");
+  expect(w.get(".confirm-dialog").text()).toContain("清理所选目录");
+  await cancel();
   expect(w.text()).toContain("已取消");
   await click("需要你确认");
   expect(w.text()).toContain("AI 参考");
@@ -347,17 +438,54 @@ it("reports completed batches and skips without counting failures or expired byt
   expect(w.findAll(".batch")).toHaveLength(2);
   w.unmount();
 });
-it("offers explicit approval for pending selections separately", async () => {
-  const { w, click } = await screen();
+it("opens an in-app confirmation for pending batches and commits only after approval", async () => {
+  const { w, click, confirm } = await screen();
   await click("选择此组");
-  call.mockResolvedValueOnce(null);
   await click("永久删除所选…");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
-    action: "discard",
-    values: ["a", "b"],
+    action: "confirm_preview",
+    values: ["discard", "a", "b"],
   });
+  expect(w.get(".confirm-dialog").text()).toContain("永久删除这 2 个目录？");
+  expect(w.get(".confirm-dialog").text()).toContain("本地 Git 分支");
+  expect(
+    call.mock.calls.some(
+      ([, args]) => (args as any)?.action === "confirm_commit",
+    ),
+  ).toBe(false);
+  call.mockResolvedValueOnce({
+    ...data,
+    outcome: { removed: 2, bytes: 2048, skips: [] },
+  });
+  await confirm();
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "confirm_commit",
+    values: ["preview-1"],
+  });
+  expect(w.text()).toContain("已清理 2 个目录");
+  expect(w.find(".confirm-dialog").exists()).toBe(false);
   w.unmount();
 });
+
+it("keeps a failed confirmation open with its error and refreshes the list", async () => {
+  const { w, click, confirm } = await screen();
+  await click("永久删除…");
+  call.mockRejectedValueOnce("目录内容或状态已变化，请关闭后重新核对。");
+  await confirm();
+  expect(w.get(".confirm-dialog").text()).toContain("内容或状态已变化");
+  expect(w.get(".confirm-dialog").text()).toContain("关闭");
+  expect(w.find(".confirm-actions .danger-solid").exists()).toBe(false);
+  expect(
+    call.mock.calls.filter(([, args]) => (args as any)?.action === "read")
+      .length,
+  ).toBe(2);
+  expect(w.find(".notice-toast").exists()).toBe(false);
+  await w.get(".confirm-actions .outline").trigger("click");
+  await flushPromises();
+  expect(w.find(".confirm-dialog").exists()).toBe(false);
+  w.unmount();
+});
+
 it("does not include existing cleanup in the default enable action", async () => {
   call.mockResolvedValue({ enabled: false, tokens: ["x"], bytes: 42 });
   const w = mount(Report, {
@@ -403,9 +531,9 @@ it("keeps the overview meaning stable when automatic cleanup is enabled", async 
 });
 
 it("keeps result feedback visible when moving to another tab", async () => {
-  const { w, click } = await screen();
-  call.mockResolvedValueOnce(null);
+  const { w, click, cancel } = await screen();
   await click("永久删除…");
+  await cancel();
   expect(w.get(".notice-toast").text()).toContain("已取消");
   await click("可以清理");
   expect(w.get(".notice-toast").text()).toContain("已取消");
@@ -485,28 +613,30 @@ it("keeps other views reachable while an inline AI answer is pending", async () 
 });
 
 it("confirms deletion without adding a repository Star ask to the result", async () => {
-  const { w, click } = await screen();
-  call.mockResolvedValueOnce(null);
+  const { w, click, confirm, cancel } = await screen();
   await click("永久删除…");
+  await cancel();
   expect(w.text()).toContain("已取消，未删除任何文件。");
-  call.mockResolvedValueOnce({
-    ...data,
-    outcome: { removed: 1, bytes: 42, skips: [] },
-  });
   await click("永久删除…");
+  await confirm();
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "confirm_commit",
+    values: ["preview-2"],
+  });
   expect(w.text()).toContain("已永久删除所选目录；分支和远端仓库仍然保留。");
   expect(w.find(".star-note").exists()).toBe(false);
   expect(localStorage.getItem("workspace-star-offered")).toBeNull();
   w.unmount();
 });
 it("keeps batch deletion feedback local and never asks for a repository Star", async () => {
-  const { w, click } = await screen();
+  const { w, click, confirm } = await screen();
   await click("选择此组");
+  await click("永久删除所选…");
   call.mockResolvedValueOnce({
     ...data,
     outcome: { removed: 1, bytes: 42, skips: [] },
   });
-  await click("永久删除所选…");
+  await confirm();
   expect(w.text()).toContain("已清理 1 个目录");
   expect(w.find(".star-note").exists()).toBe(false);
   w.unmount();

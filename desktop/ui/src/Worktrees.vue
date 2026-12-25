@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from "vue";
+import { computed, nextTick, ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
 type Item = {
@@ -76,6 +76,36 @@ type Answer = {
   model: string;
   answer: { decision: string; evidence: string; limits: string; next: string };
 };
+type ConfirmationAction = "remove" | "outputs" | "discard" | "clean";
+type ConfirmationItem = {
+  path: string;
+  branch?: string;
+  target?: string;
+  kind?: string;
+  merge?: string;
+  modified?: number;
+  ignored?: number;
+  bytes?: number;
+  files?: number;
+  local?: number;
+  localBytes?: number;
+  outputs?: string[];
+};
+type Confirmation = {
+  id: string;
+  action: ConfirmationAction;
+  title: string;
+  confirmLabel: string;
+  message: string;
+  items: ConfirmationItem[];
+  count: number;
+  totalBytes: number;
+  lose: string;
+  keep: string[];
+  recovery: string;
+  warning: string;
+  expiresInSeconds: number;
+};
 type AnalysisModel = {
   id: string;
   label: string;
@@ -127,6 +157,13 @@ const tab = ref("可以清理"),
   answers = ref<Record<string, Answer>>({});
 const activeToken = ref("");
 const askingKey = ref("");
+const confirmation = ref<Confirmation | null>(null);
+const confirmTokens = ref<string[]>([]);
+const confirmBusy = ref(false);
+const confirmError = ref("");
+const confirmDialog = ref<HTMLDialogElement | null>(null);
+const cancelConfirmButton = ref<HTMLButtonElement | null>(null);
+let confirmReturnFocus: HTMLElement | null = null;
 const pending = computed(() => data.value.items.filter((r) => r.pending));
 const pendingGroups = computed(() => {
   const map = new Map<string, Item[]>();
@@ -428,7 +465,174 @@ onUnmounted(() => clearInterval(timer));
 function ensureModels() {
   if (!models.value.length && !loadingModels.value) void refreshModels();
 }
+function applyPanelResult(action: string, values: string[], result: Panel) {
+  const hadCandidates = eligible.value.length > 0;
+  const first =
+    !data.value.summary &&
+    !data.value.items.length &&
+    !data.value.history.length;
+  data.value = result;
+  if (
+    first ||
+    action === "scan" ||
+    (action === "read" &&
+      !hadCandidates &&
+      !checked.value.length &&
+      tab.value === "可以清理")
+  )
+    checked.value = eligible.value.map((r) => r.token);
+  else checked.value = chosen.value.map((r) => r.token);
+  if (first) {
+    if (pending.value.length) {
+      tab.value = "需要你确认";
+      ensureModels();
+    } else if (eligible.value.length) tab.value = "可以清理";
+  }
+  if (action === "clean" || action === "discard") {
+    progress.value = null;
+    const o = result.outcome;
+    if (o) checked.value = checked.value.filter((id) => !values.includes(id));
+    if (o)
+      notice.value =
+        "已清理 " +
+        o.removed +
+        " 个目录 · " +
+        format(o.bytes) +
+        "，跳过 " +
+        o.skips.length +
+        " 个。";
+  }
+  if (action === "remove")
+    notice.value = "已永久删除所选目录；分支和远端仓库仍然保留。";
+  if (action === "outputs")
+    notice.value = "已清理构建产物；工作树和分支保留。";
+  if (action === "protect") {
+    path.value = "";
+    folderPick.value = [];
+    notice.value =
+      "已保护 " + values.length + " 个目录，可在「受保护」中解除。";
+  }
+  if (action === "release") notice.value = "已解除保护，下次巡检再判断。";
+  if (action === "hold")
+    notice.value = "已保留 " + values.length + " 项；状态变化时会再提醒。";
+  if (action === "scan") {
+    progress.value = null;
+    notice.value = "扫描完成，没有删除任何文件。";
+    answers.value = {};
+  }
+  delete answers.value.batch;
+  selected.value = [];
+}
+
+async function showConfirmation(preview: Confirmation, tokens: string[]) {
+  confirmError.value = "";
+  confirmTokens.value = tokens;
+  confirmReturnFocus =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  confirmation.value = preview;
+  await nextTick();
+  const dialog = confirmDialog.value;
+  if (dialog && typeof dialog.showModal === "function" && !dialog.open)
+    dialog.showModal();
+  cancelConfirmButton.value?.focus();
+}
+
+function hideConfirmation(restoreFocus = true) {
+  const dialog = confirmDialog.value;
+  if (dialog?.open && typeof dialog.close === "function") dialog.close();
+  confirmation.value = null;
+  confirmTokens.value = [];
+  confirmError.value = "";
+  const target = confirmReturnFocus;
+  confirmReturnFocus = null;
+  if (restoreFocus && target?.isConnected) target.focus();
+}
+
+function cancelConfirmation() {
+  if (confirmBusy.value) return;
+  const id = confirmation.value?.id;
+  const cancelled = Boolean(id) && !confirmError.value;
+  if (id)
+    void invoke("worktree_manager", {
+      action: "confirm_cancel",
+      values: [id],
+    }).catch(() => {});
+  hideConfirmation();
+  if (cancelled) notice.value = "已取消，未删除任何文件。";
+}
+
+async function requestConfirmation(
+  action: ConfirmationAction,
+  tokens: string[],
+) {
+  if (busy.value) return;
+  busy.value = "confirm-preview";
+  error.value = "";
+  notice.value = "";
+  try {
+    const preview = await invoke<Confirmation>("worktree_manager", {
+      action: "confirm_preview",
+      values: [action, ...tokens],
+    });
+    await showConfirmation(preview, tokens);
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function commitConfirmation() {
+  const current = confirmation.value;
+  if (!current || confirmBusy.value || confirmError.value) return;
+  confirmBusy.value = true;
+  try {
+    const result = await invoke<Panel | null>("worktree_manager", {
+      action: "confirm_commit",
+      values: [current.id],
+    });
+    if (!result) {
+      confirmError.value = "操作没有执行。请关闭后刷新列表再核对。";
+      return;
+    }
+    const { action } = current;
+    const tokens = confirmTokens.value;
+    hideConfirmation(false);
+    applyPanelResult(action, tokens, result);
+    await nextTick();
+    const nextFocus =
+      document.querySelector<HTMLElement>(".queue-item.active .item-open") ||
+      document.querySelector<HTMLElement>(".detail-open") ||
+      document.querySelector<HTMLElement>(".tab-btn[aria-pressed='true']");
+    nextFocus?.focus();
+  } catch (e) {
+    confirmError.value = String(e);
+    try {
+      const fresh = await invoke<Panel | null>("worktree_manager", {
+        action: "read",
+        values: [],
+      });
+      if (fresh) applyPanelResult("read", [], fresh);
+    } catch {
+      // The error itself stays in the confirmation sheet.
+    }
+  } finally {
+    confirmBusy.value = false;
+  }
+}
+
 async function run(action: string, values: string[] = [], answerKey = "") {
+  if (
+    action === "remove" ||
+    action === "outputs" ||
+    action === "discard" ||
+    action === "clean"
+  ) {
+    await requestConfirmation(action, values);
+    return;
+  }
   if (busy.value) return;
   busy.value = action;
   error.value = "";
@@ -461,63 +665,7 @@ async function run(action: string, values: string[] = [], answerKey = "") {
         notice.value = "已取消，未删除任何文件。";
         return;
       }
-      const hadCandidates = eligible.value.length > 0;
-      const first =
-        !data.value.summary &&
-        !data.value.items.length &&
-        !data.value.history.length;
-      data.value = result;
-      if (
-        first ||
-        action === "scan" ||
-        (action === "read" &&
-          !hadCandidates &&
-          !checked.value.length &&
-          tab.value === "可以清理")
-      )
-        checked.value = eligible.value.map((r) => r.token);
-      else checked.value = chosen.value.map((r) => r.token);
-      if (first) {
-        if (pending.value.length) {
-          tab.value = "需要你确认";
-          ensureModels();
-        } else if (eligible.value.length) tab.value = "可以清理";
-      }
-      if (action === "clean" || action === "discard") {
-        progress.value = null;
-        const o = result.outcome;
-        if (o)
-          checked.value = checked.value.filter((id) => !values.includes(id));
-        if (o)
-          notice.value =
-            "已清理 " +
-            o.removed +
-            " 个目录 · " +
-            format(o.bytes) +
-            "，跳过 " +
-            o.skips.length +
-            " 个。";
-      }
-      if (action === "remove")
-        notice.value = "已永久删除所选目录；分支和远端仓库仍然保留。";
-      if (action === "outputs")
-        notice.value = "已清理构建产物；工作树和分支保留。";
-      if (action === "protect") {
-        path.value = "";
-        folderPick.value = [];
-        notice.value =
-          "已保护 " + values.length + " 个目录，可在「受保护」中解除。";
-      }
-      if (action === "release") notice.value = "已解除保护，下次巡检再判断。";
-      if (action === "hold")
-        notice.value = "已保留 " + values.length + " 项；状态变化时会再提醒。";
-      if (action === "scan") {
-        progress.value = null;
-        notice.value = "扫描完成，没有删除任何文件。";
-      }
-      if (action === "scan") answers.value = {};
-      delete answers.value.batch;
-      selected.value = [];
+      applyPanelResult(action, values, result);
     }
   } catch (e) {
     error.value = String(e);
@@ -1577,6 +1725,132 @@ onMounted(() => {
         </section>
       </template>
     </fieldset>
+
+    <dialog
+      v-if="confirmation"
+      ref="confirmDialog"
+      class="confirm-dialog"
+      aria-labelledby="confirm-dialog-title"
+      @cancel.prevent="cancelConfirmation"
+      @click.self="cancelConfirmation"
+    >
+      <div class="confirm-panel">
+        <header class="confirm-head">
+          <p class="confirm-kicker">最后一步 · 请核对</p>
+          <h2 id="confirm-dialog-title">{{ confirmation.title }}</h2>
+          <p class="confirm-sub">
+            此确认约
+            {{ Math.max(1, Math.floor(confirmation.expiresInSeconds / 60)) }}
+            分钟内有效；如果目录状态变化或确认过期，需要重新核对。
+          </p>
+        </header>
+        <div class="confirm-body">
+          <div class="confirm-warning">
+            <strong>确认前请看</strong>
+            <span>{{ confirmation.warning }}</span>
+          </div>
+          <ul class="confirm-list">
+            <li
+              v-for="(item, i) in confirmation.items"
+              :key="item.path + i"
+              class="confirm-item"
+            >
+              <div class="confirm-item-head">
+                <strong>{{ short(item.path) }}</strong>
+                <span v-if="item.kind" class="confirm-kind">{{
+                  item.kind
+                }}</span>
+              </div>
+              <p v-if="item.branch" class="confirm-item-branch">
+                {{ item.branch
+                }}<template v-if="item.target && !item.kind">
+                  → {{ item.target }}</template
+                >
+              </p>
+              <p class="confirm-item-path">{{ item.path }}</p>
+              <div class="confirm-item-facts">
+                <span v-if="item.bytes != null"
+                  >目录大小 {{ format(item.bytes) }}</span
+                >
+                <span v-if="item.files != null">{{ item.files }} 个文件</span>
+                <span v-if="item.local"
+                  >{{ item.local }} 个未跟踪或忽略文件 ·
+                  {{ format(item.localBytes || 0) }}</span
+                >
+                <span v-if="item.modified"
+                  >{{ item.modified }} 项本地变化</span
+                >
+                <span v-if="item.ignored">{{ item.ignored }} 个忽略项</span>
+              </div>
+              <p v-if="item.merge" class="confirm-merge">{{ item.merge }}</p>
+              <p v-if="item.outputs?.length" class="confirm-outputs">
+                仅处理：{{ item.outputs.join("、") }}
+              </p>
+            </li>
+          </ul>
+          <p
+            v-if="confirmation.count > 1 || confirmation.action === 'outputs'"
+            class="confirm-total"
+          >
+            共 {{ confirmation.count }} 项<template
+              v-if="confirmation.action !== 'outputs'"
+            >
+              · 合计 {{ format(confirmation.totalBytes) }}</template
+            >
+          </p>
+          <div class="confirm-outcomes">
+            <div>
+              <b>将删除</b>
+              <p>{{ confirmation.lose }}</p>
+            </div>
+            <div>
+              <b>将保留</b>
+              <ul>
+                <li v-for="k in confirmation.keep" :key="k">{{ k }}</li>
+              </ul>
+            </div>
+            <div>
+              <b>可以恢复吗？</b>
+              <p>{{ confirmation.recovery }}</p>
+            </div>
+          </div>
+          <details class="confirm-more">
+            <summary>查看完整核对文本</summary>
+            <pre>{{ confirmation.message }}</pre>
+          </details>
+          <p v-if="confirmError" class="confirm-error" role="alert">
+            {{ confirmError }}
+          </p>
+        </div>
+        <footer class="confirm-footer">
+          <span class="confirm-expiry"
+            >取消或关闭不会改动任何文件；确认只对上面这份内容有效。</span
+          >
+          <div class="confirm-actions">
+            <button
+              ref="cancelConfirmButton"
+              type="button"
+              class="outline"
+              :disabled="confirmBusy"
+              @click="cancelConfirmation"
+            >
+              {{ confirmError ? "关闭" : "取消" }}
+            </button>
+            <button
+              v-if="!confirmError"
+              type="button"
+              class="danger-solid"
+              :disabled="confirmBusy"
+              @click="commitConfirmation"
+            >
+              {{
+                confirmBusy ? "正在处理…" : confirmation.confirmLabel
+              }}
+            </button>
+          </div>
+        </footer>
+      </div>
+    </dialog>
   </main>
 </template>
 
@@ -3066,6 +3340,268 @@ button:disabled {
   border-radius: 11px;
 }
 
+/* In-app confirmation sheet for destructive workspace actions */
+.trees > .confirm-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-width: min(720px, calc(100vw - 32px));
+  max-height: min(88vh, 860px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 18px;
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 24px 80px rgba(23, 14, 44, 0.28);
+  overflow: hidden;
+}
+.trees > .confirm-dialog::backdrop {
+  background: rgba(23, 14, 44, 0.56);
+}
+.confirm-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(88vh, 860px);
+  font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+.confirm-head {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 0;
+  flex: none;
+  margin: 0;
+  padding: 21px 26px 14px;
+  border-bottom: 1px solid #ece7f3;
+}
+.confirm-kicker {
+  margin: 0 0 3px;
+  color: #a34a2d;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.confirm-head h2 {
+  margin: 0;
+  color: #2b2039;
+  font-size: 24px;
+  font-weight: 760;
+  line-height: 1.4;
+  letter-spacing: -0.02em;
+}
+.confirm-sub {
+  margin: 4px 0 0;
+  color: #756b84;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.confirm-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 15px 26px 8px;
+}
+.confirm-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #f0d2c5;
+  border-radius: 10px;
+  background: #fff7f2;
+  color: #6c4032;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.confirm-warning strong {
+  flex: none;
+  color: #993c24;
+  font-size: 12px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+.confirm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.confirm-item {
+  padding: 11px 13px;
+  border: 1px solid #ece6f3;
+  border-radius: 11px;
+  background: #fcfbfd;
+}
+.confirm-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.confirm-item-head strong {
+  color: #31283f;
+  font-size: 14px;
+  font-weight: 730;
+  overflow-wrap: anywhere;
+}
+.confirm-kind {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: #fff0d9;
+  color: #8a5209;
+  font-size: 11px;
+  font-weight: 650;
+}
+.confirm-item-branch {
+  margin: 2px 0 0;
+  color: #5e4f78;
+  font-size: 12.5px;
+}
+.confirm-item-path {
+  margin: 3px 0 0;
+  color: #7e748c;
+  font: 12px/1.55 "Cascadia Code", Consolas, "Microsoft YaHei", monospace;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.confirm-item-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 6px;
+  color: #5e526f;
+  font-size: 12px;
+}
+.confirm-merge,
+.confirm-outputs {
+  margin: 5px 0 0;
+  color: #6e637e;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.confirm-total {
+  margin: 10px 0 0;
+  color: #6f637e;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+}
+.confirm-outcomes {
+  display: grid;
+  grid-template-columns: 1.08fr 1.05fr 0.87fr;
+  gap: 14px;
+  margin-top: 12px;
+  padding: 12px 13px;
+  border: 1px solid #e9e2f2;
+  border-radius: 12px;
+  background: #faf8fd;
+}
+.confirm-outcomes > div {
+  min-width: 0;
+  padding-left: 10px;
+  border-left: 3px solid #d8cce9;
+}
+.confirm-outcomes > div:nth-child(1) {
+  border-left-color: #dca39a;
+}
+.confirm-outcomes > div:nth-child(2) {
+  border-left-color: #9dbda7;
+}
+.confirm-outcomes b {
+  display: block;
+  margin-bottom: 3px;
+  color: #382d4d;
+  font-size: 12.5px;
+  font-weight: 750;
+}
+.confirm-outcomes p,
+.confirm-outcomes ul {
+  margin: 0;
+  color: #665a76;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.confirm-outcomes ul {
+  padding-left: 15px;
+}
+.confirm-outcomes li + li {
+  margin-top: 1px;
+}
+.confirm-more {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #eee9f4;
+  color: #5d4a86;
+  font-size: 12px;
+}
+.confirm-more summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.confirm-more pre {
+  max-height: 150px;
+  margin: 8px 0 4px;
+  padding: 10px;
+  overflow: auto;
+  border-radius: 8px;
+  background: #f7f4fa;
+  color: #51475f;
+  font: 12px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.confirm-error {
+  margin: 10px 0 0;
+  padding: 9px 11px;
+  border: 1px solid #f0cdc7;
+  border-radius: 9px;
+  background: #fdf2ef;
+  color: #8b2e24;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.confirm-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 26px 18px;
+  border-top: 1px solid #ece7f3;
+  background: #fff;
+}
+.confirm-expiry {
+  max-width: 340px;
+  color: #7a7089;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.confirm-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+.confirm-actions button {
+  min-height: 38px;
+  padding: 7px 16px;
+  font-size: 13px;
+}
+.trees .danger-solid {
+  border: 1px solid #b33a32;
+  background: #b33a32;
+  color: #fff;
+  font-weight: 650;
+  box-shadow: 0 4px 12px rgba(179, 58, 50, 0.16);
+}
+.trees .danger-solid:hover {
+  border-color: #992e27;
+  background: #992e27;
+}
+
 @media (max-width: 980px) {
   .trees {
     padding-top: 22px;
@@ -3148,6 +3684,27 @@ button:disabled {
   }
 }
 @media (max-width: 620px) {
+  .confirm-head,
+  .confirm-body,
+  .confirm-footer {
+    padding-right: 18px;
+    padding-left: 18px;
+  }
+  .confirm-outcomes {
+    grid-template-columns: 1fr;
+    gap: 9px;
+  }
+  .confirm-footer {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .confirm-expiry {
+    max-width: none;
+  }
+  .confirm-actions {
+    justify-content: flex-end;
+  }
   .ai-fields {
     grid-template-columns: 1fr;
   }

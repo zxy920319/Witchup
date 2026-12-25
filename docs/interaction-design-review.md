@@ -2,7 +2,7 @@
 
 > 从“把信息都摆出来”到“让下一步没有歧义”
 >
-> 实施状态：2026-12-25 已按「Now / Next / Later」的主要结构落地，见 [Workspace 管理交互优化 · 实施记录](interaction-redesign-implementation.md)。
+> 实施状态：2026-12-25 已按「Now / Next / Later」的主要结构落地两轮（第一轮 #54，第二轮补齐应用内、状态绑定的确认 sheet），见 [Workspace 管理交互优化 · 实施记录](interaction-redesign-implementation.md)。
 >
 > 评审对象：Workspace 管理（含截图中 AI 分析展开后的状态），以及桌面端共享的提示、确认与反馈模式。  
 > 评审依据：你提供的 1443 × 1097 窗口截图；当前 `main`（桌面端 0.1.48）的 `Worktrees.vue`、`AskIcon.vue`、`style.css` 及 `desktop/shell` 的确认调用。  
