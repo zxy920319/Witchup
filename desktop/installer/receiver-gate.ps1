@@ -38,8 +38,9 @@ function Assert-LocalReceiver([string]$Directory, [switch]$StageOnly) {
     $code=$LASTEXITCODE
     if($StageOnly){
         $check=ConvertFrom-Json -InputObject $report -ErrorAction Stop
-        if($code -eq 45 -and $check.protocol -eq 1 -and $check.ready -eq $false -and
-           $check.reason -in 'CLIENT_HASH_MISMATCH','CLIENT_NOT_FOUND'){
+        if($code -eq 45 -and $check.protocol -is [long] -and $check.protocol -eq 1 -and
+           $check.ready -is [bool] -and !$check.ready -and $check.reason -is [string] -and
+           $check.reason -cin 'CLIENT_HASH_MISMATCH','CLIENT_NOT_FOUND'){
             Write-Warning "Offline candidate only. Installed receiver not verified ($($check.reason))."
             return
         }

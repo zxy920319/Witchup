@@ -44,7 +44,10 @@ fn migrate_registered(
     let Some(patch) = old.strip_prefix("0.1.").and_then(|v| v.parse::<u16>().ok()) else {
         return Ok(false);
     };
-    if patch < 42 || old != format!("0.1.{patch}") || old == current {
+    let current_patch = current
+        .strip_prefix("0.1.")
+        .and_then(|v| v.parse::<u16>().ok());
+    if patch < 42 || old != format!("0.1.{patch}") || current_patch.is_none_or(|v| patch >= v) {
         return Ok(false);
     }
     let target = |version: &str| {
@@ -64,7 +67,10 @@ fn migrate_registered(
     }
     let new = target(current)?;
     key.set_value(NAME, &new)?;
-    present(key, NAME, &new)
+    if !present(key, NAME, &new)? {
+        return Err(io::Error::other("login migration unconfirmed"));
+    }
+    Ok(true)
 }
 
 #[cfg(feature = "local-rc")]
@@ -80,7 +86,11 @@ pub fn upgrade_login(old: &str) -> io::Result<()> {
         return Err(io::Error::other("unexpected install directory"));
     }
     let tx = Transaction::new()?;
-    let key = HKCU.open_subkey_transacted_with_flags(RUN, &tx, KEY_QUERY_VALUE | KEY_SET_VALUE)?;
+    let key =
+        match HKCU.open_subkey_transacted_with_flags(RUN, &tx, KEY_QUERY_VALUE | KEY_SET_VALUE) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
     if migrate_registered(&key, &programs, old, current)? {
         tx.commit()?;
     }
@@ -305,6 +315,7 @@ mod tests {
         let old = r#""C:\Profile\Programs\WuMode 0.1.48\WuMode.exe""#;
         key.set_value(NAME, &old)?;
         assert!(!migrate("0.1.47")?);
+        assert!(!migrate_registered(&key, programs, "0.1.48", "0.1.47")?);
         assert!(!migrate(r"0.1.48\..")?);
         assert!(migrate("0.1.48")?);
         assert!(present(
