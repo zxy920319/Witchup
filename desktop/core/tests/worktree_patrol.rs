@@ -816,10 +816,6 @@ fn workspace_copies_caches_and_manual_decision() {
     let browser = repo.join("artifacts/browser-profile");
     fs::create_dir_all(browser.join("Default")).unwrap();
     fs::write(browser.join("Local State"), "{}").unwrap();
-    let build = copy.join("target/debug/incremental");
-    fs::create_dir_all(&build).unwrap();
-    fs::write(copy.join("target/.rustc_info.json"), "{}").unwrap();
-    fs::write(build.join("cache.bin"), "cache").unwrap();
     let roots = vec![repo.clone(), repo.clone()];
     let scan = |execute| workspace::scan(&state, &roots, execute, || true).unwrap();
     scan(false);
@@ -933,4 +929,276 @@ fn recorded_merges_still_hold_reverted_paths_and_nested_secrets() {
             "{notes:?}"
         );
     }
+}
+
+fn rust_sample(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
+    fs::write(root.join("Cargo.lock"), "version = 4").unwrap();
+    let target = root.join("target");
+    let session = target.join(
+        "debug/incremental/sample-123456789abcd/s-hpeuinmc5a-0oqubht-4czrsec0waezcbib13qjjwefx",
+    );
+    let build = target.join("debug/build/sample/0123456789abcdef");
+    for d in [&session, &build.join("fingerprint"), &build.join("out")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+    for f in ["dep-graph.bin", "query-cache.bin", "work-products.bin"] {
+        fs::write(session.join(f), vec![42u8; 8192]).unwrap()
+    }
+    for f in [
+        "fingerprint/invoked.timestamp",
+        "fingerprint/lib-sample.json",
+        "fingerprint/lib-sample",
+        "out/sample.d",
+        "out/libsample.rlib",
+    ] {
+        fs::write(build.join(f), vec![1u8; 8192]).unwrap()
+    }
+    old_workspace(&target);
+    (session, build)
+}
+
+#[test]
+fn workspace_rust_migrated_registration_is_read_only() {
+    use patrol::review::*;
+    let (tmp, p, tree, state) = fixture();
+    let (session, _) = rust_sample(&tree);
+    let dot = fs::read(tree.join(".git")).unwrap();
+    fs::rename(&p.repo, tmp.path().join("moved")).unwrap();
+    workspace::scan(&state, &[tree.clone(), tree.clone()], true, || true).unwrap();
+    let view = panel(&state).unwrap();
+    let rows = view["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{view}");
+    for r in rows {
+        assert!(r["reason"].as_str().unwrap().contains("Git"));
+        assert_eq!(r["facts"]["estimate"], 0);
+        assert!(r["facts"]["singleBytes"].as_u64().unwrap() > 0);
+        assert!(r["eligible"] == false && r["pending"] == false);
+        assert!(workspace::selected(&state, r, &|| true).is_err());
+    }
+    assert_eq!(fs::read(tree.join(".git")).unwrap(), dot);
+    assert!(session.join("query-cache.bin").exists());
+}
+
+#[test]
+fn workspace_rust_selective_clean_and_measure() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    let repo = &p.repo;
+    let copy = repo.join("target/rehearse-cache");
+    fs::create_dir_all(&copy).unwrap();
+    let (session, build) = rust_sample(&copy);
+    let other = build.parent().unwrap().join("fedcba9876543210");
+    fs::create_dir_all(other.join("out")).unwrap();
+    fs::write(other.join("out/user.rs"), "keep").unwrap();
+    let shared = session.join("metadata.rmeta");
+    fs::hard_link(other.join("out/user.rs"), &shared).unwrap();
+    old_workspace(&copy);
+    let roots = [repo.clone(), repo.join("target")];
+    workspace::scan(&state, &roots, true, || true).unwrap();
+    let view = panel(&state).unwrap();
+    let rows = view["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{view}");
+    assert!(session.join("query-cache.bin").exists());
+    for r in rows {
+        assert!(r["eligible"] == true && r["pending"] == false, "{r}");
+        let facts = &r["facts"];
+        assert!(facts["estimate"].as_u64().unwrap() > 0);
+        assert_eq!(facts["shared"], 1);
+        assert_eq!(facts["retained"], 1);
+        assert_eq!(facts["singleBytes"], facts["estimate"]);
+        workspace::selected(&state, r, &|| true).unwrap();
+        assert!(workspace::selected(&state, r, &|| true).is_err());
+    }
+    assert!(
+        panel(&state).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !session.join("query-cache.bin").exists() && !build.join("out/libsample.rlib").exists()
+    );
+    assert!(
+        shared.exists() && other.join("out/user.rs").exists() && copy.join("Cargo.toml").exists()
+    );
+    let history = patrol::history(&state).unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(
+        history
+            .iter()
+            .all(|r| r["freed"].is_number() && r["pending"] == false)
+    );
+}
+
+#[test]
+fn workspace_rust_rechecks_changes_and_protection() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    let repo = &p.repo;
+    let (session, build) = rust_sample(repo);
+    let scan = || {
+        workspace::scan(&state, std::slice::from_ref(repo), false, || true).unwrap();
+        panel(&state).unwrap()
+    };
+    let original = scan();
+    let rows = original["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let inc = rows
+        .iter()
+        .find(|r| r["branch"] == "Rust 增量缓存")
+        .unwrap();
+    let out = rows
+        .iter()
+        .find(|r| r["branch"] == "Rust 构建输出")
+        .unwrap();
+    let added = build.join("out/local.rs");
+    fs::write(&added, "unique").unwrap();
+    old_workspace(&repo.join("target"));
+    assert!(workspace::selected(&state, out, &|| true).is_err());
+    let object = session.join("query-cache.bin");
+    fs::hard_link(&object, repo.join("extra")).unwrap();
+    assert!(workspace::selected(&state, inc, &|| true).is_err());
+    let view = scan();
+    assert!(
+        view["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["eligible"] == false),
+        "{view}"
+    );
+    assert!(added.exists() && object.exists());
+    git(repo, &["add", "-f", "target"]);
+    assert!(
+        scan()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["reason"].as_str().unwrap().contains("Git"))
+    );
+    protect(&state, &[inc["path"].as_str().unwrap().to_owned()]).unwrap();
+    assert!(workspace::selected(&state, inc, &|| true).is_err());
+}
+
+#[test]
+fn workspace_rust_registration_conflict_and_busy_profile() {
+    use patrol::review::*;
+    let (tmp, p, tree, state) = fixture();
+    let (session, _) = rust_sample(&tree);
+    let roots = [tmp.path().to_owned()];
+    let scan = || {
+        workspace::scan(&state, &roots, false, || true).unwrap();
+        panel(&state).unwrap()
+    };
+    let view = scan();
+    let r = view["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["branch"] == "Rust 增量缓存")
+        .unwrap();
+    assert_eq!(r["eligible"], true, "{view}");
+    let lock = File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(tree.join("target/debug/.cargo-build-lock"))
+        .unwrap();
+    assert!(workspace::selected_scoped(&state, r, tmp.path(), &|| true).is_err());
+    drop(lock);
+    let dot = fs::read_to_string(tree.join(".git")).unwrap();
+    let registration = Path::new(dot.trim().strip_prefix("gitdir: ").unwrap());
+    assert!(
+        registration
+            .canonicalize()
+            .unwrap()
+            .starts_with(p.repo.canonicalize().unwrap())
+    );
+    fs::write(registration.join("gitdir"), "D:/missing/.git").unwrap();
+    assert!(workspace::selected_scoped(&state, r, tmp.path(), &|| true).is_err());
+    assert!(
+        scan()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["eligible"] == false)
+    );
+    assert!(session.join("query-cache.bin").exists());
+}
+
+#[test]
+fn workspace_rust_fresh_and_changed_files_never_selected() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    let (session, unit) = rust_sample(&p.repo);
+    let file = session.join("query-cache.bin");
+    fs::write(&file, b"new work").unwrap();
+    fs::write(unit.join("out/other.exe"), b"unrelated").unwrap();
+    old_workspace(&p.repo.join("target/debug/build"));
+    workspace::scan(&state, &[p.repo], true, || true).unwrap();
+    let snapshot = panel(&state).unwrap();
+    let rows = snapshot["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|r| r["eligible"] == false && r["facts"]["estimate"] == 0)
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r["reason"].as_str().unwrap().contains("24"))
+    );
+    assert!(file.exists() && unit.join("out/other.exe").exists());
+}
+
+#[test]
+#[ignore = "uses the installed Rust toolchain on a disposable offline project"]
+fn workspace_rust_real_build_roundtrip() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    let repo = &p.repo;
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname=\"cachetrial\"\nversion=\"0.1.0\"\nedition=\"2024\"\n",
+    )
+    .unwrap();
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub fn answer() -> u32 {42}\n").unwrap();
+    let build = || {
+        let output = Command::new("cargo")
+            .args(["build", "--offline", "--target-dir", "target"])
+            .env("CARGO_INCREMENTAL", "1")
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    build();
+    old_workspace(&repo.join("target"));
+    workspace::scan(&state, std::slice::from_ref(repo), false, || true).unwrap();
+    let snap = panel(&state).unwrap();
+    let rows = snap["items"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["eligible"] == true && r["branch"] == "Rust 增量缓存"),
+        "{snap}"
+    );
+    for row in rows.iter().filter(|r| r["eligible"] == true) {
+        workspace::selected(&state, row, &|| true).unwrap();
+    }
+    let src = repo.join("src/lib.rs");
+    let unchanged = fs::read(&src).unwrap();
+    // Force Cargo to invoke rustc again, even if the prior .rlib survived.
+    fs::write(&src, &unchanged).unwrap();
+    build();
+    assert!(repo.join("target/debug/libcachetrial.rlib").is_file());
+    assert_eq!(
+        fs::read_to_string(repo.join("src/lib.rs")).unwrap(),
+        "pub fn answer() -> u32 {42}\n"
+    );
 }
