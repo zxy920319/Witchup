@@ -44,6 +44,28 @@ pub struct Preference {
     credential: Credential,
 }
 impl Preference {
+    fn check_native(&self) -> Result<bool> {
+        use crate::tools::harness;
+        let installed = match self.protocol {
+            Protocol::Codex => harness::codex_available()?,
+            Protocol::Dsh => harness::dsh_available()?,
+            Protocol::Agy => harness::agy_available()?,
+            Protocol::Grok => harness::grok_available()?,
+            Protocol::Codebuddy => harness::codebuddy_available()?,
+            Protocol::Ollama | Protocol::OpenAiCompatible => return Ok(false),
+        };
+        if !installed {
+            return Err("selected CLI unavailable".into());
+        }
+        Ok(true)
+    }
+
+    fn catalog_entry(&self) -> bool {
+        matches!(self.protocol, Protocol::Ollama | Protocol::OpenAiCompatible)
+            && matches!(self.credential, Credential::Anonymous)
+            && self.validate().is_ok()
+    }
+
     fn validate(&self) -> Result<()> {
         if self.protocol == Protocol::Codex {
             return if self.endpoint == "codex://local"
@@ -175,14 +197,7 @@ pub fn catalog(dir: &Path, remove: Option<Preference>) -> Result<Vec<Preference>
     let mut list = Vec::new();
     for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
         if let Ok(p) = serde_json::from_str::<Preference>(&row?) {
-            if p.protocol != Protocol::Codex
-                && p.protocol != Protocol::Dsh
-                && p.protocol != Protocol::Agy
-                && p.protocol != Protocol::Grok
-                && p.protocol != Protocol::Codebuddy
-                && matches!(p.credential, Credential::Anonymous)
-                && p.validate().is_ok()
-            {
+            if p.catalog_entry() {
                 list.push(p)
             }
         }
@@ -231,21 +246,7 @@ pub fn update(
 ) -> Result<Saved> {
     if let Some(p) = &preference {
         p.validate()?;
-        if p.protocol == Protocol::Codex && !crate::tools::harness::codex_available()? {
-            return Err("Codex unavailable".into());
-        }
-        if p.protocol == Protocol::Dsh && !crate::tools::harness::dsh_available()? {
-            return Err("DSH unavailable".into());
-        }
-        if p.protocol == Protocol::Agy && !crate::tools::harness::agy_available()? {
-            return Err("Antigravity unavailable".into());
-        }
-        if p.protocol == Protocol::Grok && !crate::tools::harness::grok_available()? {
-            return Err("Grok unavailable".into());
-        }
-        if p.protocol == Protocol::Codebuddy && !crate::tools::harness::codebuddy_available()? {
-            return Err("CodeBuddy unavailable".into());
-        }
+        p.check_native()?;
     }
     let raw = preference.as_ref().map(serde_json::to_string).transpose()?;
     let revision = expected.checked_add(1).ok_or("revision exhausted")?;
@@ -276,13 +277,7 @@ pub fn update(
     if preference.is_some() {
         for value in [previous, raw].into_iter().flatten() {
             if let Ok(p) = serde_json::from_str::<Preference>(&value) {
-                if p.protocol != Protocol::Codex
-                    && p.protocol != Protocol::Dsh
-                    && p.protocol != Protocol::Agy
-                    && p.protocol != Protocol::Grok
-                    && matches!(p.credential, Credential::Anonymous)
-                    && p.validate().is_ok()
-                {
+                if p.catalog_entry() {
                     c.execute(
                         "INSERT OR IGNORE INTO ai_catalog(preference) VALUES(?1)",
                         [serde_json::to_string(&p)?],

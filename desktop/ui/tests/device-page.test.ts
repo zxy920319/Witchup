@@ -252,6 +252,48 @@ it("offers verified native Codex as a real default without changing anything on 
   v.unmount();
 });
 
+it("shows inherited DSH and separate Antigravity consent without launching a model", async () => {
+  deviceOnly = false;
+  const profiles: Record<string, unknown> = {
+    default: { protocol: "dsh", model: "DeepSeek Harness (DeepSeek)", credential: "anonymous", endpoint: "dsh://local" },
+    ticket_review: { protocol: "agy", model: "Antigravity (Google)", credential: "anonymous", endpoint: "agy://local" },
+  };
+  invoke.mockReset().mockImplementation(async (op: string, args) => {
+    if (op === "model_settings_read") return { revision: 1, preference: profiles[args.purpose] ?? null };
+    if (op === "ai_catalog") return [];
+    return op === "agy_available" || op === "dsh_available";
+  });
+  const v = mount(AiPage);
+  await flushPromises();
+  const explain = v.get('[data-purpose="explain"]').text();
+  const review = v.get('[data-purpose="ticket_review"]').text();
+  expect(explain).toContain("deepseek-flash");
+  expect(explain).toContain("不自动切换 API Key");
+  expect(review).toContain("Google");
+  expect(review).toContain("在 Hub 确认后发送");
+  expect(review).not.toContain("DeepSeek");
+  expect(invoke.mock.calls.every(([op]) =>
+    op.endsWith("_available") || ["ai_catalog", "model_settings_read"].includes(op),
+  )).toBe(true);
+  v.unmount();
+});
+
+it("shows a sanitized review failure separately from the Hub connection", async () => {
+  deviceOnly = true;
+  invoke.mockReset().mockResolvedValue({
+    projects: 1,
+    device: "fixture",
+    phase: "online",
+    model: "API · CLI · DeepSeek Harness (DeepSeek) · deepseek-flash",
+    reviewProblem: "login",
+  });
+  const v = mount(AssistantLink, { props: { check: "verified" } });
+  await flushPromises();
+  expect(v.text()).toContain("这台电脑可以接收任务");
+  expect(v.text()).toContain("请在所选命令行工具中重新登录");
+  v.unmount();
+});
+
 it("offers DeepSeek Harness as a selectable default like Codex", async () => {
   deviceOnly = false;
   invoke

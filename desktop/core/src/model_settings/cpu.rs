@@ -98,16 +98,7 @@ fn payload(p: &Preference, prompt: String) -> Option<(url::Url, String)> {
     Some((url, body.to_string()))
 }
 fn parse_answer(raw: &str) -> Result<Assessment, &'static str> {
-    let s = raw.trim();
-    let json = if let Some(inner) = s.strip_prefix("```").and_then(|v| v.strip_suffix("```")) {
-        let (lang, body) = inner.split_once('\n').ok_or("invalid")?;
-        if !lang.trim().is_empty() && !lang.trim().eq_ignore_ascii_case("json") {
-            return Err("invalid");
-        }
-        body.trim()
-    } else {
-        s
-    };
+    let json = crate::tools::harness::json_body(raw)?;
     let answer: Assessment = serde_json::from_str(json).map_err(|e| {
         if e.is_eof() {
             "truncated"
@@ -262,10 +253,10 @@ pub(super) fn reviewed(
             format!("使用本机 Codex 登录，将以下{label}摘要发送至 OpenAI。仅本次有效。\n\n{body}")
         }
         Protocol::Dsh => format!(
-            "使用本机 DeepSeek Harness 账号，将以下{label}摘要发送至 DeepSeek。仅本次有效。\n\n{body}"
+            "使用本机 DeepSeek Harness 账号（deepseek-flash，不切换 API Key），将以下{label}摘要发送至 DeepSeek。仅本次有效。\n\n{body}"
         ),
         Protocol::Agy => format!(
-            "使用本机 Antigravity 登录，将以下{label}摘要发送至 Google。仅本次有效。\n\n{body}"
+            "使用本机 Antigravity 登录和 CLI 默认模型，将以下{label}摘要发送至 Google。仅本次有效。\n\n{body}"
         ),
         Protocol::Grok => format!(
             "使用本机 Grok 登录，将以下{label}摘要发送至 xAI。仅本次有效。\n\n{body}"
@@ -299,12 +290,19 @@ pub(super) fn reviewed(
                 }
                 if matches!(p.protocol, Protocol::Codex | Protocol::Dsh | Protocol::Agy | Protocol::Grok | Protocol::Codebuddy) {
                     let text = match p.protocol {
-                        Protocol::Codex => crate::tools::harness::codex_json(&body, valid)?,
-                        Protocol::Dsh => crate::tools::harness::dsh_json(&body, valid)?,
-                        Protocol::Grok => crate::tools::harness::grok_json(&body, valid)?,
-                        Protocol::Codebuddy => crate::tools::harness::codebuddy_json(&body, valid)?,
-                        _ => crate::tools::harness::agy_json(&body, valid)?,
-                    };
+                        Protocol::Codex => crate::tools::harness::codex_json(&body, valid),
+                        Protocol::Dsh => crate::tools::harness::dsh_json(&body, valid),
+                        Protocol::Grok => crate::tools::harness::grok_json(&body, valid),
+                        Protocol::Codebuddy => crate::tools::harness::codebuddy_json(&body, valid),
+                        _ => crate::tools::harness::agy_json(&body, valid),
+                    }.inspect_err(|error| {
+                        failure.set(match error.to_string().as_str() {
+                            "authentication" => "login",
+                            "input too large" => "length",
+                            "invalid answer" => "invalid",
+                            _ => "provider",
+                        })
+                    })?;
                     failure.set("invalid");
                     return Ok(parse_answer(&text).inspect_err(|e| failure.set(*e))?);
                 }
