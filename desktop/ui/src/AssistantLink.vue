@@ -15,6 +15,24 @@ type Link = {
   projects: number;
   model: string;
 };
+type LinkCandidate = {
+  project_id: string;
+  origin: string;
+  repository?: string;
+};
+type LinkResult = {
+  status: string;
+  project_id?: string;
+  slug?: string;
+  hub_url?: string;
+  next: string;
+  candidates?: LinkCandidate[];
+  missing_scopes?: string[];
+};
+type LinkChoice = {
+  choice: number[];
+  link: LinkResult;
+};
 const link = ref<Link | null>(),
   address = ref(""),
   error = ref(""),
@@ -134,6 +152,95 @@ async function sync(action = "read") {
 }
 const configuring = ref(false);
 const developmentError = ref("");
+const linkChoice = ref<LinkChoice | null>(null),
+  linkResult = ref<LinkResult | null>(null),
+  linkProject = ref(""),
+  linkBusy = ref(false),
+  linkError = ref(""),
+  linkStatus = ref("");
+const linkCandidates = computed(() => linkChoice.value?.link.candidates ?? []);
+const linkNeedsRelink = computed(
+  () => linkResult.value?.status === "binding_exists",
+);
+const linkLabel = (candidate: LinkCandidate) =>
+  `${candidate.repository || candidate.project_id.slice(0, 8)} · ${candidate.origin}`;
+function linkFailure(link: LinkResult): string {
+  switch (link.status) {
+    case "binding_exists":
+      return "该目录已绑定另一个 Hub 项目。确认改绑后才会写入本地配置。";
+    case "missing_scopes":
+      return `项目权限不足：${(link.missing_scopes || []).join(", ")}。`;
+    case "no_session":
+      return "当前 Agent 缺少稳定的会话身份。";
+    case "offline":
+      return "Hub 暂时不可达，未写入任何绑定。";
+    case "denied":
+      return "当前设备没有可用的项目授权，未写入任何绑定。";
+    default:
+      return `未能关联项目（${link.status}）。`;
+  }
+}
+async function readLinkResult(result: LinkResult, choice: LinkChoice | null) {
+  linkResult.value = result;
+  linkError.value = "";
+  linkStatus.value = "";
+  if (result.status === "candidates") {
+    linkChoice.value = choice;
+    linkProject.value = "";
+    linkStatus.value =
+      (result.candidates?.length ?? 0) > 0
+        ? "选择一个已授权的 Hub 项目。这里只写本地目录绑定，不修改 Hub 的仓库配置。"
+        : "没有可关联的已授权项目。请先在 Hub 授权项目，或运行 wumode connect。";
+    return;
+  }
+  if (result.status === "ready") {
+    linkChoice.value = null;
+    linkStatus.value = `已把此目录关联到 ${
+      result.slug || result.project_id || "Hub 项目"
+    }。之后的新 Agent 可以直接运行 wumode init 或 wumode next。`;
+    return;
+  }
+  linkError.value =
+    linkFailure(result) + (result.next ? ` 下一步：${result.next}` : "");
+}
+async function chooseLinkFolder() {
+  if (linkBusy.value || busy.value) return;
+  linkBusy.value = true;
+  linkError.value = "";
+  linkStatus.value = "";
+  linkResult.value = null;
+  linkChoice.value = null;
+  linkProject.value = "";
+  try {
+    const chosen = await invoke<LinkChoice | null>("link_project_choose");
+    if (!chosen) return;
+    await readLinkResult(chosen.link, chosen);
+  } catch {
+    linkChoice.value = null;
+    linkError.value =
+      "未关联目录。请检查 wumode CLI 是否可用且与 Deck 的摘要匹配。未写入项目配置。";
+  } finally {
+    linkBusy.value = false;
+  }
+}
+async function applyLink(relink: boolean) {
+  if (!linkChoice.value || !linkProject.value || linkBusy.value) return;
+  linkBusy.value = true;
+  linkError.value = "";
+  linkStatus.value = "";
+  try {
+    const result = await invoke<LinkResult>("link_project_apply", {
+      choice: linkChoice.value.choice,
+      projectId: linkProject.value,
+      relink,
+    });
+    await readLinkResult(result, linkChoice.value);
+  } catch {
+    linkError.value = "未确认关联。项目配置可能未改变，请核对目录和 CLI 输出。";
+  } finally {
+    linkBusy.value = false;
+  }
+}
 async function configureDevelopment() {
   if (!link.value || configuring.value) return;
   configuring.value = true;
@@ -281,6 +388,47 @@ onUnmounted(() => {
           {{ configuring ? "正在核对…" : link.development ? "关闭手机开发授权" : "选择开发仓库" }}
         </button>
         <p v-if="developmentError" role="alert">{{ developmentError }}</p>
+      </div>
+      <div v-if="verified && connected && !paused">
+        <p>把一个本地目录手动关联到已授权的 Hub 项目。只写本地项目身份，不改 Git remote、Hub 仓库设置或凭据。</p>
+        <button
+          class="outline"
+          data-link-project
+          :disabled="linkBusy || busy || configuring"
+          @click="chooseLinkFolder"
+        >
+          {{ linkBusy ? "正在核对…" : "关联 Hub 项目目录…" }}
+        </button>
+        <p v-if="linkStatus">{{ linkStatus }}</p>
+        <div
+          v-if="linkChoice && linkCandidates.length"
+          class="wu-actions"
+        >
+          <select v-model="linkProject" aria-label="选择 Hub 项目">
+            <option value="">选择 Hub 项目</option>
+            <option
+              v-for="candidate in linkCandidates"
+              :key="candidate.project_id + candidate.origin"
+              :value="candidate.project_id"
+            >
+              {{ linkLabel(candidate) }}
+            </option>
+          </select>
+          <button
+            :disabled="!linkProject || linkBusy"
+            @click="applyLink(false)"
+          >
+            关联此目录
+          </button>
+          <button
+            v-if="linkNeedsRelink"
+            :disabled="!linkProject || linkBusy"
+            @click="applyLink(true)"
+          >
+            确认改绑
+          </button>
+        </div>
+        <p v-if="linkError" role="alert">{{ linkError }}</p>
       </div>
       <div v-if="manual && !link" class="wu-actions">
         <select

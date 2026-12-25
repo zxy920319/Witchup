@@ -151,6 +151,16 @@ pub(crate) fn saved_scope(dir:&Path,id:[u8;16])->Result<Vec<u8>> {
     Ok(decode(id,&sealed)?.scope)
 }
 
+/// Resolve a directory the native picker already remembered. This is only an
+/// input to fixed operations; the recorded choice grants no access by itself.
+pub fn path(dir: &Path, id: [u8; 16]) -> Result<PathBuf> {
+    let sealed: Vec<u8> = db(dir)?
+        .query_row("SELECT sealed FROM scan_choices WHERE id=?", [id], |row| {
+            row.get(0)
+        })?;
+    Ok(decode(id, &sealed)?.path)
+}
+
 pub fn forget(dir: &Path, id: [u8; 16]) -> Result<()> {
     if db(dir)?.execute("DELETE FROM scan_choices WHERE id=?", [id])? != 1 {
         return Err("unknown choice".into());

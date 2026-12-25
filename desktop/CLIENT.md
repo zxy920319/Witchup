@@ -10,6 +10,8 @@
 6. 对仅需合入 main、不发布的单仓代码叶子票，交付 Agent 可在当前已接续的执行使用 PowerShell 7 的 `desktop/client/complete-development.ps1`。传入核对过的 Project、Device、Ticket、Execution、Snapshot、Checkout、PullRequest、NoReleaseReason、Summary、Evidence 哈希表和本次 RequestId。Evidence 按 AC 编号提供实测证据并填写 goal.status、goal.result、goal.evidence、goal.gaps。脚本校验当前执行、干净工作树、PR head 和 main 包含关系，仅补空白交付计划，核对正式关票回执。响应不明时先查原请求，禁止盲重试。含结构化验收或额外发布计划时沿用项目完整交付流程。
 7. 在仍授权的电脑点击任务中心「刷新」核对 Hub，已关票任务进入历史记录。关闭手机开发授权后仍可搜索本机记录。
 
+设备连接页另提供「关联 Hub 项目目录…」。它调用固定的 `wumode init` 查询当前设备已授权的候选项目，用户选择目录和项目后只写入该目录的 `.wumode/config.json`。这不等同于开启手机开发授权，也不会修改 Git remote、Hub 仓库设置或记录在 Hub 的旧工作目录。已有其他绑定或工单仍在执行时，改绑会被拒绝；本地关联完成后，新的 Agent 可直接运行 `wumode next`。
+
 ### 复测
 
 用隔离仓库派一张小票，要求首轮只写 alpha.txt 并返回 continue，收到继续后再写 beta.txt。核对手机进度、原始工作目录未变、两处实际修改与单一执行号。记录当前安装包和组件版本。默认测试不调用真实模型。显式运行的 mobile_flow 使用真实 Codex 和临时 Git 仓库，模拟 Hub 领取后的业务操作和回传，本次 PWA 验收按用户决定使用桌面浏览器，无需实体手机。
