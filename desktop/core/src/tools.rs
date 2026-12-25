@@ -5,6 +5,7 @@ pub mod environment;
 mod events;
 pub(crate) mod mobile;
 pub mod harness;
+pub mod onboarding;
 pub mod package;
 mod process;
 pub mod proposal;

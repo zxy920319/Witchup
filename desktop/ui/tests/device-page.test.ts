@@ -41,6 +41,71 @@ it("requires a local action to enable development independent of the review mode
   }
   v.unmount();
 });
+it("offers an explicit project link and requires a second confirmation to relink", async () => {
+  deviceOnly = true;
+  const link = { projects: 1, device: "fixture", phase: "online", model: "" };
+  const project = "11111111-1111-4111-8111-111111111111";
+  const choice = Array.from({ length: 16 }, (_, i) => i + 1);
+  invoke
+    .mockReset()
+    .mockResolvedValueOnce(link)
+    .mockResolvedValueOnce({
+      choice,
+      link: {
+        status: "candidates",
+        next: "wumode init --project-id <uuid>",
+        candidates: [
+          {
+            project_id: project,
+            origin: "https://hub.test",
+            repository: "example/demo",
+          },
+        ],
+      },
+    })
+    .mockResolvedValueOnce({
+      status: "binding_exists",
+      project_id: "22222222-2222-4222-8222-222222222222",
+      next: "wumode init --project-id 11111111-1111-4111-8111-111111111111 --relink",
+    })
+    .mockResolvedValueOnce({
+      status: "ready",
+      project_id: project,
+      slug: "demo",
+      next: "wumode next",
+    });
+  const v = mount(AssistantLink, { props: { check: "verified" } });
+  await flushPromises();
+  await v.get("[data-link-project]").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledWith("link_project_choose");
+  const select = v.get('select[aria-label="选择 Hub 项目"]');
+  await select.setValue(project);
+  await v
+    .findAll("button")
+    .find((b) => b.text() === "关联此目录")!
+    .trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("link_project_apply", {
+    choice,
+    projectId: project,
+    relink: false,
+  });
+  expect(v.text()).toContain("确认改绑");
+  expect(v.text()).toContain("已绑定另一个 Hub 项目");
+  await v
+    .findAll("button")
+    .find((b) => b.text() === "确认改绑")!
+    .trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("link_project_apply", {
+    choice,
+    projectId: project,
+    relink: true,
+  });
+  expect(v.text()).toContain("已把此目录关联到 demo");
+  v.unmount();
+});
 it("distinguishes a live pairing awaiting registration from a first connection", async () => {
   invoke.mockResolvedValueOnce({
     projects: 0,

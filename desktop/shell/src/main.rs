@@ -40,6 +40,7 @@ mod local_task;
 mod model_review;
 mod observe;
 mod processes;
+mod project_link;
 mod projects;
 mod proposal;
 mod reports;
@@ -2011,6 +2012,7 @@ fn main() {
             access_status,
             local_models,
             assistant_boards, assistant_pause, assistant_connection, mobile_development, development_history,
+            project_link::link_project_choose, project_link::link_project_apply,
             show_tray_menu, codex_available, dsh_available, agy_available, grok_available, codebuddy_available, ai_catalog, model_settings_read,
             model_settings_update,
             invalidate_binding,
