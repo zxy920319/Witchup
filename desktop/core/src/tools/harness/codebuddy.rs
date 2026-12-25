@@ -96,6 +96,13 @@ fn session_id(seed: &str) -> String {
     )
 }
 
+/// The headless CLI reports a missing account on stdout with exit code 0, so
+/// the envelope check alone would report a parse failure instead of the cause.
+fn signed_out(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    text.contains("authentication required") || text.contains("please use /login")
+}
+
 /// The documented `--output-format json` envelope is one `result` object.
 fn answer(bytes: &[u8]) -> Result<(String, String)> {
     let text = std::str::from_utf8(bytes)?.trim();
@@ -205,6 +212,9 @@ pub(crate) fn codebuddy_turn(
     if out.code != 0 || !live() {
         return Err("CodeBuddy did not complete".into());
     }
+    if signed_out(&out.stdout) {
+        return Err("CodeBuddy is not signed in".into());
+    }
     let (reported, text) = answer(&out.stdout)?;
     if reported != id {
         return Err("session changed".into());
@@ -272,6 +282,9 @@ pub(crate) fn codebuddy_json(prompt: &str, active: impl Fn() -> bool) -> Result<
     {
         return Err(format!("invalid CodeBuddy response: {:?}", out.diagnostic).into());
     }
+    if signed_out(&out.stdout) {
+        return Err("CodeBuddy is not signed in".into());
+    }
     json_answer(&out.stdout)
 }
 
@@ -296,5 +309,15 @@ mod tests {
         assert!(json_answer(missing).is_err());
         let short_session = br#"{"type":"result","subtype":"success","is_error":false,"session_id":"nope","result":"x"}"#;
         assert!(json_answer(short_session).is_err());
+    }
+
+    #[test]
+    fn codebuddy_signed_out_output_is_recognised() {
+        let notice = b"Authentication required. Please use /login command to sign in to your account\n";
+        assert!(signed_out(notice));
+        assert!(answer(notice).is_err());
+        assert!(!signed_out(
+            br#"{"type":"result","subtype":"success","is_error":false,"session_id":"11111111-1111-4111-8111-111111111111","result":"ok"}"#
+        ));
     }
 }
