@@ -15,6 +15,8 @@ const errors: Record<string, string> = {
     "请核对协议与路径。密钥只可用于 HTTPS，匿名 HTTP 仅支持 127.0.0.1 或 localhost。",
   samples: "请等到至少有 3 条有效 CPU 读数。",
   changed: "授权、配置或期限已变化，本次结果已丢弃。",
+  login: "账号验证失败，请在所选命令行工具中重新登录。",
+  length: "输入超出命令行限制，请缩小分析范围。",
   credential: "请在 Windows 凭据管理器核对本用途和版本的普通凭据。",
   denied: "已取消，未发送数据。",
   busy: "已有模型请求进行中。",
