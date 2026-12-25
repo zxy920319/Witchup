@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
-use witchup_core::{
+use wumode_core::{
     reports::plan,
     worktrees::patrol::{self, Policy},
 };
@@ -98,8 +98,8 @@ fn recycle_merged_checkouts() {
                 let reason = run(true);
                 assert!(reason.contains("占用"), "{reason}");
                 drop(handle);
-                fs::create_dir(repo.join(".witchup")).unwrap();
-                let marker = repo.join(".witchup/project.yaml");
+                fs::create_dir(repo.join(".wumode")).unwrap();
+                let marker = repo.join(".wumode/project.yaml");
                 fs::write(&marker, "project_slug: test").unwrap();
                 assert!(run(false).contains("等待巡检复核"));
                 fs::remove_file(marker).unwrap();
@@ -151,13 +151,13 @@ fn recycle_merged_checkouts() {
 }
 
 #[test]
-fn saved_consent_round_trip() -> witchup_core::Result<()> {
+fn saved_consent_round_trip() -> wumode_core::Result<()> {
     let state = tempfile::tempdir()?;
     let root = tempfile::tempdir()?;
     let dir = state.path();
     git(root.path(), &["init", "-b", "develop"]);
     git(root.path(), &["commit", "--allow-empty", "-m", "base"]);
-    let id = witchup_core::saved::remember(dir, root.path())?;
+    let id = wumode_core::saved::remember(dir, root.path())?;
     let mut cfg = plan::Config {
         roots: vec![plan::Rule { id, threshold: 30 }],
         limit: 20,

@@ -47,7 +47,7 @@ def legacy(repo):
 
 def compare(repo):
     run = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "witchup-desktop", "capacity_pair",
+        ["cargo", "test", "--locked", "-p", "wumode-desktop", "capacity_pair",
          "--", "--ignored", "--nocapture"],
         capture_output=True, check=True, timeout=180,
     )

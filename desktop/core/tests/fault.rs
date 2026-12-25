@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 #[path = "support/truncated.rs"]
 mod truncated;
-use witchup_core::{Grant, Image, Result, history, page, recover, scan};
+use wumode_core::{Grant, Image, Result, history, page, recover, scan};
 fn image(path: &Path) -> Result<Image> {
     Ok(Image {
         path: path.to_owned(),
@@ -11,7 +11,7 @@ fn image(path: &Path) -> Result<Image> {
     })
 }
 fn main() -> Result<()> {
-    if std::env::var_os("WITCHUP_ISOLATED").is_some() {
+    if wumode_core::names::env_var_os("WUMODE_ISOLATED", "WITCHUP_ISOLATED").is_some() {
         return truncated::broken_worker();
     }
     let exe = std::env::current_exe()?;

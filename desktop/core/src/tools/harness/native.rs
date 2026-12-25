@@ -484,7 +484,7 @@ pub fn concurrent_native_cancel() -> Result<()> {
                 + 180,
         }
     }
-    if std::env::var("WITCHUP_TEST_NATIVE_PAIR").as_deref() != Ok("codex-agy") {
+    if crate::names::env_var("WUMODE_TEST_NATIVE_PAIR", "WITCHUP_TEST_NATIVE_PAIR").as_deref() != Ok("codex-agy") {
         return Err("consent required".into());
     }
     let state = tempfile::tempdir()?;
@@ -666,7 +666,7 @@ mod tests {
         db.record(&k, Event::Approved, k.digest, || true)?;
         db.receipt(
             &k,
-            witchup_file_worker::Launch { pid: 2, created: 3 },
+            wumode_file_worker::Launch { pid: 2, created: 3 },
             k.digest,
             || true,
         )?;
@@ -682,7 +682,7 @@ mod tests {
         let db = Ledger::open(state.path())?;
         assert_eq!(db.full_text(&k)?, answer);
         assert_eq!(db.pending(&k)?.len(), 5);
-        let conn = rusqlite::Connection::open(state.path().join("witchup.db"))?;
+        let conn = rusqlite::Connection::open(state.path().join("wumode.db"))?;
         let sealed: Vec<u8> = conn.query_row("SELECT sealed FROM final_text", [], |r| r.get(0))?;
         assert!(!sealed.windows(6).any(|w| w == "中文".as_bytes()));
         conn.execute("UPDATE final_text SET session_tag=zeroblob(32)", [])?;
@@ -698,7 +698,7 @@ mod tests {
         db.record(&k, Event::Approved, k.digest, || true)?;
         db.receipt(
             &k,
-            witchup_file_worker::Launch { pid: 1, created: 2 },
+            wumode_file_worker::Launch { pid: 1, created: 2 },
             k.digest,
             || true,
         )?;
@@ -717,7 +717,7 @@ mod tests {
         let mut other = k;
         other.request[0] += 1;
         assert_eq!(db.answer(&other)?, None);
-        rusqlite::Connection::open(state.path().join("witchup.db"))?
+        rusqlite::Connection::open(state.path().join("wumode.db"))?
             .execute("UPDATE local_answers SET answer=43", [])?;
         assert!(db.answer(&k).is_err());
         Ok(())

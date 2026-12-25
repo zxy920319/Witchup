@@ -1,13 +1,13 @@
 use rusqlite::Connection;
 use std::fs;
-use witchup_core::{Result, recover};
+use wumode_core::{Result, recover};
 
 #[test]
 fn startup_leaves_retired_transfers_inert() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     recover(root)?;
-    let open = || Connection::open(root.join("witchup.db"));
+    let open = || Connection::open(root.join("wumode.db"));
     let db = open()?;
     assert_eq!(
         db.query_row(

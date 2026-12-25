@@ -1175,7 +1175,7 @@ async function act(action: string, id = 0) {
       <h3>工作树暂存与恢复</h3>
       <p>
         填写上方工单号，选择已完工且停止使用的受托工作树。核对交付后可将整树暂存到同级目录，名称以
-        .witchup-parked 结尾。保留分支和 Git 登记，不释放空间。恢复时无需联网。
+        .wumode-parked 或 .witchup-parked 结尾。保留分支和 Git 登记，不释放空间。恢复时无需联网。
       </p>
       <button
         data-tree-hold

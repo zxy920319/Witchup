@@ -1,5 +1,5 @@
 use super::*;
-use witchup_core::tools::{
+use wumode_core::tools::{
     environment::{Environment, review, save},
     skill_sync,
 };
@@ -67,7 +67,7 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Response
                         !j.delegated() && j.grant.is_none() && j.backup_review_stop.is_none()
                     })
             };
-            skill_sync::apply(&d.dir,||confirm("调用已核验的 Witchup CLI 同步当前用户的 Witchup Skill？会写入当前用户 .agents/skills，可能移除已识别的旧版官方 Skill。遇到本地修改时保留并提示核对。不会同步项目中的其他 Skill。"),idle).map(Response::Outcome).map_err(|_|())
+            skill_sync::apply(&d.dir,||confirm("调用已核验的 WuMode CLI 同步当前用户的 WuMode Skill？会写入当前用户 .agents/skills，可能移除已识别的旧版官方 Skill。遇到本地修改时保留并提示核对。不会同步项目中的其他 Skill。"),idle).map(Response::Outcome).map_err(|_|())
         }
     };
     result.map_err(|_| "unconfirmed")

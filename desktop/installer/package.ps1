@@ -2,19 +2,25 @@
 [CmdletBinding()]
 param([switch]$PayloadOnly, [string]$WixArchive, [switch]$Rehearsal, [switch]$DownloadWix,
       [string]$SignerThumbprint, [uri]$TimestampServer, [string]$SignTool, [string]$InternalVerifier, [string]$ClientHash,
-      [string]$DesktopRpcHash = $env:WITCHUP_DESKTOP_RPC_V1_SHA256)
+      [string]$DesktopRpcHash = $env:WUMODE_DESKTOP_RPC_V1_SHA256)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+function Get-CompatEnv([string]$New, [string]$Old) {
+    $value = [Environment]::GetEnvironmentVariable($New)
+    if ([string]::IsNullOrEmpty($value)) { $value = [Environment]::GetEnvironmentVariable($Old) }
+    $value
+}
+if ([string]::IsNullOrEmpty($DesktopRpcHash)) { $DesktopRpcHash = Get-CompatEnv 'WUMODE_DESKTOP_RPC_V1_SHA256' 'WITCHUP_DESKTOP_RPC_V1_SHA256' }
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
-$previousWorker = $env:WITCHUP_PACKAGE_WORKER
-$previousCert = $env:WITCHUP_WORKER_CERT_SHA256
-$previousImage = $env:WITCHUP_WORKER_IMAGE_SHA256
-$previousMft = $env:WITCHUP_MFT_IMAGE_SHA256
-$previousRpc = $env:WITCHUP_DESKTOP_RPC_V1_SHA256
+$previousWorker = Get-CompatEnv 'WUMODE_PACKAGE_WORKER' 'WITCHUP_PACKAGE_WORKER'
+$previousCert = Get-CompatEnv 'WUMODE_WORKER_CERT_SHA256' 'WITCHUP_WORKER_CERT_SHA256'
+$previousImage = Get-CompatEnv 'WUMODE_WORKER_IMAGE_SHA256' 'WITCHUP_WORKER_IMAGE_SHA256'
+$previousMft = Get-CompatEnv 'WUMODE_MFT_IMAGE_SHA256' 'WITCHUP_MFT_IMAGE_SHA256'
+$previousRpc = Get-CompatEnv 'WUMODE_DESKTOP_RPC_V1_SHA256' 'WITCHUP_DESKTOP_RPC_V1_SHA256'
 if (!$Rehearsal -and !$InternalVerifier -and ($DesktopRpcHash -notmatch '^[a-fA-F0-9]{64}$' -or $DesktopRpcHash -match '^0+$')) {
     throw 'Task reception requires a separately approved -DesktopRpcHash.'
 }
-$previousClient = $env:WITCHUP_CLIENT_SHA256
+$previousClient = Get-CompatEnv 'WUMODE_CLIENT_SHA256' 'WITCHUP_CLIENT_SHA256'
 if (!$Rehearsal -and !$InternalVerifier -and ($ClientHash -notmatch '^[A-Fa-f0-9]{64}$' -or $ClientHash -match '^0+$')) {
     throw 'A production build requires the reviewed Client SHA-256 (-ClientHash).'
 }
@@ -22,12 +28,16 @@ if (!$Rehearsal -and !$InternalVerifier -and ($ClientHash -notmatch '^[A-Fa-f0-9
 $production = !$Rehearsal -and !$InternalVerifier
 if ($production) {
     # Discovery and RPC use the same installed image but separate approvals.
-    if ($env:WITCHUP_INDEPENDENT_CLIENT_SHA256 -cne $DesktopRpcHash.ToLowerInvariant() -or
-        $env:WITCHUP_EMBEDDED_SKILL_SHA256 -cnotmatch '^[0-9a-f]{64}\z') {
+    $independent = Get-CompatEnv 'WUMODE_INDEPENDENT_CLIENT_SHA256' 'WITCHUP_INDEPENDENT_CLIENT_SHA256'
+    $skillPin = Get-CompatEnv 'WUMODE_EMBEDDED_SKILL_SHA256' 'WITCHUP_EMBEDDED_SKILL_SHA256'
+    if ($independent -cne $DesktopRpcHash.ToLowerInvariant() -or
+        $skillPin -cnotmatch '^[0-9a-f]{64}\z') {
         throw 'Review the discovery Client and embedded Skill pins for this RPC release.'
     }
     $policy = Get-Content "$PSScriptRoot/client-policy.json" -Raw | ConvertFrom-Json
-    $client = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local\bin\witchup.exe'
+    $bin = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local\bin'
+    $client = Join-Path $bin 'wumode.exe'
+    if (!(Test-Path -LiteralPath $client -PathType Leaf)) { $client = Join-Path $bin 'witchup.exe' }
     $publisher = (Get-AuthenticodeSignature -LiteralPath $client).SignerCertificate.Thumbprint
     Assert-ClientPolicy $policy $DesktopRpcHash $publisher
     if ((Get-FileHash -LiteralPath $client).Hash -ne $DesktopRpcHash) { throw 'CLIENT_HASH_MISMATCH' }
@@ -84,38 +94,38 @@ try {
     if ($LASTEXITCODE) {throw 'Offline UI restore failed'}
     npm --prefix desktop/ui run build
     if ($LASTEXITCODE) {throw 'UI build failed'}
-    cargo build --offline --locked --release -p witchup-file-worker
+    cargo build --offline --locked --release -p wumode-file-worker
     if ($LASTEXITCODE) {throw 'Worker build failed'}
-    $env:WITCHUP_PACKAGE_WORKER = Join-Path $payload 'WuMode-File-Worker.exe'
+    $env:WUMODE_PACKAGE_WORKER = Join-Path $payload 'WuMode-File-Worker.exe'
     Copy-Item -LiteralPath target/release/WuMode-File-Worker.exe -Destination $payload
-    Set-PackageSignature $env:WITCHUP_PACKAGE_WORKER
+    Set-PackageSignature $env:WUMODE_PACKAGE_WORKER
     # Rehearsals stay diagnostic-only even on a developer machine with local RC pins.
-    $env:WITCHUP_WORKER_CERT_SHA256 = $null
-    $env:WITCHUP_WORKER_IMAGE_SHA256 = $null
-    $env:WITCHUP_DESKTOP_RPC_V1_SHA256 = $null
-    $env:WITCHUP_CLIENT_SHA256 = $null
-    $env:WITCHUP_MFT_IMAGE_SHA256 = $null
+    $env:WUMODE_WORKER_CERT_SHA256 = $null
+    $env:WUMODE_WORKER_IMAGE_SHA256 = $null
+    $env:WUMODE_DESKTOP_RPC_V1_SHA256 = $null
+    $env:WUMODE_CLIENT_SHA256 = $null
+    $env:WUMODE_MFT_IMAGE_SHA256 = $null
     $images = @('WuMode.exe','WuMode-File-Worker.exe')
     $wixOptions = @()
     $features = @()
     if (!$Rehearsal -and !$InternalVerifier) {
-        $publisher = (Get-AuthenticodeSignature -LiteralPath $env:WITCHUP_PACKAGE_WORKER).SignerCertificate
+        $publisher = (Get-AuthenticodeSignature -LiteralPath $env:WUMODE_PACKAGE_WORKER).SignerCertificate
         if (!$publisher -or $publisher.Thumbprint -ne $SignerThumbprint) { throw 'Worker publisher mismatch' }
-        $env:WITCHUP_WORKER_CERT_SHA256 = $publisher.GetCertHashString('SHA256')
-        $env:WITCHUP_WORKER_IMAGE_SHA256 = (Get-FileHash -LiteralPath $env:WITCHUP_PACKAGE_WORKER).Hash
-        $env:WITCHUP_DESKTOP_RPC_V1_SHA256 = $DesktopRpcHash.ToLowerInvariant()
-        $env:WITCHUP_CLIENT_SHA256 = $ClientHash.ToLowerInvariant()
-        cargo build --offline --locked --release -p witchup-core --bin WuMode-MFT
+        $env:WUMODE_WORKER_CERT_SHA256 = $publisher.GetCertHashString('SHA256')
+        $env:WUMODE_WORKER_IMAGE_SHA256 = (Get-FileHash -LiteralPath $env:WUMODE_PACKAGE_WORKER).Hash
+        $env:WUMODE_DESKTOP_RPC_V1_SHA256 = $DesktopRpcHash.ToLowerInvariant()
+        $env:WUMODE_CLIENT_SHA256 = $ClientHash.ToLowerInvariant()
+        cargo build --offline --locked --release -p wumode-core --bin WuMode-MFT
         if ($LASTEXITCODE) {throw 'MFT build failed'}
         $helper = Join-Path $payload 'WuMode-MFT.exe'
         Copy-Item -LiteralPath target/release/WuMode-MFT.exe -Destination $helper
         Set-PackageSignature $helper
-        $env:WITCHUP_MFT_IMAGE_SHA256 = (Get-FileHash -LiteralPath $helper).Hash
+        $env:WUMODE_MFT_IMAGE_SHA256 = (Get-FileHash -LiteralPath $helper).Hash
         $images += 'WuMode-MFT.exe'
         $wixOptions += '-dIncludeMft=1'
         $features = @('--features', 'local-rc')
     }
-    cargo build --offline --locked --release -p witchup-desktop @features
+    cargo build --offline --locked --release -p wumode-desktop @features
     if ($LASTEXITCODE) {throw 'Desktop build failed'}
     Copy-Item -LiteralPath target/release/WuMode.exe -Destination $payload
     Set-PackageSignature (Join-Path $payload 'WuMode.exe')
@@ -141,13 +151,13 @@ try {
             path=$name; architecture='x86_64'; version=$version; source_commit=$source
             sha256=(Get-FileHash -LiteralPath $file.FullName).Hash; signature=$sig.Status.ToString()
             signer=if($sig.SignerCertificate){$sig.SignerCertificate.Thumbprint}else{$null}
-            license='Project terms unspecified'; attribution='Witchup contributors'
+            license='Project terms unspecified'; attribution='WuMode contributors'
             protocol_min=$(if ($name -eq 'WuMode-MFT.exe') {'MFT1'} else {'WF01'})
             protocol_max=$(if ($name -eq 'WuMode-MFT.exe') {'MFT1'} else {'WF01'})
         }
     }
     $worker = & "$payload/WuMode-File-Worker.exe" --version
-    if ($LASTEXITCODE -or $worker -ne "witchup-file-worker $version WF01") { throw 'Worker protocol mismatch' }
+    if ($LASTEXITCODE -or ($worker -ne "wumode-file-worker $version WF01" -and $worker -ne "witchup-file-worker $version WF01")) { throw 'Worker protocol mismatch' }
     $check = & "$payload/WuMode.exe" --self-check | ConvertFrom-Json
     $code = $LASTEXITCODE
     if (($code -ne 0 -and !(($Rehearsal -or $InternalVerifier) -and $code -eq 22)) -or $check.exit_code -ne $code -or $check.protocol -ne 'WF01' -or $check.version -ne $version) {
@@ -198,11 +208,11 @@ try {
     Write-Output $msi
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
-    $env:WITCHUP_WORKER_CERT_SHA256 = $previousCert
-    $env:WITCHUP_WORKER_IMAGE_SHA256 = $previousImage
-    $env:WITCHUP_MFT_IMAGE_SHA256 = $previousMft
-    $env:WITCHUP_DESKTOP_RPC_V1_SHA256 = $previousRpc
-    $env:WITCHUP_CLIENT_SHA256 = $previousClient
-    $env:WITCHUP_PACKAGE_WORKER = $previousWorker
+    $env:WUMODE_WORKER_CERT_SHA256 = $previousCert
+    $env:WUMODE_WORKER_IMAGE_SHA256 = $previousImage
+    $env:WUMODE_MFT_IMAGE_SHA256 = $previousMft
+    $env:WUMODE_DESKTOP_RPC_V1_SHA256 = $previousRpc
+    $env:WUMODE_CLIENT_SHA256 = $previousClient
+    $env:WUMODE_PACKAGE_WORKER = $previousWorker
     Pop-Location
 }

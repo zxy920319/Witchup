@@ -1,6 +1,6 @@
 fn main() {
     println!(
         "{}",
-        witchup_core::tools::bridge::installation::optional_versions()
+        wumode_core::tools::bridge::installation::optional_versions()
     );
 }

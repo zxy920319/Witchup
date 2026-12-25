@@ -7,7 +7,7 @@ const failed = ref(false);
 async function openProject() {
   failed.value = false;
   try {
-    await invoke("open_witchup_repository");
+    await invoke("open_wumode_repository");
     emit("opened");
   } catch {
     failed.value = true;
@@ -18,7 +18,7 @@ async function openProject() {
   <button
     data-access
     type="button"
-    title="在浏览器打开 Witchup 项目，点星需在 GitHub 上操作"
+    title="在浏览器打开 WuMode 项目，点星需在 GitHub 上操作"
     @click="openProject"
   >
     <Star aria-hidden="true" />GitHub Star

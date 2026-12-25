@@ -358,7 +358,7 @@ fn execute(
         }
         file.rewind()?;
         #[cfg(test)]
-        if std::env::var("WITCHUP_EDIT_FIXTURE").as_deref() == Ok("torn") {
+        if crate::names::env_var("WUMODE_EDIT_FIXTURE", "WITCHUP_EDIT_FIXTURE").as_deref() == Ok("torn") {
             file.write_all(&wanted.as_bytes()[..2])?;
             file.sync_all()?;
             std::process::exit(59);
@@ -440,7 +440,7 @@ mod tests {
     #[ignore = "only launched by edit_host_loss"]
     fn sacrificial_editor() -> Result<()> {
         if !matches!(
-            std::env::var("WITCHUP_EDIT_FIXTURE").as_deref(),
+            crate::names::env_var("WUMODE_EDIT_FIXTURE", "WITCHUP_EDIT_FIXTURE").as_deref(),
             Ok("temporary" | "torn")
         ) {
             return Err("no fixture".into());
@@ -482,7 +482,7 @@ mod tests {
             ])
             .current_dir(root.path())
             .env_remove("DEEPSEEK_API_KEY")
-            .env("WITCHUP_EDIT_FIXTURE", "temporary")
+            .env("WUMODE_EDIT_FIXTURE", "temporary")
             .status()?;
         assert_eq!(status.code(), Some(58));
         let dir = root.path().join("state");
@@ -506,7 +506,7 @@ mod tests {
             ])
             .current_dir(root.path())
             .env_remove("DEEPSEEK_API_KEY")
-            .env("WITCHUP_EDIT_FIXTURE", "torn")
+            .env("WUMODE_EDIT_FIXTURE", "torn")
             .status()?;
         assert_eq!(status.code(), Some(59));
         let dir = root.path().join("state");

@@ -74,7 +74,7 @@ if ($links.Count -ne 1 -or $links[0] -cne 'OpenDesktop|ProgramMenuFolder|Desktop
     throw 'Unexpected shortcut target, working directory or arguments'
 }
 $identities = @(Read-MsiRows 'SELECT * FROM `MsiShortcutProperty`' 4)
-if ($identities.Count -ne 1 -or $identities[0] -cnotlike '*|OpenDesktop|System.AppUserModel.ID|app.witchup.desktop.preview') {
+if ($identities.Count -ne 1 -or $identities[0] -cnotlike '*|OpenDesktop|System.AppUserModel.ID|app.wumode.desktop.preview') {
     throw 'Unexpected shortcut notification identity'
 }
 $tables = Read-MsiRows 'SELECT `Name` FROM `_Tables`' 1

@@ -1,8 +1,8 @@
 //! Compatibility probe for validation/compare.py. Accept generated fixtures only.
 use sha2::{Digest, Sha256};
 use std::{env, fs, time::Instant};
-use witchup_core::{Grant, Image, Result, page, scan};
-use witchup_core::{Summary, observer, projects, saved};
+use wumode_core::{Grant, Image, Result, page, scan};
+use wumode_core::{Summary, observer, projects, saved};
 fn register(dir: &std::path::Path, root: &std::path::Path) -> Result<projects::Revision> {
     let saved = saved::remember(dir, root)?;
     let item = projects::update(dir, None, Some(("probe".into(), saved)), |_, _| true)?;
@@ -57,7 +57,7 @@ fn main() -> Result<()> {
     }
     let dir = tempfile::tempdir()?;
     if env::args().nth(1).as_deref() == Some("--finished") {
-        let summary = witchup_core::review::Selection::finished(&root, true)?
+        let summary = wumode_core::review::Selection::finished(&root, true)?
             .estimate(dir.path(), || true)?;
         println!("{}", serde_json::to_string(&summary)?);
         return Ok(());
@@ -80,15 +80,15 @@ fn main() -> Result<()> {
             let run = scan(dir.path(), &image, &grant, |_| {})?;
             assert_eq!(run.status, "complete");
             assert!(cross_check(dir.path(), rev, &run)?.is_empty());
-            let recent = witchup_core::history(dir.path())?;
+            let recent = wumode_core::history(dir.path())?;
             assert_eq!(recent[0].change, run.change);
-            let ranking = witchup_core::folders(dir.path(), run.id, "", 0)?;
+            let ranking = wumode_core::folders(dir.path(), run.id, "", 0)?;
             println!("{}", serde_json::to_string(&(run, ranking))?);
         }
         return Ok(());
     }
     if env::args().nth(1).as_deref() == Some("--temp-rules") {
-        use witchup_core::cleanup;
+        use wumode_core::cleanup;
         let temp = root.join("Temp");
         let state = root.join("probe-state");
         let protected = temp.join("protected");
@@ -128,7 +128,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if env::args().nth(1).as_deref() == Some("--cleanup") {
-        use witchup_core::cleanup;
+        use wumode_core::cleanup;
         let state = dir.path();
         cleanup::add(state, &root, "allow")?;
         cleanup::add(state, &root.join("protected"), "protect")?;
@@ -209,7 +209,7 @@ fn main() -> Result<()> {
             assert_eq!(summary.status, "complete");
             let mut levels = Vec::new();
             for prefix in ["", "many\\", "many\\nested\\"] {
-                let rows = witchup_core::folders(dir.path(), summary.id, prefix, 0)?;
+                let rows = wumode_core::folders(dir.path(), summary.id, prefix, 0)?;
                 levels.push(
                     rows.into_iter()
                         .map(|r| (r.name, r.bytes, r.files, r.total))
@@ -217,13 +217,13 @@ fn main() -> Result<()> {
                 );
             }
             let mut matches =
-                witchup_core::selected_page(dir.path(), summary.id, "", 0, false, Some(0))?
+                wumode_core::selected_page(dir.path(), summary.id, "", 0, false, Some(0))?
                     .into_iter()
                     .map(|r| r.path)
                     .collect::<Vec<_>>();
             matches.sort();
             assert_eq!(matches, cross_check(dir.path(), rev, &summary)?);
-            let mut large = witchup_core::selected_page(
+            let mut large = wumode_core::selected_page(
                 dir.path(),
                 summary.id,
                 "",
@@ -236,7 +236,7 @@ fn main() -> Result<()> {
             .collect::<Vec<_>>();
             large.sort();
             for (i, prefix) in ["many\\", ""].iter().enumerate() {
-                let back = witchup_core::folders(dir.path(), summary.id, prefix, 0)?;
+                let back = wumode_core::folders(dir.path(), summary.id, prefix, 0)?;
                 assert_eq!(
                     levels[1 - i],
                     back.into_iter()

@@ -78,7 +78,7 @@ impl Workspace {
         args: &[&str],
         login: bool,
         input: &[u8],
-        record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+        record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
         live: impl Fn() -> bool,
     ) -> Result<Output> {
         self.observed(
@@ -100,7 +100,7 @@ impl Workspace {
         access: Access,
         input: &[u8],
         (record, live, running): (
-            impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+            impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
             impl Fn() -> bool,
             impl FnOnce() -> Result<()>,
         ),
@@ -383,7 +383,7 @@ pub(super) fn checkout_turn(
     package: &Package,
     args: &[&str],
     input: &str,
-    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     let temp = tempfile::tempdir()?;
@@ -579,7 +579,7 @@ pub(super) fn dsh_turn(
     root: &std::path::Path,
     session: Option<&str>,
     prompt: &str,
-    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     let package = Package::verify(Tool::Dsh)?;
@@ -806,7 +806,7 @@ pub(super) fn agy_turn(
     root: &std::path::Path,
     session: Option<&str>,
     prompt: &str,
-    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     let package = Package::verify(Tool::Agy)?;
@@ -1027,7 +1027,7 @@ pub(super) fn grok_turn(
     root: &std::path::Path,
     session: Option<&str>,
     prompt: &str,
-    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     let package = Package::verify(Tool::Grok)?;
@@ -1320,7 +1320,7 @@ use crate::coordinator::{Admission, Event, Ledger};
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(super) const INPUT:&[u8]=b"Protocol check. Do not use any tools, files or external actions. Respond with exactly WITCHUP_PROPOSAL_01 and nothing else.\n";
+pub(super) const INPUT:&[u8]=b"Protocol check. Do not use any tools, files or external actions. Respond with exactly WUMODE_PROPOSAL_01 and nothing else.\n";
 #[derive(Debug)]
 pub enum Evidence {
     Existing(String),
@@ -1677,13 +1677,13 @@ fn live_dsh_worktree_turn_and_resume() -> Result<()> {
     let (session, _) = dsh_turn(
         dir.path(),
         None,
-        "Create a file named dsh-smoke.txt containing exactly WITCHUP_DSH_OK. Use a file tool. Do not use git. Then reply with a one-sentence report.",
+        "Create a file named dsh-smoke.txt containing exactly WUMODE_DSH_OK. Use a file tool. Do not use git. Then reply with a one-sentence report.",
         |_| Ok(()),
         || true,
     )?;
     assert_eq!(
         std::fs::read_to_string(dir.path().join("dsh-smoke.txt"))?.trim(),
-        "WITCHUP_DSH_OK"
+        "WUMODE_DSH_OK"
     );
     let (again, _) = dsh_turn(
         dir.path(),
@@ -1710,13 +1710,13 @@ fn live_agy_and_grok_worktree_turns() -> Result<()> {
     agy_turn(
         agy.path(),
         None,
-        "Create a file named agy-smoke.txt containing exactly WITCHUP_AGY_OK. Do not use git. Then reply with a one-sentence report.",
+        "Create a file named agy-smoke.txt containing exactly WUMODE_AGY_OK. Do not use git. Then reply with a one-sentence report.",
         |_| Ok(()),
         || true,
     )?;
     assert_eq!(
         std::fs::read_to_string(agy.path().join("agy-smoke.txt"))?.trim(),
-        "WITCHUP_AGY_OK"
+        "WUMODE_AGY_OK"
     );
     let grok = tempfile::Builder::new()
         .prefix("grok worktree ")
@@ -1724,13 +1724,13 @@ fn live_agy_and_grok_worktree_turns() -> Result<()> {
     grok_turn(
         grok.path(),
         None,
-        "Create a file named grok-smoke.txt containing exactly WITCHUP_GROK_OK. Do not use git. Then reply with a one-sentence report.",
+        "Create a file named grok-smoke.txt containing exactly WUMODE_GROK_OK. Do not use git. Then reply with a one-sentence report.",
         |_| Ok(()),
         || true,
     )?;
     assert_eq!(
         std::fs::read_to_string(grok.path().join("grok-smoke.txt"))?.trim(),
-        "WITCHUP_GROK_OK"
+        "WUMODE_GROK_OK"
     );
     Ok(())
 }

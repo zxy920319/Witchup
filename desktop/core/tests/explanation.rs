@@ -2,7 +2,7 @@ use std::{
     cell::Cell,
     time::{Duration, Instant},
 };
-use witchup_core::{Result, explanation::*};
+use wumode_core::{Result, explanation::*};
 fn home() -> Selection {
     Selection {
         source: Source::Home,

@@ -6,7 +6,7 @@ pub mod removal;
 mod cleanup_space;
 use cleanup_space::{Outcome, Space};
 use super::*;
-use witchup_core::cleanup::{self as api, Candidate, Preview};
+use wumode_core::cleanup::{self as api, Candidate, Preview};
 #[derive(Default)]
 pub struct Session {
     number: u64,
@@ -25,7 +25,7 @@ pub struct List {
 pub struct QuickReport {
     files: Option<List>,
     page: Option<api::TempPage>,
-    caches: Vec<(&'static str, Option<witchup_core::cache::Preview>, bool)>,
+    caches: Vec<(&'static str, Option<wumode_core::cache::Preview>, bool)>,
 }
 #[tauri::command]
 pub async fn quick_inventory(
@@ -35,7 +35,7 @@ pub async fn quick_inventory(
     tools: bool,
     resume: Option<u64>,
 ) -> Result<Option<QuickReport>, ()> {
-    use witchup_core::cache::{self, Kind};
+    use wumode_core::cache::{self, Kind};
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lock = d.candidates.try_lock().map_err(|_| ())?;
@@ -447,7 +447,7 @@ pub fn cleanup_discard(state: State<Arc<Desktop>>, number: u64) {
 pub async fn completed_estimate(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
-) -> Result<Option<witchup_core::review::Estimate>, String> {
+) -> Result<Option<wumode_core::review::Estimate>, String> {
     let d = state.inner().clone();
     if !check(&window, &d) {
         return Err("busy".into());
@@ -464,7 +464,7 @@ pub async fn completed_estimate(
         if !check(&window,&d) {return Err("busy".to_owned())}
         let selected=root.path();
         if !confirm(format!("确认此工作已结束，检查该目录中的共享占用、文件大小、依赖和缓存，以及当前账户默认安装位置的 pnpm 和 uv 文件是否存在（不运行工具），并在本机显示最多 50 个满 7 天且有对应源码的字节码相对路径？\n{}\n不会读取会话记录或清理文件。",selected.display())) {return Ok(None)}
-        let scope=witchup_core::review::Selection::finished(selected,true).map_err(|_|"invalid selection")?;
+        let scope=wumode_core::review::Selection::finished(selected,true).map_err(|_|"invalid selection")?;
         let mut result=scope.estimate(&d.dir,||check(&window,&d)).map_err(|_|"unavailable".to_owned())?;
         result.check_default_tools().map_err(|_|"unavailable".to_owned())?;
         if !check(&window,&d){return Err("busy".to_owned())}
@@ -485,7 +485,7 @@ fn inspect_checkout(
     d: &Desktop,
     window: &tauri::WebviewWindow,
 ) -> Result<Option<&'static str>, String> {
-    use witchup_core::review::Selection;
+    use wumode_core::review::Selection;
     let _lock = d.cleanup.try_lock().map_err(|_| "busy")?;
     let live = || check(window, d);
     if !live() {
@@ -537,13 +537,13 @@ fn inspect_checkout(
 pub async fn local_delivery(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
-) -> Result<Option<witchup_core::review::LocalDelivery>, String> {
+) -> Result<Option<wumode_core::review::LocalDelivery>, String> {
     let d = state.inner().clone();
     if !check(&window, &d) {
         return Err("busy".into());
     }
     tauri::async_runtime::spawn_blocking(move ||{
-        use witchup_core::review::Selection;
+        use wumode_core::review::Selection;
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         let live=||check(&window,&d);
         if !live(){return Err("busy".to_owned())}
@@ -568,7 +568,7 @@ pub enum DependencyResult {
         shared: u64,
     },
     Bytes(u64),
-    Space(witchup_core::review::SpaceChange),
+    Space(wumode_core::review::SpaceChange),
 }
 #[tauri::command]
 pub async fn completed_dependencies(
@@ -591,7 +591,7 @@ pub async fn completed_dependencies(
         return Err("busy".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        use witchup_core::review::Selection;
+        use wumode_core::review::Selection;
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         let live=||check(&window,&d);
         if !live(){return Err("busy".to_owned())}
@@ -599,7 +599,7 @@ pub async fn completed_dependencies(
         let action=match compress{
             Some(true)=>"压缩", Some(false)=>"解压",None if preview=>"本地提交关系与依赖可恢复条件（仅限附加工作树，不作任何修改）",None if restore=>"恢复",None=>"暂存"
         };
-        let held=format!(".witchup-held-{tool}/payload");
+        let held=format!(".wumode-held-{tool}/payload");
         let (src,dst)=if restore{(held.as_str(),folder)}else{(folder,held.as_str())};
         let intro=format!("确认该工作已结束，允许检查文件占用、Git 标记、跟踪状态和锁，并用隔离进程校验依赖、清单、HEAD 和索引？\n{}\n预览{action} {src}，暂不移动。",root.display());
         if !live() || !confirm(intro) {return Ok(None)}
@@ -700,19 +700,19 @@ pub async fn remote_delivery(
     window: tauri::WebviewWindow,
     url: String,
     ticket: Option<String>,
-) -> Result<Option<witchup_core::review::RemoteEvidence>, String> {
+) -> Result<Option<wumode_core::review::RemoteEvidence>, String> {
     let d = state.inner().clone();
     if url.len() > 300 || !check(&window, &d) {
         return Err("invalid".into());
     }
-    use witchup_core::review::PullRequest;
+    use wumode_core::review::PullRequest;
     tauri::async_runtime::spawn_blocking(move||{
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         let live=||check(&window,&d);
         let pin=GH_PIN.ok_or("missing")?;
         let url=if url.is_empty(){
             let key=ticket.as_deref().ok_or("invalid")?;
-            let project=witchup_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
+            let project=wumode_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
             let Some(found)=confirmed_read(live,||confirm(format!("只读查询项目 {project} 的工单 {key}，查找当前交付对应的唯一 PR？访问 GitHub 前将再次确认。")),
                 || PullRequest::current_pull(key,live).map_err(|_|"no_unique_pull".to_owned()))? else{return Ok(None)};
             found.ok_or("historical_delivery")?
@@ -720,7 +720,7 @@ pub async fn remote_delivery(
         let request=PullRequest::parse(&url).map_err(|_|"invalid")?;
         let prompt=format!("允许本次使用已安装的 GitHub CLI 联网只读查询以下 PR、来源提交的检查结果及目标分支的提交关系？\n{url}\n同时比对本机工单交付回执，不改变工单状态。不发送本地路径、分支、文件或提交编号。");
         let prompt=if let Some(key)=&ticket{
-            let project=witchup_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
+            let project=wumode_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
             format!("允许使用本机 WuMode Client 只读查询项目 {project} 的工单 {key} 交付记录，并联网核对 GitHub PR {url}、检查结果和目标分支？只显示匹配状态，不上传文件或提交完成。")
         }else{prompt};
         confirmed_read(live,||confirm(prompt),||match ticket{
@@ -754,7 +754,7 @@ fn tree_action(
     url: String,
     pair: Option<(PathBuf, PathBuf)>,
 ) -> Result<Option<(u64, u64)>, String> {
-    use witchup_core::review::{PullRequest, Selection, TreeHold};
+    use wumode_core::review::{PullRequest, Selection, TreeHold};
     let _lock = d.cleanup.try_lock().map_err(|_| "busy")?;
     let live = || check(&window, &d);
     let ask = |message: &str| {
@@ -801,7 +801,7 @@ fn tree_action(
         None
     } else {
         let project =
-            witchup_core::tools::proposal::evidence_project(&ticket).map_err(|_| "project")?;
+            wumode_core::tools::proposal::evidence_project(&ticket).map_err(|_| "project")?;
         if !ask(&format!(
             "仅查询项目 {project} 的工单 {ticket} 交付证据？不会提交工单。"
         )) {

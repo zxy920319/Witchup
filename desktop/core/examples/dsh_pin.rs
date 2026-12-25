@@ -1,7 +1,7 @@
 //! Test-only guard for the independent Windows Client fixture. Holds the
 //! verified installation open. Never starts, locates or controls a session.
 use std::io::{self, Write};
-use witchup_core::{
+use wumode_core::{
     Result,
     tools::{Tool, package::Package},
 };

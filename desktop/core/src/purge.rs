@@ -101,10 +101,7 @@ impl Disposal {
         self.grant.check_root()?;
         let m = &self.manifest;
         let original = leftovers::recovery_path(&self.grant, &m.name)?;
-        let folder = original
-            .parent()
-            .ok_or("parent")?
-            .join(".witchup-vault-hold");
+        let folder = crate::names::vault_hold_for_token(original.parent().ok_or("parent")?, &m.token);
         let _pins = local_directory(&folder)?;
         crate::coordinator::Ledger::require_idle(&self.dir, &_pins)?;
         let path = folder.join(format!("{}.hold", m.token));

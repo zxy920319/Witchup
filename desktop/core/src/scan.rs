@@ -20,7 +20,7 @@ use std::{
     },
 };
 use windows_sys::Win32::Storage::FileSystem::*;
-use witchup_file_worker::{Request, Worker};
+use wumode_file_worker::{Request, Worker};
 
 const BLOCK: u32 =
     FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
@@ -305,8 +305,12 @@ pub(crate) fn private(name: &str) -> bool {
             | ".aws"
             | ".gnupg"
             | ".git"
+            | ".wumode"
             | ".witchup"
+            | ".wumode-vault-hold"
             | ".witchup-vault-hold"
+            | ".wumode-held-pnpm"
+            | ".wumode-held-uv"
             | ".witchup-held-pnpm"
             | ".witchup-held-uv"
             | ".disksense-hold"
@@ -336,10 +340,14 @@ pub(crate) fn private(name: &str) -> bool {
             | ".azure"
             | ".docker"
             | "auth.json"
+            | "wumode.db"
             | "witchup.db"
             | "inventory.db"
     ) || s == ".env"
+        || s.starts_with(".wumode-held-")
         || s.starts_with(".witchup-held-")
+        || s.ends_with(".wumode-parked")
+        || s.ends_with(".witchup-parked")
         || s.starts_with(".env.")
         || [
             ".db-wal",
@@ -1030,7 +1038,7 @@ impl Walker<'_> {
                     {
                         return Err(io::Error::other("unstable file"));
                     }
-                    Ok(witchup_file_worker::Response {
+                    Ok(wumode_file_worker::Response {
                         logical: saved.logical,
                         allocated: saved.allocated,
                         digest: Some(saved.digest),

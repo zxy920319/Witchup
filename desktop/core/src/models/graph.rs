@@ -82,7 +82,8 @@ pub fn dependencies(bytes: &[u8], inventory: &[&str]) -> Result<Vec<Dependency>,
     let mut index = BTreeMap::<String, Vec<usize>>::new();
     for (i, p) in inventory.iter().enumerate() {
         let original = p
-            .strip_suffix(".witchup-vault-disabled")
+            .strip_suffix(".wumode-vault-disabled")
+            .or_else(|| p.strip_suffix(".witchup-vault-disabled"))
             .or_else(|| p.strip_suffix(".disksense-disabled"))
             .unwrap_or(p);
         if let Some(name) = model_name(original) {

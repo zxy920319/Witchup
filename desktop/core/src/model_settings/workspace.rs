@@ -25,13 +25,25 @@ fn anonymous(p: Preference) -> Saved {
 // The signed workspace preview has a separate data directory. Read only the
 // user's existing preview catalog, never its credentials, grants or task data.
 fn previous(dir: &Path) -> Vec<Saved> {
-    if dir.file_name().and_then(|v| v.to_str()) != Some("app.witchup.desktop.worktree042") {
+    let dir_name = dir.file_name().and_then(|v| v.to_str());
+    if dir_name != Some(crate::names::WORKTREE042_ID)
+        && dir_name != Some(crate::names::LEGACY_WORKTREE042_ID)
+    {
         return vec![];
     }
     let Some(parent) = dir.parent() else {
         return vec![];
     };
-    let path = parent.join("app.witchup.desktop.preview/witchup.db");
+    let preview = crate::names::preview_dir(parent);
+    let _ = crate::names::migrate_app_data(&preview);
+    let path = {
+        let current = crate::names::db_path(&preview);
+        if current.is_file() {
+            current
+        } else {
+            crate::names::legacy_db_path(&preview)
+        }
+    };
     let Ok(db) =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
     else {
@@ -295,8 +307,8 @@ mod tests {
     #[test]
     fn preview_catalog_is_read_only_and_never_imports_slots() -> crate::Result<()> {
         let base = tempfile::tempdir()?;
-        let preview = base.path().join("app.witchup.desktop.preview");
-        let dir = base.path().join("app.witchup.desktop.worktree042");
+        let preview = base.path().join("app.wumode.desktop.preview");
+        let dir = base.path().join("app.wumode.desktop.worktree042");
         std::fs::create_dir(&preview)?;
         std::fs::create_dir(&dir)?;
         super::super::update(

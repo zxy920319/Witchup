@@ -14,7 +14,7 @@ fn doctor() -> (i32, String) {
         std::io::copy(&mut limited, &mut hash).is_ok_and(|n| n <= 128 * 1024 * 1024)
             && <[u8; 32]>::from(hash.finalize()) == image.digest
     });
-    let client = witchup_core::tools::proposal::check_client().is_ok();
+    let client = wumode_core::tools::proposal::check_client().is_ok();
     let signed = super::WORKER_CERT.is_some();
     (
         if web && worker { 0 } else { 3 },

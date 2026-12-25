@@ -1,6 +1,6 @@
 //! Transport-independent, synthetic authority and real desktop database.
 use std::time::{SystemTime, UNIX_EPOCH};
-use witchup_core::{
+use wumode_core::{
     Result,
     coordinator::{Event, Ledger},
     delegation::*,
@@ -8,7 +8,7 @@ use witchup_core::{
 #[test]
 fn client_reconnect_reads_only_the_authorized_snapshot() -> Result<()> {
     use serde_json::json;
-    use witchup_core::client::{Failure::*, ReadAccess, progress};
+    use wumode_core::client::{Failure::*, ReadAccess, progress};
     let dir = tempfile::tempdir()?;
     let mut db = Ledger::open(dir.path())?;
     let mut host = Desktop::open(dir.path(), target())?;
@@ -134,7 +134,7 @@ fn client_reconnect_reads_only_the_authorized_snapshot() -> Result<()> {
 fn short_lived_peer() -> Result<()> {
     use serde_json::json;
     use std::io::{self, Write};
-    let Ok(expect) = std::env::var("WITCHUP_FIXTURE_EXPECT_PHASE") else {
+    let Ok(expect) = wumode_core::names::env_var("WUMODE_FIXTURE_EXPECT_PHASE", "WITCHUP_FIXTURE_EXPECT_PHASE") else {
         return Ok(());
     };
     let t = target();
@@ -162,7 +162,7 @@ fn client_exit_does_not_end_the_operation() -> Result<()> {
         io::{BufRead, BufReader, Write},
         process::{Command, Stdio},
     };
-    use witchup_core::client::{Failure, ReadAccess, local_session, progress};
+    use wumode_core::client::{Failure, ReadAccess, local_session, progress};
     let dir = tempfile::tempdir()?;
     let mut db = Ledger::open(dir.path())?;
     let host_reader = Ledger::open(dir.path())?;
@@ -176,7 +176,7 @@ fn client_exit_does_not_end_the_operation() -> Result<()> {
     let invoke = |expect: &str, authorized: bool| -> Result<()> {
         let mut peer = Command::new(std::env::current_exe()?)
             .args(["--exact", "short_lived_peer", "--nocapture"])
-            .env("WITCHUP_FIXTURE_EXPECT_PHASE", expect)
+            .env("WUMODE_FIXTURE_EXPECT_PHASE", expect)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -268,7 +268,7 @@ fn locked_databases_never_delay_invalidation_or_lose_the_withdrawal() -> Result<
     let mut desktop = Desktop::open(dir, target())?;
     let grant = issue(desktop.offer(Capability::Snapshot)?, 1);
     let permit = desktop.accept(grant)?;
-    let control = rusqlite::Connection::open(dir.join("witchup.db"))?;
+    let control = rusqlite::Connection::open(dir.join("wumode.db"))?;
     let index = rusqlite::Connection::open(dir.join("inventory.db"))?;
     control.execute_batch("BEGIN IMMEDIATE")?;
     index.execute_batch("BEGIN IMMEDIATE")?;
@@ -304,8 +304,8 @@ fn restored_control_snapshot_cannot_resurrect_a_permit() -> Result<()> {
     let mut desktop = Desktop::open(d.path(), target())?;
     let grant = issue(desktop.offer(Capability::Snapshot)?, 1);
     let permit = desktop.accept(grant)?;
-    let control = rusqlite::Connection::open(d.path().join("witchup.db"))?;
-    let restored = backup.path().join("witchup.db");
+    let control = rusqlite::Connection::open(d.path().join("wumode.db"))?;
+    let restored = backup.path().join("wumode.db");
     control.execute("VACUUM INTO ?1", [restored.to_str().unwrap()])?;
     control.execute_batch("BEGIN IMMEDIATE")?;
     assert!(desktop.revoke(grant).is_err());
@@ -321,7 +321,7 @@ fn restored_control_snapshot_cannot_resurrect_a_permit() -> Result<()> {
             assert_ne!(next.challenge, grant.offer.challenge);
             assert!(fresh.accept(issue(next, 1)).is_err());
         }
-        let db = rusqlite::Connection::open(path.join("witchup.db"))?;
+        let db = rusqlite::Connection::open(path.join("wumode.db"))?;
         assert_eq!(
             db.query_row(
                 "SELECT count(*) FROM desktop_audit WHERE action='closed_unconfirmed'",
@@ -407,7 +407,7 @@ fn desktop_reconnect_fences_older_authority() -> Result<()> {
         ledger
             .receipt(
                 &intent,
-                witchup_file_worker::Launch { pid: 1, created: 1 },
+                wumode_file_worker::Launch { pid: 1, created: 1 },
                 [66; 32],
                 || permit.matches(&req)
             )
@@ -565,7 +565,7 @@ fn recovery_requires_an_atomic_matching_local_record() -> Result<()> {
     let g = issue(desk.offer(Capability::DshProposal)?, 1);
     desk.accept(g)?;
     let req = request(g);
-    let db = rusqlite::Connection::open(d.path().join("witchup.db"))?;
+    let db = rusqlite::Connection::open(d.path().join("wumode.db"))?;
     db.execute_batch(
         "CREATE TRIGGER reject_frame BEFORE INSERT ON desktop_requests
         BEGIN SELECT RAISE(ABORT, 'fault'); END;",

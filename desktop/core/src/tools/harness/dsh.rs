@@ -136,7 +136,7 @@ fn accept(mut s: TcpStream, wire: &mut Wire) -> Result<()> {
         let frames = [
             json!({"type":"message_start","message":{"type":"message","id":"msg_fixture","role":"assistant","model":"fixture","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}),
             json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"WITCHUP_PROPOSAL_01"}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"WUMODE_PROPOSAL_01"}}),
             json!({"type":"content_block_stop","index":0}),
             json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}),
             json!({"type":"message_stop"}),
@@ -189,7 +189,7 @@ pub fn rehearse(p: &Package) -> Result<Report> {
 }
 fn isolated(
     p: &Package,
-    record: impl FnOnce(witchup_file_worker::Launch) -> Result<()>,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
     running: impl FnOnce() -> Result<()>,
 ) -> Result<Report> {

@@ -40,9 +40,12 @@ $state = [ordered]@{
     directory = Get-Digest $dir.ToUpperInvariant()
     path = Get-Digest ([Environment]::GetEnvironmentVariable('Path','User'))
     startup = Get-RegistryDigest 'Software\Microsoft\Windows\CurrentVersion\Run'
-    uri = Get-RegistryDigest 'Software\Classes\witchup-core\shell\open\command'
-    skill = Get-FileDigest (Join-Path $HOME '.agents\skills\witchup\SKILL.md')
-    client = Get-FileDigest (Join-Path $HOME '.local\bin\witchup.exe')
+    uri = Get-RegistryDigest 'Software\Classes\wumode-core\shell\open\command'
+    legacy_uri = Get-RegistryDigest 'Software\Classes\witchup-core\shell\open\command'
+    skill = Get-FileDigest (Join-Path $HOME '.agents\skills\wumode\SKILL.md')
+    legacy_skill = Get-FileDigest (Join-Path $HOME '.agents\skills\witchup\SKILL.md')
+    client = Get-FileDigest (Join-Path $HOME '.local\bin\wumode.exe')
+    legacy_client = Get-FileDigest (Join-Path $HOME '.local\bin\witchup.exe')
 }
 if ($Stage -notin 'Before','BeforeUpdate') {
     if (!$Baseline) { throw 'A prior baseline is required' }

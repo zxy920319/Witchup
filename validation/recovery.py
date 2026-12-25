@@ -22,7 +22,7 @@ def reconcile(db, hold):
 
 def exercise(root):
     root.mkdir()
-    hold=root/".witchup-vault-hold"
+    hold=root/".wumode-vault-hold"
     hold.mkdir()
     for name in ("ok","bad","orphan"):
         (hold/name).write_bytes(b"fixture")

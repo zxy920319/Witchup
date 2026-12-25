@@ -12,14 +12,14 @@ from witchup_vault.skill import sync_skill
 
 if not __debug__:
     raise RuntimeError("fixture requires checks")
-source = Path.home()/".local/bin/witchup.exe"
+source = Path.home()/".local/bin/wumode.exe"
 with tempfile.TemporaryDirectory() as folder:
     home = Path(folder).resolve()
-    cli = home/".local/bin/witchup.exe"
+    cli = home/".local/bin/wumode.exe"
     cli.parent.mkdir(parents=True)
     shutil.copyfile(source, cli)
     assert hashlib.sha256(cli.read_bytes()).hexdigest() == "3bee0bff973ec86a913893c09918433b0b36c3ef551cc7aefcb1a02073633902"
-    result = home/".agents/skills/witchup/SKILL.md"
+    result = home/".agents/skills/wumode/SKILL.md"
     env = {k: str(home) for k in ("USERPROFILE", "APPDATA", "HOME", "LOCALAPPDATA", "TEMP", "TMP")}
     env["SystemRoot"] = os.environ["SystemRoot"]
     with patch.dict(os.environ, env, clear=True):

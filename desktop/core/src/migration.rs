@@ -1334,7 +1334,7 @@ mod tests {
     }
     #[test]
     fn crash_mid_source() -> Result<()> {
-        if std::env::var("WITCHUP_STAGING_FIXTURE").as_deref() != Ok("crash") {
+        if crate::names::env_var("WUMODE_STAGING_FIXTURE", "WITCHUP_STAGING_FIXTURE").as_deref() != Ok("crash") {
             return Ok(());
         }
         let d = std::env::current_dir()?;
@@ -1381,7 +1381,7 @@ mod tests {
         fs::write(&jobs, &data)?;
         let status = Command::new(std::env::current_exe()?)
             .current_dir(d.path())
-            .env("WITCHUP_STAGING_FIXTURE", "crash")
+            .env("WUMODE_STAGING_FIXTURE", "crash")
             .args(["--exact", "migration::tests::crash_mid_source"])
             .status()?;
         assert_eq!(status.code(), Some(41));

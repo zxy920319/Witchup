@@ -8,9 +8,9 @@ The permanent operation reuses the clean-checkout review without parking the tre
 
 ## Repository-local exception
 
-In Local Task choose a trusted main repository and its existing `.witchup/worktrees` directory. This mode only creates a fresh `task-<32 hex digits>` checkout on its matching `codex/task-…` branch. It records the directory, main checkout, Git administration directory and branch identities under local protection. A later assignment must match those identities and its own authenticated delivery. Unregistered trees, including legacy debug directories, cannot acquire this proof by moving or renaming them.
+In Local Task choose a trusted main repository and its existing `.wumode/worktrees` directory. This mode only creates a fresh `task-<32 hex digits>` checkout on its matching `codex/task-…` branch. It records the directory, main checkout, Git administration directory and branch identities under local protection. A later assignment must match those identities and its own authenticated delivery. Unregistered trees, including legacy debug directories, cannot acquire this proof by moving or renaming them.
 
-The debug filter adapter can pin the generated basename with build-time `WITCHUP_CODEX_TASK`. Its existing source, revision, repository and client restrictions still apply. The private parent remains excluded from general scans and temporary holds. Removal also checks that the main index matches its commit and does not track the nested checkout. Only a tracked `.witchup/project.yaml` is permitted inside the checkout's private metadata directory. Unknown items keep the checkout intact.
+The debug filter adapter can pin the generated basename with build-time `WUMODE_CODEX_TASK`. Its existing source, revision, repository and client restrictions still apply. The private parent remains excluded from general scans and temporary holds. Removal also checks that the main index matches its commit and does not track the nested checkout. Only a tracked `.wumode/project.yaml` is permitted inside the checkout's private metadata directory. Unknown items keep the checkout intact.
 
 ## Recovery
 
@@ -18,6 +18,6 @@ Reopen task history. A pending removal with both original names absent can be re
 
 ## Verification and release limits
 
-- AC-1–4 and AC-6. Build witchup-file-worker and run `cargo test --locked -p witchup-core --lib tree_hold` on Windows with NTFS and Git. The tests use temporary repositories, synthetic grants and delivery evidence. They exercise manual and automatic removal, cancellation, changed files, repeated requests, interrupted operations and pathname reuse.
-- AC-5–7. Run `npm test` and `npm run build` in desktop/ui. The component tests simulate IPC. Run `cargo check --locked -p witchup-desktop` after building the UI.
+- AC-1–4 and AC-6. Build wumode-file-worker and run `cargo test --locked -p wumode-core --lib tree_hold` on Windows with NTFS and Git. The tests use temporary repositories, synthetic grants and delivery evidence. They exercise manual and automatic removal, cancellation, changed files, repeated requests, interrupted operations and pathname reuse.
+- AC-5–7. Run `npm test` and `npm run build` in desktop/ui. The component tests simulate IPC. Run `cargo check --locked -p wumode-desktop` after building the UI.
 - The old Codex filter fixture lacks a creation record and stays protected. Nested tests cover both deletion modes, missing and corrupt provenance, path replacement, main-index overlap and preservation of sibling trees. The four joint_ tests cover all WI-017 switch combinations with temporary Windows Git repositories and simulated Hub acknowledgements. Live read-only checks cover ticket state and merged and draft PRs. Live delegated deletion, authenticated automatic submission, native dialogs and physical power loss remain untested. Do not release this preview on the strength of the isolated tests.

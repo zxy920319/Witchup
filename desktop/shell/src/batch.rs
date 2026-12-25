@@ -1,6 +1,6 @@
 use super::*;
 use api::leftovers::{self, Output};
-use witchup_core::review::{Selection, TreeHold};
+use wumode_core::review::{Selection, TreeHold};
 #[derive(Clone, Serialize)]
 struct Tree {
     path: String,
@@ -15,7 +15,7 @@ pub(super) struct Batch {
     revision: u64,
     outputs: Vec<Output>,
     trees: Vec<Tree>,
-    targets: Vec<witchup_core::review::BuildTarget>,
+    targets: Vec<wumode_core::review::BuildTarget>,
     partial: bool,
     #[serde(skip)]
     at: std::time::Instant,
@@ -66,7 +66,7 @@ pub async fn quick_sources(
                 };
                 roots.push(root)
             } else if let Some(id) = id.filter(|_| projects || position.is_some()) {
-                let catalog = witchup_core::discovery::catalog(&d.dir, id).map_err(|_| ())?;
+                let catalog = wumode_core::discovery::catalog(&d.dir, id).map_err(|_| ())?;
                 for (i, g) in catalog
                     .groups
                     .iter()
@@ -88,7 +88,7 @@ pub async fn quick_sources(
             }
         }
         let repos = if (projects||trees) && !pick && position.is_none() {
-            witchup_core::discovery::repository_hints(&d.dir).map_err(|_| ())?
+            wumode_core::discovery::repository_hints(&d.dir).map_err(|_| ())?
         } else {
             roots.clone()
         };
@@ -141,7 +141,7 @@ pub async fn quick_sources(
  if let Ok(key)=project.canonicalize(){
  if !visited.insert(key.to_string_lossy().to_lowercase()){continue}
  }
- match witchup_core::review::BuildTarget::preview(project,&d.dir,&responsive){
+ match wumode_core::review::BuildTarget::preview(project,&d.dir,&responsive){
  Ok(rows)=>targets.extend(rows),Err(_)=>partial=true
  }
  }
@@ -154,12 +154,12 @@ pub async fn quick_sources(
                 if !live() {
                     return Err(());
                 }
-                if let Ok(rows) = witchup_core::review::registrations(root) {
+                if let Ok(rows) = wumode_core::review::registrations(root) {
                     for (path, branch, locked) in rows.into_iter().skip(1) {
                         if !seen.insert(path.to_lowercase()) {
                             continue;
                         }
-                        let usage = witchup_core::review::tree_usage(
+                        let usage = wumode_core::review::tree_usage(
                             std::path::Path::new(&path),
                             root,
                             &d.dir,
@@ -444,7 +444,7 @@ fn apply_local(
     let mut done = vec![];
     for i in indices {
         let t = &batch.trees[i];
-        let run = || -> witchup_core::Result<()> {
+        let run = || -> wumode_core::Result<()> {
             let repo = Selection::finished(std::path::Path::new(&t.main), true)?;
             let path = std::path::Path::new(&t.path);
             if erase {

@@ -691,8 +691,8 @@ onMounted(() => {
   window.addEventListener("online", connectionChanged);
   if (offline.value) void connectionChanged();
   document.addEventListener("visibilitychange", visibilityChanged);
-  window.addEventListener("witchup-tray-scan", trayScan);
-  window.addEventListener("witchup-patrol", openPatrol);
+  window.addEventListener("wumode-tray-scan", trayScan);
+  window.addEventListener("wumode-patrol", openPatrol);
   void tick();
   window.addEventListener("keydown", keys);
 });
@@ -704,8 +704,8 @@ onUnmounted(() => {
   clearTimeout(timer);
   clearTimeout(debounce);
   window.removeEventListener("keydown", keys);
-  window.removeEventListener("witchup-tray-scan", trayScan);
-  window.removeEventListener("witchup-patrol", openPatrol);
+  window.removeEventListener("wumode-tray-scan", trayScan);
+  window.removeEventListener("wumode-patrol", openPatrol);
 });
 </script>
 <template>

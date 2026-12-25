@@ -24,7 +24,7 @@ pub(super) fn slot(purpose: Use, revision: u32, p: Option<&Preference>) -> Optio
         return None;
     }
     let digest = Sha256::digest(serde_json::to_vec(p).ok()?);
-    Some(format!("Witchup/{}/{revision}/{digest:x}", purpose.key()))
+    Some(format!("WuMode/{}/{revision}/{digest:x}", purpose.key()))
 }
 fn id(data: impl AsRef<[u8]>) -> [u8; 16] {
     Sha256::digest(data)[..16].try_into().unwrap()

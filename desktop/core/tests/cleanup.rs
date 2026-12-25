@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::fs;
-use witchup_core::{Grant, Image, Result, cleanup::*, scan};
+use wumode_core::{Grant, Image, Result, cleanup::*, scan};
 fn image() -> Image {
     let path = std::env::current_exe()
         .unwrap()
@@ -8,7 +8,7 @@ fn image() -> Image {
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
         .unwrap()
         .join("WuMode-File-Worker.exe");
-    let digest = Sha256::digest(fs::read(&path).expect("build witchup-file-worker first")).into();
+    let digest = Sha256::digest(fs::read(&path).expect("build wumode-file-worker first")).into();
     Image { path, digest }
 }
 
@@ -82,7 +82,7 @@ fn scoped_cleanup_reopens_and_never_replaces() -> Result<()> {
     assert!(present(dir, &protected, id).is_err());
     let absent = temp.path().join("detached");
     fs::rename(root, &absent)?;
-    witchup_core::recover(dir)?;
+    wumode_core::recover(dir)?;
     assert!(present(dir, root, id).is_err());
     assert_eq!(records(dir)?.holds[0].id, id);
     fs::create_dir(root)?;
@@ -91,7 +91,7 @@ fn scoped_cleanup_reopens_and_never_replaces() -> Result<()> {
     fs::remove_dir(root)?;
     fs::rename(&absent, root)?;
     assert!(present(dir, root, id)?);
-    let folder = root.join(".witchup-vault-hold");
+    let folder = root.join(".wumode-vault-hold");
     let staged = root.join("offline");
     fs::rename(&folder, &staged)?;
     assert!(!present(dir, root, id)?);
@@ -161,7 +161,7 @@ fn candidate_thresholds_and_tamper() -> Result<()> {
         .set_modified(modified)?;
     assert!(preview.apply(dir, &image, row).is_err());
     let id = preview.apply(dir, &image, &preview.rows[1])?;
-    let held = fs::read_dir(root.join(".witchup-vault-hold"))?
+    let held = fs::read_dir(root.join(".wumode-vault-hold"))?
         .next()
         .unwrap()?
         .path();
@@ -230,7 +230,7 @@ fn disposal_requires_current_manifest_and_explicit_selection() -> Result<()> {
     assert_eq!(fs::read(root.join("keep.tmp"))?, b"fixture");
     assert!(review(id, Mode::Held).is_err());
     assert!(records(dir)?.holds.is_empty());
-    assert_eq!(fs::read_dir(root.join(".witchup-vault-hold"))?.count(), 0);
+    assert_eq!(fs::read_dir(root.join(".wumode-vault-hold"))?.count(), 0);
     let p = Preview::inspect(dir, root, run.id)?;
     let hold = |name: &str| {
         p.apply(
@@ -239,13 +239,13 @@ fn disposal_requires_current_manifest_and_explicit_selection() -> Result<()> {
             p.rows.iter().find(|r| r.relative == name).unwrap(),
         )
     };
-    let c = rusqlite::Connection::open(dir.join("witchup.db"))?;
+    let c = rusqlite::Connection::open(dir.join("wumode.db"))?;
     let held_path = |id: i64| -> Result<std::path::PathBuf> {
         let token: String = c.query_row("SELECT token FROM local_holds WHERE id=?", [id], |r| {
             r.get(0)
         })?;
         Ok(root
-            .join(".witchup-vault-hold")
+            .join(".wumode-vault-hold")
             .join(format!("{token}.hold")))
     };
     let log = hold("old.log")?;
@@ -386,7 +386,7 @@ fn parity_hold_lifecycle() -> Result<()> {
     restore(dir, root, good, &image)?;
     assert_eq!(fs::read(conflict)?, b"fixture");
     let bad = hold("tamper.tmp")?;
-    let folder = root.join(".witchup-vault-hold");
+    let folder = root.join(".wumode-vault-hold");
     let held = fs::read_dir(&folder)?.next().unwrap()?.path();
     let stamp = held.metadata()?.modified()?;
     fs::write(&held, b"changed")?;

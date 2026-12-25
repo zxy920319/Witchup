@@ -153,7 +153,7 @@ impl Loaded {
         let Ok(_exclusive) = INFERENCE.try_write() else {
             return Ok("busy");
         };
-        let conn = rusqlite::Connection::open(dir.join("witchup.db"))?;
+        let conn = rusqlite::Connection::open(dir.join("wumode.db"))?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS unload_log(at INTEGER NOT NULL,identity BLOB NOT NULL,status TEXT NOT NULL)")?;
         let identity = Sha256::digest(format!("{}\0{}", row.name, row.digest));
         if !list(addr)?
@@ -283,7 +283,7 @@ mod tests {
         assert_eq!(run(true), "released");
         assert!(list(addr).is_err());
         server.join().unwrap();
-        let db = rusqlite::Connection::open(dir.path().join("witchup.db")).unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("wumode.db")).unwrap();
         assert_eq!(
             db.query_row("SELECT group_concat(status) FROM unload_log", [], |r| {
                 r.get::<_, String>(0)

@@ -14,11 +14,11 @@ def main():
     repo = Path(__file__).resolve().parents[1]
     bridge = (repo / "desktop/core/src/tools/bridge.rs").read_text(encoding="utf-8")
     pin, = re.findall(r'pub const CLIENT_SHA256: &str = "([a-f0-9]{64})";', bridge)
-    source = Path.home() / ".local/bin/witchup.exe"
+    source = Path.home() / ".local/bin/wumode.exe"
     system = Path(os.environ["SystemRoot"])
     with tempfile.TemporaryDirectory(prefix="Client 演练 ") as scratch:
         home = Path(scratch)
-        client = home / ".local/bin/witchup.exe"
+        client = home / ".local/bin/wumode.exe"
         client.parent.mkdir(parents=True)
         shutil.copyfile(source, client)
         if hashlib.sha256(client.read_bytes()).hexdigest() != pin:
@@ -35,10 +35,12 @@ def main():
             assert (result.returncode == 0) == success, (args[0], result.returncode)
             return result
 
-        skill = home / ".agents/skills/witchup/SKILL.md"
+        skill = home / ".agents/skills/wumode/SKILL.md"
         run("skill", "sync", success=True)
+        if not skill.is_file():
+            skill = home / ".agents/skills/witchup/SKILL.md"
         original = skill.read_bytes()
-        assert original and b"witchup" in original
+        assert original and (b"wumode" in original or b"witchup" in original)
         installation = (repo / "desktop/core/src/tools/bridge/installation.rs").read_text(encoding="utf-8")
         expected, = re.findall(r'const EMBEDDED_SKILL: &str =\s*"([a-f0-9]{64})";', installation)
         assert hashlib.sha256(original).hexdigest() == expected
@@ -51,7 +53,9 @@ def main():
         assert skill.read_bytes() == edited
         print("PASS pinned Client sync, repeat sync and preservation of local edits")
         for token in ("bad", "0" * 64):
-            denied = run("open-uri", "witchup-core://resume/" + token, success=False)
+            denied = run("open-uri", "wumode-core://resume/" + token, success=False)
+            denied_legacy = run("open-uri", "witchup-core://resume/" + token, success=False)
+            assert b"resume unavailable" in denied_legacy.stderr
             assert b"resume unavailable" in denied.stderr
         assert not (home / ".codex").exists()
         assert skill.read_bytes() == edited

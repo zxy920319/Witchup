@@ -10,7 +10,7 @@ mod checkout;
 use crate::{Result, store::control};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
-use witchup_file_worker::Launch;
+use wumode_file_worker::Launch;
 
 /// Opaque IDs resolved by the host. The request digest covers the scoped
 /// input, project, operation, grant and baseline, never a caller-supplied hash.

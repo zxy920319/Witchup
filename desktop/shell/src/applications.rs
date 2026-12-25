@@ -227,7 +227,7 @@ fn visible(w: &tauri::WebviewWindow, d: &Desktop) -> bool {
 }
 
 mod usage;
-use witchup_core::cache;
+use wumode_core::cache;
 fn cache_error(err: impl std::fmt::Display) -> &'static str {
     match err.to_string().as_str() {
         "redirected" => "redirected",
@@ -254,7 +254,7 @@ pub async fn cache_apply(
                 && d.job.lock().is_ok_and(|j| !j.delegated())
         };
         let image = worker_image().map_err(|_| "unavailable")?;
-        let permitted = || witchup_core::cleanup::cache_permitted(&d.dir, kind).unwrap_or(false);
+        let permitted = || wumode_core::cleanup::cache_permitted(&d.dir, kind).unwrap_or(false);
         if !permitted() {
             return Err("protected");
         }
@@ -446,7 +446,7 @@ mod tests {
         assert!(!unique.is_empty());
         // A single digest per column, scoped to this comparison. Never emit
         // values, identifiers or fingerprints from a user's registry.
-        if let Ok(expected) = std::env::var("WITCHUP_TEST_INSTALL_COLUMNS") {
+        if let Ok(expected) = wumode_core::names::env_var("WUMODE_TEST_INSTALL_COLUMNS", "WITCHUP_TEST_INSTALL_COLUMNS") {
             use sha2::{Digest, Sha256};
             let mut rows = std::collections::BTreeMap::new();
             for app in &data.rows {
@@ -488,7 +488,7 @@ mod tests {
 #[ignore = "interactive Windows shell launch, fixed installed apps page only"]
 fn interactive_installed_apps() {
     assert_eq!(
-        std::env::var("WITCHUP_SHELL_FIXTURE").as_deref(),
+        wumode_core::names::env_var("WUMODE_SHELL_FIXTURE", "WITCHUP_SHELL_FIXTURE").as_deref(),
         Ok("temporary-report-and-settings")
     );
     assert_eq!(open_installed_apps(null_mut()), Ok(true));

@@ -65,14 +65,14 @@ def run():
         assert check.returncode == 0 and b"Worker=true" in check.stdout
         assert b"Client=false" in check.stdout
         print("relocated doctor OK without optional client",flush=True)
-        client = install / "witchup-client.exe"
+        client = install / "wumode-client.exe"
         with client.open("xb") as dest:
             dest.write(b"not an executable")
         check = subprocess.run([exe,"doctor"], cwd=install, env=env, capture_output=True, timeout=15)
         assert check.returncode == 0 and b"Client=false" in check.stdout
         print("invalid client rejected, local inventory still available", flush=True)
-        if os.environ.get("WITCHUP_CLIENT_SHA256"):
-            assert digest(build/client.name).hex() == os.environ["WITCHUP_CLIENT_SHA256"].lower()
+        if os.environ.get("WUMODE_CLIENT_SHA256"):
+            assert digest(build/client.name).hex() == os.environ["WUMODE_CLIENT_SHA256"].lower()
             shutil.copyfile(build/client.name, client)
             check = subprocess.run([exe,"doctor"], cwd=install, env=env, capture_output=True, timeout=15)
             assert check.returncode == 0 and b"Client=true" in check.stdout
@@ -95,7 +95,7 @@ def retired_staging():
     with temporary_copy(exe.parent.parent) as work:
         root = Path(work)
         env = dict(os.environ, TEMP=work, TMP=work, WEBVIEW2_USER_DATA_FOLDER=str(root / "web"))
-        env.pop("WITCHUP_TEST_REOPEN", None)
+        env.pop("WUMODE_TEST_REOPEN", None)
 
         def launch():
             subprocess.run([exe, "--backup-review-smoke"], env=env, check=True, timeout=45)
@@ -103,10 +103,10 @@ def retired_staging():
         launch()
         print("Fresh profile rejected the retired command and opened backup review", flush=True)
         key = uuid.uuid4().hex
-        env["WITCHUP_TEST_REOPEN"] = key
+        env["WUMODE_TEST_REOPEN"] = key
         state = root / ("witchup-smoke-" + key)
         state.mkdir()
-        db = state / "witchup.db"
+        db = state / "wumode.db"
         with sqlite3.connect(db) as conn:
             conn.executescript("""
                 CREATE TABLE staging_items(plan BLOB NOT NULL,item BLOB NOT NULL,phase TEXT NOT NULL,

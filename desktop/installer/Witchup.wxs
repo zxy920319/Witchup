@@ -2,7 +2,7 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <?define Family = "ECA12882-FCC1-4D25-BA99-425069625DCC" ?>
   <Product Id="*" Name="WuMode Preview" Language="1033"
-           Manufacturer="Witchup" Version="$(var.Version)"
+           Manufacturer="WuMode" Version="$(var.Version)"
            UpgradeCode="$(var.Family)">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
     <MajorUpgrade DowngradeErrorMessage="A newer WuMode Preview is already installed."
@@ -33,7 +33,7 @@
             <Component Id="Desktop" Guid="03BBAADF-D288-4816-A9E8-EFF217DFFB11" Win64="yes">
               <File Id="Host" Source="$(var.Payload)\WuMode.exe" />
               <Shortcut Directory="ProgramMenuFolder" Id="OpenDesktop" Name="WuMode Preview" Target="[#Host]" WorkingDirectory="INSTALLFOLDER">
-                <ShortcutProperty Key="System.AppUserModel.ID" Value="app.witchup.desktop.preview" />
+                <ShortcutProperty Key="System.AppUserModel.ID" Value="app.wumode.desktop.preview" />
               </Shortcut>
               <RegistryValue Root="HKCU" Key="Software\Witchup\DesktopPreview" Name="InstallLocation"
                              Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
@@ -58,7 +58,7 @@
       </Directory>
       <Directory Id="ProgramMenuFolder" />
     </Directory>
-    <Feature Id="Complete" Title="Witchup Desktop" Level="1" Absent="disallow">
+    <Feature Id="Complete" Title="WuMode Desktop" Level="1" Absent="disallow">
       <ComponentRef Id="Desktop" /><ComponentRef Id="Worker" />
       <ComponentRef Id="Inventory" />
     </Feature>

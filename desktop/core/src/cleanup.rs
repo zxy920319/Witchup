@@ -650,7 +650,7 @@ fn isolate(
     row: &Candidate,
     op: i64,
 ) -> Result<i64> {
-    let folder = parent.join(".witchup-vault-hold");
+    let folder = parent.join(".wumode-vault-hold");
     if !folder.try_exists()? {
         fs::create_dir(&folder)?
     }
@@ -742,7 +742,7 @@ pub fn present(dir: &Path, root: &Path, id: i64) -> Result<bool> {
     let path = leftovers::recovery_path(&grant, &name)?;
     let parent = path.parent().ok_or("parent")?;
     let _pins = local_directory(parent)?;
-    let folder = parent.join(".witchup-vault-hold");
+    let folder = crate::names::vault_hold_for_token(parent, &token);
     let found = if folder.try_exists()? {
         let _hold = local_directory(&folder)?;
         match open(&folder.join(format!("{token}.hold")), false) {
@@ -770,7 +770,7 @@ fn restore_one(dir: &Path, root: &Path, id: i64, image: &Image) -> Result<()> {
         return Err("bad locator".into());
     }
     let p = leftovers::recovery_path(&grant, &name)?;
-    let folder = p.parent().ok_or("no parent")?.join(".witchup-vault-hold");
+    let folder = crate::names::vault_hold_for_token(p.parent().ok_or("no parent")?, &token);
     let _pins = local_directory(&folder)?;
     crate::coordinator::Ledger::require_idle(dir, &_pins)?;
     let src = folder.join(format!("{token}.hold"));
@@ -794,7 +794,7 @@ fn restore_one(dir: &Path, root: &Path, id: i64, image: &Image) -> Result<()> {
 }
 #[cfg(test)]
 fn interruption(point: u8) {
-    if std::env::var("WITCHUP_CLEANUP_FAULT")
+    if crate::names::env_var("WUMODE_CLEANUP_FAULT", "WITCHUP_CLEANUP_FAULT")
         .ok()
         .and_then(|v| v.parse::<u8>().ok())
         == Some(point)
@@ -853,7 +853,7 @@ mod recovery_tests {
         let dir = std::env::current_dir()?;
         let root = dir.join("files");
         let db = dir.join("state");
-        if std::env::var_os("WITCHUP_CLEANUP_FAULT").is_none() {
+        if crate::names::env_var_os("WUMODE_CLEANUP_FAULT", "WITCHUP_CLEANUP_FAULT").is_none() {
             return Err("missing test scope".into());
         }
         fs::create_dir(&root)?;
@@ -870,7 +870,7 @@ mod recovery_tests {
         let preview = Preview::inspect(&db, &root, run.id)?;
         let id = preview.apply(&db, &image, &preview.rows[0])?;
         if matches!(
-            std::env::var("WITCHUP_CLEANUP_FAULT").as_deref(),
+            crate::names::env_var("WUMODE_CLEANUP_FAULT", "WITCHUP_CLEANUP_FAULT").as_deref(),
             Ok("5" | "6")
         ) {
             Disposal::review(&db, &root, id, Mode::Held)?.confirmed(&image, || true)?;
@@ -895,7 +895,7 @@ mod recovery_tests {
                 ])
                 .current_dir(scope.path())
                 .env_remove("DEEPSEEK_API_KEY")
-                .env("WITCHUP_CLEANUP_FAULT", point.to_string())
+                .env("WUMODE_CLEANUP_FAULT", point.to_string())
                 .status()?;
             assert_eq!(status.code(), Some(60 + point));
             crate::recover(&dir)?;
@@ -941,7 +941,7 @@ mod recovery_tests {
             assert!(!serde_json::to_string(&after.audit)?.contains("sample.tmp"));
             assert!(restore(&dir, &root, held.id, &image).is_err());
             assert_eq!(fs::read(path)?, b"known");
-            assert_eq!(fs::read_dir(root.join(".witchup-vault-hold"))?.count(), 0);
+            assert_eq!(fs::read_dir(root.join(".wumode-vault-hold"))?.count(), 0);
         }
         Ok(())
     }

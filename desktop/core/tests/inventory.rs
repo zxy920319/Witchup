@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::fs;
-use witchup_core::{Grant, Image, Result, history, page, recover, scan};
+use wumode_core::{Grant, Image, Result, history, page, recover, scan};
 fn image() -> Image {
     let path = std::env::current_exe()
         .unwrap()
@@ -8,7 +8,7 @@ fn image() -> Image {
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
         .unwrap()
         .join("WuMode-File-Worker.exe");
-    let digest = Sha256::digest(fs::read(&path).expect("build witchup-file-worker first")).into();
+    let digest = Sha256::digest(fs::read(&path).expect("build wumode-file-worker first")).into();
     Image { path, digest }
 }
 #[test]
@@ -30,7 +30,7 @@ fn space_map_uses_literal_directories_and_totals_before_pagination() -> Result<(
     let first = scan(dir, &image(), &grant()?, |_| {})?;
     assert!(!history(dir)?[0].content_check);
     let query = |prefix: &str, filter: &str, models: bool, offset| {
-        witchup_core::space_page(dir, first.id, prefix, filter, models, offset)
+        wumode_core::space_page(dir, first.id, prefix, filter, models, offset)
     };
     let top = query("", "", false, 0)?;
     assert_eq!(top.len(), 51);
@@ -63,7 +63,7 @@ fn model_list_and_space_map_count_identical_candidates() -> Result<()> {
     fs::File::create(blobs.join("payload"))?.set_len(1024 * 1024 + 1)?;
     for name in [
         "file.part",
-        "demo.gguf.witchup-vault-disabled",
+        "demo.gguf.wumode-vault-disabled",
         "name-q4_k_m.gguf",
         "skip.txt",
     ] {
@@ -76,8 +76,8 @@ fn model_list_and_space_map_count_identical_candidates() -> Result<()> {
         |_| {},
     )?
     .id;
-    let items = witchup_core::model_page(dir, id, "", 0)?;
-    let groups = witchup_core::space_page(dir, id, "", "", true, 0)?;
+    let items = wumode_core::model_page(dir, id, "", 0)?;
+    let groups = wumode_core::space_page(dir, id, "", "", true, 0)?;
     assert_eq!((items.len(), groups.len()), (4, 4));
     for kind in ["model", "model_blob", "model_disabled", "model_partial"] {
         assert!(items.iter().any(|i| i.category == kind));
@@ -89,7 +89,7 @@ fn model_list_and_space_map_count_identical_candidates() -> Result<()> {
     );
     assert_eq!(groups[0].total, items.iter().map(|i| i.bytes).sum::<u64>());
     assert_eq!(
-        witchup_core::space_page(dir, id, "blobs", "", true, 0)?[0].name,
+        wumode_core::space_page(dir, id, "blobs", "", true, 0)?[0].name,
         "payload"
     );
     Ok(())
@@ -114,16 +114,16 @@ fn models_are_scoped_and_filtered_before_paging() -> Result<()> {
             .iter()
             .all(|i| i.category != "model")
     );
-    let models = witchup_core::model_page(dir, first.id, "", 0)?;
+    let models = wumode_core::model_page(dir, first.id, "", 0)?;
     assert_eq!(models.len(), 51);
     assert!(models.iter().all(|i| i.category == "model"));
-    assert_eq!(witchup_core::model_page(dir, first.id, "", 50)?.len(), 2);
+    assert_eq!(wumode_core::model_page(dir, first.id, "", 50)?.len(), 2);
     assert_eq!(
-        witchup_core::model_page(dir, first.id, "fixture-21", 0)?.len(),
+        wumode_core::model_page(dir, first.id, "fixture-21", 0)?.len(),
         1
     );
     scan(dir, &image(), &grant()?, |_| {})?;
-    assert!(witchup_core::model_page(dir, first.id, "", 0).is_err());
+    assert!(wumode_core::model_page(dir, first.id, "", 0).is_err());
     Ok(())
 }
 #[test]
@@ -240,7 +240,7 @@ fn reconcile_changes_only_inside_the_grant() -> Result<()> {
     let grant = Grant::local(root, &[root.join("ignored")], true)?;
     let mut first = None;
     let mut changed = false;
-    let end = witchup_core::scan_reconciled(state.path(), &image(), &grant, |s| {
+    let end = wumode_core::scan_reconciled(state.path(), &image(), &grant, |s| {
         if *first.get_or_insert(s.id) != s.id && !changed {
             fs::write(root.join("changed/item"), b"after!").unwrap();
             changed = true;
@@ -257,7 +257,7 @@ fn reconcile_changes_only_inside_the_grant() -> Result<()> {
     assert_eq!(history(state.path())?[0].reused, 1);
     let start = first.unwrap() + 2;
     assert!(
-        witchup_core::scan_reconciled(state.path(), &image(), &grant, |s| {
+        wumode_core::scan_reconciled(state.path(), &image(), &grant, |s| {
             if s.id > start {
                 grant.revoke()
             }
@@ -302,12 +302,12 @@ fn offline_entry_does_not_replace_checkpoint() -> Result<()> {
     let h = history(state.path())?;
     assert_eq!((&*h[0].status, h[1].id), ("partial", baseline.id));
     assert_eq!(page(state.path(), partial.id, "", 0)?[0].path, "online");
-    let rows = witchup_core::space_page(state.path(), partial.id, "", "", false, 0)?;
+    let rows = wumode_core::space_page(state.path(), partial.id, "", "", false, 0)?;
     assert_eq!(
         (rows.len(), rows[0].name.as_str(), rows[0].total),
         (1, "online", partial.bytes)
     );
-    assert!(witchup_core::space_page(state.path(), baseline.id, "", "", false, 0).is_err());
+    assert!(wumode_core::space_page(state.path(), baseline.id, "", "", false, 0).is_err());
     let delta = run()?.change.unwrap();
     assert_eq!((delta.added, delta.removed), (0, 0));
     Ok(())
@@ -321,9 +321,9 @@ fn reconciliation_dispatches_only_for_misses() -> Result<()> {
     }
     let dir = state.path();
     let grant = Grant::local(root.path(), &[], true)?;
-    let end = witchup_core::scan_reconciled(dir, &image(), &grant, |_| {})?;
+    let end = wumode_core::scan_reconciled(dir, &image(), &grant, |_| {})?;
     assert_eq!((end.files, end.reused, end.bytes), (65, 65, 260));
-    let c = rusqlite::Connection::open(dir.join("witchup.db"))?;
+    let c = rusqlite::Connection::open(dir.join("wumode.db"))?;
     let pid = |id: i64| {
         c.query_row("SELECT pid FROM scans WHERE id=?", [id], |r| {
             r.get::<_, Option<i64>>(0)
@@ -333,7 +333,7 @@ fn reconciliation_dispatches_only_for_misses() -> Result<()> {
     let first = history(dir)?;
     assert_eq!(first[0].allocated, first[1].allocated);
     let mut dirty = false;
-    let miss = witchup_core::scan_reconciled(dir, &image(), &grant, |s| {
+    let miss = wumode_core::scan_reconciled(dir, &image(), &grant, |s| {
         if s.id == end.id + 2 && !dirty {
             fs::write(root.path().join("0"), b"edit").unwrap();
             dirty = true;
@@ -346,9 +346,9 @@ fn reconciliation_dispatches_only_for_misses() -> Result<()> {
 
 fn duplicate_check(
     dir: &std::path::Path,
-    q: &witchup_core::duplicates::Filter,
-) -> Result<witchup_core::duplicates::Report> {
-    witchup_core::duplicates::check(dir, &image(), q, Default::default(), |_| true, |_| {})?
+    q: &wumode_core::duplicates::Filter,
+) -> Result<wumode_core::duplicates::Report> {
+    wumode_core::duplicates::check(dir, &image(), q, Default::default(), |_| true, |_| {})?
         .ok_or("cancelled".into())
 }
 #[test]
@@ -357,7 +357,7 @@ fn quick_duplicate_check_reads_only_scoped_equal_sizes_and_revalidates() -> Resu
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    use witchup_core::duplicates::{Filter, check};
+    use wumode_core::duplicates::{Filter, check};
     let db = tempfile::tempdir()?;
     let dir = db.path();
     recover(dir)?;
@@ -486,7 +486,7 @@ fn duplicate_check_cross_drive() -> Result<()> {
 }
 
 fn duplicate_pages(dir: &std::path::Path, a: &std::path::Path, b: &std::path::Path) -> Result<()> {
-    use witchup_core::duplicates::Filter;
+    use wumode_core::duplicates::Filter;
     for i in 0..53 {
         fs::write(
             if i % 2 == 0 { a } else { b }.join(format!("{i}.txt")),
@@ -522,7 +522,7 @@ fn duplicate_pages(dir: &std::path::Path, a: &std::path::Path, b: &std::path::Pa
 
 #[test]
 fn registered_project_scans_queries_reopens_and_rejects_replaced_root() -> Result<()> {
-    use witchup_core::{duplicates::Filter, projects::*, saved, tools::environment};
+    use wumode_core::{duplicates::Filter, projects::*, saved, tools::environment};
     let db = tempfile::tempdir()?;
     let dir = db.path();
     recover(dir)?;

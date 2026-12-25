@@ -49,7 +49,12 @@ fn fingerprint(root: &Path) -> Result<String> {
     hash.update(b"witchup-cold-databases-v1");
     hash.update(serde_json::to_vec(root)?);
     let mut absent = Vec::new();
-    for db in ["witchup.db", "inventory.db"] {
+    let control = if root.join(crate::names::DB_NAME).exists() {
+        crate::names::DB_NAME
+    } else {
+        crate::names::LEGACY_DB_NAME
+    };
+    for db in [control, "inventory.db"] {
         let mut present = false;
         for suffix in ["", "-wal", "-journal"] {
             let name = format!("{db}{suffix}");
@@ -57,7 +62,7 @@ fn fingerprint(root: &Path) -> Result<String> {
             hash.update(name.as_bytes());
             let mut file = match scan::open(&path, false) {
                 Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != "witchup.db" => {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != control => {
                     absent.push(path);
                     hash.update([0]);
                     continue;

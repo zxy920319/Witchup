@@ -4,7 +4,7 @@ use std::{
     io::Write,
     time::{Duration, Instant},
 };
-use witchup_core::{
+use wumode_core::{
     Result,
     coordinator::{Event, Ledger},
     delegation::*,
@@ -14,7 +14,7 @@ use witchup_core::{
 #[ignore = "requires the matching disposable Hub matrix"]
 fn reconnect_after_missing_responses() -> Result<()> {
     let exchange = std::path::PathBuf::from(
-        std::env::var_os("WITCHUP_TEST_EXCHANGE").ok_or("missing exchange")?,
+        wumode_core::names::env_var_os("WUMODE_TEST_EXCHANGE", "WITCHUP_TEST_EXCHANGE").ok_or("missing exchange")?,
     );
     let send = |name: &str, data: Vec<u8>| -> Result<()> {
         let part = exchange.join(format!("{name}.part"));
@@ -60,8 +60,8 @@ fn reconnect_after_missing_responses() -> Result<()> {
     drop(desk);
     drop(ledger);
     assert!(!permit.valid());
-    witchup_core::recover(dir)?;
-    witchup_core::recover(dir)?;
+    wumode_core::recover(dir)?;
+    wumode_core::recover(dir)?;
     let mut ledger = Ledger::open(dir)?;
     let mut desk = Desktop::open(dir, target)?;
     assert_eq!(desk.recovery_request(&ledger)?, req);
@@ -84,7 +84,7 @@ fn reconnect_after_missing_responses() -> Result<()> {
         desk.acknowledge(&ledger, &req, &ack)?;
     }
     assert!(desk.pending(&ledger, &req)?.is_empty());
-    let db = rusqlite::Connection::open(dir.join("witchup.db"))?;
+    let db = rusqlite::Connection::open(dir.join("wumode.db"))?;
     let count: i64 = db.query_row(
         "SELECT count(*) FROM turns WHERE execution=? AND request=? AND phase='unknown'",
         rusqlite::params![target.execution, req.request],

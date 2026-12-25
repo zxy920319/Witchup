@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use witchup_core::{
+use wumode_core::{
     reports::{
         self, Period,
         plan::{self, Config, DAY, Id, Rule},
@@ -50,7 +50,7 @@ pub(super) struct Plan {
 }
 pub(super) struct Outcome(
     Rule,
-    witchup_core::Result<(Option<reports::Growth>, Option<String>)>,
+    wumode_core::Result<(Option<reports::Growth>, Option<String>)>,
 );
 pub(super) fn evaluate(dir: &std::path::Path, rule: Rule, scan: i64) -> Outcome {
     let result = (|| {
@@ -248,7 +248,7 @@ pub fn timer(app: AppHandle, d: Arc<Desktop>) {
                 (active && !j.patrol.snoozed(), level, summary)
             };
             if badge != active
-                && let Some(tray) = app.tray_by_id("witchup")
+                && let Some(tray) = app.tray_by_id("wumode")
             {
                 let _ = tray.set_tooltip(Some(if active {
                     "WuMode · 有空间提醒"
@@ -434,7 +434,7 @@ fn tick_ready(d: &Arc<Desktop>, idle: bool) {
             delayed |= decision.delayed;
             continue;
         }
-        let start = || -> witchup_core::Result<()> {
+        let start = || -> wumode_core::Result<()> {
             let image = worker_image()?;
             let grant = saved::authorize(&d.dir, id, false, |_| true)?.background();
             run_selected(
@@ -512,7 +512,7 @@ pub async fn patrol_files(
             return Err("窗口不可用".into());
         }
         matched(&d, scan)?;
-        let rows = witchup_core::growing_files(&d.dir, scan).map_err(|_| "扫描明细已过期")?;
+        let rows = wumode_core::growing_files(&d.dir, scan).map_err(|_| "扫描明细已过期")?;
         matched(&d, scan)?;
         Ok(rows)
     })
@@ -748,8 +748,8 @@ fn run(
 #[cfg(all(test, feature = "smoke"))]
 #[test]
 #[ignore = "interactive Explorer selection of one generated report"]
-fn interactive_report_selection() -> witchup_core::Result<()> {
-    if std::env::var("WITCHUP_SHELL_FIXTURE").as_deref() != Ok("temporary-report-and-settings") {
+fn interactive_report_selection() -> wumode_core::Result<()> {
+    if wumode_core::names::env_var("WUMODE_SHELL_FIXTURE", "WITCHUP_SHELL_FIXTURE").as_deref() != Ok("temporary-report-and-settings") {
         return Err("explicit selection required".into());
     }
     let temp = tempfile::Builder::new()

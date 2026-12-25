@@ -5,7 +5,7 @@ use std::{
     path::Path,
     process::Command,
 };
-use witchup_core::{
+use wumode_core::{
     Result,
     review::{GitFacts, Selection},
 };
@@ -245,7 +245,7 @@ fn metadata_only_after_completion() -> Result<()> {
     assert_eq!(nested.estimate(dir, || true)?.candidates, 0);
     fs::remove_file(cache.join(".git"))?;
     assert!(scope.estimate(dir, || false).is_err());
-    witchup_core::cleanup::add(dir, &modules, "protect")?;
+    wumode_core::cleanup::add(dir, &modules, "protect")?;
     assert_eq!(scope.estimate(dir, || true)?.dependencies, 15);
     assert_eq!(fs::read(modules.join("file"))?, b"data");
     Ok(())
@@ -258,7 +258,7 @@ fn reversible_dependencies() -> Result<()> {
         .unwrap()
         .join("WuMode-File-Worker.exe");
     use sha2::{Digest, Sha256};
-    let image = witchup_core::Image {
+    let image = wumode_core::Image {
         digest: Sha256::digest(fs::read(&path)?).into(),
         path,
     };
@@ -296,7 +296,7 @@ fn reversible_dependencies() -> Result<()> {
     ] {
         let scope = Selection::finished(root, true)?;
         let dep = root.join(folder);
-        let held = root.join(format!(".witchup-held-{tool}")).join("payload");
+        let held = root.join(format!(".wumode-held-{tool}")).join("payload");
         let plan = |restore| scope.dependencies(&main, dir, &image, tool, restore, &|| true);
         fs::write(root.join(a), "manifest")?;
         fs::write(root.join(b), "lock")?;
@@ -406,7 +406,7 @@ fn offline_dependencies() -> Result<()> {
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
         .unwrap()
         .join("WuMode-File-Worker.exe");
-    let image = witchup_core::Image {
+    let image = wumode_core::Image {
         digest: Sha256::digest(fs::read(&path)?).into(),
         path,
     };
@@ -551,7 +551,7 @@ fn compact_verified_hold_only() -> Result<()> {
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
         .unwrap()
         .join("WuMode-File-Worker.exe");
-    let image = witchup_core::Image {
+    let image = wumode_core::Image {
         digest: Sha256::digest(fs::read(&path)?).into(),
         path,
     };
@@ -582,7 +582,7 @@ fn compact_verified_hold_only() -> Result<()> {
         before.compression_candidate(true).unwrap().0,
         Path::new(".venv/large.bin")
     );
-    let held = root.join(".witchup-held-uv/payload/large.bin");
+    let held = root.join(".wumode-held-uv/payload/large.bin");
     let late = cache.path().join("late");
     fs::hard_link(&held, &late)?;
     assert!(before.change_compression(true, &|| true).is_err());

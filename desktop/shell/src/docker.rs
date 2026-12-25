@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use witchup_core::tools::docker::{Inventory, inventory};
+use wumode_core::tools::docker::{Inventory, inventory};
 #[derive(Default)]
 pub(super) struct Session {
     next: AtomicU64,

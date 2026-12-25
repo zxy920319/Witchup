@@ -3,7 +3,7 @@
 use super::*;
 #[path = "weight_recovery.rs"]
 pub mod recovery;
-const SUFFIX: &str = ".witchup-vault-disabled";
+const SUFFIX: &str = ".wumode-vault-disabled";
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -175,8 +175,7 @@ impl Target<'_> {
         }
         let row = proof(dir, run, entry)?;
         let name = &row.relative;
-        let base = name
-            .strip_suffix(SUFFIX)
+        let base = crate::names::strip_vault_disabled(name)
             .or_else(|| name.strip_suffix(".disksense-disabled"));
         if name.contains('\\')
             || base.is_some() != matches!(action, Action::Enable)
@@ -386,7 +385,7 @@ fn weight_round_trip() -> Result<()> {
     restore(dir, root, id, image)?;
     assert_eq!(file_id()?, registered_id);
     assert_eq!(fs::read(&original)?, b"fixture-weight");
-    fs::remove_dir(root.join(".witchup-vault-hold"))?;
+    fs::remove_dir(root.join(".wumode-vault-hold"))?;
     let again = current()?;
     assert!(again.apply(register(), |_| true, || true)?);
     assert!(again.apply(hold(), |_| true, || true)?);

@@ -1,3 +1,3 @@
 fn main() {
-    std::process::exit(witchup_core::update::run());
+    std::process::exit(wumode_core::update::run());
 }

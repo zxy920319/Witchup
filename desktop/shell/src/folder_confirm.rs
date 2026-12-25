@@ -4,7 +4,7 @@ use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 const LIST: i32 = 101;
 
 fn lines(names: &[String]) -> Result<Vec<u16>, String> {
-    if !(1..=witchup_core::saved::MAX_CHOICES).contains(&names.len())
+    if !(1..=wumode_core::saved::MAX_CHOICES).contains(&names.len())
         || names.iter().any(|name| {
             name.is_empty()
                 || name.encode_utf16().count() > 1400

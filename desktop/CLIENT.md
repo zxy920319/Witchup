@@ -4,7 +4,7 @@
 
 1. 使用已配对的 WuMode 和带有项目执行权限的统一 Client 设备。在「设置 → 设备连接」选择开发仓库并核对授权。首版只支持一个本机仓库。仓库根目录需要有独立的 .git 目录，origin 为 Hub 登记的 GitHub HTTPS 地址，HEAD 与本机 origin 下的整合分支一致。先确认该分支已更新。
 2. 在手机 Hub 打开已准备、无未满足依赖且尚未分配的待办叶子票，选这台电脑和 Codex，确认派发。代码票需预先登记未占用的 codex/ 工作分支。排队时可取消。
-3. 在原票「执行进度」看轮次和结果。电脑使用本机 Codex 登录，在仓库 .witchup/worktrees 下的独立工作树执行。工单、关联要求和代码上下文会交给 Codex。只处理能完整读取的短任务，首轮输入上限 64 KiB。
+3. 在原票「执行进度」看轮次和结果。电脑使用本机 Codex 登录，在仓库 .wumode/worktrees 下的独立工作树执行。工单、关联要求和代码上下文会交给 Codex。只处理能完整读取的短任务，首轮输入上限 64 KiB。
 4. Codex 明确返回还有工作时自动续接同一会话。需要决定、连续两轮无新变化、达到六轮或超时时停下。无法核实状态时先核对原执行和工作树，不重复派发。执行结果先交回原票。到「任务中心 → 进行中」看轮次，进入「需处理」核对交付，展开详情看工作树、分支和变更文件。未收到回执时保留本机结果，先核对原执行。
 5. 代码票的收尾由获授权的交付 Agent 负责。核对 diff、测试与每项 AC，经授权提交并走 PR。核实合入目标和交付计划后提交 complete，再回读工单状态与证据。没有合并证据时保持待交付。不要自动发布或删除工作树。
 6. 对仅需合入 main、不发布的单仓代码叶子票，交付 Agent 可在当前已接续的执行使用 PowerShell 7 的 `desktop/client/complete-development.ps1`。传入核对过的 Project、Device、Ticket、Execution、Snapshot、Checkout、PullRequest、NoReleaseReason、Summary、Evidence 哈希表和本次 RequestId。Evidence 按 AC 编号提供实测证据并填写 goal.status、goal.result、goal.evidence、goal.gaps。脚本校验当前执行、干净工作树、PR head 和 main 包含关系，仅补空白交付计划，核对正式关票回执。响应不明时先查原请求，禁止盲重试。含结构化验收或额外发布计划时沿用项目完整交付流程。
@@ -42,7 +42,7 @@ $task = @{
 ./task.ps1 cancel @task
 ```
 
-脚本把控制句柄交给 Windows 当前用户的 DPAPI 加密后保存到本机 ClientOperations 目录，重新查询时不需要原始任务正文。相同操作编号重复提交会核对原计划摘要。不同正文或不同程序摘要会被拒绝。控制句柄只在原桌面进程有效，不能当作 Hub 的执行凭证。脚本既不会替换独立 Witchup CLI，也不会尝试重建失联的任务。
+脚本把控制句柄交给 Windows 当前用户的 DPAPI 加密后保存到本机 ClientOperations 目录，重新查询时不需要原始任务正文。相同操作编号重复提交会核对原计划摘要。不同正文或不同程序摘要会被拒绝。控制句柄只在原桌面进程有效，不能当作 Hub 的执行凭证。脚本既不会替换独立 WuMode CLI，也不会尝试重建失联的任务。
 
 原生启动器可在调试构建中启动新的 `WuMode.exe --desktop-schedule-client`，以管道捕获标准输出。标准输入首行为单个减号和 LF，随后是现有规范计划字节，写完关闭输入。仅使用已绑定的 Client。桌面保持运行，启动器从标准输出读取一行 JSON 后即可继续，不能等待桌面退出。若另一实例已占用桌面且没有返回句柄，视为不可用。
 

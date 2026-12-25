@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use witchup_core::explanation::{
+use wumode_core::explanation::{
     Assessment, Facts,
     local::{Conversation, Endpoint, Model, Purpose, Settings, settings, settings_for},
 };
@@ -262,14 +262,14 @@ pub async fn ticket_review(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     input: Option<String>,
-) -> Result<Vec<witchup_core::explanation::local::ticket::Record>, String> {
+) -> Result<Vec<wumode_core::explanation::local::ticket::Record>, String> {
     let d = state.inner().clone();
     if window.label() != "main" || !crate::product_enabled() {
         return Err("窗口不可用".into());
     }
     let generation = d.explain.rotate();
     tauri::async_runtime::spawn_blocking(move || {
-        use witchup_core::explanation::local::ticket;
+        use wumode_core::explanation::local::ticket;
         let valid = || d.explain.valid(&d, &window, generation);
         if !valid() {
             return Err("已停止".to_owned());

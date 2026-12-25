@@ -1,5 +1,5 @@
 fn main() {
-    if let Err(e) = witchup_core::mft::main_entry() {
+    if let Err(e) = wumode_core::mft::main_entry() {
         eprintln!("MFT unavailable: {e}");
         let code = e
             .downcast_ref::<std::io::Error>()

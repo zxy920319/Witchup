@@ -4,7 +4,6 @@ use super::*;
 use crate::{coordinator::Ledger, refresh::Refresh, tools::proposal::uuid};
 use std::io::{Read, Write};
 
-const SUFFIX: &str = ".witchup-parked";
 #[path = "checkout_removal.rs"]
 mod removal;
 pub use removal::CheckoutRemoval;
@@ -98,6 +97,9 @@ impl Selection {
     }
 }
 fn marker(token: &str) -> String {
+    format!("WuMode temporary hold {token}\n")
+}
+fn legacy_marker(token: &str) -> String {
     format!("Witchup temporary hold {token}\n")
 }
 fn lock_file(state: &Path, admin: &Path, token: &str) -> Result<File> {
@@ -109,7 +111,8 @@ fn lock_file(state: &Path, admin: &Path, token: &str) -> Result<File> {
         .open(&path)?;
     if f.metadata()?.file_attributes() & UNSAFE != 0
         || links(&f)? != 1
-        || f.metadata()?.len() != marker(token).len() as u64
+        || (f.metadata()?.len() != marker(token).len() as u64
+            && f.metadata()?.len() != legacy_marker(token).len() as u64)
     {
         return Err("foreign lock".into());
     }
@@ -121,7 +124,7 @@ fn lock_file(state: &Path, admin: &Path, token: &str) -> Result<File> {
         [token],
         |r| r.get(0),
     )?;
-    if id(&f)? != stored || text != marker(token) {
+    if id(&f)? != stored || (text != marker(token) && text != legacy_marker(token)) {
         return Err("foreign lock".into());
     }
     Ok(f)
@@ -278,7 +281,7 @@ impl Inspect<'_> {
                 continue;
             }
             if cleanup::blocked(Path::new(&name))
-                && !(nested && (name == "desktop" || name == ".witchup"))
+                && !(nested && (name == "desktop" || name == ".wumode" || name == ".witchup"))
             {
                 return Err("protected".into());
             }
@@ -346,7 +349,7 @@ impl<'a> TreeHold<'a> {
     ) -> Result<Self> {
         Self::prepare_manual_inner(selected, repo, state, image, live, allow_unmerged, false)
     }
-    /// A linked checkout inside .witchup/worktrees cannot be parked. Allow
+    /// A linked checkout inside .wumode/worktrees cannot be parked. Allow
     /// direct removal only after checking both Git indexes and registration.
     pub fn remove_registered(
         path: &Path,
@@ -358,7 +361,8 @@ impl<'a> TreeHold<'a> {
     ) -> Result<()> {
         let pins = local_directory(path)?;
         let root = path.canonicalize()?;
-        let nested = root.parent() == Some(repo.root.join(".witchup/worktrees").as_path());
+        let nested = root.parent() == Some(repo.root.join(".wumode/worktrees").as_path())
+            || root.parent() == Some(repo.root.join(".witchup/worktrees").as_path());
         let selected = if nested {
             if cleanup::blocked(Path::new(root.file_name().ok_or("missing")?)) {
                 return Err("protected".into());
@@ -385,18 +389,23 @@ impl<'a> TreeHold<'a> {
     ) -> Result<Self> {
         let path = &selected.root;
         let nested =
-            direct && path.parent() == Some(repo.root.join(".witchup/worktrees").as_path());
-        let parked = path.with_file_name(format!(
-            "{}{SUFFIX}",
-            path.file_name().and_then(|v| v.to_str()).ok_or("root")?
-        ));
+            direct
+                && (path.parent() == Some(repo.root.join(".wumode/worktrees").as_path())
+                    || path.parent() == Some(repo.root.join(".witchup/worktrees").as_path()));
+        let parked = crate::names::parked_path(path);
+        let legacy_parked = {
+            let mut held = path.as_os_str().to_os_string();
+            held.push(crate::names::LEGACY_PARKED_SUFFIX);
+            PathBuf::from(held)
+        };
         if !live()
             || (!nested && cleanup::blocked(path))
             || cleanup::blocked(&repo.root)
             || (!nested && path.starts_with(&repo.root))
             || repo.root.starts_with(path)
             || !absent(&parked)
-            || path.to_string_lossy().ends_with(SUFFIX)
+            || !absent(&legacy_parked)
+            || crate::names::is_parked(&path.to_string_lossy())
         {
             return Err("unsupported".into());
         }
@@ -457,20 +466,20 @@ impl<'a> TreeHold<'a> {
     ) -> Result<Self> {
         let path = &selected.root;
         let name = path.file_name().and_then(|n| n.to_str()).ok_or("root")?;
-        let original = path.with_file_name(name.strip_suffix(SUFFIX).unwrap_or(name));
-        let parked = original.with_file_name(format!(
-            "{}{SUFFIX}",
-            original
-                .file_name()
-                .and_then(|v| v.to_str())
-                .ok_or("root")?
-        ));
+        let original = path.with_file_name(crate::names::strip_parked_suffix(name));
+        let parked = if crate::names::is_parked(name) {
+            path.clone()
+        } else {
+            crate::names::parked_path(&original)
+        };
         if !live()
             || (!nested && (cleanup::blocked(path) || cleanup::blocked(&original)))
             || (nested
                 && (path != &original
                     || evidence.is_none()
                     || path.parent()
+                        != Some(repo.root.join(".wumode").join("worktrees").as_path())
+                    && path.parent()
                         != Some(repo.root.join(".witchup").join("worktrees").as_path())))
             || path == &repo.root
             || repo.root.starts_with(path)

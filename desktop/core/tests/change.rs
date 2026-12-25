@@ -12,11 +12,11 @@ use std::{
     process::Command,
 };
 use windows_sys::Win32::Storage::FileSystem::*;
-use witchup_core::{
+use wumode_core::{
     Result,
     coordinator::{Admission, Baseline, Event, Intent, Ledger},
 };
-use witchup_file_worker::Launch;
+use wumode_file_worker::Launch;
 fn hash(b: impl AsRef<[u8]>) -> [u8; 32] {
     Sha256::digest(b).into()
 }

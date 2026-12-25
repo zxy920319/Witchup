@@ -383,7 +383,7 @@ it("offers a voluntary Star only after a successful deletion, once across visits
   expect(w.find(".star-note").exists()).toBe(false);
   await click("删除工作树");
   expect(w.get(".star-note").text()).toContain("GitHub Star");
-  expect(call).not.toHaveBeenCalledWith("open_witchup_repository");
+  expect(call).not.toHaveBeenCalledWith("open_wumode_repository");
   await click("关闭提示");
   expect(w.find(".star-note").exists()).toBe(false);
   w.unmount();
@@ -405,7 +405,7 @@ it.each([0, 1])(
     expect(w.find(".star-note").exists()).toBe(removed > 0);
     if (removed) {
       await click("GitHub Star");
-      expect(call).toHaveBeenLastCalledWith("open_witchup_repository");
+      expect(call).toHaveBeenLastCalledWith("open_wumode_repository");
       expect(w.find(".star-note").exists()).toBe(false);
     }
     w.unmount();

@@ -22,7 +22,7 @@ CASES = {
     "other/latest.sft": 22,
     "other/test.ckpt": 23,
     "other/inflight.part": 24,
-    "other/pause.gguf.witchup-vault-disabled": 25,
+    "other/pause.gguf.wumode-vault-disabled": 25,
     "other/pause.pth.disksense-disabled": 26,
 }
 

@@ -77,7 +77,7 @@ pub(crate) fn fetch(
         let mut size = 4;
         unsafe {
             let session = handle(WinHttpOpen(
-                w!("Witchup-Models"),
+                w!("WuMode-Models"),
                 WINHTTP_ACCESS_TYPE_NO_PROXY,
                 null(),
                 null(),

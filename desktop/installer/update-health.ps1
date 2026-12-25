@@ -72,7 +72,8 @@ try {
     $worker=Invoke-Probe 'WuMode-File-Worker.exe' '--version'
     if ($hostReport.version -cne $Version -or $hostReport.worker -cne 'verified' -or
         $hostReport.protocol -cne 'WF01' -or !$hostReport.webview2 -or $hostReport.exit_code -ne 0 -or
-        $hostReport.tool_trust -cne 'not_granted' -or $worker -cne "witchup-file-worker $Version WF01") {
+        $hostReport.tool_trust -cne 'not_granted' -or
+        ($worker -cne "wumode-file-worker $Version WF01" -and $worker -cne "witchup-file-worker $Version WF01")) {
         throw 'Runtime and package disagree'
     }
     $checkReceiver = !$InternalSigned -and !$PreviousVersion

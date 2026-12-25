@@ -410,20 +410,20 @@ impl std::error::Error for InvalidClientSignature {}
 
 fn pinned_client(pins: &mut Pins) -> Result<std::path::PathBuf> {
     let (image, digest) = if cfg!(debug_assertions)
-        || (cfg!(feature = "local-rc") && option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256").is_none())
+        || (cfg!(feature = "local-rc") && crate::compat_option_env!("WUMODE_DESKTOP_RPC_V1_SHA256", "WITCHUP_DESKTOP_RPC_V1_SHA256").is_none())
     {
         (
-            std::env::current_exe()?.with_file_name("witchup-client.exe"),
-            option_env!("WITCHUP_CLIENT_SHA256"),
+            crate::names::client_image(std::env::current_exe()?.parent().ok_or("client")?),
+            crate::compat_option_env!("WUMODE_CLIENT_SHA256", "WITCHUP_CLIENT_SHA256"),
         )
     } else {
         (
-            profile()?.join(r".local\bin\witchup.exe"),
-            option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256"),
+            crate::names::cli_image(&profile()?),
+            crate::compat_option_env!("WUMODE_DESKTOP_RPC_V1_SHA256", "WITCHUP_DESKTOP_RPC_V1_SHA256"),
         )
     };
     let file = pins.file(&image, digest.ok_or("missing client protocol pin")?)?;
-    if !cfg!(debug_assertions) && option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256").is_some() {
+    if !cfg!(debug_assertions) && crate::compat_option_env!("WUMODE_DESKTOP_RPC_V1_SHA256", "WITCHUP_DESKTOP_RPC_V1_SHA256").is_some() {
         super::package::signed(&image, &file).map_err(|_| InvalidClientSignature)?;
     }
     Ok(image)
@@ -445,7 +445,7 @@ fn receiver_failure(error: &(dyn std::error::Error + 'static)) -> &'static str {
 }
 
 pub fn task_client_status() -> &'static str {
-    if !cfg!(debug_assertions) && option_env!("WITCHUP_DESKTOP_RPC_V1_SHA256").is_none() {
+    if !cfg!(debug_assertions) && crate::compat_option_env!("WUMODE_DESKTOP_RPC_V1_SHA256", "WITCHUP_DESKTOP_RPC_V1_SHA256").is_none() {
         return "RPC_PIN_MISSING";
     }
     match check_client() {

@@ -52,7 +52,7 @@ fn withdrawal_while_waiting_for_writer_keeps_receipt_pending() -> Result<()> {
         Accepted::New { .. }
     ));
     let ack = desktop.pending(&ledger, &req)?.remove(0);
-    let writer = Connection::open(dir.path().join("witchup.db"))?;
+    let writer = Connection::open(dir.path().join("wumode.db"))?;
     writer.execute_batch("BEGIN IMMEDIATE")?;
     WRITER.set(Some((writer, permit.clone())));
     ledger.0.busy_handler(Some(withdraw_on_contention))?;

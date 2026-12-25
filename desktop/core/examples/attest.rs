@@ -1,4 +1,4 @@
-use witchup_core::tools::{Tool, package::Package};
+use wumode_core::tools::{Tool, package::Package};
 fn main() {
     let mut failed = false;
     for t in [Tool::Codex, Tool::Dsh] {

@@ -3,7 +3,7 @@
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, Write};
-use witchup_core::{
+use wumode_core::{
     Result,
     coordinator::Ledger,
     delegation::{Capability, Desktop, Grant, Receipt, Request, Target},
@@ -64,7 +64,7 @@ fn main() -> Result<()> {
             }
             return execute(
                 &dir,
-                serde_json::from_str(&std::env::var("WITCHUP_LINK_TEST_TARGET")?)?,
+                serde_json::from_str(&wumode_core::names::env_var("WUMODE_LINK_TEST_TARGET", "WITCHUP_LINK_TEST_TARGET")?)?,
             );
         }
         _ => return Err("test mode required".into()),
@@ -78,7 +78,7 @@ fn main() -> Result<()> {
         .arg("--synthetic-worker")
         .current_dir(dir.path())
         .env(
-            "WITCHUP_LINK_TEST_TARGET",
+            "WUMODE_LINK_TEST_TARGET",
             serde_json::to_string(&(target, binding))?,
         )
         .status()?;

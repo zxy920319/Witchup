@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
-use witchup_file_worker::RuntimeProbe;
+use wumode_file_worker::RuntimeProbe;
 
 const LIMIT: usize = 256 * 1024;
 struct Channel {

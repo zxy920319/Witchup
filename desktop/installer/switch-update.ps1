@@ -24,7 +24,12 @@ if (![Environment]::Is64BitProcess -or $To -le $From -or
     throw 'Expected a newer three-part version and x64 PowerShell'
 }
 $root=(Resolve-Path -LiteralPath $Directory).Path
-$data=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'app.witchup.desktop.preview'
+$dataRoot=[Environment]::GetFolderPath('LocalApplicationData')
+$data=Join-Path $dataRoot 'app.wumode.desktop.preview'
+$legacyData=Join-Path $dataRoot 'app.witchup.desktop.preview'
+if (!(Test-Path -LiteralPath $data -PathType Container) -and (Test-Path -LiteralPath $legacyData -PathType Container)) {
+    $data=$legacyData
+}
 $marker=Join-Path $data 'update.pending'
 $manifest=Join-Path $root 'components.json'
 $exe=Join-Path $root 'WuMode.exe'
@@ -101,7 +106,8 @@ function Save-Record([string]$Path,$Body) {
 }
 Assert-LocalFolder $root
 Assert-LocalFolder $data
-if (!(Test-Path -LiteralPath (Join-Path $data 'witchup.db') -PathType Leaf)) { throw 'Missing desktop state' }
+if (!(Test-Path -LiteralPath (Join-Path $data 'wumode.db') -PathType Leaf) -and
+    !(Test-Path -LiteralPath (Join-Path $data 'witchup.db') -PathType Leaf)) { throw 'Missing desktop state' }
 $gate=[IO.File]::Open((Join-Path $data 'update.lock'),'Open','ReadWrite','None')
 try {
     $prior=Get-Content -LiteralPath $Baseline -Raw | ConvertFrom-Json

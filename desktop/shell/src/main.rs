@@ -11,16 +11,16 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
-use witchup_core::model_settings::{self, Preference, Saved, Use};
-use witchup_core::monitor::{Local, Reading};
-use witchup_core::tools::bridge::Observation;
-use witchup_core::{Grant, Image, Item, Summary, history, recover, scan};
+use wumode_core::model_settings::{self, Preference, Saved, Use};
+use wumode_core::monitor::{Local, Reading};
+use wumode_core::tools::bridge::Observation;
+use wumode_core::{Grant, Image, Item, Summary, history, recover, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
-fn worker_image() -> witchup_core::Result<Image> {
+fn worker_image() -> wumode_core::Result<Image> {
     let path = std::env::current_exe()?.with_file_name("WuMode-File-Worker.exe");
     let digest = PIN.ok_or("worker unavailable")?;
     match WORKER_CERT {
-        Some(cert) => witchup_core::tools::package::signed_worker(&path, digest, cert),
+        Some(cert) => wumode_core::tools::package::signed_worker(&path, digest, cert),
         None if cfg!(debug_assertions) => Ok(Image { path, digest }),
         None => Err("unsigned build".into()),
     }
@@ -57,13 +57,13 @@ struct Job {
     client_revoked: bool,
     binding_epoch: u64,
     inspecting: bool,
-    binding: Option<witchup_core::tools::bridge::Binding>,
-    pairing: Option<witchup_core::tools::bridge::Pairing>,
+    binding: Option<wumode_core::tools::bridge::Binding>,
+    pairing: Option<wumode_core::tools::bridge::Pairing>,
     batch: Vec<proposal::batch::Slot>,
     handoff_check: Option<Observation>,
-    schedule: Option<witchup_core::tools::proposal::Schedule>,
+    schedule: Option<wumode_core::tools::proposal::Schedule>,
     pairing_busy: bool,
-    service: witchup_core::service::Service,
+    service: wumode_core::service::Service,
     scan_job: service::Ticket,
     patrol: reports::Plan,
     binding_event: Option<proposal::BindingEvent>,
@@ -76,7 +76,7 @@ struct Job {
     scan_generation: u64,
     saved_root: Option<[u8; 16]>,
     pending_roots: Vec<[u8; 16]>,
-    model_lists: Vec<([u8; 16], witchup_core::saved::ModelList)>,
+    model_lists: Vec<([u8; 16], wumode_core::saved::ModelList)>,
     last: Option<Summary>,
     sequence: u64,
     paused: bool,
@@ -85,7 +85,7 @@ struct Job {
     failure: bool,
 }
 struct Desktop {
-    duplicate_report: Mutex<Option<(String, witchup_core::duplicates::Report)>>,
+    duplicate_report: Mutex<Option<(String, wumode_core::duplicates::Report)>>,
     tree_query: Mutex<()>,
     model_query: Mutex<()>,
     cpu_request: Mutex<Option<(u64, u32)>>,
@@ -103,7 +103,7 @@ struct Desktop {
     activity: activity::Tracker,
     explain: explain::Panel,
     app_generation: std::sync::atomic::AtomicU64,
-    candidates: Mutex<witchup_core::tools::Registry>,
+    candidates: Mutex<wumode_core::tools::Registry>,
     dir: PathBuf,
     job: Mutex<Job>,
 }
@@ -167,7 +167,7 @@ impl Job {
     fn finish_inspection(
         &mut self,
         epoch: u64,
-        result: (Observation, Option<witchup_core::tools::bridge::Pairing>),
+        result: (Observation, Option<wumode_core::tools::bridge::Pairing>),
     ) {
         self.inspecting = false;
         if !self.quitting && epoch == self.binding_epoch {
@@ -217,7 +217,7 @@ impl Job {
     }
 
     fn exit_notice(&self) -> Option<&'static str> {
-        use witchup_core::tools::proposal::Phase;
+        use wumode_core::tools::proposal::Phase;
         match self.card.as_ref().map(|card| card.phase) {
             Some(Phase::Unknown) => Some(
                 "受托任务结果尚未核实，无法确认进程是否已退出。退出会取消当前扫描并保留本机记录，不会停止外部工具。",
@@ -237,7 +237,7 @@ fn start_local(
     state: State<Arc<Desktop>>,
     window: tauri::WebviewWindow,
     revoked: tauri::ipc::Channel<u64>,
-    scope: witchup_core::monitor::Scope,
+    scope: wumode_core::monitor::Scope,
 ) -> Option<u64> {
     if window.label() != "main" || !window.is_visible().ok()? || state.job.lock().ok()?.quitting {
         return None;
@@ -264,7 +264,7 @@ async fn explain_cpu(
     window: tauri::WebviewWindow,
     generation: u64,
     request: u32,
-) -> Result<witchup_core::explanation::Assessment, &'static str> {
+) -> Result<wumode_core::explanation::Assessment, &'static str> {
     let desktop = app.state::<Arc<Desktop>>().inner().clone();
     if window.label() != "main" || !window.is_visible().unwrap_or(false) {
         return Err("changed");
@@ -320,7 +320,7 @@ async fn local_residents(
     app: AppHandle,
     window: tauri::WebviewWindow,
     generation: u64,
-) -> Result<witchup_core::monitor::ollama::Resident, &'static str> {
+) -> Result<wumode_core::monitor::ollama::Resident, &'static str> {
     let desktop = app.state::<Arc<Desktop>>().inner().clone();
     tauri::async_runtime::spawn_blocking(move ||{
         let _one=desktop.model_query.try_lock().map_err(|_|"busy")?;
@@ -329,7 +329,7 @@ async fn local_residents(
         if !active() || rfd::MessageDialog::new().set_title("本机模型状态")
             .set_description("仅本次读取 http://127.0.0.1:11434/api/ps，显示驻留模型名称。不会发送文件、问题或凭据。")
             .set_buttons(rfd::MessageButtons::OkCancel).show()!=rfd::MessageDialogResult::Ok{return Err("denied")}
-        witchup_core::monitor::ollama::read(active).ok_or("offline")
+        wumode_core::monitor::ollama::read(active).ok_or("offline")
     }).await.map_err(|_|"offline")?
 }
 #[tauri::command]
@@ -339,7 +339,7 @@ async fn system_timeline(
     generation: Option<u64>,
     local_after: u64,
     hub_after: u64,
-) -> Option<witchup_core::monitor::timeline::Timeline> {
+) -> Option<wumode_core::monitor::timeline::Timeline> {
     if window.label() != "main" || !window.is_visible().ok()? {
         return None;
     }
@@ -427,7 +427,7 @@ struct TreeReading {
     source: &'static str,
     generation: u64,
     #[serde(flatten)]
-    snapshot: witchup_core::monitor::tree::Snapshot,
+    snapshot: wumode_core::monitor::tree::Snapshot,
 }
 
 #[tauri::command]
@@ -446,7 +446,7 @@ async fn desktop_tree(
             return None;
         }
         // Never hold the grant lock during a system call.
-        let result = witchup_core::monitor::tree::snapshot()?;
+        let result = wumode_core::monitor::tree::snapshot()?;
         if desktop.monitor.lock().ok()?.active() != Some(generation) {
             return None;
         }
@@ -503,10 +503,10 @@ struct AccessStatus {
     sequence: u64,
     can_recheck: bool,
     check: Option<Observation>,
-    pairing: Option<witchup_core::tools::bridge::Pairing>,
+    pairing: Option<wumode_core::tools::bridge::Pairing>,
     scan: Option<u64>,
     hashing: bool,
-    monitor: Option<(u64, witchup_core::monitor::Scope)>,
+    monitor: Option<(u64, wumode_core::monitor::Scope)>,
 }
 
 #[tauri::command]
@@ -518,7 +518,7 @@ async fn optional_versions(window: tauri::WebviewWindow) -> Result<impl Serializ
     let result = tauri::async_runtime::spawn_blocking(|| {
         static CHECK: Mutex<()> = Mutex::new(());
         let _guard = CHECK.try_lock().map_err(|_| ())?;
-        Ok::<_, ()>(witchup_core::tools::bridge::installation::optional_versions())
+        Ok::<_, ()>(wumode_core::tools::bridge::installation::optional_versions())
     })
     .await
     .map_err(|_| ())??;
@@ -528,7 +528,7 @@ async fn optional_versions(window: tauri::WebviewWindow) -> Result<impl Serializ
 async fn preview_update(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<Desktop>>,
-) -> Result<Option<witchup_core::update::Preview>, ()> {
+) -> Result<Option<wumode_core::update::Preview>, ()> {
     let visible = || window.label() == "main" && window.is_visible().unwrap_or(false);
     if !visible() || VERIFIED.get() != Some(&true) {
         return Err(());
@@ -547,17 +547,17 @@ async fn preview_update(
     let dir = folder.path().to_owned();
     let data = state.dir.clone();
     let mut report = tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::update::preview(dir, env!("CARGO_PKG_VERSION"), pin, &data).map_err(|_| ())
+        wumode_core::update::preview(dir, env!("CARGO_PKG_VERSION"), pin, &data).map_err(|_| ())
     })
     .await
     .map_err(|_| ())??;
     augment_activity(&state, &mut report.activity);
     visible().then_some(Some(report)).ok_or(())
 }
-fn augment_activity(state: &Desktop, activity: &mut witchup_core::update::Activity) {
+fn augment_activity(state: &Desktop, activity: &mut wumode_core::update::Activity) {
     activity.holds |= state.cleanup.try_lock().is_err();
     if let Ok(job) = state.job.try_lock() {
-        use witchup_core::tools::proposal::Phase;
+        use wumode_core::tools::proposal::Phase;
         activity.scans |= job.grant.is_some() || job.duplicate.is_some();
         activity.transfers |= job.backup_review_stop.is_some();
         activity.delegations |= job.batch.iter().any(|slot| slot.busy());
@@ -578,7 +578,7 @@ fn augment_activity(state: &Desktop, activity: &mut witchup_core::update::Activi
 #[derive(Serialize)]
 struct DrainStatus {
     draining: bool,
-    activity: witchup_core::update::Activity,
+    activity: wumode_core::update::Activity,
 }
 #[tauri::command]
 async fn update_drain(
@@ -603,7 +603,7 @@ async fn update_drain(
     }
     let dir = state.dir.clone();
     let mut activity =
-        tauri::async_runtime::spawn_blocking(move || witchup_core::update::activity(&dir))
+        tauri::async_runtime::spawn_blocking(move || wumode_core::update::activity(&dir))
             .await
             .map_err(|_| ())?;
     augment_activity(&state, &mut activity);
@@ -627,7 +627,7 @@ async fn assistant_boards(window: tauri::WebviewWindow) -> Result<Vec<String>, (
         return Err(());
     }
     tauri::async_runtime::spawn_blocking(|| {
-        witchup_core::tools::bridge::assistant_boards().map_err(|_| ())
+        wumode_core::tools::bridge::assistant_boards().map_err(|_| ())
     })
     .await
     .map_err(|_| ())?
@@ -654,7 +654,7 @@ async fn development_history(
     }
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::model_settings::assistant::development_history(&dir, sync)
+        wumode_core::model_settings::assistant::development_history(&dir, sync)
     })
     .await
     .map_err(|_| "unavailable".to_string())?
@@ -687,7 +687,7 @@ async fn mobile_development(
         } else {
             None
         };
-        witchup_core::model_settings::assistant::development(&dir, &device, repo, |remote| {
+        wumode_core::model_settings::assistant::development(&dir, &device, repo, |remote| {
             rfd::MessageDialog::new()
                 .set_title("允许手机派发 Codex 任务？")
                 .set_description(format!(
@@ -765,7 +765,7 @@ async fn codex_available(window: tauri::WebviewWindow) -> Result<bool, ()> {
         return Err(());
     }
     tauri::async_runtime::spawn_blocking(|| {
-        witchup_core::tools::harness::codex_available().map_err(|_| ())
+        wumode_core::tools::harness::codex_available().map_err(|_| ())
     })
     .await
     .map_err(|_| ())?
@@ -776,7 +776,7 @@ async fn dsh_available(window: tauri::WebviewWindow) -> Result<bool, ()> {
         return Err(());
     }
     tauri::async_runtime::spawn_blocking(|| {
-        witchup_core::tools::harness::dsh_available().map_err(|_| ())
+        wumode_core::tools::harness::dsh_available().map_err(|_| ())
     })
     .await
     .map_err(|_| ())?
@@ -787,7 +787,7 @@ async fn agy_available(window: tauri::WebviewWindow) -> Result<bool, ()> {
         return Err(());
     }
     tauri::async_runtime::spawn_blocking(|| {
-        witchup_core::tools::harness::agy_available().map_err(|_| ())
+        wumode_core::tools::harness::agy_available().map_err(|_| ())
     })
     .await
     .map_err(|_| ())?
@@ -798,7 +798,7 @@ async fn grok_available(window: tauri::WebviewWindow) -> Result<bool, ()> {
         return Err(());
     }
     tauri::async_runtime::spawn_blocking(|| {
-        witchup_core::tools::harness::grok_available().map_err(|_| ())
+        wumode_core::tools::harness::grok_available().map_err(|_| ())
     })
     .await
     .map_err(|_| ())?
@@ -953,7 +953,7 @@ struct View {
     scan_generation: Option<u64>,
     capacity_notice: Option<String>,
     patrol_enabled: bool,
-    patrol_growth: Vec<witchup_core::reports::Growth>,
+    patrol_growth: Vec<wumode_core::reports::Growth>,
     patrol_message: Option<String>,
     patrol_trends: Vec<String>,
     patrol_persistent: bool,
@@ -962,7 +962,7 @@ struct View {
     model_batch: Option<u64>,
     batch: Vec<proposal::batch::Row>,
     handoff_check: Option<Observation>,
-    schedule: Option<witchup_core::tools::proposal::Schedule>,
+    schedule: Option<wumode_core::tools::proposal::Schedule>,
     pairing: bool,
     binding_event: Option<proposal::BindingEvent>,
     schedule_error: bool,
@@ -1024,7 +1024,7 @@ async fn scans(state: State<'_, Arc<Desktop>>) -> Result<Vec<Summary>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut rows = history(&dir).map_err(|_| "无法读取本机历史".to_owned())?;
-        if let Ok(Some(merged))=witchup_core::combined(&dir,&rows){rows.push(merged);}
+        if let Ok(Some(merged))=wumode_core::combined(&dir,&rows){rows.push(merged);}
         #[cfg(feature = "smoke")]
         if let Some(s) = rows.first().filter(|s| s.status == "interrupted") {
             smoke::INTERRUPTED_ID.store(s.id, std::sync::atomic::Ordering::Release);
@@ -1042,7 +1042,7 @@ async fn map_file(
 ) -> Result<Item, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::map_file(&dir, id, &path).map_err(|_| "文件索引已变化".to_string())
+        wumode_core::map_file(&dir, id, &path).map_err(|_| "文件索引已变化".to_string())
     })
     .await
     .map_err(|_| "无法读取文件".to_string())?
@@ -1051,7 +1051,7 @@ async fn map_file(
 async fn directory_changes(state: State<'_, Arc<Desktop>>, id: i64, root: String) -> Result<Vec<(String, i64)>, ()> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::directory_changes(&dir, id, &root).map_err(|_| ())
+        wumode_core::directory_changes(&dir, id, &root).map_err(|_| ())
     }).await.map_err(|_| ())?
 }
 #[tauri::command]
@@ -1064,10 +1064,10 @@ async fn space_map(
     duplicate_min: Option<u64>,
     archive: Option<bool>,
     offset: u32,
-) -> Result<Vec<witchup_core::SpaceEntry>, String> {
+) -> Result<Vec<wumode_core::SpaceEntry>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::space_query(
+        wumode_core::space_query(
             &dir, id, &prefix, &filter, models_only, offset, duplicate_min, archive.unwrap_or(false),
         )
             .map_err(|_| "空间索引不可用，请检查盘点记录".to_owned())
@@ -1087,7 +1087,7 @@ async fn results(
 ) -> Result<Vec<Item>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let rows = witchup_core::scoped_page(
+        let rows = wumode_core::scoped_page(
             &dir,
             id,
             &filter,
@@ -1112,10 +1112,10 @@ async fn folders(
     id: i64,
     prefix: String,
     offset: u32,
-) -> Result<Vec<witchup_core::Folder>, String> {
+) -> Result<Vec<wumode_core::Folder>, String> {
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        witchup_core::folders(&dir, id, &prefix, offset).map_err(|_| "目录汇总不可用".to_owned())
+        wumode_core::folders(&dir, id, &prefix, offset).map_err(|_| "目录汇总不可用".to_owned())
     })
     .await
     .map_err(|_| "读取中断")?
@@ -1228,7 +1228,7 @@ fn run_selected(
                 }
             };
             let res = if reconcile {
-                witchup_core::scan_reconciled(&desktop.dir, &image, &grant, progress)
+                wumode_core::scan_reconciled(&desktop.dir, &image, &grant, progress)
             } else {
                 scan(&desktop.dir, &image, &grant, progress)
             };
@@ -1242,7 +1242,7 @@ fn run_selected(
                 .and_then(|s| rule.map(|rule| reports::evaluate(&desktop.dir,rule,s.id)));
             let model_list = if collecting {
                 res.as_ref().ok().and_then(|s| {
-                    witchup_core::saved::ModelList::capture(&desktop.dir, &grant, s).ok()
+                    wumode_core::saved::ModelList::capture(&desktop.dir, &grant, s).ok()
                 })
             } else {
                 None
@@ -1278,7 +1278,7 @@ fn run_selected(
                 let dir = desktop.dir.clone();
                 let id = summary.id;
                 tauri::async_runtime::spawn_blocking(move || {
-                    let _ = witchup_core::space_page(&dir, id, "", "", false, 0);
+                    let _ = wumode_core::space_page(&dir, id, "", "", false, 0);
                 });
             }
             let stopped = !remaining.is_empty() && (!grant.active() || j.quitting || j.paused);
@@ -1423,7 +1423,7 @@ fn tray_action(app: &AppHandle, action: &str) {
         "scan" => {
             show(app);
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.eval("window.dispatchEvent(new Event('witchup-tray-scan'))");
+                let _ = window.eval("window.dispatchEvent(new Event('wumode-tray-scan'))");
             }
         }
         "cancel" => stop(&d),
@@ -1439,7 +1439,7 @@ fn tray_action(app: &AppHandle, action: &str) {
             j.paused = !j.paused;
             if j.paused {
                 if let Some(run) = &j.duplicate { run.stop(); }
-                let _ = witchup_core::tools::proposal::completion::pause(&d.dir);
+                let _ = wumode_core::tools::proposal::completion::pause(&d.dir);
                 d.local_task.stop();
             }
             for slot in &j.batch {
@@ -1523,7 +1523,7 @@ fn distribution_ready() -> bool {
     }
 }
 #[tauri::command]
-fn open_witchup_repository(window: tauri::WebviewWindow) -> Result<(), ()> {
+fn open_wumode_repository(window: tauri::WebviewWindow) -> Result<(), ()> {
     if !matches!(window.label(), "main" | "worktrees") || !window.is_visible().unwrap_or(false) {
         return Err(());
     }
@@ -1566,7 +1566,7 @@ fn sync_monitor_binding(state: &Arc<Desktop>) {
     });
     if let Some((epoch, broker, stop)) = start {
         let weak = Arc::downgrade(state);
-        tauri::async_runtime::spawn(witchup_core::monitor::mqtt::subscribe(
+        tauri::async_runtime::spawn(wumode_core::monitor::mqtt::subscribe(
             broker,
             stop,
             move |sample| {
@@ -1587,14 +1587,14 @@ fn product_enabled() -> bool {
 fn main() {
     // Diagnostic-only path must report a missing or damaged worker without launching it.
     if std::env::args_os().skip(1).eq(["--self-check"]) {
-        use witchup_core::distribution;
+        use wumode_core::distribution;
         let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
         let status = distribution::inspect(PIN);
         #[cfg(feature = "local-rc")]
         let status = match status {
             distribution::Status::Verified
                 if WORKER_CERT
-                    .and_then(|cert| witchup_core::tools::package::signed_desktop(cert).ok())
+                    .and_then(|cert| wumode_core::tools::package::signed_desktop(cert).ok())
                     .is_none() =>
             {
                 distribution::Status::UntrustedHost
@@ -1612,7 +1612,7 @@ fn main() {
     }
     #[cfg(feature = "local-rc")]
     let _identity = match WORKER_CERT
-        .and_then(|cert| witchup_core::tools::package::signed_desktop(cert).ok())
+        .and_then(|cert| wumode_core::tools::package::signed_desktop(cert).ok())
     {
         Some(pins) if worker_image().is_ok() => pins,
         _ => std::process::exit(86),
@@ -1625,14 +1625,14 @@ fn main() {
             86
         })
     }
-    let Ok(input) = witchup_core::tools::proposal::desktop_startup() else {
+    let Ok(input) = wumode_core::tools::proposal::desktop_startup() else {
         std::process::exit(2)
     };
     if std::env::args_os()
         .nth(1)
         .is_some_and(|v| v == "--local-task")
     {
-        use witchup_core::client::task::{self, Action};
+        use wumode_core::client::task::{self, Action};
         if std::env::args_os().len() != 3 {
             std::process::exit(2)
         }
@@ -1658,16 +1658,16 @@ fn main() {
         let Some(pid) = pid.filter(|p| *p > 0 && std::env::args_os().len() == 3) else {
             std::process::exit(2)
         };
-        std::process::exit(witchup_core::client::summary::run(pid));
+        std::process::exit(wumode_core::client::summary::run(pid));
     }
     if std::env::args_os().skip(1).eq(["--client-check"]) {
-        std::process::exit(witchup_core::tools::bridge::installation::run());
+        std::process::exit(wumode_core::tools::bridge::installation::run());
     }
     if std::env::args_os().skip(1).eq(["--update-check"]) {
-        std::process::exit(witchup_core::update::run());
+        std::process::exit(wumode_core::update::run());
     }
     if std::env::args_os().skip(1).eq(["--migration-preflight"]) {
-        std::process::exit(witchup_core::migration::preflight::run());
+        std::process::exit(wumode_core::migration::preflight::run());
     }
     if std::env::args_os().skip(1).eq(["--task-evidence"]) {
         std::process::exit(proposal::submit_evidence());
@@ -1687,7 +1687,7 @@ fn main() {
         .eq(["--desktop-schedule-client"])
         || std::env::args_os().skip(1).eq(["--recover-task"]);
     if info || task_host || attach.is_some() || !cfg!(debug_assertions) || cfg!(feature = "smoke") {
-        use witchup_core::distribution;
+        use wumode_core::distribution;
         let runtime = tauri::webview_version().ok().filter(|v| !v.is_empty());
         let status = distribution::inspect(PIN);
         if info || task_host || attach.is_some() {
@@ -1698,7 +1698,7 @@ fn main() {
             } else if runtime.is_none() {
                 "webview"
             } else {
-                match witchup_core::tools::proposal::task_client_status() {
+                match wumode_core::tools::proposal::task_client_status() {
                     "verified" => "ready",
                     failure => failure,
                 }
@@ -1724,7 +1724,7 @@ fn main() {
                 let Some(pid) = pid.filter(|p| *p > 0 && std::env::args_os().len() == 3) else {
                     std::process::exit(2)
                 };
-                std::process::exit(witchup_core::client::task::attach(pid, recover));
+                std::process::exit(wumode_core::client::task::attach(pid, recover));
             }
         }
         if runtime.is_none() {
@@ -1775,6 +1775,7 @@ fn main() {
             let dir = smoke::directory(&tmp).map_err(std::io::Error::other)?;
             #[cfg(not(feature = "smoke"))]
             let dir = app.path().app_local_data_dir()?;
+            wumode_core::names::migrate_app_data(&dir).map_err(std::io::Error::other)?;
             std::fs::create_dir_all(&dir)?;
             // Hold a shared startup gate until the app exits. The MSI coordinator
             // takes exclusive ownership before inspecting pending work. A lost
@@ -1795,7 +1796,7 @@ fn main() {
             }
             recover(&dir).map_err(std::io::Error::other)?;
             if task_host && std::env::args_os().skip(1).eq(["--recover-task"]) {
-                std::process::exit(witchup_core::client::task::recover(&dir));
+                std::process::exit(wumode_core::client::task::recover(&dir));
             }
             app.manage(Arc::new(choices::Index::default()));
             app.manage(Arc::new(choices::DetailIndex::default()));
@@ -1829,14 +1830,14 @@ fn main() {
             }
             let local = Arc::downgrade(app.state::<Arc<Desktop>>().inner());
             std::thread::spawn(move || {
-                use witchup_core::client::summary;
+                use wumode_core::client::summary;
                 summary::serve(|| Some(summary::reading(&local.upgrade()?.monitor)));
             });
             // Only a native launcher may select a scoped plan, never the WebView.
             let receiver_check = if !crate::product_enabled() || !distribution_ready() {
                 "distribution"
             } else {
-                witchup_core::tools::proposal::task_client_status()
+                wumode_core::tools::proposal::task_client_status()
             };
             let _ = RECEIVER_CHECK.set(receiver_check);
             if receiver_check == "verified" {
@@ -1866,7 +1867,7 @@ fn main() {
                     use std::io::Read;
                     let mut b = Vec::new();
                     let observed = if std::io::stdin().take(1537).read_to_end(&mut b).is_ok() {
-                        witchup_core::tools::bridge::observe_handoff(&b)
+                        wumode_core::tools::bridge::observe_handoff(&b)
                     } else {
                         Observation::Unavailable
                     };
@@ -1886,7 +1887,7 @@ fn main() {
                     use std::io::Read;
                     let mut b = Vec::new();
                     let binding = if std::io::stdin().take(1025).read_to_end(&mut b).is_ok() {
-                        witchup_core::tools::bridge::Binding::parse(&b).ok()
+                        wumode_core::tools::bridge::Binding::parse(&b).ok()
                     } else {
                         None
                     };
@@ -1921,7 +1922,7 @@ fn main() {
                 ],
             )?;
             app.manage(menu.clone());
-            TrayIconBuilder::with_id("witchup")
+            TrayIconBuilder::with_id("wumode")
                 .tooltip("WuMode")
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
@@ -2004,7 +2005,7 @@ fn main() {
             invalidate_binding,
             recheck_binding,
             revoke_monitor,
-            open_witchup_repository,
+            open_wumode_repository,
             quit_desktop,
             processes::read_processes,
             processes::process_action,

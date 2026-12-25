@@ -12,7 +12,7 @@ env = os.environ.copy()
 env.pop("DEEPSEEK_API_KEY", None)
 engine = ["docker", "--host", "npipe:////./pipe/docker_engine"]
 name = "wu-ledger-" + uuid.uuid4().hex
-cargo = ["cargo", "test", "--locked", "-p", "witchup-core", "--test", "hub_reconnect"]
+cargo = ["cargo", "test", "--locked", "-p", "wumode-core", "--test", "hub_reconnect"]
 
 
 def run(*args, cwd=root, **options):
@@ -42,11 +42,11 @@ def test(work):
                 time.sleep(1)
         else:
             raise TimeoutError("database unavailable")
-        command = [*engine, "exec", "-e", "WITCHUP_TEST_LEDGER=1", "-e",
-                   "WITCHUP_TEST_POSTGRES=postgres://postgres@127.0.0.1/postgres?sslmode=disable",
+        command = [*engine, "exec", "-e", "WUMODE_TEST_LEDGER=1", "-e",
+                   "WUMODE_TEST_POSTGRES=postgres://postgres@127.0.0.1/postgres?sslmode=disable",
                    name, "/tmp/core.test", "-test.run", "^TestDeviceTicketMatrix$",
                    "-test.v", "-test.timeout=150s"]
-        env["WITCHUP_TEST_EXCHANGE"] = str(exchange)
+        env["WUMODE_TEST_EXCHANGE"] = str(exchange)
         with sp.Popen(command, env=env) as hub:
             try:
                 run(*cargo, "--", "--ignored", "--nocapture", timeout=140)

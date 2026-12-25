@@ -6,7 +6,7 @@ use std::{
     io::{Read, Seek},
     process::{Command, Stdio},
 };
-use witchup_core::{Grant, Image, Result, page, recover, scan, scan_reconciled};
+use wumode_core::{Grant, Image, Result, page, recover, scan, scan_reconciled};
 
 fn inspect_fixture() -> Result<()> {
     use windows_sys::Win32::System::{
@@ -44,10 +44,10 @@ fn inspect_fixture() -> Result<()> {
     let interrupted = grant(true)?;
     assert!(scan(&state, &image, &interrupted, |_| interrupted.revoke()).is_err());
     recover(&state)?;
-    assert_eq!(witchup_core::history(&state)?[0].status, "cancelled");
+    assert_eq!(wumode_core::history(&state)?[0].status, "cancelled");
     let visible = page(&state, run.id, "", 0)?;
     assert_eq!(visible.len(), 1);
-    let mut monitor = witchup_core::monitor::Local::default();
+    let mut monitor = wumode_core::monitor::Local::default();
     let id = monitor.start_with(Default::default());
     assert!(monitor.read(id).is_some());
     monitor.end(id);
@@ -83,7 +83,7 @@ fn marker() -> Result<String> {
 
 #[test]
 fn excluded_markers_stay_out_of_scanner_dump() -> Result<()> {
-    if std::env::var_os("WITCHUP_SYNTHETIC_DUMP_CHILD").is_some() {
+    if wumode_core::names::env_var_os("WUMODE_SYNTHETIC_DUMP_CHILD", "WITCHUP_SYNTHETIC_DUMP_CHILD").is_some() {
         return inspect_fixture();
     }
     let fixture = tempfile::Builder::new()
@@ -130,7 +130,7 @@ fn excluded_markers_stay_out_of_scanner_dump() -> Result<()> {
         .env("LOCALAPPDATA", fixture.path())
         .env("APPDATA", fixture.path())
         .env("TMP", fixture.path())
-        .env("WITCHUP_SYNTHETIC_DUMP_CHILD", "1")
+        .env("WUMODE_SYNTHETIC_DUMP_CHILD", "1")
         .stdin(Stdio::from(dump.try_clone()?))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

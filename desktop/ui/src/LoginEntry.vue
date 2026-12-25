@@ -74,7 +74,7 @@ async function check(enable: boolean | null, repair = false) {
 const protocol = ref("");
 const outcomes: Record<string, string> = {
   missing: "未启用。你也可以在 Hub 复制命令，粘贴到终端运行。",
-  verified: "已启用，Windows 会将工单链接交给本机 Witchup 客户端。",
+  verified: "已启用，Windows 会将工单链接交给本机 WuMode 客户端。",
   conflict: "目标陈旧或注册冲突，已保留原项",
 };
 async function uri(register = false) {

@@ -134,7 +134,8 @@ pub struct Item {
     pub group_id: Option<i64>,
 }
 pub(crate) fn control(dir: &Path) -> Result<Connection> {
-    let c = Connection::open(dir.join("witchup.db"))?;
+    crate::names::migrate_db(dir)?;
+    let c = Connection::open(crate::names::db_path(dir))?;
     c.busy_timeout(std::time::Duration::from_secs(2))?;
     c.execute_batch("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS file_preferences(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('keep','important','mute','later30','later90')),identity BLOB NOT NULL,expires INTEGER);
@@ -270,6 +271,7 @@ pub fn history(dir: &Path) -> Result<Vec<Summary>> {
 }
 /// Run once, after acquiring the single-instance lock. Never relaunch old work.
 pub fn recover(dir: &Path) -> Result<()> {
+    crate::names::migrate_app_data(dir)?;
     crate::coordinator::Ledger::open(dir)?.interrupt_unfinished()?;
     let c = control(dir)?;
     c.execute(
@@ -887,13 +889,13 @@ INSERT INTO checkpoint VALUES(1,5,26);")?;
 #[test]
 #[ignore]
 fn profile_local_snapshot() -> Result<()> {
-    let path = std::env::var("WUMODE_BENCH_DB")?;
+    let path = crate::names::env_var("WUMODE_BENCH_DB", "WITCHUP_BENCH_DB")?;
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.execute_batch(
         "CREATE TEMP TABLE space_layers(run INTEGER,prefix TEXT,page TEXT,PRIMARY KEY(run,prefix))",
     )?;
     let tx = db.unchecked_transaction()?;
-    let id = std::env::var("WUMODE_BENCH_ID")?.parse::<i64>()?;
+    let id = crate::names::env_var("WUMODE_BENCH_ID", "WITCHUP_BENCH_ID")?.parse::<i64>()?;
     let mut k = String::new();
     for _ in 0..3 {
         let now = std::time::Instant::now();

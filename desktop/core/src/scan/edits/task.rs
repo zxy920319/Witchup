@@ -181,7 +181,7 @@ impl TaskTree {
         confirm: impl FnOnce(&str) -> bool,
         live: impl Fn() -> bool,
     ) -> Result<PathBuf> {
-        let parent = repo.join(".witchup").join("worktrees");
+        let parent = repo.join(".wumode").join("worktrees");
         let tree = Self::prepare_inner(state, repo, &parent, |m| Ok(confirm(m)), live, true, None)?;
         crate::review::CheckoutRemoval::created(state, &tree.root, repo, tree.identity)?;
         Ok(tree.root)
@@ -194,9 +194,9 @@ impl TaskTree {
         claim: impl FnOnce() -> Result<()>,
         live: impl Fn() -> bool,
     ) -> Result<Self> {
-        let parent = repo.join(".witchup").join("worktrees");
+        let parent = repo.join(".wumode").join("worktrees");
         local_directory(repo)?;
-        for p in [repo.join(".witchup"), parent.clone()] {
+        for p in [repo.join(".wumode"), parent.clone()] {
             if !p.try_exists()? {
                 std::fs::create_dir(&p)?;
             }
@@ -226,7 +226,15 @@ impl TaskTree {
         if !cfg!(any(debug_assertions, feature = "local-rc")) || !live() || cleanup::blocked(repo) {
             return Err("scope".into());
         }
-        let parent = repo.join(".witchup").join("worktrees");
+        let parent = {
+            let current = repo.join(".wumode").join("worktrees");
+            let saved_root = PathBuf::from(saved["root"].as_str().ok_or("root")?);
+            if saved_root.parent() == Some(current.as_path()) {
+                current
+            } else {
+                repo.join(".witchup").join("worktrees")
+            }
+        };
         let root = PathBuf::from(saved["root"].as_str().ok_or("root")?);
         if root.parent() != Some(parent.as_path())
             || !root
@@ -240,7 +248,8 @@ impl TaskTree {
         pins.extend(local_directory(&parent)?);
         Ledger::require_idle(state, &pins)?;
         let location = parent.canonicalize()?;
-        if location != repo.canonicalize()?.join(".witchup").join("worktrees")
+        if location != repo.canonicalize()?.join(".wumode").join("worktrees")
+            && location != repo.canonicalize()?.join(".witchup").join("worktrees")
             || state.canonicalize()?.starts_with(&location)
             || cleanup::exclusions(state)?
                 .iter()
@@ -292,7 +301,8 @@ impl TaskTree {
         Ledger::require_idle(state, &pins)?;
         if nested {
             let location = parent.canonicalize()?;
-            if location != repo.canonicalize()?.join(".witchup").join("worktrees")
+            if location != repo.canonicalize()?.join(".wumode").join("worktrees")
+            && location != repo.canonicalize()?.join(".witchup").join("worktrees")
                 || state.canonicalize()?.starts_with(&location)
                 || cleanup::exclusions(state)?
                     .iter()
@@ -494,7 +504,7 @@ impl TaskTree {
             .root
             .parent()
             .ok_or("parent")?
-            .join(format!(".witchup-held-{suffix}"));
+            .join(format!(".wumode-held-{suffix}"));
         let audit = intent(
             state,
             &self.branch,
@@ -587,7 +597,7 @@ fn task_tree_roundtrip() -> Result<()> {
     assert_eq!(fs::read_dir(&parent)?.count(), 0);
     let mut t = TaskTree::prepare(&state, &repo, &parent, |_| true, || true)?;
     let path = t.root.join("src/demo.rs");
-    if std::env::var("WITCHUP_TEST_CHECKOUT").as_deref() == Ok("disposable-edit") {
+    if crate::names::env_var("WUMODE_TEST_CHECKOUT", "WITCHUP_TEST_CHECKOUT").as_deref() == Ok("disposable-edit") {
         let model = TaskTree::prepare(&state, &repo, &parent, |_| true, || true)?;
         let result = model.codex(
             &state,
@@ -665,6 +675,7 @@ fn task_tree_roundtrip() -> Result<()> {
         )?,
         1
     );
+    assert!(private(".wumode-held-test"));
     assert!(private(".witchup-held-test"));
     let another = || TaskTree::prepare(&state, &repo, &parent, |_| true, || true);
     let clean = another()?;
@@ -691,7 +702,7 @@ fn task_tree_roundtrip() -> Result<()> {
     fs::write(deps.root.join("package-lock.json"), "{}")?;
     let response = deps.install(|_| false, || true)?;
     assert!(response.contains("取消") || response.contains("缺少"));
-    if std::env::var_os("WITCHUP_TEST_OFFLINE_INSTALL").is_some() {
+    if crate::names::env_var_os("WUMODE_TEST_OFFLINE_INSTALL", "WITCHUP_TEST_OFFLINE_INSTALL").is_some() {
         fs::write(
             deps.root.join("package.json"),
             r#"{"name":"fixture","version":"1.0.0"}"#,

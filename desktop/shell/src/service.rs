@@ -1,5 +1,5 @@
 use super::*;
-use witchup_core::service::{Reply, serve};
+use wumode_core::service::{Reply, serve};
 #[derive(Default, Serialize, Clone)]
 pub(super) struct Ticket {
     pub(super) id: u64,
@@ -15,7 +15,7 @@ impl Ticket {
     pub fn cancelled(&mut self) {
         self.state = "cancelled";
     }
-    pub fn finish(&mut self, res: &witchup_core::Result<Summary>, active: bool, partial: bool) {
+    pub fn finish(&mut self, res: &wumode_core::Result<Summary>, active: bool, partial: bool) {
         self.state = match res {
             Ok(s) => {
                 self.scan = Some(s.id);
@@ -41,7 +41,7 @@ pub(super) fn listen(d: Arc<Desktop>) {
 pub struct Status {
     reply: Reply,
     job: Option<Ticket>,
-    last: Option<witchup_core::service::Snapshot>,
+    last: Option<wumode_core::service::Snapshot>,
 }
 #[tauri::command]
 pub async fn local_status(
@@ -64,7 +64,7 @@ pub async fn local_status(
 fn inspect(d: &Desktop, request: &str, cancel: Option<u64>) -> Result<Status, String> {
     // A one-shot UI read never starts, stops or borrows a protocol session.
     if request == "snapshot" && cancel.is_none() {
-        let last = witchup_core::service::last(&d.dir).map_err(|_| "无法读取上次完整结果")?;
+        let last = wumode_core::service::last(&d.dir).map_err(|_| "无法读取上次完整结果")?;
         let mut j = d.job.lock().unwrap();
         return Ok(Status {
             reply: call(&mut j, br#"{"action":"status"}"#),
@@ -97,7 +97,7 @@ fn inspect(d: &Desktop, request: &str, cancel: Option<u64>) -> Result<Status, St
         }
         (reply, (j.scan_job.id > 0).then(|| j.scan_job.clone()))
     };
-    let last = witchup_core::service::last(&d.dir).map_err(|_| "无法读取上次完整结果")?;
+    let last = wumode_core::service::last(&d.dir).map_err(|_| "无法读取上次完整结果")?;
     let mut j = d.job.lock().unwrap();
     if call(&mut j, br#"{"action":"status"}"#).epoch != reply.epoch
         || j.scan_job.id != job.as_ref().map_or(0, |t| t.id)
@@ -107,7 +107,7 @@ fn inspect(d: &Desktop, request: &str, cancel: Option<u64>) -> Result<Status, St
     Ok(Status { reply, job, last })
 }
 #[cfg(feature = "smoke")]
-pub(super) fn exercise(d: &Arc<Desktop>, root: &std::path::Path) -> witchup_core::Result<bool> {
+pub(super) fn exercise(d: &Arc<Desktop>, root: &std::path::Path) -> wumode_core::Result<bool> {
     let before = inspect(d, r#"{"action":"start"}"#, None)?;
     let epoch = before.reply.epoch;
     let status = format!(r#"{{"action":"status","epoch":{epoch}}}"#);

@@ -5,7 +5,7 @@ fn visible(window: &tauri::WebviewWindow) -> bool {
     crate::product_enabled() && window.label() == "main" && window.is_visible().unwrap_or(false)
 }
 
-pub(super) fn reveal(path: &std::path::Path) -> witchup_core::Result<()> {
+pub(super) fn reveal(path: &std::path::Path) -> wumode_core::Result<()> {
     use std::{ffi::c_void, os::windows::ffi::OsStrExt};
     #[link(name = "shell32")]
     unsafe extern "system" {
@@ -159,7 +159,7 @@ pub async fn review_backups(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     internal: bool,
-) -> Result<Option<witchup_core::migration::Review>, String> {
+) -> Result<Option<wumode_core::migration::Review>, String> {
     if !visible(&window) {
         return Err("hidden".into());
     }
@@ -173,7 +173,7 @@ fn review_selected(
     stop: Arc<AtomicBool>,
     window: tauri::WebviewWindow,
     internal: bool,
-) -> Result<Option<witchup_core::migration::Review>, String> {
+) -> Result<Option<wumode_core::migration::Review>, String> {
     let live = || visible(&window) && !stop.load(Ordering::Acquire);
     let review = || -> Result<_, String> {
         let _guard = active.0.cleanup.try_lock().map_err(|_| "busy")?;
@@ -205,7 +205,7 @@ fn review_selected(
         {
             return Ok(None);
         }
-        let report = witchup_core::migration::review_backups(&paths, internal, live)
+        let report = wumode_core::migration::review_backups(&paths, internal, live)
             .map_err(|_| "unsupported")?;
         Ok(Some(report))
     };
@@ -221,7 +221,7 @@ fn review_selected(
     result
 }
 
-pub(super) fn open_directory(path: &std::path::Path) -> witchup_core::Result<()> {
+pub(super) fn open_directory(path: &std::path::Path) -> wumode_core::Result<()> {
     use std::os::windows::process::CommandExt;
     let explorer = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -246,7 +246,7 @@ pub async fn open_index_folder(
         if !visible(&window) {
             return Err("窗口不可用".to_owned());
         }
-        witchup_core::discovery::with_folder(&d.dir, id, &path, folder, |p| {
+        wumode_core::discovery::with_folder(&d.dir, id, &path, folder, |p| {
             if !visible(&window) {
                 return Err("hidden".into());
             }

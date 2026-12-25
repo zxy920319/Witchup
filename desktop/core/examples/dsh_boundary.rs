@@ -7,11 +7,11 @@ use std::{
     net::{TcpListener, TcpStream},
     time::Duration,
 };
-use witchup_core::{
+use wumode_core::{
     Result,
     tools::{Registry, Tool},
 };
-use witchup_file_worker::Worker;
+use wumode_file_worker::Worker;
 
 fn probe() -> Result<()> {
     let mut lines = io::stdin().lock().lines();
@@ -66,7 +66,7 @@ fn probe() -> Result<()> {
     Ok(())
 }
 fn main() -> Result<()> {
-    if std::env::var_os("WITCHUP_ISOLATED").is_some() {
+    if wumode_core::names::env_var_os("WUMODE_ISOLATED", "WITCHUP_ISOLATED").is_some() {
         std::panic::set_hook(Box::new(|p| {
             if let Some(l) = p.location() {
                 eprintln!(

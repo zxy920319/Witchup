@@ -41,13 +41,13 @@ struct Inventory {
     skill: &'static str,
     skill_revision: &'static str,
 }
-fn registration() -> Result<Option<String>, ()> {
+fn registration_at(path: windows_sys::core::PCWSTR) -> Result<Option<String>, ()> {
     let mut value = [0u16; 2048];
     let mut size = std::mem::size_of_val(&value) as u32;
     let rc = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            w!(r"Software\Classes\witchup-core\shell\open\command"),
+            path,
             std::ptr::null(),
             RRF_RT_REG_SZ,
             null_mut(),
@@ -67,6 +67,12 @@ fn registration() -> Result<Option<String>, ()> {
         _ => Err(()),
     }
 }
+fn registration() -> Result<Option<String>, ()> {
+    match registration_at(w!(r"Software\Classes\wumode-core\shell\open\command"))? {
+        Some(command) => Ok(Some(command)),
+        None => registration_at(w!(r"Software\Classes\witchup-core\shell\open\command")),
+    }
+}
 fn inspect(
     home: &Path,
     path: &std::ffi::OsStr,
@@ -74,8 +80,8 @@ fn inspect(
     expected: &str,
 ) -> Inventory {
     let bin = home.join(r".local\bin");
-    let exe = bin.join("witchup.exe");
-    let skill = home.join(r".agents\skills\witchup\SKILL.md");
+    let exe = crate::names::cli_image(home);
+    let skill = crate::names::skill_file(home);
     let present = |file: &Path| {
         let Ok(_parents) = local_directory(file.parent().unwrap()) else {
             return false;
@@ -200,7 +206,7 @@ fn no_client_and_unrelated_handlers_are_preserved() -> crate::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     let bin = home.join(r".local\bin");
-    let skill = home.join(r".agents\skills\witchup\SKILL.md");
+    let skill = home.join(r".agents\skills\wumode\SKILL.md");
     let env = std::env::join_paths([home, &bin])?;
     let expected = format!("{:x}", Sha256::digest(b"fixture"));
     let absent = inspect(home, &env, Ok(None), &expected);

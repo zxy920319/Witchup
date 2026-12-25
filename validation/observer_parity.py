@@ -141,7 +141,7 @@ for variant, repo in zip(("PUBLIC", "INTERNAL"), sys.argv[2:4], strict=True):
                 (root / name).write_bytes(git(repo, "show", rev + ":" + name))
         env = {k: os.environ[k] for k in ("SystemRoot", "PATH")}
         env.update(USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
-                   WITCHUP_ASSISTANT_HOME=str(home), TEMP=work, TMP=work, PYTHONPATH=str(vault))
+                   WUMODE_ASSISTANT_HOME=str(home), TEMP=work, TMP=work, PYTHONPATH=str(vault))
         args = dict(cwd=root, env=env, check=True, timeout=60)
         subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", check],
                        input=json.dumps([cases, desktop]), text=True, **args)

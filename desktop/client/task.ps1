@@ -19,7 +19,12 @@ $exe=(Resolve-Path -LiteralPath $Desktop).Path
 if ($exe -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFileName($exe) -ne 'WuMode.exe') {
     throw 'Expected an explicit local Desktop binary'
 }
-$cache=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Witchup\ClientOperations'
+$local=[Environment]::GetFolderPath('LocalApplicationData')
+$cache=Join-Path $local 'WuMode\ClientOperations'
+$legacyCache=Join-Path $local 'Witchup\ClientOperations'
+if (!(Test-Path -LiteralPath $cache) -and (Test-Path -LiteralPath $legacyCache)) {
+    $cache=$legacyCache
+}
 foreach ($dir in (Split-Path $cache),$cache) {
     $item=[IO.Directory]::CreateDirectory($dir)
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected operation store' }

@@ -3,8 +3,8 @@
 The ignored Windows benchmark uses a sibling Witchup-Vault checkout (tested at 48eb3d5), Python and a locally built release Worker. Run against a trusted checkout. It runs the legacy report including its standard installed application, process and GPU inventory. The report, timeline and generated files stay in temporary directories under target. The test only prints timings and checks counts. No session import, content hashing, model scan or online lookup is enabled.
 
 ```powershell
-cargo build --locked --release -p witchup-file-worker
-cargo test --locked --release -p witchup-core --lib vault_speed -- --ignored --nocapture
+cargo build --locked --release -p wumode-file-worker
+cargo test --locked --release -p wumode-core --lib vault_speed -- --ignored --nocapture
 ```
 
 Six rounds alternate order on 50,000 generated 128-byte files in 500 subdirectories under one root. The same files are used for every round. The filesystem cache is not flushed. Each inventory starts with a fresh database. Time excludes process startup for Python and excludes UI rendering and test data generation. Report independent medians in milliseconds.
@@ -26,7 +26,7 @@ Quick mode borrows size extraction and bounded parallel enumeration from RustyFi
 At 3eabe66, run the following after building the release Worker as above. The current version of this test also reads the volume journal as described below.
 
 ```powershell
-cargo test --locked --release -p witchup-core --lib restart_speed -- --ignored --nocapture
+cargo test --locked --release -p wumode-core --lib restart_speed -- --ignored --nocapture
 ```
 
 Three rounds use a fresh database each and reopen the same state with a new grant for each phase. This simulates reopening the index in one process. It excludes process startup and UI time. Each phase checks the sorted paths and logical sizes against another fresh inventory outside the timer. The changed phase resizes one file, deletes one, adds one, moves one and renames a directory containing 100 files. Expected changes are 102 added paths, 102 removed paths and one resize.
@@ -48,8 +48,8 @@ Reviewed RustyFiles [mft.rs](https://github.com/gelenmedya/rustyfiles/blob/76e90
 Only run these ignored tests with permission to process volume-wide **nameless** USN metadata on the volumes hosting target and the Windows temporary directory. They do not create or reset a journal. Use Windows NTFS with an existing readable journal, and build the release Worker as above.
 
 ```powershell
-cargo test --locked --release -p witchup-core --lib reopen_process -- --ignored --nocapture
-cargo test --locked --release -p witchup-core --lib restart_speed -- --ignored --nocapture
+cargo test --locked --release -p wumode-core --lib reopen_process -- --ignored --nocapture
+cargo test --locked --release -p wumode-core --lib restart_speed -- --ignored --nocapture
 ```
 
 The first test launches separate processes with fresh grants and database recovery. It checks Unicode, hard links, private exclusions, directory changes, cancellation, a simulated journal replacement, damaged manifest and a changed exclusion. The second runs six rounds with two independent databases on the same fixture as above. It alternates which mode runs first. It times grant creation through scan completion, excluding generation, application startup and verification. Every phase compares the changes against ordinary quick mode and the complete path and size list against a third fresh inventory. Medians in milliseconds on the same Windows machine follow.

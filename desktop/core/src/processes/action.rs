@@ -255,7 +255,7 @@ mod tests {
     #[test]
     #[ignore = "child only"]
     fn background_fixture() {
-        if let Ok(expected) = std::env::var("WITCHUP_FIXTURE_REOPEN") {
+        if let Ok(expected) = crate::names::env_var("WUMODE_FIXTURE_REOPEN", "WITCHUP_FIXTURE_REOPEN") {
             let dir = std::env::current_dir().unwrap();
             assert!(
                 dir.file_name()
@@ -273,11 +273,11 @@ mod tests {
             assert_eq!(host.known, expected == "yes");
             return;
         }
-        if std::env::var_os("WITCHUP_FIXTURE_PARENT").is_some() {
+        if crate::names::env_var_os("WUMODE_FIXTURE_PARENT", "WITCHUP_FIXTURE_PARENT").is_some() {
             // The test host owns the stdin writer. Its EOF releases the descendant
             // even if an assertion fails after the middle process has exited.
             let status = Command::new(std::env::current_exe().unwrap())
-                .env_remove("WITCHUP_FIXTURE_PARENT")
+                .env_remove("WUMODE_FIXTURE_PARENT")
                 .creation_flags(0x08000000)
                 .args([
                     "--ignored",
@@ -304,7 +304,7 @@ mod tests {
                 .current_dir(d.path())
                 .env_clear()
                 .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
-                .env("WITCHUP_FIXTURE_REOPEN", expected)
+                .env("WUMODE_FIXTURE_REOPEN", expected)
                 .creation_flags(0x08000000)
                 .args([
                     "--ignored",
@@ -321,7 +321,7 @@ mod tests {
         let port = listener.local_addr()?.port();
         let mut child = Command::new(&path)
             .env_clear()
-            .env("WITCHUP_FIXTURE_PARENT", "1")
+            .env("WUMODE_FIXTURE_PARENT", "1")
             .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
             .args([
                 "--ignored",

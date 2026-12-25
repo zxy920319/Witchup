@@ -1,7 +1,7 @@
 {
   "productName": "WuMode",
   "version": "0.1.45",
-  "identifier": "app.witchup.desktop.preview",
+  "identifier": "app.wumode.desktop.preview",
   "build": { "frontendDist": "../ui/dist" },
   "app": {
     "windows": [{ "title":"WuMode", "width":1140, "height":760, "minWidth":840, "minHeight":570 }],

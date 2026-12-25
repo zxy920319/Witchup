@@ -1,6 +1,6 @@
-# Witchup RC for Windows x64
+# WuMode RC for Windows x64
 
-The local candidate uses its own application identity and local databases. Installation adds a Witchup RC shortcut for the current Windows user. Close hides the window. Choose 退出 Witchup to quit before upgrading. Windows Installed Apps can remove the application while retaining its local data.
+The local candidate uses its own application identity and local databases. Installation adds a WuMode RC shortcut for the current Windows user. Close hides the window. Choose 退出 WuMode to quit before upgrading. Windows Installed Apps can remove the application while retaining its local data.
 
 ## Build a candidate
 

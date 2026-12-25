@@ -1,5 +1,5 @@
 use super::*;
-use witchup_core::{
+use wumode_core::{
     projects::{self, Query, Revision},
     saved,
 };

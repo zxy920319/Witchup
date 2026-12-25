@@ -11,8 +11,8 @@ use std::time::Duration;
 // Approval of the Desktop RPC transport alone does not grant management access.
 pub const CLIENT_SHA256: &str = CLIENT_PINS.0;
 pub(super) const CLIENT_PINS: (&str, &str) = match (
-    option_env!("WITCHUP_INDEPENDENT_CLIENT_SHA256"),
-    option_env!("WITCHUP_EMBEDDED_SKILL_SHA256"),
+    crate::compat_option_env!("WUMODE_INDEPENDENT_CLIENT_SHA256", "WITCHUP_INDEPENDENT_CLIENT_SHA256"),
+    crate::compat_option_env!("WUMODE_EMBEDDED_SKILL_SHA256", "WITCHUP_EMBEDDED_SKILL_SHA256"),
 ) {
     (None, None) => (
         "3bee0bff973ec86a913893c09918433b0b36c3ef551cc7aefcb1a02073633902",
@@ -375,7 +375,7 @@ impl Binding {
         receiving: bool,
     ) -> Result<(Pairing, Dependencies)> {
         let home = profile()?;
-        let image = home.join(r".local\bin\witchup.exe");
+        let image = crate::names::cli_image(&home);
         let mut pins = Pins::default();
         pins.file(&image, CLIENT_SHA256)?;
         let cwd = tempfile::tempdir()?;
@@ -723,7 +723,7 @@ mod tests {
 
 pub fn assistant_boards() -> Result<Vec<String>> {
     let home = profile()?;
-    let image = home.join(r".local\bin\witchup.exe");
+    let image = crate::names::cli_image(&home);
     let mut pins = Pins::default();
     pins.file(&image, CLIENT_SHA256)?;
     let cwd = tempfile::tempdir()?;
