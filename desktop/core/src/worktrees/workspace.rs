@@ -6,6 +6,8 @@ use std::collections::{BTreeSet, HashSet};
 pub mod budget;
 #[path = "artifacts.rs"]
 mod artifacts;
+#[path = "appdata.rs"]
+pub mod appdata;
 #[path = "projects.rs"]
 pub mod projects;
 #[path = "rust_cache.rs"]

@@ -16,6 +16,12 @@ fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain([0]).collect()
 }
 pub(crate) fn single_stream(path: &Path) -> Result<()> {
+    check_streams(path, false)
+}
+
+// Uninstalling a manifest-verified file also removes its Windows download
+// provenance. Do not strip the marker or accept other named streams.
+pub(crate) fn check_streams(path: &Path, package: bool) -> Result<()> {
     let mut data = WIN32_FIND_STREAM_DATA::default();
     unsafe {
         let h = FindFirstStreamW(
@@ -30,8 +36,13 @@ pub(crate) fn single_stream(path: &Path) -> Result<()> {
         let default = data
             .cStreamName
             .starts_with(&[58, 58, 36, 68, 65, 84, 65, 0]);
-        let only =
-            FindNextStreamW(h, &mut data as *mut _ as _) == 0 && GetLastError() == ERROR_HANDLE_EOF;
+        let mut more = FindNextStreamW(h, &mut data as *mut _ as _);
+        if more != 0 && package && data.StreamSize <= 4096
+            && data.cStreamName.starts_with(&wide(Path::new(":Zone.Identifier:$DATA")))
+        {
+            more = FindNextStreamW(h, &mut data as *mut _ as _);
+        }
+        let only = more == 0 && GetLastError() == ERROR_HANDLE_EOF;
         FindClose(h);
         if !default || !only {
             return Err("unsupported streams".into());

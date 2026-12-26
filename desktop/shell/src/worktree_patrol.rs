@@ -15,6 +15,29 @@ fn label(p: &Path) -> String {
 }
 pub(super) static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 static PROGRESS: Mutex<Option<Value>> = Mutex::new(None);
+static APPDATA_PREVIEW: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+fn appdata_message(rows: &[Value], tokens: &[String]) -> Result<String, String> {
+    let mut paths = Vec::new();
+    let mut size = 0;
+    for token in tokens {
+        let row = rows.iter().find(|r| r["token"] == *token).ok_or("预览已变化，请复扫")?;
+        let path = row["path"].as_str().ok_or("路径无效")?;
+        if paths.contains(&path) {
+            return Err("重复选择".into());
+        }
+        paths.push(path);
+        size += row["estimate"].as_u64().ok_or("容量未知")?;
+    }
+    let message = format!(
+        "处理所选 {} 项，预计释放 {:.2} GiB。盘点库只整理空闲页，其他所选产物将永久删除。\n\n{}",
+        paths.len(), size as f64 / 1073741824., paths.join("\n")
+    );
+    if paths.is_empty() || message.encode_utf16().count() > 1800 {
+        return Err("请选择较少的项目，分批核对路径".into());
+    }
+    Ok(message)
+}
 struct Scanning;
 impl Drop for Scanning {
     fn drop(&mut self) {
@@ -949,6 +972,27 @@ pub async fn worktree_manager(
         let mut notes = vec![];
         let mut outcome=Value::Null;
         match action.as_str() {
+            "appdata_scan" | "appdata_clean" => {
+                let _lock = d.candidates.try_lock().map_err(|_| "巡检正在运行，完成后再试")?;
+                let live = || {
+                    let j = d.job.lock().unwrap();
+                    !j.quitting && !j.paused && d.local_task.idle() && visible()
+                };
+                if !live() {
+                    return Err("巡检暂停或本机任务正在运行".into());
+                }
+                if action == "appdata_scan" {
+                    let result = review::workspace::appdata::scan(state, &live).map_err(err)?;
+                    *APPDATA_PREVIEW.lock().unwrap() = result["rows"].as_array().cloned().unwrap_or_default();
+                    return Ok(result);
+                }
+                let message = appdata_message(&APPDATA_PREVIEW.lock().unwrap(), &values)?;
+                if !cleanup::confirm_action(&window, &message, windows_sys::w!("确认整理 AppData？")) {
+                    return Ok(Value::Null);
+                }
+                APPDATA_PREVIEW.lock().unwrap().clear();
+                return review::workspace::appdata::clean(state, &values, &live).map_err(err);
+            }
             "project_processes"=>{
                 let app=window.app_handle();
                 super::show(app);
@@ -1207,6 +1251,16 @@ fn confirmation_intents_are_scoped_single_use_and_expire() {
     assert!(cancel_confirm(&cancelled));
     assert!(!cancel_confirm(&cancelled));
     assert!(take_confirm(&cancelled).is_err());
+}
+
+#[test]
+fn appdata_confirmation_is_bound_to_the_selected_paths() {
+    let rows = [json!({"token":"a","path":"first","estimate":1024}),
+                json!({"token":"b","path":"second","estimate":1024})];
+    let message = appdata_message(&rows, &["a".into()]).unwrap();
+    assert!(message.contains("first") && !message.contains("second"));
+    assert!(appdata_message(&rows, &["a".into(), "a".into()]).is_err());
+    assert!(appdata_message(&rows, &["missing".into()]).is_err());
 }
 
 #[test]
