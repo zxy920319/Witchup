@@ -253,7 +253,8 @@ pub(super) fn reviewed(
             format!("使用本机 Codex 登录，将以下{label}摘要发送至 OpenAI。仅本次有效。\n\n{body}")
         }
         Protocol::Dsh => format!(
-            "使用本机 DeepSeek Harness 账号（deepseek-flash，不切换 API Key），将以下{label}摘要发送至 DeepSeek。仅本次有效。\n\n{body}"
+            "使用本机 DeepSeek Harness 账号（{}，不切换 API Key），将以下{label}摘要发送至 DeepSeek。仅本次有效。\n\n{body}",
+            crate::tools::harness::native::DSH_ACCOUNT_MODEL
         ),
         Protocol::Agy => format!(
             "使用本机 Antigravity 登录和 CLI 默认模型，将以下{label}摘要发送至 Google。仅本次有效。\n\n{body}"
@@ -270,7 +271,8 @@ pub(super) fn reviewed(
         )
     };
     let failure = Cell::new("changed");
-    session
+    let mut attempt = None;
+    let result = session
         .ask_reviewed(
             question,
             || valid().then_some(key),
@@ -289,6 +291,11 @@ pub(super) fn reviewed(
                     return Err("expired".into());
                 }
                 if matches!(p.protocol, Protocol::Codex | Protocol::Dsh | Protocol::Agy | Protocol::Grok | Protocol::Codebuddy) {
+                    attempt = super::calls::Attempt::begin(dir, Use::Explain, |(own, rev), current| {
+                        (source != Source::Home || own == override_revision)
+                            && rev == saved.revision
+                            && serde_json::to_vec(current).is_ok_and(|bytes| bytes == stamp)
+                    });
                     let text = match p.protocol {
                         Protocol::Codex => crate::tools::harness::codex_json(&body, valid),
                         Protocol::Dsh => crate::tools::harness::dsh_json(&body, valid),
@@ -325,5 +332,9 @@ pub(super) fn reviewed(
                 Ok(answer)
             },
         )
-        .map_err(|_| if !valid() { "changed" } else { failure.get() })
+        .map_err(|_| if !valid() { "changed" } else { failure.get() });
+    if let Some(attempt) = attempt {
+        attempt.finish(result.as_ref().map_or_else(|e| *e, |_| "success"));
+    }
+    result
 }
