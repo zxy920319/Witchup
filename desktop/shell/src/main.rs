@@ -831,13 +831,13 @@ async fn model_settings_read(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     purpose: Use,
-) -> Result<Saved, ()> {
+) -> Result<model_settings::calls::View, ()> {
     if window.label() != "main" || !window.is_visible().unwrap_or(false) {
         return Err(());
     }
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        model_settings::read(&dir, purpose).map_err(|_| ())
+        model_settings::calls::view(&dir, purpose).map_err(|_| ())
     })
     .await
     .map_err(|_| ())?
