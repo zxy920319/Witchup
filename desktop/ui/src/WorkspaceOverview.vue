@@ -1,0 +1,585 @@
+<script setup lang="ts">
+import { computed, ref, watch, onMounted, onUnmounted, nextTick } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Boxes,
+  GitPullRequest,
+  GitBranch,
+  Bot,
+  History,
+  ChevronRight,
+  RefreshCw,
+  ArrowUpRight,
+  ArrowLeft,
+  CalendarDays,
+  Inbox,
+} from "@lucide/vue";
+import OverviewPulls from "./OverviewPulls.vue";
+import OverviewSessions from "./OverviewSessions.vue";
+import OverviewTrees from "./OverviewTrees.vue";
+import {
+  journal,
+  maskFor,
+  sources,
+  type Snapshots,
+  type Snapshot,
+  type Source,
+  type Period,
+} from "./workspaceJournal";
+import "./workspaceOverview.css";
+const props = defineProps<{ active: boolean }>();
+const emit = defineEmits<{ manage: [path?: string] }>();
+const panels = {
+  sessions: OverviewSessions,
+  pulls: OverviewPulls,
+  trees: OverviewTrees,
+};
+const icons = { sessions: Bot, pulls: GitPullRequest, trees: GitBranch };
+const labels = { sessions: "AI 会话", pulls: "开放 PR", trees: "工作树" };
+const periods: Record<Period, string> = {
+  new: "上次查看后",
+  day: "今天",
+  week: "近 7 天",
+  month: "近 30 天",
+};
+const data = ref<Snapshots>({});
+const busy = ref<Partial<Record<Source, boolean>>>({});
+const errors = ref<Partial<Record<Source, string>>>({});
+const generation = { pulls: 0, sessions: 0, trees: 0 };
+const last = ref<Partial<Record<Source, number>>>({});
+const view = ref<Source | "journal">("journal");
+const focusRef = ref("");
+const project = ref(""),
+  device = ref(""),
+  period = ref<Period>("new"),
+  limit = ref(8);
+const now = ref(new Date());
+const root = ref<HTMLElement>();
+const message = ref("");
+const readWarning = ref(false);
+const loadedHub = ref(false);
+let clock = 0;
+let scroll = 0;
+const mask = computed(() => maskFor(project.value, device.value));
+const projects = computed(() =>
+  [
+    ...new Set(
+      sources.flatMap(
+        (s) =>
+          data.value[s]?.items
+            .map((row) => row.project || row.repo)
+            .filter(Boolean) || [],
+      ),
+    ),
+  ].sort(),
+);
+const devices = computed(() => [
+  ...new Set(
+    sources.flatMap(
+      (s) =>
+        data.value[s]?.events.map(
+          (e) =>
+            e.device ||
+            (s === "trees" ? "本机" : s === "pulls" ? "GitHub" : "未知设备"),
+        ) || [],
+    ),
+  ),
+]);
+const events = computed(() =>
+  journal(data.value, project.value, device.value, period.value, now.value),
+);
+const visible = computed(() => events.value.slice(0, limit.value));
+const count = (s: Source) => rows(s).length;
+const rows = (s: Source) =>
+  data.value[s]?.items.filter(
+    (r) => !project.value || project.value === (r.project || r.repo),
+  ) || [];
+const fmt = (n: number) =>
+  new Date(n * 1000).toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+const day = (n: number) =>
+  new Date(n * 1000).toLocaleDateString("zh-CN", {
+    month: "short",
+    day: "numeric",
+  });
+const preview = (s: Source, r: Record<string, any>) =>
+  s === "pulls"
+    ? "#" + r.number + " " + r.title
+    : s === "trees"
+      ? r.branch || r.path
+      : [r.agent, r.key || r.title].filter(Boolean).join(" · ");
+const highlights = (s: Source) =>
+  rows(s)
+    .slice()
+    .sort((a, b) =>
+      s === "pulls"
+        ? Number(a.bot) - Number(b.bot) ||
+          Number(b.requested) - Number(a.requested)
+        : (b.contact || b.time || 0) - (a.contact || a.time || 0),
+    )
+    .slice(0, 2);
+const coverage = computed(
+  () => rows("sessions").filter((r) => r.usage != null).length,
+);
+const status = (s: Source) =>
+  busy.value[s]
+    ? "正在核对…"
+    : data.value[s]
+      ? [
+          data.value[s]?.partial ? "部分结果" : "",
+          s === "pulls"
+            ? data.value[s]?.login
+            : s === "sessions"
+              ? loadedHub.value
+                ? "含 Hub"
+                : "本机"
+              : "本机",
+          fmt(data.value[s]!.fetchedAt),
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : last.value[s]
+        ? "上次成功 " + fmt(last.value[s]!)
+        : "";
+const hubNotice = computed(() => data.value.sessions?.notice);
+function reset(s: Source) {
+  generation[s]++;
+  busy.value[s] = false;
+  delete data.value[s];
+  delete errors.value[s];
+  if (s === "sessions") loadedHub.value = false;
+}
+async function load(
+  s: Source,
+  hub = false,
+  shared = s === "pulls" && !!data.value.pulls?.shared,
+) {
+  if (!props.active || busy.value[s] || document.hidden) return;
+  reset(s);
+  const id = generation[s];
+  busy.value[s] = true;
+  try {
+    const result = await invoke<Snapshot>("workspace_read", {
+      source: hub ? "hub" : shared ? "pulls_shared" : s,
+    });
+    if (id !== generation[s]) return;
+    if (
+      !result?.scope ||
+      !Array.isArray(result.items) ||
+      !Array.isArray(result.events)
+    )
+      throw new Error();
+    data.value[s] = result;
+    if (s === "sessions") loadedHub.value = hub;
+    last.value[s] = result.fetchedAt;
+    now.value = new Date();
+  } catch (e) {
+    if (generation[s] === id)
+      errors.value[s] =
+        typeof e === "string" && e.length < 150
+          ? e
+          : "没有取得数据，请重新核对权限或连接。";
+  } finally {
+    if (id === generation[s]) {
+      busy.value[s] = false;
+      if (
+        project.value &&
+        !sources.some((k) => busy.value[k]) &&
+        !projects.value.includes(project.value)
+      )
+        project.value = "";
+      if (device.value && !devices.value.includes(device.value))
+        device.value = "";
+    }
+  }
+}
+function refresh() {
+  void load("trees");
+  void load("sessions", loadedHub.value);
+  if (data.value.pulls) void load("pulls");
+}
+function jump(target: Source | "journal", id = "") {
+  if (target !== "journal" && !sources.includes(target)) return;
+  if (view.value === "journal" && target !== "journal")
+    scroll = root.value?.scrollTop || 0;
+  if (
+    target !== "journal" &&
+    id &&
+    project.value &&
+    !rows(target).some((r) => (r.ref || r.id) === id)
+  )
+    project.value = "";
+  focusRef.value = id;
+  view.value = target;
+  message.value = "";
+  nextTick(() => {
+    if (root.value) root.value.scrollTop = target === "journal" ? scroll : 0;
+  });
+}
+async function go(command: string, args: Record<string, string>) {
+  try {
+    await invoke(command, args);
+    message.value = "";
+  } catch {
+    message.value = "无法定位目标，请重新核对来源。";
+  }
+}
+function sync() {
+  if (!props.active || document.hidden) {
+    for (const s of sources) reset(s);
+    project.value = device.value = focusRef.value = message.value = "";
+    last.value = {};
+  } else {
+    void load("sessions");
+    void load("trees");
+  }
+}
+watch(() => props.active, sync);
+watch([project, device, period], () => {
+  limit.value = 8;
+});
+// Only acknowledge rows actually visible in the foreground. Preserve the
+// current page until the next successful read instead of moving it under the user.
+let observer: IntersectionObserver | undefined;
+let timer = 0;
+const confirmed = new Set<string>();
+function watchRows() {
+  observer?.disconnect();
+  window.clearTimeout(timer);
+  if (
+    typeof IntersectionObserver === "undefined" ||
+    !props.active ||
+    view.value !== "journal" ||
+    document.hidden ||
+    !document.hasFocus()
+  )
+    return;
+  const onScreen = new Set<number>();
+  const current = visible.value;
+  const bit = mask.value;
+  observer = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        const i = Number((e.target as HTMLElement).dataset.entry);
+        if (e.intersectionRatio >= 0.65) onScreen.add(i);
+        else onScreen.delete(i);
+      }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(async () => {
+        if (
+          !props.active ||
+          view.value !== "journal" ||
+          document.hidden ||
+          !document.hasFocus() ||
+          mask.value !== bit ||
+          visible.value !== current
+        )
+          return;
+        const tokens = [
+          ...new Set(
+            [...onScreen].flatMap((i) =>
+              current[i]?.unread ? current[i].tokens : [],
+            ),
+          ),
+        ]
+          .filter((t) => !confirmed.has(bit + t))
+          .slice(0, 64);
+        if (!tokens.length) return;
+        try {
+          await invoke("workspace_viewed", { tokens, mask: bit });
+          tokens.forEach((t) => confirmed.add(bit + t));
+          readWarning.value = false;
+        } catch {
+          readWarning.value = true;
+        }
+      }, 450);
+    },
+    { root: root.value, threshold: [0.65] },
+  );
+  root.value
+    ?.querySelectorAll("[data-entry]")
+    .forEach((n) => observer!.observe(n));
+}
+watch([visible, view, () => props.active], watchRows, { flush: "post" });
+onMounted(() => {
+  sync();
+  clock = window.setInterval(() => {
+    now.value = new Date();
+  }, 60000);
+  document.addEventListener("visibilitychange", sync);
+  window.addEventListener("focus", watchRows);
+});
+onUnmounted(() => {
+  observer?.disconnect();
+  window.clearTimeout(timer);
+  window.clearInterval(clock);
+  document.removeEventListener("visibilitychange", sync);
+  window.removeEventListener("focus", watchRows);
+  for (const s of sources) generation[s]++;
+});
+</script>
+<template>
+  <main ref="root" class="ws-home">
+    <div class="ws-width">
+      <div class="ws-header">
+        <div>
+          <h1>Workspace</h1>
+          <p>
+            工作总览 <span>·</span>
+            {{
+              now.toLocaleDateString("zh-CN", {
+                month: "long",
+                day: "numeric",
+                weekday: "short",
+              })
+            }}
+          </p>
+        </div>
+        <div class="ws-actions">
+          <select aria-label="项目范围" v-model="project">
+            <option value="">全部项目</option>
+            <option v-for="p in projects" :key="p">{{ p }}</option>
+          </select>
+          <button
+            class="ws-icon"
+            aria-label="刷新已连接来源"
+            title="刷新已连接来源"
+            @click="refresh"
+          >
+            <RefreshCw :size="16" />
+          </button>
+          <button class="ws-manage" @click="emit('manage')">
+            <Boxes :size="16" />空间管理
+          </button>
+        </div>
+      </div>
+      <nav class="ws-tabs" aria-label="工作区">
+        <button :aria-pressed="view === 'journal'" @click="jump('journal')">
+          <History :size="16" />最近变化
+        </button>
+        <button
+          v-for="s of sources"
+          :key="s"
+          :aria-pressed="view === s"
+          @click="jump(s)"
+        >
+          <component :is="icons[s]" :size="16" />{{ labels[s] }}
+          <b v-if="data[s]">{{ count(s) }}{{ data[s]?.partial ? "+" : "" }}</b>
+        </button>
+      </nav>
+      <p v-if="message" role="alert" class="ws-error">{{ message }}</p>
+      <div v-if="view === 'journal'" class="ws-grid">
+        <div class="ws-feed ws-box">
+          <div class="ws-row">
+            <h2><CalendarDays :size="18" />工作记录</h2>
+            <select v-model="device" aria-label="记录来源或设备">
+              <option value="">全部设备与来源</option>
+              <option v-for="d in devices" :key="d" :value="d">{{ d }}</option>
+            </select>
+          </div>
+          <div class="ws-dates">
+            <button
+              v-for="(label, id) of periods"
+              :key="id"
+              :aria-pressed="period === id"
+              @click="period = id"
+            >
+              {{ label }}
+            </button>
+          </div>
+          <p
+            role="status"
+            v-if="
+              readWarning || sources.some((s) => data[s]?.markersUnavailable)
+            "
+            class="ws-error"
+          >
+            已看进度暂时不可用，记录仍可浏览。
+          </p>
+          <div v-if="!visible.length" class="ws-blank">
+            <Inbox :size="30" /><strong>{{
+              sources.some((s) => busy[s])
+                ? "正在核对最近工作…"
+                : period === "new"
+                  ? "当前范围没有新记录"
+                  : "这段时间未查到记录"
+            }}</strong>
+            <p>仅汇总已读取的项目和来源。</p>
+            <button v-if="period !== 'month'" @click="period = 'month'">
+              查看近 30 天 <ChevronRight :size="14" />
+            </button>
+          </div>
+          <template v-for="(row, i) in visible" :key="row.token || row.id">
+            <div
+              class="ws-day"
+              v-if="!i || day(visible[i - 1].time) !== day(row.time)"
+            >
+              {{ day(row.time) }}
+            </div>
+            <button
+              class="ws-event"
+              :data-entry="i"
+              @click="jump(row.source, row.ref)"
+            >
+              <span class="ws-mark" :class="row.source"
+                ><component :is="icons[row.source]" :size="17"
+              /></span>
+              <span class="ws-event-copy"
+                ><strong>{{ row.title }}</strong>
+                <span>{{
+                  [
+                    row.project,
+                    row.actor === "未知" ? "操作人未知" : row.actor,
+                    row.detail,
+                    row.origins.length > 1
+                      ? row.origins.map((s) => labels[s]).join(" / ")
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                }}</span> </span
+              ><time>{{ fmt(row.time) }}</time
+              ><ChevronRight :size="14" />
+            </button>
+          </template>
+          <button
+            v-if="events.length > limit"
+            class="ws-more"
+            @click="limit += 12"
+          >
+            再看 {{ Math.min(events.length - limit, 12) }} 条
+          </button>
+        </div>
+        <div class="ws-side">
+          <div v-for="s of sources" :key="s" class="ws-box ws-preview">
+            <div class="ws-row">
+              <button class="ws-title" @click="jump(s)">
+                <component :is="icons[s]" :size="17" />{{ labels[s]
+                }}<ChevronRight :size="14" />
+              </button>
+              <button
+                v-if="s !== 'pulls' || data.pulls"
+                :disabled="busy[s]"
+                class="ws-icon"
+                :aria-label="'刷新' + labels[s]"
+                @click="load(s, s === 'sessions' && loadedHub)"
+              >
+                <RefreshCw :size="14" />
+              </button>
+            </div>
+            <div class="ws-note" v-if="status(s)">{{ status(s) }}</div>
+            <div v-if="errors[s]" class="ws-error" role="status">
+              {{ errors[s] }}
+            </div>
+            <button
+              class="ws-short"
+              v-for="r of highlights(s)"
+              :key="r.ref || r.id"
+              @click="jump(s, r.ref || r.id)"
+            >
+              <span>{{ preview(s, r) }}</span><ArrowUpRight :size="14" />
+            </button>
+            <p v-if="data[s] && !count(s)" class="ws-note">
+              {{
+                s === "trees"
+                  ? "还没有可见的工作树，可到空间管理核对盘点范围。"
+                  : "当前范围没有记录"
+              }}
+            </p>
+            <p v-if="s === 'sessions' && count(s)" class="ws-note">
+              Token 计量覆盖 {{ coverage }} / {{ count(s) }} 个会话
+            </p>
+            <p v-if="s === 'sessions' && hubNotice" class="ws-note">
+              {{ hubNotice }}
+            </p>
+            <button
+              v-if="s === 'sessions' && !loadedHub"
+              class="ws-link"
+              :disabled="busy[s]"
+              @click="load('sessions', true)"
+            >
+              核对 Hub 会话 <ChevronRight :size="14" />
+            </button>
+            <template v-if="s === 'pulls' && !data.pulls">
+              <p v-if="!errors.pulls" class="ws-note">
+                通过本机 GitHub CLI 只读查询当前账号的仓库、发起和待评审的 PR。
+              </p>
+              <button
+                class="ws-link"
+                :disabled="busy.pulls"
+                @click="load('pulls')"
+              >
+                {{ errors.pulls ? "重新读取" : "读取 GitHub" }}
+                <ChevronRight :size="14" />
+              </button>
+            </template>
+            <button
+              v-if="s === 'trees' && !count(s) && !busy.trees"
+              class="ws-link"
+              @click="emit('manage')"
+            >
+              查看盘点 <ChevronRight :size="14" />
+            </button>
+          </div>
+        </div>
+      </div>
+      <div v-else class="ws-box ws-detail">
+        <div class="ws-row">
+          <button class="ws-link" @click="jump('journal')">
+            <ArrowLeft :size="15" />返回工作记录
+          </button>
+          <div class="ws-actions">
+            <span class="ws-note">{{ status(view) }}</span>
+            <button
+              v-if="view === 'pulls'"
+              :disabled="busy.pulls"
+              @click="load('pulls', false, !data.pulls?.shared)"
+            >
+              {{ data.pulls?.shared ? "仅默认范围" : "含协作仓库" }}
+            </button>
+            <button
+              v-if="view === 'sessions'"
+              :disabled="busy.sessions"
+              @click="load('sessions', !loadedHub)"
+            >
+              {{ loadedHub ? "仅看本机" : "核对 Hub 会话" }}
+            </button>
+            <button
+              class="ws-link"
+              :disabled="busy[view]"
+              @click="load(view, view === 'sessions' && loadedHub)"
+            >
+              <RefreshCw :size="14" />{{
+                view === "pulls" && !data.pulls ? "读取 GitHub" : "刷新"
+              }}
+            </button>
+          </div>
+        </div>
+        <p v-if="errors[view]" role="alert" class="ws-error">
+          {{ errors[view] }}
+        </p>
+        <component
+          v-if="data[view]"
+          :is="panels[view]"
+          :data="data[view] as any"
+          :project="project"
+          :focus-ref="focusRef"
+          :related="data"
+          @jump="jump"
+          @manage="emit('manage', $event)"
+          @open="go('workspace_open_pr', { url: $event })"
+          @task="go('workspace_task', { request: $event })"
+        />
+        <div v-else-if="!errors[view] && !busy[view]" class="ws-blank">
+          <GitPullRequest :size="26" /><strong>跨仓库查看开放 PR</strong>
+          <p>
+            点击「读取 GitHub」，通过本机 GitHub CLI 查询当前账号，只读访问。
+          </p>
+        </div>
+      </div>
+    </div>
+  </main>
+</template>

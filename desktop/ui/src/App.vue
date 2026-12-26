@@ -8,7 +8,7 @@ import ScanChanges from "./ScanChanges.vue";
 import PatrolGrowth from "./PatrolGrowth.vue";
 import FolderButton from "./FolderButton.vue";
 
-import { Brush, Package, FileText, ScanLine } from "@lucide/vue";
+import { Brush, Package, FileText, ScanLine, PanelsTopLeft } from "@lucide/vue";
 import "./inventory-view.css";
 import "./inventory-results.css";
 import { Info, ListFilter, X } from "@lucide/vue";
@@ -554,6 +554,22 @@ watch(
     void store.load();
   },
 );
+const workspaceError = ref("");
+async function openWorkspace() {
+  workspaceError.value = "";
+  try {
+    await invoke("worktree_manager", { action: "overview", values: [] });
+  } catch {
+    workspaceError.value = "工作区打开失败，请重试";
+  }
+}
+const historyPanel = ref<InstanceType<typeof TaskHistory>>();
+async function workspaceTask(event: Event) {
+  const request = (event as CustomEvent).detail;
+  if (typeof request !== "string") return;
+  await showTasks();
+  if (request) historyPanel.value?.locate(request);
+}
 async function showTasks(request?: string) {
   settings.value = false;
   section.value = "tasks";
@@ -687,6 +703,7 @@ onMounted(() => {
   document.addEventListener("visibilitychange", visibilityChanged);
   window.addEventListener("wumode-tray-scan", trayScan);
   window.addEventListener("wumode-patrol", openPatrol);
+  window.addEventListener("wumode-show-task", workspaceTask);
   void tick();
   window.addEventListener("keydown", keys);
 });
@@ -700,6 +717,7 @@ onUnmounted(() => {
   window.removeEventListener("keydown", keys);
   window.removeEventListener("wumode-tray-scan", trayScan);
   window.removeEventListener("wumode-patrol", openPatrol);
+  window.removeEventListener("wumode-show-task", workspaceTask);
 });
 </script>
 <template>
@@ -772,6 +790,10 @@ onUnmounted(() => {
       <Clock3 />巡检与报告<span v-if="patrolAlert" class="patrol-badge">空间提醒</span>
     </button>
     <p>任务与设置</p>
+    <button data-workspace @click="openWorkspace">
+      <PanelsTopLeft />Workspace
+    </button>
+    <small v-if="workspaceError" role="alert">{{ workspaceError }}</small>
     <button
       data-tasks
       :aria-current="!settings && section === 'tasks' ? 'page' : undefined"
@@ -890,6 +912,7 @@ onUnmounted(() => {
     @prepare="prepareCleanup"
   />
   <TaskHistory
+    ref="historyPanel"
     :connected="connected"
     @settings="settings = true"
     v-else-if="section === 'tasks'"

@@ -4,6 +4,7 @@ import StatusToast from "./StatusToast.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
+const emit = defineEmits<{ overview: [] }>();
 type Item = {
   cache?: boolean;
   origin?: { task: string; lease: number; ended: number };
@@ -790,8 +791,25 @@ function toggle(rows: Item[]) {
 const picked = computed(() =>
   pending.value.filter((r) => selected.value.includes(r.token)),
 );
+let initialRead: Promise<void> | undefined;
+async function reveal(target: string) {
+  await initialRead;
+  if (!target || busy.value || confirmation.value) return;
+  changeTab("全部目录");
+  await nextTick();
+  const row = Array.from(document.querySelectorAll<HTMLElement>(".trees [data-checkout]"))
+    .find(el => el.dataset.checkout === target);
+  if (row) {
+    row.focus();
+    row.scrollIntoView?.({ block: "center" });
+  } else {
+    noticeTone.value = "info";
+    notice.value = "当前盘点没有这个目录，请核对上次扫描范围。";
+  }
+}
+defineExpose({ reveal, canLeave: () => !busy.value && !confirmation.value && !progress.value });
 onMounted(() => {
-  void run("read");
+  initialRead = run("read");
   timer = setInterval(tick, 1200);
 });
 </script>
@@ -812,6 +830,7 @@ onMounted(() => {
         </p>
       </div>
       <div class="head-actions">
+        <button type="button" class="outline" :disabled="!!busy || !!progress" @click="emit('overview')">工作总览</button>
         <span v-if="busy && busy !== 'scan'" role="status" class="busy-chip">
           {{ busy === "ask" ? "AI 参考生成中…" : "正在处理…" }}
         </span>
@@ -1723,7 +1742,7 @@ onMounted(() => {
             <div class="line reason">
               <strong>{{ key }} · {{ rows.length }} 项</strong>
             </div>
-            <article v-for="r in rows" :key="r.token" class="all-row">
+            <article v-for="r in rows" :key="r.token" class="all-row" :data-checkout="r.path" tabindex="-1">
               <div class="line">
                 <strong
                   >{{ r.branch
@@ -1992,6 +2011,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.all-row:focus { outline: 2px solid var(--wu-accent); outline-offset: -2px; }
 .trees {
   --ink: var(--wu-ink);
   --muted: #6f667f;
