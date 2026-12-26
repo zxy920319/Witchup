@@ -217,13 +217,9 @@ pub struct Capability {
     pub diagnostic_bytes: usize,
 }
 pub(super) fn pinned_version(tool: Tool) -> Result<&'static str> {
-    match tool {
-        Tool::Codex => Ok("0.175.0"),
-        Tool::Dsh => Ok("0.3.0-rc.5"),
-        Tool::Agy => Ok("1.5.26"),
-        Tool::Grok => Ok("2.0.25"),
-        _ => Err("unsupported".into()),
-    }
+    tool.profile()
+        .map(|(version, _)| version)
+        .ok_or_else(|| "unsupported".into())
 }
 /// These are advertised switches only and do not authorize a turn.
 pub fn inspect(p: &Package) -> Result<Capability> {

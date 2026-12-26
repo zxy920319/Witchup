@@ -547,33 +547,43 @@ impl Receiver {
                             if !valid() {
                                 return;
                             }
+                            let attempt =
+                                super::calls::Attempt::begin(&dir, Use::TicketReview, |rev, p| {
+                                    rev == selected.revision
+                                        && p.model == selected.name
+                                        && p.endpoint == selected.url.as_str()
+                                });
+                            let finish = |reason: Option<&'static str>| {
+                                *problem.lock().unwrap() = reason;
+                                if let Some(call) = attempt {
+                                    call.finish(reason.unwrap_or("success"));
+                                }
+                            };
                             let report = match review(&selected.url, &selected.name, &task, valid) {
                                 Ok(value) => value,
                                 Err(e) => {
-                                    *problem.lock().unwrap() = Some(match e.to_string().as_str() {
+                                    return finish(Some(match e.to_string().as_str() {
                                         "authentication" => "login",
                                         "invalid report" | "invalid content"
                                         | "unexpected fields" | "invalid answer" => "format",
                                         "input too large" => "length",
                                         _ => "interrupted",
-                                    });
-                                    return;
+                                    }));
                                 }
                             };
                             if !valid() || local_model(&dir).ok().as_ref() != Some(&selected) {
-                                *problem.lock().unwrap() = Some("interrupted");
-                                return;
+                                return finish(Some("interrupted"));
                             }
-                            if let Ok(Some(link)) = load(&dir) {
-                                if link.device == device {
-                                    let mut data = lease;
-                                    data["reviewId"] = task["reviewId"].clone();
-                                    data["report"] = report;
-                                    if link.call(&instance, &p, "result", data).is_err() {
-                                        *problem.lock().unwrap() = Some("delivery");
-                                    }
-                                }
-                            }
+                            let Some(link) =
+                                load(&dir).ok().flatten().filter(|l| l.device == device)
+                            else {
+                                return finish(Some("interrupted"));
+                            };
+                            let mut data = lease;
+                            data["reviewId"] = task["reviewId"].clone();
+                            data["report"] = report;
+                            let sent = link.call(&instance, &p, "result", data).is_ok();
+                            finish((!sent).then_some("delivery"));
                         }));
                     }
                 }
@@ -632,7 +642,14 @@ impl ReviewModel {
         match self.url.scheme() {
             "http" => ("local", self.name.clone()),
             "codex" => ("codex", self.name.clone()),
-            "dsh" => ("api", format!("API · CLI · {} · deepseek-flash", self.name)),
+            "dsh" => (
+                "api",
+                format!(
+                    "API · CLI · {} · {}",
+                    self.name,
+                    crate::tools::harness::native::DSH_ACCOUNT_MODEL
+                ),
+            ),
             _ => ("api", format!("API · CLI · {} · CLI 默认模型", self.name)),
         }
     }

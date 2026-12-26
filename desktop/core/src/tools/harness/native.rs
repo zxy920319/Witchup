@@ -41,6 +41,7 @@ pub(in crate::tools) const DSH_ARGS: &[&str] = &[
 ];
 
 use super::super::process::dsh_env::LocalInput;
+pub(crate) const DSH_ACCOUNT_MODEL: &str = "deepseek-flash";
 pub(super) fn overlay(api: bool) -> String {
     let mut rows = String::new();
     if api {
@@ -57,9 +58,9 @@ pub(super) fn overlay(api: bool) -> String {
         // The headless profile defaults to the API-key route. A stored account
         // sign-in is a different provider: name it explicitly or a clean
         // overlay still fails with "authentication" before any model call.
-        rows.push_str(
-            "- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n",
-        );
+        rows.push_str(&format!(
+            "- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: {DSH_ACCOUNT_MODEL}\n",
+        ));
     }
     for id in dsh::DISABLE.iter().copied().chain([
         "session-persistence-jsonl",
