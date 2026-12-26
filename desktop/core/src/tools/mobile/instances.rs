@@ -76,6 +76,21 @@ fn activity_summary(value: &Value) -> Option<Value> {
     Some(json!({"observed":observed,"receipt":receipt,"pending":pending}))
 }
 
+// A dispatch can have older receipts even when its recorded launch disabled
+// hooks. Neither the Hub connection nor a task receipt proves Hook activity.
+fn hook_status(item: &Value) -> &'static str {
+    let activity = &item["activity"];
+    if item["hooksDisabled"] == true {
+        "disabled"
+    } else if activity["observed"].as_u64().unwrap_or(0) == 0 {
+        "idle"
+    } else if activity["pending"] == 0 && activity["receipt"].as_u64().unwrap_or(0) > 0 {
+        "confirmed"
+    } else {
+        "pending"
+    }
+}
+
 impl Binding {
     fn activity_status(&self, native: &str) -> Result<Value> {
         client(
@@ -490,6 +505,7 @@ impl Binding {
                 }
             }
             if owner == *self || !item["hub"].is_null() {
+                item["hookStatus"] = json!(hook_status(&item));
                 items.push(item);
             }
         }
@@ -581,6 +597,7 @@ mod tests {
         assert_eq!(rows["items"][0]["phase"], "unknown");
         assert_eq!(rows["items"][0]["profileChanged"], true);
         assert_eq!(rows["items"][0]["pendingReceipt"], true);
+        assert_eq!(rows["items"][0]["hookStatus"], "idle");
         assert_ne!(rows["items"][0]["session"], rows["items"][1]["session"]);
         assert!(!rows.to_string().contains("private-"));
         assert!(!rows.to_string().contains(&b.project));
@@ -597,6 +614,26 @@ mod tests {
             json!([])
         );
         Ok(())
+    }
+
+    #[test]
+    fn instances_hook_status_uses_only_this_dispatch_and_its_journal() {
+        let state = |disabled: Value, activity: Value| {
+            hook_status(&json!({"hooksDisabled": disabled, "activity": activity,
+                "pendingReceipt":true, "hub":{"connection":"connected"}}))
+        };
+        let empty = json!({"observed":0,"receipt":0,"pending":0});
+        let confirmed = json!({"observed":2,"receipt":3,"pending":0});
+        let pending = json!({"observed":4,"receipt":3,"pending":1});
+        assert_eq!(state(Value::Null, Value::Null), "idle");
+        assert_eq!(state(json!(false), empty), "idle");
+        assert_eq!(state(json!(false), confirmed.clone()), "confirmed");
+        assert_eq!(state(Value::Null, pending.clone()), "pending");
+        assert_eq!(state(json!(true), confirmed), "disabled");
+        assert_eq!(state(json!(true), pending), "disabled");
+        assert_eq!(state(json!(true), Value::Null), "disabled");
+        let no_receipt = json!({"observed":2,"receipt":0,"pending":0});
+        assert_eq!(state(json!(false), no_receipt), "pending");
     }
 
     #[test]
@@ -660,7 +697,7 @@ mod tests {
                 &offer.request,
                 &json!({
                     "pairing":pair,"binding":owner,"client":client,"hub_session":session,
-                    "session":natives[usize::from(owner==&b)],"hooks_disabled":true,
+                    "session":natives[usize::from(owner==&b)],"hooks_disabled":owner==&a,
                     "quota_limited_at":(owner==&b).then_some(123456789),
                     "checkout":"same-private-worktree",
                     "execution":execution,"project":owner.project,"agent":"codex","ticket":offer.ticket,
@@ -744,7 +781,9 @@ mod tests {
         }
         assert!(!online.to_string().contains("same-private-worktree"));
         assert_eq!(online["items"][0]["activity"]["pending"], 1);
+        assert_eq!(online["items"][0]["hookStatus"], "pending");
         assert_eq!(online["items"][1]["hooksDisabled"], true);
+        assert_eq!(online["items"][1]["hookStatus"], "disabled");
         for id in &natives {
             assert!(!online.to_string().contains(id));
         }
