@@ -2,6 +2,8 @@
 //! All executable paths come from the local inventory, never from model text.
 use super::*;
 use std::collections::{BTreeSet, HashSet};
+#[path = "budget.rs"]
+pub mod budget;
 #[path = "rust_cache.rs"]
 mod rust_cache;
 const DAY: u64 = 86400;
@@ -9,6 +11,8 @@ const COPY: &str = "临时项目副本";
 const BROWSER: &str = "浏览器测试环境";
 const RUST: &str = "Rust 构建缓存";
 const GO: &str = "Go 构建缓存";
+const PYTHON: &str = "Python 字节码";
+const NODE: &str = "npm 依赖";
 const TOOL: &str = "开发工具缓存";
 
 fn name(p: &Path) -> &str {
@@ -54,8 +58,7 @@ fn kind(p: &Path, repo: &Path) -> Option<&'static str> {
     });
     if matches!(
         n,
-        "__pycache__"
-            | ".pytest_cache"
+        ".pytest_cache"
             | ".ruff_cache"
             | ".mypy_cache"
             | ".vite"
@@ -68,8 +71,16 @@ fn kind(p: &Path, repo: &Path) -> Option<&'static str> {
     }
     // A project copy with a real Cargo target may contain unique outputs.
     // Inspect its children instead of covering them with a parent deletion.
-    if rust_cache::cargo(p) && p.join("target").try_exists().unwrap_or(true) {
+    if rust_cache::cargo(p) && p.join("target").try_exists().unwrap_or(true)
+        || p.join("node_modules").is_dir()
+    {
         return None;
+    }
+    if n == "__pycache__" {
+        return Some(PYTHON);
+    }
+    if n == "node_modules" && p.join(".package-lock.json").is_file() {
+        return Some(NODE);
     }
     if temp && matches!(n, "go-build" | "go-review-cache") && p.join("README").is_file() {
         return Some(GO);
@@ -228,19 +239,13 @@ fn copied(repo: &Path, p: &Path, inv: &Inventory) -> R<Vec<String>> {
                 continue;
             }
         }
-        if rel.components().any(|s| s.as_os_str() == "node_modules") {
-            let dep = f
-                .ancestors()
-                .take_while(|q| *q != p)
-                .filter(|q| name(q) == "node_modules")
-                .last()
-                .unwrap();
-            if dep.parent().is_some_and(|q| {
-                q.join("package-lock.json").is_file() && q.join("package.json").is_file()
-            }) && !display.ends_with(".env")
-            {
-                continue;
-            }
+        if rel.components().any(|s| {
+            matches!(
+                s.as_os_str().to_str(),
+                Some("node_modules" | "__pycache__" | "go-build" | "go-review-cache")
+            )
+        }) {
+            return Err("副本内含需独立核验的开发缓存".into());
         }
         if display.starts_with("desktop/ui/dist/")
             && p.join("desktop/ui/package.json").is_file()
@@ -260,9 +265,6 @@ fn copied(repo: &Path, p: &Path, inv: &Inventory) -> R<Vec<String>> {
                     | "windows-schema.json"
             )
         {
-            continue;
-        }
-        if display.ends_with(".pyc") && display.contains("/__pycache__/") {
             continue;
         }
         if display == "core-test.log" {
@@ -316,7 +318,12 @@ fn proof(repo: &Path, p: &Path, k: &str, inv: &Inventory) -> R<Vec<String>> {
                     dirs.push(q.to_owned())
                 }
             }
-            (p.starts_with(repo.join("artifacts"))
+            !inv.files.iter().any(|f| {
+                matches!(
+                    name(f),
+                    "Bookmarks" | "Login Data" | "Web Data" | "Cookies" | "History"
+                ) && f.metadata().map_or(true, |m| m.len() > 0)
+            }) && (p.starts_with(repo.join("artifacts"))
                 || n == "browser-profile"
                 || n == "hardware-profile")
                 && dirs.into_iter().any(|dir| {
@@ -362,20 +369,7 @@ fn proof(repo: &Path, p: &Path, k: &str, inv: &Inventory) -> R<Vec<String>> {
                             })
                     })
         }
-        GO => {
-            fs::read_to_string(p.join("README"))
-                .is_ok_and(|s| s.contains("cached build artifacts from the Go build system"))
-                && inv.files.iter().all(|f| {
-                    matches!(name(f), "README" | "trim.txt")
-                        || name(f).len() == 66
-                            && (name(f).ends_with("-a") || name(f).ends_with("-d"))
-                })
-        }
         TOOL => match n {
-            "__pycache__" => inv
-                .files
-                .iter()
-                .all(|f| matches!(f.extension().and_then(|s| s.to_str()), Some("pyc" | "pyo"))),
             ".pytest_cache" | ".ruff_cache" | ".mypy_cache" => p.join("CACHEDIR.TAG").is_file(),
             _ => {
                 name(p.parent().unwrap()) == "node_modules"
@@ -409,7 +403,7 @@ pub fn selected_scoped(
     if row["eligible"] != true || row["pending"] == true || !row["kind"].is_string() {
         return Err("不符合清理规则".into());
     }
-    if row["kind"] == RUST {
+    if row["cache"] == true {
         return rust_cache::remove(state, row, scope, live);
     }
     remove(state, row, false, live)
@@ -423,6 +417,7 @@ fn remove(state: &Path, row: &Value, manual: bool, live: &impl Fn() -> bool) -> 
     if !dir.starts_with(&repo)
         || dir == repo
         || key(&dir)? != serde_json::from_value::<[u32; 3]>(row["key"].clone())?
+        || matches!(k, GO | NODE | PYTHON)
         || kind(&dir, &repo) != Some(k)
         || !live()
     {
@@ -577,13 +572,13 @@ pub fn scan(
             {
                 // Broken worktree. Only probe fixed Cargo cache locations, never
                 // traverse a historical pointer or borrow the parent Git index.
-                let why = registration.err().unwrap_or("Git 登记失效，仅盘点缓存");
                 for profile in ["debug", "release"] {
                     for kind in ["incremental", "build"] {
                         let path = dir.join("target").join(profile).join(kind);
                         if !rules.iter().any(|r| matches(r, &path))
+                            && !roots.iter().any(|r| norm(r).starts_with(norm(&path)))
                             && visited.insert(path.clone())
-                            && let Some(row) = rust_cache::preview(&dir, &path, Some(why), &live)
+                            && let Some(row) = rust_cache::preview(&dir, &path, roots, true, &live)
                         {
                             found.push(row);
                         }
@@ -602,7 +597,7 @@ pub fn scan(
         {
             if !rules.iter().any(|r| matches(r, &dir))
                 && !roots.iter().any(|r| norm(r).starts_with(&low))
-                && let Some(row) = rust_cache::preview(repo, &dir, None, &live)
+                && let Some(row) = rust_cache::preview(repo, &dir, roots, false, &live)
             {
                 // A new selective policy is opt-in. Existing background grants
                 // never silently expand to these plans.
@@ -617,6 +612,12 @@ pub fn scan(
             if roots.iter().any(|p| norm(p).starts_with(&low))
                 || rules.iter().any(|r| matches(r, &dir))
             {
+                continue;
+            }
+            if matches!(k, GO | NODE | PYTHON) {
+                if let Some(row) = rust_cache::preview(repo, &dir, roots, false, &live) {
+                    found.push(row);
+                }
                 continue;
             }
             if !index.contains_key(repo) {
@@ -643,6 +644,24 @@ pub fn scan(
             let Ok(inv) = inventory(&dir, &live) else {
                 continue;
             };
+            if k == COPY
+                && inv.dirs.iter().any(|p| {
+                    matches!(
+                        name(p),
+                        "node_modules" | "__pycache__" | "go-build" | "go-review-cache"
+                    )
+                })
+            {
+                if let Ok(children) = fs::read_dir(&dir) {
+                    todo.extend(
+                        children
+                            .flatten()
+                            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                            .map(|e| (e.path(), project.clone())),
+                    );
+                }
+                continue;
+            }
             let age = inv.latest.elapsed().unwrap_or_default().as_secs();
             if age < if k == BROWSER { 7 * DAY } else { DAY } {
                 continue;
@@ -696,6 +715,30 @@ pub fn scan(
     }
     if !live() {
         return Err("已暂停".into());
+    }
+    let ledger = crate::coordinator::Ledger::open(state)?;
+    for item in &mut found {
+        if item["cache"] != true {
+            continue;
+        }
+        let Some(written) = item["facts"]["written"].as_i64() else {
+            continue;
+        };
+        let path = Path::new(item["path"].as_str().ok_or("目录失效")?);
+        match crate::scan::local_directory(path)
+            .and_then(|pins| ledger.cache_origin(&pins, written))
+        {
+            Ok(Some((task, lease, end))) => {
+                item["origin"] =
+                    json!({"task":task,"lease":lease,"ended":end,"output":item["key"]});
+            }
+            Ok(None) => {}
+            Err(_) => {
+                item["eligible"] = json!(false);
+                item["facts"]["estimate"] = json!(0);
+                item["reason"] = json!("任务正在使用或租约状态未知");
+            }
+        }
     }
     // One atomic snapshot, split below the per-record DPAPI limit.
     let tx = c.unchecked_transaction()?;
