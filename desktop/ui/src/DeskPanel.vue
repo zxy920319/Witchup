@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import {useDevelopment} from "./development";
 const development=useDevelopment();
 import { taskSnapshot } from "./taskSnapshot";
@@ -76,59 +77,46 @@ defineExpose({ open });
 <template>
   <dialog ref="dialog" aria-labelledby="desk-title" @close="restore">
     <header>
-      <h2 id="desk-title">{{ titles[page] }}</h2>
-      <button class="outline" autofocus @click="dialog?.close()">关闭</button>
+      <h2 id="desk-title">{{ displayMessage(titles[page]) }}</h2>
+      <button class="outline" autofocus @click="dialog?.close()">{{ tr('关闭') }}</button>
     </header>
     <DecisionPanel v-if="showing && page === 'inbox'" @close="dialog?.close()" />
     <template v-if="page === 'help'">
       <dl>
         <dt>F1</dt>
-        <dd>打开快捷键帮助</dd>
+        <dd>{{ tr('打开快捷键帮助') }}</dd>
         <dt>Alt + Home</dt>
-        <dd>查看需处理</dd>
+        <dd>{{ tr('查看需处理') }}</dd>
         <dt>Ctrl + Shift + E</dt>
-        <dd>打开设置</dd>
+        <dd>{{ tr('打开设置') }}</dd>
         <dt>Ctrl + F</dt>
-        <dd>筛选当前文件或受托任务</dd>
+        <dd>{{ tr('筛选当前文件或受托任务') }}</dd>
         <dt>Enter</dt>
-        <dd>打开聚焦项或展开清理建议</dd>
+        <dd>{{ tr('打开聚焦项或展开清理建议') }}</dd>
         <dt>↑ / ↓</dt>
-        <dd>切换目录或文件</dd>
+        <dd>{{ tr('切换目录或文件') }}</dd>
         <dt>Backspace</dt>
-        <dd>在目录列表中返回上一级</dd>
+        <dd>{{ tr('在目录列表中返回上一级') }}</dd>
         <dt>Esc</dt>
-        <dd>关闭弹窗、收起建议或清空当前搜索</dd>
+        <dd>{{ tr('关闭弹窗、收起建议或清空当前搜索') }}</dd>
       </dl>
     </template>
     <template v-else>
       <WorkspaceQueue v-if="showing" />
-      <p v-if="development.error">Hub 开发 · 尚未核对</p>
-      <p v-else-if="development.busy">Hub 开发 · 正在核对…</p>
-      <p v-else>Hub 开发 · 需处理 {{development.pending.length}} · 进行中 {{development.active.length}}</p>
-      <p v-if="inventory.state.failure || !summary" role="status">
-        当前状态待核对 ·
-        {{
-          inventory.state.failure
-            ? "读取失败，请重试"
-            : inventory.lastSnapshotAt
-              ? "记录已过期或不一致"
-              : "正在读取本机记录"
-        }}
+      <p v-if="development.error">{{ tr('Hub 开发 · 尚未核对') }}</p>
+      <p v-else-if="development.busy">{{ tr('Hub 开发 · 正在核对…') }}</p>
+      <p v-else>{{ tr('Hub 开发 · 需处理 {0} · 进行中 {1}', development.pending.length, development.active.length) }}</p>
+      <p v-if="inventory.state.failure || !summary" role="status">{{ tr(' 当前状态待核对 · {0}', inventory.state.failure ? tr('读取失败，请重试') : inventory.lastSnapshotAt ? tr('记录已过期或不一致') : tr('正在读取本机记录')) }}
       </p>
       <template v-else>
-        <p>
-          本机任务 · 需确认 {{ summary.pending }} · 运行中
-          {{ summary.running }} · 待核对 {{ summary.unknown }}
-          <span v-if="summary.starting"> · 启动中 {{ summary.starting }}</span>
-          <span v-if="summary.stopping"> · 停止中 {{ summary.stopping }}</span>
-          <span v-if="summary.applying"> · 写入中 {{ summary.applying }}</span>
-          <span v-if="summary.checking">
-            · 等待或核对中 {{ summary.checking }}</span
+        <p>{{ tr(' 本机任务 · 需确认 ') }}{{ displayMessage(summary.pending) }}{{ tr(' · 运行中 ') }}{{ summary.running }}{{ tr(' · 待核对 ') }}{{ summary.unknown }}
+          <span v-if="summary.starting">{{ tr(' · 启动中 {0}', summary.starting) }}</span>
+          <span v-if="summary.stopping">{{ tr(' · 停止中 {0}', summary.stopping) }}</span>
+          <span v-if="summary.applying">{{ tr(' · 写入中 {0}', summary.applying) }}</span>
+          <span v-if="summary.checking">{{ tr(' · 等待或核对中 {0}', summary.checking) }}</span
           >
         </p>
-        <p>
-          文件盘点 · {{ inventory.state.busy ? "处理中" : "空闲" }} ·
-          {{ inventory.state.paused ? "已暂停" : "未暂停" }}
+        <p>{{ tr(' 文件盘点 · {0} · {1}', inventory.state.busy ? tr('处理中') : tr('空闲'), inventory.state.paused ? tr('已暂停') : tr('未暂停')) }}
         </p>
       </template>
       <template v-if="summary && !inventory.state.failure">
@@ -138,13 +126,7 @@ defineExpose({ open });
           :key="id"
           @click="tasks(id)"
         >
-          {{
-            phase === "review"
-              ? "查看运行任务"
-              : phase === "change_review"
-                ? "检查修改"
-                : "核对结果"
-          }}
+          {{ phase === "review" ? tr('查看运行任务') : phase === "change_review" ? tr('检查修改') : tr('核对结果') }}
           · {{ id }}
         </button>
       </template>
@@ -152,17 +134,13 @@ defineExpose({ open });
         v-if="!summary || inventory.state.failure"
         class="outline"
         @click="inventory.refresh(true)"
-      >
-        重新读取本机记录
-      </button>
+      >{{ tr(' 重新读取本机记录 ') }}</button>
       <BindingStatus
         v-if="page === 'inbox' && summary && !inventory.state.failure"
       />
-      <p>
-        以上是本机记录。工作区按最近一次盘点统计，未同步的远端待办不计入。
-      </p>
+      <p>{{ tr(' 以上是本机记录。工作区按最近一次盘点统计，未同步的远端待办不计入。 ') }}</p>
 
-      <button class="outline" @click="tasks()">打开任务中心</button>
+      <button class="outline" @click="tasks()">{{ tr('打开任务中心') }}</button>
     </template>
   </dialog>
 </template>

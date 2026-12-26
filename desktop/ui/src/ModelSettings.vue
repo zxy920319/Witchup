@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import ModelChange from "./ModelChange.vue";
 const change = ref<InstanceType<typeof ModelChange>>();
 import { invoke } from "@tauri-apps/api/core";
@@ -512,8 +513,7 @@ async function sync(action: "read" | "save" | "clear") {
       :aria-expanded="expanded"
       :aria-controls="ids.preferences"
       @click="toggle"
-    >
-      模型连接设置 · {{ expanded ? "收起" : "展开" }}
+    >{{ tr(' 模型连接设置 · {0}', expanded ? tr('收起') : tr('展开')) }}
     </button>
     <div v-if="expanded" :id="ids.preferences" class="model-preferences">
       <form class="model-form" novalidate @submit.prevent="sync('save')">
@@ -524,12 +524,12 @@ async function sync(action: "read" | "save" | "clear") {
             @input="onEdit"
             @change="onEdit"
           >
-            <legend class="model-visually-hidden">模型连接配置</legend>
+            <legend class="model-visually-hidden">{{ tr('模型连接配置') }}</legend>
             <template v-if="!saved">
               <div class="model-load-context">
                 <div class="model-field">
                   <label class="model-field-label" :for="ids.purpose"
-                    >用途</label
+                    >{{ tr('用途') }}</label
                   >
                   <select
                     :id="ids.purpose"
@@ -544,7 +544,7 @@ async function sync(action: "read" | "save" | "clear") {
                       :key="item.value"
                       :value="item.value"
                     >
-                      {{ item.label }}
+                      {{ displayMessage(item.label) }}
                     </option>
                   </select>
                 </div>
@@ -560,7 +560,7 @@ async function sync(action: "read" | "save" | "clear") {
                     aria-hidden="true"
                     :size="15"
                   />
-                  <span>{{ stateText }}</span>
+                  <span>{{ displayMessage(stateText) }}</span>
                 </p>
               </div>
               <div class="model-loading" :class="{ 'is-busy': busy }">
@@ -571,20 +571,18 @@ async function sync(action: "read" | "save" | "clear") {
                   :size="20"
                 />
                 <Info v-else aria-hidden="true" :size="20" />
-                <span>{{
-                  busy ? "正在核对本机配置…" : "暂时无法读取配置。请重新读取。"
-                }}</span>
+                <span>{{ busy ? tr('正在核对本机配置…') : tr('暂时无法读取配置。请重新读取。') }}</span>
               </div>
             </template>
             <template v-else>
               <p v-if="!managed" class="model-notice">
                 <ShieldCheck aria-hidden="true" :size="18" />
-                <span>{{ scopeNotice }}</span>
+                <span>{{ displayMessage(scopeNotice) }}</span>
               </p>
               <p v-if="saved.invalid" class="model-alert" role="alert">
                 <AlertTriangle aria-hidden="true" :size="17" />
                 <span
-                  ><b>原配置未通过检查</b>，内容已隐藏。请清除或重新填写。</span
+                  ><b>{{ tr('原配置未通过检查') }}</b>{{ tr('，内容已隐藏。请清除或重新填写。') }}</span
                 >
               </p>
               <div class="model-workbench">
@@ -592,7 +590,7 @@ async function sync(action: "read" | "save" | "clear") {
                   <div class="model-rail">
                     <div class="model-field">
                       <label class="model-field-label" :for="ids.purpose"
-                        >用途</label
+                        >{{ tr('用途') }}</label
                       >
                       <select
                         :id="ids.purpose"
@@ -607,10 +605,10 @@ async function sync(action: "read" | "save" | "clear") {
                           :key="item.value"
                           :value="item.value"
                         >
-                          {{ item.label }}
+                          {{ displayMessage(item.label) }}
                         </option>
                       </select>
-                      <p class="model-hint">{{ purposeMeta.hint }}</p>
+                      <p class="model-hint">{{ displayMessage(purposeMeta.hint) }}</p>
                     </div>
                     <p
                       class="model-state"
@@ -627,14 +625,14 @@ async function sync(action: "read" | "save" | "clear") {
                         :size="15"
                       />
                       <Info v-else aria-hidden="true" :size="15" />
-                      <span>{{ stateText }}</span>
+                      <span>{{ displayMessage(stateText) }}</span>
                     </p>
                     <template v-if="!managed">
                       <hr class="model-rail-divider" />
                       <div>
                         <div class="model-section-head">
-                          <h3>本机运行器</h3>
-                          <span>自动填入地址</span>
+                          <h3>{{ tr('本机运行器') }}</h3>
+                          <span>{{ tr('自动填入地址') }}</span>
                         </div>
                         <div class="model-presets">
                           <button
@@ -652,8 +650,8 @@ async function sync(action: "read" | "save" | "clear") {
                             @click="preset(item.port)"
                           >
                             <span class="preset-copy">
-                              <span class="preset-name">{{ item.label }}</span>
-                              <span class="preset-meta">{{ item.meta }}</span>
+                              <span class="preset-name">{{ displayMessage(item.label) }}</span>
+                              <span class="preset-meta">{{ displayMessage(item.meta) }}</span>
                             </span>
                             <LoaderCircle
                               v-if="probingPort === item.port"
@@ -699,32 +697,28 @@ async function sync(action: "read" | "save" | "clear") {
                             :size="14"
                           />
                           <Info v-else aria-hidden="true" :size="14" />
-                          <span>{{ probeMessage }}</span>
+                          <span>{{ displayMessage(probeMessage) }}</span>
                         </p>
                       </div>
                     </template>
-                    <p v-else class="model-rail-note">
-                      要改用本地或兼容服务，请先清除此用途配置。
-                    </p>
+                    <p v-else class="model-rail-note">{{ tr(' 要改用本地或兼容服务，请先清除此用途配置。 ') }}</p>
                   </div>
                   <div class="model-main">
                     <template v-if="managed">
                       <div class="model-managed">
                         <div class="model-managed-title">
                           <Terminal aria-hidden="true" :size="18" />
-                          <h3>由本机命令行工具管理</h3>
+                          <h3>{{ tr('由本机命令行工具管理') }}</h3>
                         </div>
                         <p class="model-managed-name">{{ managed.model }}</p>
-                        <p>使用 {{ managedProvider }}的本机登录与账号额度；内容会发送给该服务商，不经过这里的 HTTP 服务地址。</p>
-                        <p>
-                          登录、安装和用途分配都在命令行工具中管理。当前弹窗不会改写这类配置。
-                        </p>
+                        <p>{{ tr('使用 {0}的本机登录与账号额度；内容会发送给该服务商，不经过这里的 HTTP 服务地址。', managedProvider) }}</p>
+                        <p>{{ tr(' 登录、安装和用途分配都在命令行工具中管理。当前弹窗不会改写这类配置。 ') }}</p>
                       </div>
                     </template>
                     <template v-else>
                       <div class="model-field">
                         <label class="model-field-label" :for="ids.model"
-                          >模型名</label
+                          >{{ tr('模型名') }}</label
                         >
                         <input
                           :id="ids.model"
@@ -734,7 +728,7 @@ async function sync(action: "read" | "save" | "clear") {
                           autocomplete="off"
                           maxlength="160"
                           spellcheck="false"
-                          placeholder="例如 llama3.1:8b"
+                          :placeholder="tr('例如 llama3.1:8b')"
                           v-model="draft.model"
                           :aria-invalid="modelInvalid ? 'true' : 'false'"
                           :aria-describedby="
@@ -745,9 +739,7 @@ async function sync(action: "read" | "save" | "clear") {
                             )
                           "
                         />
-                        <p class="model-hint" :id="ids.modelHint">
-                          填写服务提供的模型标识。
-                        </p>
+                        <p class="model-hint" :id="ids.modelHint">{{ tr(' 填写服务提供的模型标识。 ') }}</p>
                         <p
                           v-if="modelInvalid"
                           class="model-error"
@@ -755,7 +747,7 @@ async function sync(action: "read" | "save" | "clear") {
                         >
                           <AlertTriangle aria-hidden="true" :size="14" />
                           <span
-                            >请填写有效的模型标识，不要在任何字段里填写密钥。</span
+                            >{{ tr('请填写有效的模型标识，不要在任何字段里填写密钥。') }}</span
                           >
                         </p>
                       </div>
@@ -768,7 +760,7 @@ async function sync(action: "read" | "save" | "clear") {
                       </datalist>
                       <div v-if="showModelPicker" class="model-field">
                         <label class="model-field-label" :for="ids.modelPick"
-                          >已发现的模型</label
+                          >{{ tr('已发现的模型') }}</label
                         >
                         <select
                           :id="ids.modelPick"
@@ -779,9 +771,7 @@ async function sync(action: "read" | "save" | "clear") {
                           "
                           @change="pickModel($event)"
                         >
-                          <option value="" disabled>
-                            从 {{ available.length }} 个本机模型中选择
-                          </option>
+                          <option value="" disabled>{{ tr(' 从 {0} 个本机模型中选择 ', available.length) }}</option>
                           <option
                             v-for="name in available"
                             :key="name"
@@ -792,13 +782,13 @@ async function sync(action: "read" | "save" | "clear") {
                         </select>
                       </div>
                       <div class="model-section-head">
-                        <h3>服务连接</h3>
-                        <span>先核对地址与协议</span>
+                        <h3>{{ tr('服务连接') }}</h3>
+                        <span>{{ tr('先核对地址与协议') }}</span>
                       </div>
                       <div class="model-connection-grid">
                         <div class="model-field">
                           <label class="model-field-label" :for="ids.endpoint"
-                            >服务地址</label
+                            >{{ tr('服务地址') }}</label
                           >
                           <input
                             :id="ids.endpoint"
@@ -824,7 +814,7 @@ async function sync(action: "read" | "save" | "clear") {
                         </div>
                         <div class="model-field">
                           <label class="model-field-label" :for="ids.protocol"
-                            >协议</label
+                            >{{ tr('协议') }}</label
                           >
                           <select
                             :id="ids.protocol"
@@ -839,9 +829,9 @@ async function sync(action: "read" | "save" | "clear") {
                               protocolInvalid ? ids.protocolError : undefined
                             "
                           >
-                            <option value="ollama">Ollama 原生</option>
+                            <option value="ollama">{{ tr('Ollama 原生') }}</option>
                             <option value="open_ai_compatible"
-                              >OpenAI 兼容</option
+                              >{{ tr('OpenAI 兼容') }}</option
                             >
                           </select>
                           <p
@@ -850,14 +840,11 @@ async function sync(action: "read" | "save" | "clear") {
                             :id="ids.protocolError"
                           >
                             <AlertTriangle aria-hidden="true" :size="14" />
-                            <span>请选择 Ollama 原生或 OpenAI 兼容协议。</span>
+                            <span>{{ tr('请选择 Ollama 原生或 OpenAI 兼容协议。') }}</span>
                           </p>
                         </div>
                       </div>
-                      <p class="model-hint" :id="ids.endpointHint">
-                        支持 HTTPS，或本机回环 HTTP；路径仅支持
-                        /、/v1 或 /api。不要在这里填写密钥；回环地址仍可能代理外发。
-                      </p>
+                      <p class="model-hint" :id="ids.endpointHint">{{ tr(' 支持 HTTPS，或本机回环 HTTP；路径仅支持 /、/v1 或 /api。不要在这里填写密钥；回环地址仍可能代理外发。 ') }}</p>
                       <p
                         v-if="endpointInvalid"
                         class="model-error"
@@ -865,7 +852,7 @@ async function sync(action: "read" | "save" | "clear") {
                       >
                         <AlertTriangle aria-hidden="true" :size="14" />
                         <span
-                          >请填写受支持的完整地址，且不要在地址中包含凭据、查询参数或密钥。</span
+                          >{{ tr('请填写受支持的完整地址，且不要在地址中包含凭据、查询参数或密钥。') }}</span
                         >
                       </p>
                       <details
@@ -874,11 +861,11 @@ async function sync(action: "read" | "save" | "clear") {
                         @toggle="onAdvancedToggle"
                       >
                         <summary>
-                          <span>超时与凭据</span>
+                          <span>{{ tr('超时与凭据') }}</span>
                           <span
                             v-if="timeoutInvalid"
                             class="model-advanced-error"
-                            >请检查超时</span
+                            >{{ tr('请检查超时') }}</span
                           >
                           <ChevronDown
                             class="details-chevron"
@@ -889,7 +876,7 @@ async function sync(action: "read" | "save" | "clear") {
                         <div class="model-advanced-body">
                           <div class="model-field model-timeout">
                             <label class="model-field-label" :for="ids.timeout"
-                              >超时（秒）</label
+                              >{{ tr('超时（秒）') }}</label
                             >
                             <input
                               :id="ids.timeout"
@@ -912,14 +899,14 @@ async function sync(action: "read" | "save" | "clear") {
                               :id="ids.timeoutError"
                             >
                               <AlertTriangle aria-hidden="true" :size="14" />
-                              <span>请输入 1 到 300 之间的整数。</span>
+                              <span>{{ tr('请输入 1 到 300 之间的整数。') }}</span>
                             </p>
                           </div>
                           <div class="model-field">
                             <label
                               class="model-field-label"
                               :for="ids.credential"
-                              >凭据</label
+                              >{{ tr('凭据') }}</label
                             >
                             <select
                               :id="ids.credential"
@@ -927,10 +914,8 @@ async function sync(action: "read" | "save" | "clear") {
                               data-credential
                               v-model="draft.credential"
                             >
-                              <option value="anonymous">不使用密钥</option>
-                              <option value="protected_slot">
-                                本用途受保护凭据槽
-                              </option>
+                              <option value="anonymous">{{ tr('不使用密钥') }}</option>
+                              <option value="protected_slot">{{ tr(' 本用途受保护凭据槽 ') }}</option>
                             </select>
                           </div>
                           <p
@@ -938,15 +923,10 @@ async function sync(action: "read" | "save" | "clear") {
                             class="model-advanced-note"
                           >
                             <KeyRound aria-hidden="true" :size="15" />
-                            <span>
-                              保存后，在 Windows
-                              凭据管理器添加普通凭据。用下方已保存的名称作为地址，将密钥填入密码栏。仅支持
-                              HTTPS。更改配置后需重新绑定，旧凭据请在 Windows
-                              中删除。
-                            </span>
+                            <span>{{ tr(' 保存后，在 Windows 凭据管理器添加普通凭据。用下方已保存的名称作为地址，将密钥填入密码栏。仅支持 HTTPS。更改配置后需重新绑定，旧凭据请在 Windows 中删除。 ') }}</span>
                           </p>
                           <p v-if="saved.slot" class="model-slot">
-                            <span>已保存的凭据名称</span>
+                            <span>{{ tr('已保存的凭据名称') }}</span>
                             <code>{{ saved.slot }}</code>
                           </p>
                         </div>
@@ -967,9 +947,7 @@ async function sync(action: "read" | "save" | "clear") {
               data-manage-tools
               @click="emit('manage-tools')"
             >
-              <Terminal aria-hidden="true" :size="16" />
-              打开命令行工具设置
-            </button>
+              <Terminal aria-hidden="true" :size="16" />{{ tr(' 打开命令行工具设置 ') }}</button>
             <button
               v-else-if="saved"
               type="button"
@@ -985,7 +963,7 @@ async function sync(action: "read" | "save" | "clear") {
                 :size="16"
               />
               <Save v-else aria-hidden="true" :size="16" />
-              {{ busyAction === "save" ? "正在保存…" : "保存本机配置" }}
+              {{ busyAction === "save" ? tr('正在保存…') : tr('保存本机配置') }}
             </button>
             <button
               type="button"
@@ -1001,7 +979,7 @@ async function sync(action: "read" | "save" | "clear") {
                 :size="16"
               />
               <RefreshCw v-else aria-hidden="true" :size="16" />
-              {{ busyAction === "read" ? "正在读取…" : "重新读取" }}
+              {{ busyAction === "read" ? tr('正在读取…') : tr('重新读取') }}
             </button>
             <button
               v-if="saved && (saved.preference || saved.invalid)"
@@ -1018,7 +996,7 @@ async function sync(action: "read" | "save" | "clear") {
                 :size="16"
               />
               <Trash2 v-else aria-hidden="true" :size="16" />
-              {{ busyAction === "clear" ? "正在清除…" : "清除此用途配置" }}
+              {{ busyAction === "clear" ? tr('正在清除…') : tr('清除此用途配置') }}
             </button>
           </div>
           <p
@@ -1045,7 +1023,7 @@ async function sync(action: "read" | "save" | "clear") {
               :size="15"
             />
             <Info v-else aria-hidden="true" :size="15" />
-            <span>{{ busy ? "正在核对本机配置…" : message }}</span>
+            <span>{{ busy ? tr('正在核对本机配置…') : displayMessage(message) }}</span>
           </p>
         </div>
       </form>

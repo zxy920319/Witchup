@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { computed, ref, watch, onMounted } from "vue";
 import VolumeSnapshot from "./VolumeSnapshot.vue";
 import WorkspaceQueue from "./WorkspaceQueue.vue";
@@ -167,47 +168,33 @@ watch(
   >
     <header v-if="!compact">
       <div>
-        <h1 data-patrol-title>自动巡检与空间异常提醒</h1>
-        <span>空间巡检只读。Workspace 自动删除需单独授权。</span>
+        <h1 data-patrol-title>{{ tr('自动巡检与空间异常提醒') }}</h1>
+        <span>{{ tr('空间巡检只读。Workspace 自动删除需单独授权。') }}</span>
       </div>
       <button class="outline" :disabled="busy" @click="load()">
-        <RefreshCw aria-hidden="true" />{{ busy ? "核对中…" : "刷新" }}
+        <RefreshCw aria-hidden="true" />{{ busy ? tr('核对中…') : tr('刷新') }}
       </button>
     </header>
     <div v-if="compact" class="patrol-row">
       <div class="disk-icon"><HardDrive :size="21" aria-hidden="true" /></div>
       <div class="patrol-copy">
-        <h2>自动巡检</h2>
+        <h2>{{ tr('自动巡检') }}</h2>
         <p id="patrol-hint">
-          {{
-            !hasFolders && !running
-              ? "自动巡检只检查常用目录。请先添加一个可用的文件夹。"
-              : "每天巡检常用目录，每小时检查磁盘空间。空间不足或占用突增时提醒你。"
-          }}
+          {{ !hasFolders && !running ? tr('自动巡检只检查常用目录。请先添加一个可用的文件夹。') : tr('每天巡检常用目录，每小时检查磁盘空间。空间不足或占用突增时提醒你。') }}
         </p>
       </div>
       <button
         type="button"
         class="patrol-switch"
         role="switch"
-        aria-label="自动巡检"
+        :aria-label="tr('自动巡检')"
         :aria-checked="!!running"
         :aria-busy="busy"
         aria-describedby="patrol-hint"
         :disabled="blocked"
         @click="load(running ? 'stop' : 'enable')"
       >
-        {{
-          stale
-            ? "待确认"
-            : busy
-              ? "处理中…"
-              : running
-                ? paused
-                  ? "已暂停"
-                  : "已开启"
-                : "已关闭"
-        }}
+        {{ stale ? tr('待确认') : busy ? tr('处理中…') : running ? paused ? tr('已暂停') : tr('已开启') : tr('已关闭') }}
         <i aria-hidden="true"></i>
       </button>
     </div>
@@ -216,42 +203,30 @@ watch(
       v-else-if="running && !hasFolders && !busy"
       :disabled="busy || stale"
       @click="load('stop')"
-    >
-      关闭旧版巡检与提醒
-    </button>
-    <button v-else-if="data && !error" class="patrol-manage" @click="emit('manage')">
-      在常用目录中管理自动巡检
-    </button>
-    <p v-if="!compact && data && !hasFolders && !running && !error">
-      在「文件盘点」保存常用目录后，就能开启自动巡检。
-    </p>
-    <p v-if="message">{{ message }}</p>
+    >{{ tr(' 关闭旧版巡检与提醒 ') }}</button>
+    <button v-else-if="data && !error" class="patrol-manage" @click="emit('manage')">{{ tr(' 在常用目录中管理自动巡检 ') }}</button>
+    <p v-if="!compact && data && !hasFolders && !running && !error">{{ tr(' 在「文件盘点」保存常用目录后，就能开启自动巡检。 ') }}</p>
+    <p v-if="message">{{ displayMessage(message) }}</p>
     <WorkspaceQueue v-if="(!compact && (data || error)) || message" />
     <template v-if="compact">
       <div class="patrol-row worktree-row">
         <div class="disk-icon"><GitBranch :size="21" aria-hidden="true" /></div>
         <div class="patrol-copy">
-          <h2>Workspace 自动删除</h2>
-          <p id="tree-hint">
-            每小时巡检所有常用目录，回收已合并满 24
-            小时且没有后续工作的工作树和符合条件的本地分支。也会清理已核实的临时副本与开发缓存。受保护的目录和远端分支始终保留。{{
-              !running ? "请先开启自动巡检。" : ""
-            }}
+          <h2>{{ tr('Workspace 自动删除') }}</h2>
+          <p id="tree-hint">{{ tr(' 每小时巡检所有常用目录，回收已合并满 24 小时且没有后续工作的工作树和符合条件的本地分支。也会清理已核实的临时副本与开发缓存。受保护的目录和远端分支始终保留。{0}', !running ? tr('请先开启自动巡检。') : "") }}
           </p>
           <button
             type="button"
             class="tree-link"
             :disabled="checking"
             @click="openTrees"
-          >
-            工作区管理与回收记录 ↗
-          </button>
+          >{{ tr(' 工作区管理与回收记录 ↗ ') }}</button>
         </div>
         <button
           type="button"
           class="patrol-switch"
           role="switch"
-          aria-label="Workspace 自动删除"
+          :aria-label="tr('Workspace 自动删除')"
           :aria-checked="!!running && !!trees?.enabled"
           aria-describedby="tree-hint"
           :disabled="
@@ -269,92 +244,76 @@ watch(
                 : requestEnable()
           "
         >
-          {{
-            !running
-              ? "已关闭"
-              : !trees && treeError
-                ? "重试"
-                : trees?.enabled
-                  ? paused
-                    ? "已暂停"
-                    : "已开启"
-                  : "已关闭"
-          }}
+          {{ !running ? tr('已关闭') : !trees && treeError ? tr('重试') : trees?.enabled ? paused ? tr('已暂停') : tr('已开启') : tr('已关闭') }}
           <i aria-hidden="true"></i>
         </button>
       </div>
       <div v-if="enablePreview && running" class="enable-preview">
-        <b>开启 Workspace 自动删除？</b>
-        <p>
-          上次扫描有 {{ enablePreview.tokens?.length || 0 }} 个可清理目录，约
-          {{ size(enablePreview.bytes || 0) }}。默认从下次巡检开始处理。
-        </p>
+        <b>{{ tr('开启 Workspace 自动删除？') }}</b>
+        <p>{{ tr(' 上次扫描有 {0} 个可清理目录，约 {1}。默认从下次巡检开始处理。 ', enablePreview.tokens?.length || 0, size(enablePreview.bytes || 0)) }}</p>
         <label
-          ><input type="checkbox" v-model="cleanNow" />
-          现在同时清理这些目录</label
+          ><input type="checkbox" v-model="cleanNow" />{{ tr(' 现在同时清理这些目录') }}</label
         >
         <div>
-          <button @click="enablePreview = undefined">取消</button>
-          <button :disabled="checking" @click="acceptEnable">继续开启</button>
+          <button @click="enablePreview = undefined">{{ tr('取消') }}</button>
+          <button :disabled="checking" @click="acceptEnable">{{ tr('继续开启') }}</button>
         </div>
       </div>
-      <p v-if="cleanMessage" role="status">{{ cleanMessage }}</p>
-      <p v-if="treeError" role="alert">{{ treeError }}</p>
+      <p v-if="cleanMessage" role="status">{{ displayMessage(cleanMessage) }}</p>
+      <p v-if="treeError" role="alert">{{ displayMessage(treeError) }}</p>
     </template>
     <template v-if="!snoozed">
       <slot />
-      <p v-for="line in trends" :key="line">{{ line }}</p>
+      <p v-for="line in trends" :key="line">{{ displayMessage(line) }}</p>
     </template>
     <div v-if="hasAlert && !snoozed" class="ops">
-      <button :disabled="busy" @click="load('later')">一小时后提醒</button>
-      <button :disabled="busy" @click="load('ignore')">忽略本次全部提醒</button>
+      <button :disabled="busy" @click="load('later')">{{ tr('一小时后提醒') }}</button>
+      <button :disabled="busy" @click="load('ignore')">{{ tr('忽略本次全部提醒') }}</button>
     </div>
-    <p v-if="snoozed">提醒已暂缓一小时</p>
-    <p v-if="notice && !snoozed" role="alert">{{ notice }}</p>
-    <Feedback v-if="error" tone="error" urgent :title="error"
-      :detail="data ? '仍显示上次读取的巡检记录。' : undefined" />
-    <Feedback v-else-if="busy && !compact && !data" tone="info" title="正在读取巡检记录…" />
+    <p v-if="snoozed">{{ tr('提醒已暂缓一小时') }}</p>
+    <p v-if="notice && !snoozed" role="alert">{{ displayMessage(notice) }}</p>
+    <Feedback v-if="error" tone="error" urgent :title="displayMessage(error)"
+      :detail="data ? tr('仍显示上次读取的巡检记录。') : undefined" />
+    <Feedback v-else-if="busy && !compact && !data" tone="info" :title="tr('正在读取巡检记录…')" />
     <p v-else-if="!compact && (data?.result || (!message && data?.plan.message))" role="status">
-      {{ data?.result || data?.plan.message }}
+      {{ data?.result || displayMessage(data?.plan.message) }}
     </p>
     <VolumeSnapshot v-if="!compact" />
     <template v-if="data && !compact">
       <nav>
-        <select aria-label="报告周期" v-model="period" :disabled="busy" data-period @change="load()">
-          <option value="day">日报</option>
-          <option value="week">周报</option>
-          <option value="month">月报</option>
+        <select :aria-label="tr('报告周期')" v-model="period" :disabled="busy" data-period @change="load()">
+          <option value="day">{{ tr('日报') }}</option>
+          <option value="week">{{ tr('周报') }}</option>
+          <option value="month">{{ tr('月报') }}</option>
         </select>
         <button
           data-export
           :disabled="busy || !data.rows.length"
           @click="load('export')"
-        >
-          导出 Markdown 并定位
-        </button>
+        >{{ tr(' 导出 Markdown 并定位 ') }}</button>
       </nav>
       <section v-if="!data.rows.length" class="empty page-empty">
         <ChartColumn aria-hidden="true" />
-        <h2>暂无完整扫描记录。</h2>
+        <h2>{{ tr('暂无完整扫描记录。') }}</h2>
       </section>
       <template v-else>
-        <p>最新完整范围 · 每期最后一次样本 · 差量相对上次有效基线</p>
+        <p>{{ tr('最新完整范围 · 每期最后一次样本 · 差量相对上次有效基线') }}</p>
         <div class="periods">
           <table>
             <thead>
               <tr>
-                <th>周期起点</th>
-                <th>记录天数</th>
-                <th>文件数</th>
-                <th>逻辑大小</th>
-                <th>差量</th>
-                <th>排除 / 链接 / 错误 / 离线</th>
+                <th>{{ tr('周期起点') }}</th>
+                <th>{{ tr('记录天数') }}</th>
+                <th>{{ tr('文件数') }}</th>
+                <th>{{ tr('逻辑大小') }}</th>
+                <th>{{ tr('差量') }}</th>
+                <th>{{ tr('排除 / 链接 / 错误 / 离线') }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="r in data.rows" :key="r.period">
                 <td>
-                  {{ r.period }}<br /><small>扫描 #{{ r.scan }}</small>
+                  {{ r.period }}<br /><small>{{ tr('扫描 #{0}', r.scan) }}</small>
                 </td>
                 <td>{{ r.days }}</td>
                 <td>{{ r.files }}</td>
@@ -363,11 +322,7 @@ watch(
                   {{ size(r.bytes) }}
                 </td>
                 <td>
-                  {{
-                    r.delta === null
-                      ? "未知"
-                      : (r.delta < 0 ? "−" : "+") + size(Math.abs(r.delta))
-                  }}
+                  {{ r.delta === null ? tr('未知') : (r.delta < 0 ? "−" : "+") + size(Math.abs(r.delta)) }}
                 </td>
                 <td>
                   {{ r.excluded }} / {{ r.links }} / {{ r.errors }} /

@@ -546,8 +546,8 @@ async fn check_binding(
             job.pairing_busy && !job.quitting && !job.paused && job.schedule.as_ref().is_some_and(|s|s.request==schedule.request)
         };
         if rfd::MessageDialog::new().set_parent(&window)
-            .set_title(if revoke {"断开本次配对？"} else {"只读核对 Hub 绑定？"})
-            .set_description(message)
+            .set_title(crate::language::text(if revoke {"断开本次配对？"} else {"只读核对 Hub 绑定？"}))
+            .set_description(crate::language::text(message))
             .set_buttons(rfd::MessageButtons::OkCancel)
             .show() != rfd::MessageDialogResult::Ok || !live()
         {
@@ -646,8 +646,8 @@ pub async fn pair_local(
                 restore,
                 || {
                     rfd::MessageDialog::new().set_parent(&window)
-                        .set_title("核对本机配对")
-                        .set_description(message)
+                        .set_title(crate::language::text("核对本机配对"))
+                        .set_description(crate::language::text(message))
                         .set_buttons(rfd::MessageButtons::OkCancel)
                         .show()
                         == rfd::MessageDialogResult::Ok
@@ -661,10 +661,10 @@ pub async fn pair_local(
             return Ok(false);
         };
         rfd::MessageDialog::new().set_parent(&window)
-            .set_title("等待所有者确认")
-            .set_description(format!(
+            .set_title(crate::language::text("等待所有者确认"))
+            .set_description(crate::language::text(format!(
                 "请在 Hub 独立核对本次配对指纹，确认后再请求调度。\n{fingerprint}"
-            ))
+            )))
             .show();
         Ok(live())
     })
@@ -1039,7 +1039,7 @@ pub fn auto_finish(
             && crate::cleanup::confirm_action(
                 &window,
                 text,
-                windows_sys::w!("确认自动完成本次委托"),
+                "确认自动完成本次委托",
             )
             && allowed()
     })

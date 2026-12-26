@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { invoke } from "@tauri-apps/api/core";
 import { ref, onMounted, onUnmounted, watch } from "vue";
 type Snapshot = {
@@ -80,41 +81,31 @@ onUnmounted(() => {
 <template>
   <section class="tree">
     <div class="tools">
-      <h2>Desktop 进程树</h2>
+      <h2>{{ tr('Desktop 进程树') }}</h2>
       <button
         class="outline"
         data-tree
         @click="snapshot || loading ? clear() : inspect()"
       >
-        {{ snapshot || loading ? "收起并清空" : "查看一次" }}
+        {{ snapshot || loading ? tr('收起并清空') : tr('查看一次') }}
       </button>
     </div>
-    <p class="meta">
-      仅列出本应用及其后代的进程号、父进程号和线程数。快照保留 15
-      秒，不读取命令行或会话。
-    </p>
+    <p class="meta">{{ tr(' 仅列出本应用及其后代的进程号、父进程号和线程数。快照保留 15 秒，不读取命令行或会话。 ') }}</p>
     <p v-if="message || loading" role="status" class="meta">
-      {{ loading ? "正在核对进程关系…" : message }}
+      {{ loading ? tr('正在核对进程关系…') : displayMessage(message) }}
     </p>
     <template v-if="snapshot">
-      <p class="meta">
-        本机 · {{ snapshot.source }} ·
-        {{
-          new Date(snapshot.at_ms).toLocaleTimeString("zh-CN", {
+      <p class="meta">{{ tr(' 本机 · {0} · {1} · {2} 项{3}', snapshot.source, new Date(snapshot.at_ms).toLocaleTimeString(language(), {
             hour12: false,
-          })
-        }}
-        · {{ snapshot.nodes.length }} 项{{
-          snapshot.partial ? " · 仅显示部分结果" : ""
-        }}
+          }), snapshot.nodes.length, snapshot.partial ? tr(' · 仅显示部分结果') : "") }}
       </p>
       <div class="nodes">
-        <table aria-label="Desktop 进程关系">
+        <table :aria-label="tr('Desktop 进程关系')">
           <thead>
             <tr>
-              <th>进程号</th>
-              <th>父进程号</th>
-              <th>线程数</th>
+              <th>{{ tr('进程号') }}</th>
+              <th>{{ tr('父进程号') }}</th>
+              <th>{{ tr('线程数') }}</th>
             </tr>
           </thead>
           <tbody>

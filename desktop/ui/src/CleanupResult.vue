@@ -22,6 +22,7 @@ export function fileReceipt(count: number, result: Outcome<number>): Receipt {
 }
 </script>
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed } from "vue";
 const props = defineProps<{ value: Receipt }>();
 const space = computed(() => {
@@ -31,7 +32,7 @@ const space = computed(() => {
   const unit = Math.min(4, Math.floor(Math.log(Math.abs(n)) / Math.log(1024)));
   return (
     (n > 0 ? "可用空间增加 " : "可用空间减少 ") +
-    (Math.abs(n) / 1024 ** unit).toLocaleString("zh-CN", {
+    (Math.abs(n) / 1024 ** unit).toLocaleString(language(), {
       maximumFractionDigits: 2,
     }) +
     " " +
@@ -42,18 +43,17 @@ const space = computed(() => {
 <template>
   <div class="cleanup-result" role="status">
     <strong
-      >已删除
-      <template v-if="value.files || !value.folders"
-        >{{ value.files.toLocaleString() }} 个文件</template
+      >{{ tr('已删除 ') }}<template v-if="value.files || !value.folders"
+        >{{ tr('{0} 个文件', value.files.toLocaleString(language())) }}</template
       >{{ value.files && value.folders ? "、" : ""
       }}<template v-if="value.folders"
-        >{{ value.folders }} 个目录</template
+        >{{ tr('{0} 个目录', value.folders) }}</template
       ></strong
     >
-    <span>跳过 {{ value.skipped }} · 失败或未确认 {{ value.failed }}</span>
+    <span>{{ tr('跳过 {0} · 失败或未确认 {1}', value.skipped, value.failed) }}</span>
     <b
-      title="操作前后各相关卷的可用空间净变化，可能受其他程序影响。目录按项统计。"
-      >{{ space }}</b
+      :title="tr('操作前后各相关卷的可用空间净变化，可能受其他程序影响。目录按项统计。')"
+      >{{ displayMessage(space) }}</b
     >
   </div>
 </template>

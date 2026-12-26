@@ -62,7 +62,7 @@ pub async fn locate(
         return Err("窗口不可用".into());
     }
     let Some(root) = rfd::AsyncFileDialog::new().set_parent(&window)
-        .set_title("选择原扫描根目录以核对并定位文件")
+        .set_title(crate::language::text("选择原扫描根目录以核对并定位文件"))
         .pick_folder()
         .await
     else {

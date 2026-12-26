@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import Feedback from "./Feedback.vue";
 import CleanupResult,{fileReceipt,type Outcome,type Receipt} from "./CleanupResult.vue";
 const receipt=ref<Receipt>();
@@ -142,7 +143,7 @@ async function holdTree(restore: boolean) {
       url: restore ? "" : pullUrl.value.trim(),
     });
     if (active && result)
-      treeResult.value = `${restore ? "已恢复" : "已暂存"} ${result[0]} 个文件，核验 ${result[1].toLocaleString()} 字节，释放空间为 0。`;
+      treeResult.value = `${restore ? "已恢复" : "已暂存"} ${result[0]} 个文件，核验 ${result[1].toLocaleString(language())} 字节，释放空间为 0。`;
   } catch (reason) {
     treeResult.value =
       reason === "interrupted"
@@ -336,7 +337,7 @@ async function previewDependencies() {
         : report.included === false
           ? "本地目标尚未包含工作树提交，请保留依赖"
           : "本地提交关系未知，请保留依赖";
-    dependencyMessage.value = `${relation}。核对时未发现占用冲突，清单和锁文件存在。依赖 ${report.files} 个文件，共 ${report.bytes.toLocaleString()} 字节，其中 ${report.shared} 个共享文件。仅可按原件暂存恢复，未验证重新安装或远端交付。本次未移动文件。`;
+    dependencyMessage.value = `${relation}。核对时未发现占用冲突，清单和锁文件存在。依赖 ${report.files} 个文件，共 ${report.bytes.toLocaleString(language())} 字节，其中 ${report.shared} 个共享文件。仅可按原件暂存恢复，未验证重新安装或远端交付。本次未移动文件。`;
   } catch {
     if (active && !document.hidden && version === estimateVersion)
       dependencyMessage.value =
@@ -363,13 +364,13 @@ async function moveDependencies(restore: boolean, compress?: boolean) {
     });
     if (size !== null && typeof size === "object") {
       const delta = size.before - size.after;
-      dependencyMessage.value = `已核验文件占用 ${size.before.toLocaleString()} → ${size.after.toLocaleString()} 字节，${delta >= 0 ? "释放" : "增加"} ${Math.abs(delta).toLocaleString()} 字节。`;
+      dependencyMessage.value = `已核验文件占用 ${size.before.toLocaleString(language())} → ${size.after.toLocaleString(language())} 字节，${delta >= 0 ? "释放" : "增加"} ${Math.abs(delta).toLocaleString(language())} 字节。`;
       return;
     }
     dependencyMessage.value =
       size == null
         ? "已取消。"
-        : `已${restore ? "恢复" : "暂存"}并核验 ${size.toLocaleString()} 字节，释放空间为 0。`;
+        : `已${restore ? "恢复" : "暂存"}并核验 ${size.toLocaleString(language())} 字节，释放空间为 0。`;
   } catch (error) {
     dependencyMessage.value =
       error === "no_candidate"
@@ -703,66 +704,49 @@ async function act(action: string, id = 0) {
     <template v-if="!mapPreview && !protectionOnly">
     <header>
       <div>
-        <h1>清理与恢复</h1>
-        <span>只整理这次勾选的内容。扫描过的目录不会整体删除。</span>
+        <h1>{{ tr('清理与恢复') }}</h1>
+        <span>{{ tr('只整理这次勾选的内容。扫描过的目录不会整体删除。') }}</span>
       </div>
       <button class="outline" data-tool-cache :disabled="busy || locked"
         @click="quick?.cancelScheduledPreview(); inventory.last ? $emit('tools') : toggleCacheHint()">
-        <Package />{{ inventory.last ? "去文件盘点查看工具缓存" : "工具缓存" }}
+        <Package />{{ inventory.last ? tr('去文件盘点查看工具缓存') : tr('工具缓存') }}
       </button>
     </header>
     <Feedback v-if="cacheHint && !inventory.last" class="cache-hint" tone="info"
-      title="查看工具缓存需要先完成文件盘点。" reveal>
-      <button :disabled="busy || locked" @click="$emit('inventory')">去文件盘点选择范围</button>
+      :title="tr('查看工具缓存需要先完成文件盘点。')" reveal>
+      <button :disabled="busy || locked" @click="$emit('inventory')">{{ tr('去文件盘点选择范围') }}</button>
     </Feedback>
-    <nav class="inv-tabs" aria-label="清理时间依据" :inert="locked">
+    <nav class="inv-tabs" :aria-label="tr('清理时间依据')" :inert="locked">
       <button
         :disabled="busy"
         :aria-pressed="!recent && detail !== 'history'"
         @click="setMode(false)"
-      >
-        长期未用
-      </button>
+      >{{ tr(' 长期未用 ') }}</button>
       <button
         :disabled="busy"
         :aria-pressed="recent && detail !== 'history'"
         @click="setMode(true)"
-      >
-        最近产生
-      </button>
+      >{{ tr(' 最近产生 ') }}</button>
       <button
         :aria-pressed="detail === 'history'"
         @click="detail = 'history'"
       >
-        <History />恢复与记录
-      </button>
+        <History />{{ tr('恢复与记录 ') }}</button>
     </nav>
     <section class="quick" v-show="detail !== 'history'">
       <div class="inv-bar time">
         <div>
-          <b>时间范围</b>
-          <small>{{
-            recent
-              ? "按创建时间筛选。整项维护需单独选择。"
-              : "按最后访问或修改时间筛选。整项维护需单独选择。"
-          }}</small>
+          <b>{{ tr('时间范围') }}</b>
+          <small>{{ recent ? tr('按创建时间筛选。整项维护需单独选择。') : tr('按最后访问或修改时间筛选。整项维护需单独选择。') }}</small>
         </div>
         <select
-          aria-label="时间范围"
+          :aria-label="tr('时间范围')"
           :disabled="busy || locked"
           v-model.number="days"
           @change="selected = []"
         >
           <option v-for="n in periods" :key="n" :value="n">
-            {{
-              !n
-                ? "全部时间"
-                : recent
-                  ? n === 1
-                    ? "最近 24 小时"
-                    : "最近 " + n + " 天"
-                  : "超过 " + n + " 天未使用"
-            }}
+            {{ !n ? tr('全部时间') : recent ? n === 1 ? tr('最近 24 小时') : tr('最近 {0} 天', n) : tr('超过 {0} 天未使用', n) }}
           </option>
         </select>
       </div>
@@ -786,12 +770,12 @@ async function act(action: string, id = 0) {
       :inert="locked"
       @toggle="if (($event.target as HTMLDetailsElement).open) resetPlan();"
     >
-      <summary>更多操作 · Docker 管理、工作树与依赖</summary>
+      <summary>{{ tr('更多操作 · Docker 管理、工作树与依赖') }}</summary>
       <section class="quick">
         <div v-if="!needsScan" class="inv-bar category">
           <input
             type="checkbox"
-            aria-label="选择临时文件"
+            :aria-label="tr('选择临时文件')"
             :disabled="busy || !filtered.length"
             :checked="!!selected.length && selected.length === filtered.length"
             @change="
@@ -802,17 +786,8 @@ async function act(action: string, id = 0) {
             "
           />
           <div>
-            <b>临时文件</b
-            ><small>{{
-              preview
-                ? selected.length +
-                  " / " +
-                  filtered.length +
-                  " 项 · " +
-                  filtered.reduce((n, r) => n + r.bytes, 0).toLocaleString() +
-                  " 字节"
-                  : "先生成预览，逐项核对"
-            }}</small>
+            <b>{{ tr('临时文件') }}</b
+            ><small>{{ preview ? tr('{0} / {1} 项 · {2} 字节', selected.length, filtered.length, filtered.reduce((n, r) => n + r.bytes, 0).toLocaleString(language())) : tr('先生成预览，逐项核对') }}</small>
           </div>
           <button
             class="inv-link"
@@ -823,7 +798,7 @@ async function act(action: string, id = 0) {
               act('preview', inventory.last?.id);
             "
           >
-            <ChevronRight />{{ preview ? "刷新预览" : "生成预览" }}
+            <ChevronRight />{{ preview ? tr('刷新预览') : tr('生成预览') }}
           </button>
         </div>
         <div
@@ -833,26 +808,20 @@ async function act(action: string, id = 0) {
         >
           <Box v-if="k === 'cache'" /><Layers v-else />
           <div>
-            <b>{{
-              k === "cache" ? "Docker 构建缓存" : "未引用的 Docker 镜像"
-            }}</b><small>{{
-              k === "cache"
-                ? "按未使用时间单独筛选，不按创建时间清理"
-                : "不受时间筛选影响，核对引用后逐项选择"
-            }}</small>
+            <b>{{ k === "cache" ? tr('Docker 构建缓存') : tr('未引用的 Docker 镜像') }}</b><small>{{ k === "cache" ? tr('按未使用时间单独筛选，不按创建时间清理') : tr('不受时间筛选影响，核对引用后逐项选择') }}</small>
           </div>
           <button class="inv-link" @click="togglePanel(k)">
-            <ChevronRight />{{ detail === k ? "收起" : "查看明细" }}
+            <ChevronRight />{{ detail === k ? tr('收起') : tr('查看明细') }}
           </button>
         </div>
         <div class="inv-bar category">
           <FolderGit2 />
           <div>
-            <b>工作树与依赖</b
-            ><small>高级操作 · 核对本地修改、合并状态与依赖</small>
+            <b>{{ tr('工作树与依赖') }}</b
+            ><small>{{ tr('高级操作 · 核对本地修改、合并状态与依赖') }}</small>
           </div>
           <button class="inv-link" @click="togglePanel('work')">
-            <ChevronRight />{{ detail === "work" ? "收起" : "查看明细" }}
+            <ChevronRight />{{ detail === "work" ? tr('收起') : tr('查看明细') }}
           </button>
         </div>
       </section>
@@ -866,46 +835,33 @@ async function act(action: string, id = 0) {
     <div v-if="detail !== 'history'" class="inv-bar protect" :inert="locked">
       <i class="inv-symbol"><ShieldCheck /></i>
       <div>
-        <b>保护清单</b
+        <b>{{ tr('保护清单') }}</b
         ><small
-          >容器默认保护 ·
-          {{ records.rules.filter((r) => r.kind === "protect").length }}
-          项个人目录保护</small
+          >{{ tr('容器默认保护 · {0} 项个人目录保护', records.rules.filter((r) => r.kind === "protect").length) }}</small
         >
       </div>
-      <button class="inv-link" :disabled="busy || locked" @click="quick?.cancelScheduledPreview(); $emit('protection')">查看保护清单</button>
+      <button class="inv-link" :disabled="busy || locked" @click="quick?.cancelScheduledPreview(); $emit('protection')">{{ tr('查看保护清单') }}</button>
     </div>
     </template>
     <CleanupResult v-if="receipt" :value="receipt"/>
-    <p role="status" v-if="message">{{ message }}</p>
-    <p v-for="name in failed" :key="name">未确认 · {{ name }}</p>
+    <p role="status" v-if="message">{{ displayMessage(message) }}</p>
+    <p v-for="name in failed" :key="name">{{ tr('未确认 · {0}', name) }}</p>
     <section v-if="preview" v-show="detail === 'files'">
       <div class="tools">
-        <h2>清理预览</h2>
+        <h2>{{ tr('清理预览') }}</h2>
         <span
-          >已选 {{ selected.length }} 项 ·
-          {{ bytes.toLocaleString() }} 字节</span
+          >{{ tr('已选 {0} 项 · {1} 字节', selected.length, bytes.toLocaleString(language())) }}</span
         >
         <button
           :disabled="busy || !filtered.length"
           @click="selected = filtered.map((r) => r.entry)"
-        >
-          选择全部
-        </button>
+        >{{ tr(' 选择全部 ') }}</button>
       </div>
       <details v-if="chosen.length" data-picked>
-        <summary>
-          已选明细 · 扫描时磁盘占用
-          {{
-            allocated == null ? "未知" : allocated.toLocaleString() + " 字节"
-          }}
-          · 隔离立即释放 0 字节
-        </summary>
+        <summary>{{ tr(' 已选明细 · 扫描时磁盘占用 {0} · 隔离立即释放 0 字节 ', allocated == null ? tr('未知') : tr('{0} 字节', allocated.toLocaleString(language()))) }}</summary>
         <ul>
           <li v-for="item in chosen" :key="item.entry">
-            {{ item.relative }} · 逻辑大小
-            {{ item.bytes.toLocaleString() }} 字节
-          </li>
+            {{ tr('{0} · 逻辑大小 {1} 字节 ', item.relative, item.bytes.toLocaleString(language())) }}</li>
         </ul>
       </details>
       <div v-if="low.length && !mapPreview" class="tools disposal">
@@ -913,28 +869,18 @@ async function act(action: string, id = 0) {
           data-all-low
           :disabled="busy"
           @click="selected = low.map((r) => r.entry)"
-        >
-          仅选全部低风险项（{{ low.length }}）
-        </button>
-        <button :disabled="busy || !selected.length" @click="selected = []">
-          清空选择
-        </button>
+        >{{ tr(' 仅选全部低风险项（{0}） ', low.length) }}</button>
+        <button :disabled="busy || !selected.length" @click="selected = []">{{ tr(' 清空选择 ') }}</button>
         <button
           data-delete-low
           class="danger"
           :disabled="busy || !onlyLow"
           @click="act('low')"
-        >
-          永久清除所选低风险项…
-        </button>
+        >{{ tr(' 永久清除所选低风险项… ') }}</button>
       </div>
-      <p v-if="!preview.rows.length">
-        没有可核验的候选。请开启内容检测并检查规则。
-      </p>
-      <p v-else-if="!filtered.length">
-        这个时间范围内没有符合条件的项目。可以更换时间范围。
-      </p>
-      <p v-else>最多显示 200 项。清单不自动勾选。</p>
+      <p v-if="!preview.rows.length">{{ tr(' 没有可核验的候选。请开启内容检测并检查规则。 ') }}</p>
+      <p v-else-if="!filtered.length">{{ tr(' 这个时间范围内没有符合条件的项目。可以更换时间范围。 ') }}</p>
+      <p v-else>{{ tr('最多显示 200 项。清单不自动勾选。') }}</p>
       <label v-for="row in filtered" :key="row.entry"
         ><input
           type="checkbox"
@@ -942,21 +888,15 @@ async function act(action: string, id = 0) {
           v-model="selected"
           :value="row.entry"
           :disabled="busy"
-        />{{ row.relative }} · {{ row.bytes.toLocaleString() }} 字节 ·
-        {{ row.kind === "low" ? "低风险" : "人工复核" }}</label
+        />{{ row.relative }} · {{ row.bytes.toLocaleString(language()) }}{{ tr(' 字节 · ') }}{{ row.kind === "low" ? tr('低风险') : tr('人工复核') }}</label
       >
     </section>
     <div class="inv-foot" v-if="preview && detail === 'files'">
       <div>
         <b
-          >已选 {{ selected.length }} 项 · 预计释放
-          {{ onlyLow && !mapPreview ? bytes.toLocaleString() : 0 }} 字节</b
+          >{{ tr('已选 {0} 项 · 预计释放 {1} 字节', selected.length, onlyLow && !mapPreview ? bytes.toLocaleString(language()) : 0) }}</b
         >
-        <small>{{
-          onlyLow && !mapPreview
-            ? "永久清除无法撤销。也可在明细中选择隔离。"
-            : "隔离后可恢复，暂不释放空间。"
-        }}</small>
+        <small>{{ onlyLow && !mapPreview ? tr('永久清除无法撤销。也可在明细中选择隔离。') : tr('隔离后可恢复，暂不释放空间。') }}</small>
       </div>
       <button
         class="primary"
@@ -964,64 +904,40 @@ async function act(action: string, id = 0) {
         :disabled="busy || !selected.length"
         @click="act('hold')"
       >
-        <Brush />确认隔离
-      </button>
+        <Brush />{{ tr('确认隔离 ') }}</button>
       <button
         v-if="onlyLow && !mapPreview"
         class="danger"
         :disabled="busy"
         @click="act('low')"
-      >
-        永久清除所选内容
-      </button>
+      >{{ tr(' 永久清除所选内容 ') }}</button>
     </div>
     <template v-if="!mapPreview">
     <template v-if="!protectionOnly">
     <section v-show="detail === 'history'">
-      <p>隔离文件可核对后恢复。永久清除无法撤销，操作记录仅供核对。</p>
-      <button class="inv-link" :disabled="busy || locked" @click="togglePanel('work')">恢复暂存的工作树与依赖 →</button>
+      <p>{{ tr('隔离文件可核对后恢复。永久清除无法撤销，操作记录仅供核对。') }}</p>
+      <button class="inv-link" :disabled="busy || locked" @click="togglePanel('work')">{{ tr('恢复暂存的工作树与依赖 →') }}</button>
       <div class="tools">
-        <h2>隔离区 · {{ records.holds.length }}</h2>
-        <button data-refresh-holds @click="load" :disabled="busy">刷新</button>
+        <h2>{{ tr('隔离区 · {0}', records.holds.length) }}</h2>
+        <button data-refresh-holds @click="load" :disabled="busy">{{ tr('刷新') }}</button>
       </div>
-      <p v-if="!records.holds.length">暂无隔离文件</p>
-      <p v-else>
-        隔离文件仍占用磁盘空间。自动清除已关闭，满 30
-        天也不会自动删除。核对项目产物时选择原项目根目录，AI
-        临时文件选择用户主目录。
-      </p>
-      <p v-if="records.holds.some((h) => h.phase !== 'held')" role="alert">
-        上次操作中断。请重新选择原扫描目录核对文件。即使文件已在原位置，也需核对内容后才能结清记录。遇到同名冲突时会保留双方文件。
-      </p>
+      <p v-if="!records.holds.length">{{ tr('暂无隔离文件') }}</p>
+      <p v-else>{{ tr(' 隔离文件仍占用磁盘空间。自动清除已关闭，满 30 天也不会自动删除。核对项目产物时选择原项目根目录，AI 临时文件选择用户主目录。 ') }}</p>
+      <p v-if="records.holds.some((h) => h.phase !== 'held')" role="alert">{{ tr(' 上次操作中断。请重新选择原扫描目录核对文件。即使文件已在原位置，也需核对内容后才能结清记录。遇到同名冲突时会保留双方文件。 ') }}</p>
       <label v-if="records.holds.length"
-        ><input data-due type="checkbox" v-model="dueOnly" :disabled="busy" />
-        只看已满 30 天的隔离文件（每项另行确认）</label
+        ><input data-due type="checkbox" v-model="dueOnly" :disabled="busy" />{{ tr(' 只看已满 30 天的隔离文件（每项另行确认）') }}</label
       >
-      <p v-if="records.holds.length && dueOnly && !shown.length">
-        暂无到期文件
-      </p>
+      <p v-if="records.holds.length && dueOnly && !shown.length">{{ tr(' 暂无到期文件 ') }}</p>
       <div class="line" v-for="h in shown" :key="h.id">
         <div>
-          <span>#{{ h.id }}</span> {{ h.relative }}<br /><span
-            >{{
-              h.phase === "held"
-                ? "已隔离"
-                : h.phase === "returning"
-                  ? "恢复中断"
-                  : h.phase === "purging"
-                    ? "清除结果待核对"
-                    : "隔离中断"
-            }}
-            · {{ h.bytes.toLocaleString() }} 字节 ·
-            {{ new Date(h.at * 1000).toLocaleString("zh-CN") }}</span
+          <span>#{{ h.id }}</span> {{ displayMessage(h.relative) }}<br /><span
+            >{{ tr('{0} · {1} 字节 · {2}', h.phase === "held" ? tr('已隔离') : h.phase === "returning" ? tr('恢复中断') : h.phase === "purging" ? tr('清除结果待核对') : tr('隔离中断'), h.bytes.toLocaleString(language()), new Date(h.at * 1000).toLocaleString(language())) }}</span
           >
         </div>
         <span role="status">{{ locations[h.id] }}</span>
-        <button data-probe :disabled="busy" @click="probe(h.id)">
-          检查位置
-        </button>
+        <button data-probe :disabled="busy" @click="probe(h.id)">{{ tr(' 检查位置 ') }}</button>
         <button :disabled="busy" @click="act('restore', h.id)">
-          {{ h.phase === "held" ? "恢复原位置" : "核对并恢复" }}
+          {{ h.phase === "held" ? tr('恢复原位置') : tr('核对并恢复') }}
         </button>
         <button
           data-purge
@@ -1030,167 +946,118 @@ async function act(action: string, id = 0) {
           :disabled="busy"
           @click="act(dueOnly ? 'expire' : 'purge', h.id)"
         >
-          {{ dueOnly ? "到期清除…" : "永久清除…" }}
+          {{ dueOnly ? tr('到期清除…') : tr('永久清除…') }}
         </button>
       </div>
     </section>
     <section v-show="detail === 'history'" v-if="records.recoverable?.length">
-      <h2>已清除模型 · 已登记公开来源</h2>
-      <p>
-        下载前须确认来源和原目录。文件大小与摘要均一致才恢复，同名文件不会覆盖。源不可用时保留清除记录。
-      </p>
+      <h2>{{ tr('已清除模型 · 已登记公开来源') }}</h2>
+      <p>{{ tr(' 下载前须确认来源和原目录。文件大小与摘要均一致才恢复，同名文件不会覆盖。源不可用时保留清除记录。 ') }}</p>
       <div class="line" v-for="r in records.recoverable" :key="r.id">
-        <div>{{ r.relative }} · {{ r.bytes.toLocaleString() }} 字节</div>
+        <div>{{ tr('{0} · {1} 字节', r.relative, r.bytes.toLocaleString(language())) }}</div>
         <button
           data-recover-weight
           :disabled="busy"
           @click="act('recover_weight', r.id)"
-        >
-          核对来源并下载…
-        </button>
+        >{{ tr(' 核对来源并下载… ') }}</button>
       </div>
     </section>
     </template>
     <section v-if="protectionOnly" class="rule-list">
-      <button v-if="fromCleanup" data-back-cleanup @click="$emit('back')">返回清理与恢复</button>
+      <button v-if="fromCleanup" data-back-cleanup @click="$emit('back')">{{ tr('返回清理与恢复') }}</button>
       <header>
         <div>
-          <h1 ref="rulesPanel" tabindex="-1" data-rules-title>保护清单</h1>
-          <span>这里的规则用于本机文件清理，不改变扫描范围。</span>
+          <h1 ref="rulesPanel" tabindex="-1" data-rules-title>{{ tr('保护清单') }}</h1>
+          <span>{{ tr('这里的规则用于本机文件清理，不改变扫描范围。') }}</span>
         </div>
-        <button class="primary" :disabled="busy" @click="act('protect')"><ShieldCheck />添加保护</button>
+        <button class="primary" :disabled="busy" @click="act('protect')"><ShieldCheck />{{ tr('添加保护') }}</button>
       </header>
-      <h2>受保护的目录</h2>
-      <p v-if="loaded && !records.rules.some(r=>r.kind==='protect')">还没有添加个人保护目录。添加后，该目录及子目录将从清理候选中排除。</p>
+      <h2>{{ tr('受保护的目录') }}</h2>
+      <p v-if="loaded && !records.rules.some(r=>r.kind==='protect')">{{ tr('还没有添加个人保护目录。添加后，该目录及子目录将从清理候选中排除。') }}</p>
       <div class="line" v-for="r in records.rules.filter(r=>r.kind==='protect')" :key="r.id">
-        <div><b>{{ r.path }}</b><p>手动保护 · 包括子目录，清理时跳过</p></div>
-        <button class="outline" :disabled="busy" @click="act('remove', r.id)">移除保护</button>
+        <div><b>{{ r.path }}</b><p>{{ tr('手动保护 · 包括子目录，清理时跳过') }}</p></div>
+        <button class="outline" :disabled="busy" @click="act('remove', r.id)">{{ tr('移除保护') }}</button>
       </div>
       <div class="tools">
-        <h2>其他清理规则</h2>
+        <h2>{{ tr('其他清理规则') }}</h2>
         <button
           v-for="(label, kind) in {exclude:names.exclude,allow:names.allow}" class="outline"
           :key="kind"
           :disabled="busy || locked"
           @click="act(String(kind))"
-        >
-          添加{{ label }}
+        >{{ tr(' 添加{0}', displayMessage(label)) }}
         </button>
       </div>
-      <p>排除目录会跳过清理。白名单只允许目录进入候选范围，保护和排除优先。</p>
+      <p>{{ tr('排除目录会跳过清理。白名单只允许目录进入候选范围，保护和排除优先。') }}</p>
       <details>
-        <summary>哪些文件可以清理？</summary>
-        <p>仅检查本机 Temp 或白名单中的候选。近 14 天修改过的临时文件、日志和 Python 字节码只能人工核对后隔离，其余候选至少 14 天未修改。满 30 天的 .tmp 标为低风险。</p>
+        <summary>{{ tr('哪些文件可以清理？') }}</summary>
+        <p>{{ tr('仅检查本机 Temp 或白名单中的候选。近 14 天修改过的临时文件、日志和 Python 字节码只能人工核对后隔离，其余候选至少 14 天未修改。满 30 天的 .tmp 标为低风险。') }}</p>
       </details>
       <div class="line" v-for="r in records.rules.filter(r=>r.kind!=='protect')" :key="r.id">
         <div>
-          {{ names[r.kind] || preferences[r.kind] }} · {{ r.path }}
+          {{ displayMessage(names[r.kind]) || displayMessage(preferences[r.kind]) }} · {{ r.path }}
           <span v-if="r.expires">
             ·
-            {{
-              r.expires * 1000 <= Date.now()
-                ? "提醒已到期，请重新核对文件"
-                : "提醒日期"
-            }}
+            {{ r.expires * 1000 <= Date.now() ? tr('提醒已到期，请重新核对文件') : tr('提醒日期') }}
             {{ new Date(r.expires * 1000).toLocaleDateString() }}</span
           >
         </div>
         <button :disabled="busy" @click="act('remove', r.id)">
-          {{ r.id < 0 ? "撤销偏好" : "移除" }}
+          {{ r.id < 0 ? tr('撤销偏好') : tr('移除') }}
         </button>
       </div>
     </section>
     <template v-if="!protectionOnly">
     <section v-show="detail === 'work'" :inert="locked">
-      <h2 ref="workPanel" tabindex="-1">工作树与依赖</h2>
-      <p>先检查本地修改，再决定是否暂存。暂存只移动目录，不会释放空间。</p>
+      <h2 ref="workPanel" tabindex="-1">{{ tr('工作树与依赖') }}</h2>
+      <p>{{ tr('先检查本地修改，再决定是否暂存。暂存只移动目录，不会释放空间。') }}</p>
       <div class="tools">
-        <h2>完工目录估算</h2>
+        <h2>{{ tr('完工目录估算') }}</h2>
         <button
           data-tree-estimate
           :disabled="busy || inventory.busy"
           @click="inspectTree"
-        >
-          选择工作树…
-        </button>
+        >{{ tr(' 选择工作树… ') }}</button>
       </div>
-      <p>
-        只统计你确认已完工的目录。不读取会话索引，不接管工作树，也不删除文件。
-      </p>
+      <p>{{ tr(' 只统计你确认已完工的目录。不读取会话索引，不接管工作树，也不删除文件。 ') }}</p>
       <div v-if="estimate" role="status">
         <p>
-          {{ estimate.kind === "main" ? "主仓库目录标记" : "工作树文件标记" }} ·
-          已统计 {{ estimate.total.toLocaleString() }} 字节 · 跳过
-          {{ estimate.skipped }} 项，其中共享占用 {{ estimate.busy ?? 0 }} 项
-        </p>
-        <p>
-          依赖及缓存
-          {{ estimate.dependencies.toLocaleString() }} 字节，其中有对应源码且满
-          7 天的 Python 字节码 {{ estimate.candidates }} 项（{{
-            estimate.bytecode.toLocaleString()
-          }}
-          字节）。
-        </p>
+          {{ tr('{0} · 已统计 {1} 字节 · 跳过 {2} 项，其中共享占用 {3} 项 ', estimate.kind === "main" ? tr('主仓库目录标记') : tr('工作树文件标记'), estimate.total.toLocaleString(language()), estimate.skipped, estimate.busy ?? 0) }}</p>
+        <p>{{ tr(' 依赖及缓存 {0} 字节，其中有对应源码且满 7 天的 Python 字节码 {1} 项（{2} 字节）。 ', estimate.dependencies.toLocaleString(language()), estimate.candidates, estimate.bytecode.toLocaleString(language())) }}</p>
         <details v-if="estimate.candidates">
-          <summary>
-            查看字节码候选 · 显示 {{ estimate.samples.length }} /
-            {{ estimate.candidates }} 项
-          </summary>
-          <p>
-            仅本次预览，最多 50 项。隐藏过长或含控制符的路径。未核对 Git
-            跟踪状态，请保留源文件。
-          </p>
+          <summary>{{ tr(' 查看字节码候选 · 显示 {0} / {1} 项 ', estimate.samples.length, estimate.candidates) }}</summary>
+          <p>{{ tr(' 仅本次预览，最多 50 项。隐藏过长或含控制符的路径。未核对 Git 跟踪状态，请保留源文件。 ') }}</p>
           <ul>
             <li v-for="[relative, bytes] in estimate.samples" :key="relative">
-              <bdi>{{ relative }}</bdi> · {{ bytes.toLocaleString() }} 字节
-            </li>
+              <bdi>{{ relative }}</bdi> · {{ bytes.toLocaleString(language()) }}{{ tr(' 字节 ') }}</li>
           </ul>
         </details>
-        <p>
-          清单与锁文件 · pnpm {{ estimate.pnpm ? "齐全" : "未确认" }} · uv
-          {{ estimate.uv ? "齐全" : "未确认" }}
+        <p>{{ tr(' 清单与锁文件 · pnpm {0} · uv {1}', estimate.pnpm ? tr('齐全') : tr('未确认'), estimate.uv ? tr('齐全') : tr('未确认')) }}
         </p>
-        <p>
-          根目录下的 node_modules ·
-          {{ estimate.modules_bytes.toLocaleString() }} 字节 · pnpm
-          {{ estimate.pnpm_found ? "找到入口" : "默认位置未找到" }}
+        <p>{{ tr(' 根目录下的 node_modules · {0} 字节 · pnpm {1}', estimate.modules_bytes.toLocaleString(language()), estimate.pnpm_found ? tr('找到入口') : tr('默认位置未找到')) }}
         </p>
-        <p>
-          根目录下的 .venv · {{ estimate.venv_bytes.toLocaleString() }} 字节 ·
-          uv {{ estimate.uv_found ? "找到入口" : "默认位置未找到" }}
+        <p>{{ tr(' 根目录下的 .venv · {0} 字节 · uv {1}', estimate.venv_bytes.toLocaleString(language()), estimate.uv_found ? tr('找到入口') : tr('默认位置未找到')) }}
         </p>
-        <p>
-          仅统计可读取的普通单链接文件，跳过项不计入大小。只检查当前用户默认位置，未运行工具。占用为检查时的共享冲突数，无法证明没有任务运行。尚未核验交付或可恢复性，不能据此判断可释放空间。
-        </p>
+        <p>{{ tr(' 仅统计可读取的普通单链接文件，跳过项不计入大小。只检查当前用户默认位置，未运行工具。占用为检查时的共享冲突数，无法证明没有任务运行。尚未核验交付或可恢复性，不能据此判断可释放空间。 ') }}</p>
       </div>
-      <h3>工作树状态与本地提交</h3>
+      <h3>{{ tr('工作树状态与本地提交') }}</h3>
       <button
         data-checkout-status
         :disabled="busy || inventory.busy"
         @click="checkoutStatus"
-      >
-        只读检查工作树状态…
-      </button>
-      <p>
-        以主仓库当前检出的分支为目标。此检查不联网，不能确认远端 PR
-        已合并或授权移除工作树。
-      </p>
+      >{{ tr(' 只读检查工作树状态… ') }}</button>
+      <p>{{ tr(' 以主仓库当前检出的分支为目标。此检查不联网，不能确认远端 PR 已合并或授权移除工作树。 ') }}</p>
       <button
         data-tree-delivery
         :disabled="busy || inventory.busy"
         @click="checkDelivery"
-      >
-        选择附加工作树和主仓库…
-      </button>
-      <p role="status" v-if="delivery">{{ delivery }}</p>
-      <h3>远端合并核对</h3>
-      <p>
-        只填工单号可查找当前交付的唯一 PR。若有多个
-        PR，请同时填写链接。只填链接则核对远端与本机回执。查询结果不授权回收目录。
-      </p>
+      >{{ tr(' 选择附加工作树和主仓库… ') }}</button>
+      <p role="status" v-if="delivery">{{ displayMessage(delivery) }}</p>
+      <h3>{{ tr('远端合并核对') }}</h3>
+      <p>{{ tr(' 只填工单号可查找当前交付的唯一 PR。若有多个 PR，请同时填写链接。只填链接则核对远端与本机回执。查询结果不授权回收目录。 ') }}</p>
       <div class="tools">
         <input
-          aria-label="GitHub PR 链接"
+          :aria-label="tr('GitHub PR 链接')"
           data-pr-link
           type="url"
           autocomplete="off"
@@ -1201,10 +1068,10 @@ async function act(action: string, id = 0) {
         />
         <input
           data-hub-key
-          aria-label="Hub 工单号"
+          :aria-label="tr('Hub 工单号')"
           v-model="hubKey"
           maxlength="60"
-          placeholder="可选 · Hub 工单号"
+          :placeholder="tr('可选 · Hub 工单号')"
           :disabled="busy"
           autocomplete="off"
         />
@@ -1214,36 +1081,24 @@ async function act(action: string, id = 0) {
             busy || inventory.busy || (!pullUrl.trim() && !hubKey.trim())
           "
           @click="checkRemote"
-        >
-          确认联网核对…
-        </button>
+        >{{ tr(' 确认联网核对… ') }}</button>
       </div>
-      <p data-remote-status role="status" v-if="remote">{{ remote }}</p>
-      <h3>工作树暂存与恢复</h3>
-      <p>
-        填写上方工单号，选择已完工且停止使用的受托工作树。核对交付后可将整树暂存到同级目录，名称以
-        .wumode-parked 或 .witchup-parked 结尾。保留分支和 Git 登记，不释放空间。恢复时无需联网。
-      </p>
+      <p data-remote-status role="status" v-if="remote">{{ displayMessage(remote) }}</p>
+      <h3>{{ tr('工作树暂存与恢复') }}</h3>
+      <p>{{ tr(' 填写上方工单号，选择已完工且停止使用的受托工作树。核对交付后可将整树暂存到同级目录，名称以 .wumode-parked 或 .witchup-parked 结尾。保留分支和 Git 登记，不释放空间。恢复时无需联网。 ') }}</p>
       <button
         data-tree-hold
         :disabled="busy || inventory.busy || !hubKey.trim()"
         @click="holdTree(false)"
-      >
-        预览并暂存单棵工作树…
-      </button>
+      >{{ tr(' 预览并暂存单棵工作树… ') }}</button>
       <button
         data-tree-return
         :disabled="busy || inventory.busy"
         @click="holdTree(true)"
-      >
-        恢复工作树或处理暂存中断…
-      </button>
-      <p v-if="treeResult" role="status">{{ treeResult }}</p>
-      <h3>依赖目录暂存与恢复</h3>
-      <p>
-        仅在你选定的完工目录内改名，保留原始文件，释放空间为
-        0。存在跟踪文件、未核实链接、保护文件、占用或清单变化时停止。暂存后可重新选择同一目录恢复。
-      </p>
+      >{{ tr(' 恢复工作树或处理暂存中断… ') }}</button>
+      <p v-if="treeResult" role="status">{{ displayMessage(treeResult) }}</p>
+      <h3>{{ tr('依赖目录暂存与恢复') }}</h3>
+      <p>{{ tr(' 仅在你选定的完工目录内改名，保留原始文件，释放空间为 0。存在跟踪文件、未核实链接、保护文件、占用或清单变化时停止。暂存后可重新选择同一目录恢复。 ') }}</p>
       <div class="tools">
         <label
           ><input
@@ -1252,11 +1107,11 @@ async function act(action: string, id = 0) {
             v-model="useStore"
             @change="dependencyMessage = ''"
             :disabled="busy"
-          />另选包缓存核对双硬链接</label
+          />{{ tr('另选包缓存核对双硬链接') }}</label
         >
         <select
           data-dep-tool
-          aria-label="依赖目录"
+          :aria-label="tr('依赖目录')"
           v-model="dependencyTool"
           @change="dependencyMessage = ''"
           :disabled="busy"
@@ -1268,84 +1123,66 @@ async function act(action: string, id = 0) {
           data-dep-preview
           :disabled="busy || inventory.busy"
           @click="previewDependencies"
-        >
-          只读核对提交与恢复条件…
-        </button>
+        >{{ tr(' 只读核对提交与恢复条件… ') }}</button>
         <button
           data-dep-stage
           :disabled="busy || inventory.busy"
           @click="moveDependencies(false)"
-        >
-          预览暂存…
-        </button>
+        >{{ tr(' 预览暂存… ') }}</button>
         <button
           data-dep-restore
           :disabled="busy || inventory.busy"
           @click="moveDependencies(true)"
-        >
-          核对并恢复依赖…
-        </button>
+        >{{ tr(' 核对并恢复依赖… ') }}</button>
       </div>
-      <p>
-        可单独压缩或解压已暂存的文件。每次预览一个最大的合格文件，至少 64
-        KiB，跳过共享文件。以操作前后实际占用为准。
-      </p>
+      <p>{{ tr(' 可单独压缩或解压已暂存的文件。每次预览一个最大的合格文件，至少 64 KiB，跳过共享文件。以操作前后实际占用为准。 ') }}</p>
       <div class="tools">
         <button
           data-dep-compress
           :disabled="busy || inventory.busy"
           @click="moveDependencies(true, true)"
-        >
-          预览 NTFS 压缩…
-        </button>
+        >{{ tr(' 预览 NTFS 压缩… ') }}</button>
         <button
           data-dep-expand
           :disabled="busy || inventory.busy"
           @click="moveDependencies(true, false)"
-        >
-          预览解压…
-        </button>
+        >{{ tr(' 预览解压… ') }}</button>
       </div>
-      <p role="status" v-if="dependencyMessage">{{ dependencyMessage }}</p>
+      <p role="status" v-if="dependencyMessage">{{ displayMessage(dependencyMessage) }}</p>
     </section>
     <section v-show="detail === 'history'" v-if="records.audit?.length">
       <div class="tools">
-        <h2>近期操作</h2>
-        <span>最多 100 条 · 仅本机</span>
+        <h2>{{ tr('近期操作') }}</h2>
+        <span>{{ tr('最多 100 条 · 仅本机') }}</span>
       </div>
-      <p>
-        依操作号核对当时结果和关联隔离记录的当前状态。旧记录缺少关联时请查隔离区。
-      </p>
+      <p>{{ tr(' 依操作号核对当时结果和关联隔离记录的当前状态。旧记录缺少关联时请查隔离区。 ') }}</p>
       <div class="tools">
         <input
           v-model.number="operationId"
           type="number"
           min="1"
-          aria-label="操作号"
+          :aria-label="tr('操作号')"
           @input="
             operationSeq++;
             operation = undefined;
             operationError = '';
           "
         />
-        <button :disabled="busy" @click="lookup(operationId)">查询操作</button>
+        <button :disabled="busy" @click="lookup(operationId)">{{ tr('查询操作') }}</button>
       </div>
-      <p v-if="operationError" role="alert">{{ operationError }}</p>
-      <p v-if="operation" data-operation-result>
-        操作 #{{ operation.audit.id }} ·
-        {{ actions[operation.audit.action] || "操作" }} ·
-        {{ outcomes[operation.audit.outcome] || "待核对" }}
-        <span v-if="operation.hold">
-          · 隔离 #{{ operation.hold }} ·
-          {{ phases[operation.phase || ""] || "未知" }}</span
+      <p v-if="operationError" role="alert">{{ displayMessage(operationError) }}</p>
+      <p v-if="operation" data-operation-result>{{ tr(' 操作 #') }}{{ operation.audit.id }} ·
+        {{ displayMessage(actions[operation.audit.action]) || tr('操作') }} ·
+        {{ displayMessage(outcomes[operation.audit.outcome]) || tr('待核对') }}
+        <span v-if="operation.hold">{{ tr(' · 隔离 #{0} · {1}', displayMessage(operation.hold), displayMessage(phases[operation.phase || ""]) || tr('未知')) }}</span
         >
       </p>
       <div class="line" v-for="a in records.audit" :key="a.id">
         <button data-operation :disabled="busy" @click="lookup(a.id)">
-          #{{ a.id }} {{ actions[a.action] || "操作" }} {{ a.object }}
+          #{{ a.id }} {{ displayMessage(actions[a.action]) || tr('操作') }} {{ a.object }}
         </button>
-        <span>{{ outcomes[a.outcome] || "待核对" }}</span>
-        <time>{{ new Date(a.at * 1000).toLocaleString("zh-CN") }}</time>
+        <span>{{ displayMessage(outcomes[a.outcome]) || tr('待核对') }}</span>
+        <time>{{ new Date(a.at * 1000).toLocaleString(language()) }}</time>
       </div>
     </section>
     </template>

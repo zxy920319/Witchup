@@ -59,7 +59,7 @@ pub async fn quick_sources(
         if projects || trees {
             if pick {
                 let Some(root) = rfd::FileDialog::new().set_parent(&window)
-                    .set_title("选择项目或 Git 主仓库")
+                    .set_title(crate::language::text("选择项目或 Git 主仓库"))
                     .pick_folder()
                 else {
                     return Ok(None);
@@ -122,7 +122,7 @@ pub async fn quick_sources(
             scopes.join("\n")
         );
         if !live()
-            || !confirm_action(&window, &prompt, windows_sys::w!("检查项目与 AI 遗留文件"))
+            || !confirm_action(&window, &prompt, "检查项目与 AI 遗留文件")
             || !live()
         {
             return Ok(None);
@@ -245,7 +245,7 @@ pub async fn quick_outputs(
                     || !confirm_action(
                         &window,
                         &chunk,
-                        windows_sys::w!("确认隔离 · 仅在全部确认后执行"),
+                        "确认隔离 · 仅在全部确认后执行",
                     )
                 {
                     return Ok(None);
@@ -258,7 +258,7 @@ pub async fn quick_outputs(
             chunk.push_str(path);
             chunk.push('\n')
         }
-        if !live() || !confirm_action(&window, &chunk, windows_sys::w!("确认隔离")) {
+        if !live() || !confirm_action(&window, &chunk, "确认隔离") {
             return Ok(None);
         }
         for i in indices {
@@ -428,7 +428,7 @@ fn apply_local(
         prompt.push_str("请确认所选内容可以安全删除，删除后将无法恢复。");
         confirm_deletion(&window, &prompt)
     } else {
-        confirm_action(&window, &prompt, windows_sys::w!("确认暂存工作树"))
+        confirm_action(&window, &prompt, "确认暂存工作树")
     };
     if !confirmed || !live() {
         return Ok(None);

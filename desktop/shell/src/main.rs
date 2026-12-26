@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod language;
 mod install;
 mod duplicates;
 use serde::Serialize;
@@ -353,8 +354,8 @@ async fn explain_cpu(
             .ok_or("changed")?;
         model_settings::cpu::explain(&worker.dir, generation, &rows, active, |preview| {
             rfd::MessageDialog::new().set_parent(&window)
-                .set_title("核对本次 CPU 分析与数据去向")
-                .set_description(preview)
+                .set_title(crate::language::text("核对本次 CPU 分析与数据去向"))
+                .set_description(crate::language::text(preview))
                 .set_buttons(rfd::MessageButtons::OkCancel)
                 .show()
                 == rfd::MessageDialogResult::Ok
@@ -379,8 +380,8 @@ async fn local_residents(
         let _one=desktop.model_query.try_lock().map_err(|_|"busy")?;
         let active=||window.label()=="main" && window.is_visible().unwrap_or(false)
             && desktop.monitor.lock().ok().and_then(|m|m.active())==Some(generation);
-        if !active() || rfd::MessageDialog::new().set_parent(&window).set_title("本机模型状态")
-            .set_description("仅本次读取 http://127.0.0.1:11434/api/ps，显示驻留模型名称。不会发送文件、问题或凭据。")
+        if !active() || rfd::MessageDialog::new().set_parent(&window).set_title(crate::language::text("本机模型状态"))
+            .set_description(crate::language::text("仅本次读取 http://127.0.0.1:11434/api/ps，显示驻留模型名称。不会发送文件、问题或凭据。"))
             .set_buttons(rfd::MessageButtons::OkCancel).show()!=rfd::MessageDialogResult::Ok{return Err("denied")}
         wumode_core::monitor::ollama::read(active).ok_or("offline")
     }).await.map_err(|_|"offline")?
@@ -589,7 +590,7 @@ async fn preview_update(
     }
     let pin = PIN.ok_or(())?;
     let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
-        .set_title("选择包含 components.json 的本地版本目录")
+        .set_title(crate::language::text("选择包含 components.json 的本地版本目录"))
         .pick_folder()
         .await
     else {
@@ -731,7 +732,7 @@ async fn mobile_development(
     tauri::async_runtime::spawn_blocking(move || {
         let repo = if enable {
             let Some(path) = rfd::FileDialog::new().set_parent(&window)
-                .set_title("选择已绑定的本地 Git 仓库")
+                .set_title(crate::language::text("选择已绑定的本地 Git 仓库"))
                 .pick_folder()
             else {
                 return Ok(());
@@ -742,10 +743,10 @@ async fn mobile_development(
         };
         wumode_core::model_settings::assistant::development(&dir, &device, repo, &agent, |remote| {
             rfd::MessageDialog::new().set_parent(&window)
-                .set_title("允许手机派发给这个工具？")
-                .set_description(format!(
+                .set_title(crate::language::text("允许手机派发给这个工具？"))
+                .set_description(crate::language::text(format!(
                     "{remote}\n允许已配对 Hub 的该项目使用该工具当前本机账户，含后续同一系统用户的登录变更。任务、指令、规格与代码上下文会发送到该工具的模型服务商进行评审和开发，可能计费。工作树不提供文件隔离，结果摘要和待决问题回到工单。派发时勾选交付可推送新分支、创建草稿 PR，并在人工合并后核验关票。不会自动合并或发布。每次派发无需电脑确认。"
-                ))
+                )))
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show() == rfd::MessageDialogResult::Yes
         })
@@ -1218,7 +1219,7 @@ async fn pick_scan(
     }
     let image = worker_image().map_err(|_| "文件组件缺失、版本不匹配或签名未受信任")?;
     let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
-        .set_title("选择本次允许扫描的本地目录")
+        .set_title(crate::language::text("选择本次允许扫描的本地目录"))
         .pick_folder()
         .await
     else {
@@ -1246,7 +1247,7 @@ async fn private_roots(window: &tauri::WebviewWindow, root: &std::path::Path, en
     }
     let items = rfd::AsyncFileDialog::new().set_parent(window)
         .set_directory(root)
-        .set_title("选择扫描时排除的私密子目录，可多选。取消将放弃本次操作")
+        .set_title(crate::language::text("选择扫描时排除的私密子目录，可多选。取消将放弃本次操作"))
         .pick_folders()
         .await?;
     (!items.is_empty()).then(|| items.iter().map(|i| i.path().to_owned()).collect())
@@ -1495,7 +1496,7 @@ fn show(app: &AppHandle) {
             {
                 rfd::MessageDialog::new()
                     .set_title("WuMode")
-                    .set_description("主窗口未能恢复，可从托盘重试。")
+                    .set_description(crate::language::text("主窗口未能恢复，可从托盘重试。"))
                     .show();
             }
             state.rebuilding.store(false, Ordering::Release);
@@ -1553,8 +1554,8 @@ fn tray_action(app: &AppHandle, action: &str) {
             };
             if let Some(message) = notice
                 && exit_dialog(app)
-                    .set_title("退出 WuMode")
-                    .set_description(message)
+                    .set_title(crate::language::text("退出 WuMode"))
+                    .set_description(crate::language::text(message))
                     .set_buttons(rfd::MessageButtons::OkCancel)
                     .show()
                     != rfd::MessageDialogResult::Ok
@@ -1587,8 +1588,8 @@ fn tray_action(app: &AppHandle, action: &str) {
                     && outcome != notice
                 {
                     exit_dialog(&app)
-                        .set_title("WuMode 退出前的任务状态")
-                        .set_description(message)
+                        .set_title(crate::language::text("WuMode 退出前的任务状态"))
+                        .set_description(crate::language::text(message))
                         .show();
                 }
                 #[cfg(feature = "smoke")]
@@ -1906,8 +1907,8 @@ fn main() {
                     .truncate(false).share_mode(3).open(dir.join("update.lock"));
                 if gate.is_err() || dir.join("update.pending").try_exists().unwrap_or(true) {
                     rfd::MessageDialog::new()
-                        .set_title("WuMode · 更新尚未结束")
-                        .set_description("请等待安装结束。若更新曾中断，请先使用原更新记录核对安装状态和待处理工作。")
+                        .set_title(crate::language::text("WuMode · 更新尚未结束"))
+                        .set_description(crate::language::text("请等待安装结束。若更新曾中断，请先使用原更新记录核对安装状态和待处理工作。"))
                         .show();
                     return Err(std::io::Error::other("update pending").into());
                 }
@@ -2073,7 +2074,7 @@ fn main() {
                     tray_action(app, action);
                     if action == "pause" {
                         let paused = app.state::<Arc<Desktop>>().job.lock().unwrap().paused;
-                        let _ = pause.set_text(if paused { "恢复新任务" } else { "暂停新任务" });
+                        let _ = pause.set_text(language::text(if paused { "恢复新任务" } else { "暂停新任务" }));
                     }
                 })
                 .build(app)?;
@@ -2121,6 +2122,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            language::set_deck_language,
             preview_update,
             install::install_update,
             update_drain,

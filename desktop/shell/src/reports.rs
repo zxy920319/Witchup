@@ -677,7 +677,7 @@ fn run(
                         || !cleanup::confirm_action(
                             w,
                             &page,
-                            windows_sys::w!("核对巡检范围 · 继续确认"),
+                            "核对巡检范围 · 继续确认",
                         )
                     {
                         return Err("已取消，自动巡检仍处于关闭状态".into());
@@ -688,7 +688,7 @@ fn run(
                 page.push('\n');
             }
             if visible()
-                && cleanup::confirm_action(w, &page, windows_sys::w!("开启自动巡检？"))
+                && cleanup::confirm_action(w, &page, "开启自动巡检？")
                 && visible()
             {
                 for r in &config.roots {
@@ -712,7 +712,7 @@ fn run(
         }
         Action::Export { scan } => {
             if let Some(folder) = rfd::FileDialog::new().set_parent(w)
-                .set_title("保存汇总报告并定位")
+                .set_title(crate::language::text("保存汇总报告并定位"))
                 .pick_folder()
                 && visible()
             {

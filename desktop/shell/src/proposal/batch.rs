@@ -275,8 +275,8 @@ pub fn batch_action(
                     task.recipient().unwrap()
                 );
                 if rfd::MessageDialog::new().set_parent(&window)
-                    .set_title("确认任务交接")
-                    .set_description(prompt)
+                    .set_title(crate::language::text("确认任务交接"))
+                    .set_description(crate::language::text(prompt))
                     .set_buttons(rfd::MessageButtons::OkCancel)
                     .show()
                     != rfd::MessageDialogResult::Ok

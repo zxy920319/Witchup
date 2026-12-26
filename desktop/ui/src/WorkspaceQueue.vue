@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { invoke } from "@tauri-apps/api/core";
 import { ref, onMounted, onUnmounted } from "vue";
 
@@ -15,7 +16,7 @@ async function refresh() {
     const { pending } = await invoke<{pending:number}>("worktree_manager", { action: "summary", values: [] });
     if (!Number.isSafeInteger(pending) || pending < 0) throw new Error();
     count.value = pending;
-    checked.value = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    checked.value = new Date().toLocaleTimeString(language(), { hour12: false });
   } catch {
     count.value = undefined;
     checked.value = "";
@@ -39,14 +40,14 @@ onUnmounted(() => window.removeEventListener("focus", refresh));
 </script>
 <template>
   <div class="workspace-queue">
-    <div role="status"><b>工作区待确认</b>
-      <small>{{ reading ? "正在核对…" : checked ? checked + " 核对" : "尚未核对" }}</small>
+    <div role="status"><b>{{ tr('工作区待确认') }}</b>
+      <small>{{ reading ? tr('正在核对…') : checked ? tr('{0} 核对', displayMessage(checked)) : tr('尚未核对') }}</small>
     </div>
-    <button v-if="!reading && count === undefined" class="inv-link" @click="refresh">重试</button>
+    <button v-if="!reading && count === undefined" class="inv-link" @click="refresh">{{ tr('重试') }}</button>
     <button :class="count && !reading ? 'primary' : 'outline'" :disabled="opening" data-workspace-pending @click="open">
-      {{ count === undefined || reading ? "查看待确认项" : "查看 " + count + " 项待确认" }} ↗
+      {{ count === undefined || reading ? tr('查看待确认项') : tr('查看 {0} 项待确认', count) }} ↗
     </button>
-    <span v-if="error" role="alert">{{ error }}</span>
+    <span v-if="error" role="alert">{{ displayMessage(error) }}</span>
   </div>
 </template>
 <style scoped>

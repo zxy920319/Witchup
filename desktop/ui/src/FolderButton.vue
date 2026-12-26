@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen } from "@lucide/vue";
@@ -26,12 +27,12 @@ async function open() {
   <button
     data-locate
     class="folder-action"
-    title="打开文件夹"
-    aria-label="打开文件夹"
+    :title="tr('打开文件夹')"
+    :aria-label="tr('打开文件夹')"
     type="button"
     :disabled="busy"
     @click="open"
   >
-    <FolderOpen /><span class="folder-caption">打开文件夹</span></button
-  ><small v-if="error" role="status">{{ error }}</small>
+    <FolderOpen /><span class="folder-caption">{{ tr('打开文件夹') }}</span></button
+  ><small v-if="error" role="status">{{ displayMessage(error) }}</small>
 </template>

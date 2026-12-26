@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import Feedback from "./Feedback.vue";
 import {cacheError,cacheResult} from "./cacheFeedback";
 import CleanupResult, {
@@ -656,7 +657,7 @@ async function preview(pickRepo = false) {
           if (!touchedFiles) restoreSelection();
           step.value =
             "已检查 " +
-            report.value.page.visited.toLocaleString() +
+            report.value.page.visited.toLocaleString(language()) +
             " 个目录项";
           const number = p.files.number;
           const next = await invoke<Preview>("quick_inventory", {
@@ -999,8 +1000,7 @@ async function execute() {
 </script>
 <template>
   <div class="plan">
-    <p v-if="project" style="overflow-wrap: anywhere">
-      项目范围 · {{ project.path
+    <p v-if="project" style="overflow-wrap: anywhere">{{ tr(' 项目范围 · ') }}{{ project.path
       }}<button
         :disabled="running || pending"
         class="inv-link"
@@ -1008,25 +1008,17 @@ async function execute() {
           clear();
           emit('unfocus');
         "
-      >
-        返回扫描范围
-      </button>
+      >{{ tr(' 返回扫描范围 ') }}</button>
     </p>
     <p v-if="review" class="lead">
-      <ShieldCheck />清理预览 · 查看明细可逐项选择。容器和卷不会被移除。<span
+      <ShieldCheck />{{ tr('清理预览 · 查看明细可逐项选择。容器和卷不会被移除。') }}<span
         v-if="docker"
-        >受保护容器
-        {{
-          docker[1].rows.filter((r) => r.kind === "container" && r.protected)
-            .length
-        }}
-        个</span
+        >{{ tr('受保护容器 {0} 个', docker[1].rows.filter((r) => r.kind === "container" && r.protected)
+            .length) }}</span
       >
     </p>
     <template v-for="group in groups" :key="group.id">
-      <p v-if="group.id === 'trees'" class="separate">
-        单独维护 · 以下操作不受时间范围限制，需手动选择具体项目
-      </p>
+      <p v-if="group.id === 'trees'" class="separate">{{ tr(' 单独维护 · 以下操作不受时间范围限制，需手动选择具体项目 ') }}</p>
       <div
         class="part"
         :class="{ muted: group.id === 'build' && (recent || !days) }"
@@ -1050,12 +1042,8 @@ async function execute() {
             "
           />
           <span
-            ><b>{{ group.name }}</b
-            ><small>{{
-              group.id === "build" && (recent || !days)
-                ? "请在长期未用中选择具体天数"
-                : group.help
-            }}</small></span
+            ><b>{{ displayMessage(group.name) }}</b
+            ><small>{{ group.id === "build" && (recent || !days) ? tr('请在长期未用中选择具体天数') : displayMessage(group.help) }}</small></span
           >
         </label>
         <template v-if="review">
@@ -1066,33 +1054,25 @@ async function execute() {
           >
             <template v-if="g.id === 'files' && report?.page">
               <div class="temp-info" role="status">
-                {{ report.page.more ? "正在检查" : "已检查" }}
-                {{ report.page.visited.toLocaleString() }} 个目录项 ·
-                符合时间范围 {{ g.items.length }} 个文件，共
-                {{ size(g.items.reduce((sum, i) => sum + (i.bytes ?? 0), 0)) }}
+                {{ tr('{0} {1} 个目录项 · 符合时间范围 {2} 个文件，共 {3}', report.page.more ? tr('正在检查') : tr('已检查'), report.page.visited.toLocaleString(language()), g.items.length, size(g.items.reduce((sum, i) => sum + (i.bytes ?? 0), 0))) }}
               </div>
               <details v-if="skipped.length">
                 <summary>
-                  <ChevronRight />跳过 {{ skipped.length }} 项（全部时间） ·
-                  {{ skippedSummary }}
+                  <ChevronRight />{{ tr('跳过 ') }}{{ skipped.length }}{{ tr(' 项（全部时间） · ') }}{{ displayMessage(skippedSummary) }}
                 </summary>
                 <div class="pager" v-if="skipped.length > pageSize">
                   <button
                     class="inv-link"
                     :disabled="!skipPage"
                     @click="skipPage--"
-                  >
-                    上一页
-                  </button>
+                  >{{ tr(' 上一页 ') }}</button>
                   {{ skipPage + 1 }} /
                   {{ Math.ceil(skipped.length / pageSize) }}
                   <button
                     class="inv-link"
                     :disabled="(skipPage + 1) * pageSize >= skipped.length"
                     @click="skipPage++"
-                  >
-                    下一页
-                  </button>
+                  >{{ tr(' 下一页 ') }}</button>
                 </div>
                 <div class="scroll" :key="skipPage">
                   <div
@@ -1103,8 +1083,8 @@ async function execute() {
                     )"
                     :key="idx"
                   >
-                    {{ name }} · {{ reasonNames[reason] }} ·
-                    {{ n == null ? "大小未知" : size(n) }}
+                    {{ name }} · {{ displayMessage(reasonNames[reason]) }} ·
+                    {{ n == null ? tr('大小未知') : size(n) }}
                   </div>
                 </div>
               </details>
@@ -1112,11 +1092,8 @@ async function execute() {
             <template v-if="g.id === 'artifacts' && targets.length">
               <div class="summary">
                 <strong
-                  >target 占用 {{ size(targetSize)
-                  }}{{
-                    targets.some((t) => t.partial) ? "（部分统计）" : ""
-                  }}</strong
-                ><span>整目录永久删除 · 不限时间</span>
+                  >{{ tr('target 占用 {0}{1}', size(targetSize), targets.some((t) => t.partial) ? tr('（部分统计）') : "") }}</strong
+                ><span>{{ tr('整目录永久删除 · 不限时间') }}</span>
               </div>
               <div class="scroll">
                 <details
@@ -1143,37 +1120,23 @@ async function execute() {
                     <span style="overflow-wrap: anywhere"
                       >{{ size(row.bytes) }} ·
                       {{ row.path.replace(/^\\\\\?\\/, "")
-                      }}<small v-if="!row.selectable">{{
-                        row.partial
-                          ? "部分统计，含受保护或不可读内容"
-                          : "仅统计，未识别为独立构建目录"
-                      }}</small></span
+                      }}<small v-if="!row.selectable">{{ row.partial ? tr('部分统计，含受保护或不可读内容') : tr('仅统计，未识别为独立构建目录') }}</small></span
                     >
                   </label>
                 </details>
               </div>
-              <small>以下是按时间筛选的零散文件，可能已计入目录占用。</small>
+              <small>{{ tr('以下是按时间筛选的零散文件，可能已计入目录占用。') }}</small>
             </template>
             <small
               v-if="
                 !g.items.length && !(g.id === 'files' && report?.page?.more)
               "
-              >{{
-                g.id === "artifacts" && targets.length
-                  ? "没有符合时间条件的零散文件"
-                  : g.empty
-              }}</small
+              >{{ g.id === "artifacts" && targets.length ? tr('没有符合时间条件的零散文件') : g.empty }}</small
             >
             <template v-else>
               <div class="summary">
                 <span
-                  >{{ g.items.filter((i) => selectedKeys.has(i.key)).length }} /
-                  {{ g.items.length }} 项 ·
-                  {{
-                    g.id === "files" && g.items.every((i) => i.bytes === 0)
-                      ? "均为空文件，默认不选"
-                      : g.hint
-                  }}</span
+                  >{{ tr('{0} / {1} 项 · {2}', g.items.filter((i) => selectedKeys.has(i.key)).length, g.items.length, g.id === "files" && g.items.every((i) => i.bytes === 0) ? tr('均为空文件，默认不选') : displayMessage(g.hint)) }}</span
                 >
                 <button
                   class="inv-link"
@@ -1187,14 +1150,7 @@ async function execute() {
                     )
                   "
                 >
-                  {{
-                    g.available.every((i) => selectedKeys.has(i.key))
-                      ? "取消全选"
-                      : "全选 " +
-                        g.available.length +
-                        " 项" +
-                        (g.available.length > pageSize ? "（跨页）" : "")
-                  }}
+                  {{ g.available.every((i) => selectedKeys.has(i.key)) ? tr('取消全选') : tr('全选 {0} 项{1}', g.available.length, (g.available.length > pageSize ? tr('（跨页）') : "")) }}
                 </button>
                 <button
                   v-else
@@ -1204,13 +1160,7 @@ async function execute() {
                     pick(g.items, !g.items.some((i) => selectedKeys.has(i.key)))
                   "
                 >
-                  {{
-                    g.items.some((i) => selectedKeys.has(i.key))
-                      ? "取消本类"
-                      : g.items.length > 20
-                        ? "选择前 20 项"
-                        : "选择本类"
-                  }}
+                  {{ g.items.some((i) => selectedKeys.has(i.key)) ? tr('取消本类') : g.items.length > 20 ? tr('选择前 20 项') : tr('选择本类') }}
                 </button>
               </div>
               <details
@@ -1224,15 +1174,7 @@ async function execute() {
                 "
               >
                 <summary>
-                  <ChevronRight />查看明细{{
-                    g.id === "files"
-                      ? g.items.length > pageSize
-                        ? " · 每页 50 项"
-                        : ""
-                      : g.items.length > 20
-                        ? " · 每次清理最多 20 项"
-                        : ""
-                  }}
+                  <ChevronRight />{{ tr('查看明细') }}{{ g.id === "files" ? g.items.length > pageSize ? tr(' · 每页 50 项') : "" : g.items.length > 20 ? tr(' · 每次清理最多 20 项') : "" }}
                 </summary>
                 <div
                   class="pager"
@@ -1242,9 +1184,7 @@ async function execute() {
                     class="inv-link"
                     :disabled="!filePage"
                     @click="filePage--"
-                  >
-                    上一页
-                  </button>
+                  >{{ tr(' 上一页 ') }}</button>
                   {{ filePage + 1 }} /
                   {{ Math.ceil(g.items.length / pageSize) }}
                   <button
@@ -1252,9 +1192,7 @@ async function execute() {
                     data-next-files
                     :disabled="(filePage + 1) * pageSize >= g.items.length"
                     @click="filePage++"
-                  >
-                    下一页
-                  </button>
+                  >{{ tr(' 下一页 ') }}</button>
                 </div>
                 <div class="scroll" :key="g.id === 'files' ? filePage : g.id">
                   <div
@@ -1289,7 +1227,7 @@ async function execute() {
                         "
                       />
                       <span
-                        >{{ i.label }}<small>{{ i.note }}</small></span
+                        >{{ i.label }}<small>{{ displayMessage(i.note) }}</small></span
                       ></label
                     >
                     <input
@@ -1297,8 +1235,8 @@ async function execute() {
                       class="ticket"
                       :disabled="running"
                       v-model="draft.tickets[i.key]"
-                      placeholder="仅受托工作树填写工单号"
-                      aria-label="工作树工单号"
+                      :placeholder="tr('仅受托工作树填写工单号')"
+                      :aria-label="tr('工作树工单号')"
                       maxlength="60"
                     />
                   </div>
@@ -1313,12 +1251,8 @@ async function execute() {
         class="inv-link"
         :disabled="pending || running || disabled"
         @click="preview(true)"
-      >
-        指定项目或 Git 主仓库…
-      </button>
-      <button class="inv-link" :disabled="pending || running" @click="reset">
-        重置选择
-      </button>
+      >{{ tr(' 指定项目或 Git 主仓库… ') }}</button>
+      <button class="inv-link" :disabled="pending || running" @click="reset">{{ tr(' 重置选择 ') }}</button>
     </div>
     <label v-if="trees.some((t) => !draft.tickets[t.key]?.trim())" class="hard"
       ><input
@@ -1326,26 +1260,25 @@ async function execute() {
         v-model="eraseTrees"
         :disabled="running"
         data-erase-trees
-      />永久删除所选本地工作树，保留分支（不勾选则暂存，不释放空间）</label
+      />{{ tr('永久删除所选本地工作树，保留分支（不勾选则暂存，不释放空间）') }}</label
     >
     <label v-if="trees.some((t) => !draft.tickets[t.key]?.trim())" class="hard"
       ><input
         type="checkbox"
         v-model="allowUnmerged"
         :disabled="running"
-      />包括未合入 main
-      的干净工作树（永久删除时也包括合并状态未知的分支）</label
+      />{{ tr('包括未合入 main 的干净工作树（永久删除时也包括合并状态未知的分支）') }}</label
     >
     <label v-if="canDelete" class="hard"
       ><input
         type="checkbox"
         v-model="permanent"
         :disabled="running"
-      />永久清除所选低风险临时文件，无法恢复</label
+      />{{ tr('永久清除所选低风险临时文件，无法恢复') }}</label
     >
     <div v-if="!pending && (issues.length > 1 || results.length)" ref="resultDetails" tabindex="-1">
-      <p v-for="s in issues" :key="s">{{ s }}</p>
-      <b v-if="results.length">处理结果</b>
+      <p v-for="s in issues" :key="s">{{ displayMessage(s) }}</p>
+      <b v-if="results.length">{{ tr('处理结果') }}</b>
     </div>
     <CleanupResult v-if="receipt" :value="receipt" />
     <component
@@ -1353,61 +1286,46 @@ async function execute() {
       :class="{ 'result-log': receipt && !running }"
       v-if="results.length"
     >
-      <summary v-if="receipt && !running">查看操作明细</summary>
+      <summary v-if="receipt && !running">{{ tr('查看操作明细') }}</summary>
       <p v-for="(s, i) in results" :key="i">
-        <CheckCircle v-if="s.startsWith('已处理选中')" />{{ s }}
+        <CheckCircle v-if="s.startsWith('已处理选中')" />{{ displayMessage(s) }}
       </p>
     </component>
-    <p v-if="overlap" class="hard">
-      已选整个目录，请取消其中重复勾选的零散文件。
-    </p>
+    <p v-if="overlap" class="hard">{{ tr(' 已选整个目录，请取消其中重复勾选的零散文件。 ') }}</p>
     <div class="actions">
       <Feedback v-if="!pending && !running && results.length" class="plan-result"
         :tone="completed ? 'success' : 'warning'"
-        :title="completed ? '已处理选中内容' : '操作已停止，请核对处理结果'"
+        :title="completed ? tr('已处理选中内容') : tr('操作已停止，请核对处理结果')"
         :detail="resultSummary">
-        <button @click="showDetails">查看明细</button>
+        <button @click="showDetails">{{ tr('查看明细') }}</button>
       </Feedback>
       <Feedback v-else-if="!pending && !running && issues.length" class="plan-result"
         :tone="review ? 'warning' : issues[0].startsWith('已取消') ? 'info' : 'error'"
         :urgent="previewFailed && !issues[0].startsWith('已取消')"
-        :title="review ? '部分内容未能检查' : issues[0].startsWith('已取消') ? '预览已取消' : '未能生成预览，尚未清理文件'"
+        :title="review ? tr('部分内容未能检查') : issues[0].startsWith('已取消') ? tr('预览已取消') : tr('未能生成预览，尚未清理文件')"
         :detail="issues[0]">
-        <button v-if="issues.length > 1" @click="showDetails">查看 {{ issues.length }} 条详情</button>
+        <button v-if="issues.length > 1" @click="showDetails">{{ tr('查看 {0} 条详情', issues.length) }}</button>
       </Feedback>
       <div v-if="!review || pending">
-        <b>{{
-          pending
-            ? step
-            : "已选 " +
-              wanted.filter((k) => k !== "build" || (!recent && !!days))
-                .length +
-              " 类"
-        }}</b><small>只读预览，可逐项取消。</small>
+        <b>{{ pending ? displayMessage(step) : tr('已选 {0} 类', wanted.filter((k) => k !== "build" || (!recent && !!days))
+                .length) }}</b><small>{{ tr('只读预览，可逐项取消。') }}</small>
       </div>
       <div v-else>
-        <b>{{
-          expired ? "预览已过期" : "已选 " + countSelected + " 项"
-        }}</b><small v-if="files.length"
-          >{{ permanent ? "永久清除" : "可恢复隔离" }} {{ amount
-          }}{{ permanent ? "" : " · 不释放空间" }}</small
+        <b>{{ expired ? tr('预览已过期') : tr('已选 {0} 项', countSelected) }}</b><small v-if="files.length"
+          >{{ permanent ? tr('永久清除') : tr('可恢复隔离') }} {{ amount
+          }}{{ permanent ? "" : tr(' · 不释放空间') }}</small
         ><small v-if="outputs.length"
-          >其他文件隔离
-          {{ size(outputs.reduce((n, i) => n + (i.bytes ?? 0), 0)) }} ·
-          不释放空间</small
+          >{{ tr('其他文件隔离 {0} · 不释放空间', size(outputs.reduce((n, i) => n + (i.bytes ?? 0), 0))) }}</small
         >
 
         <small v-if="targetIds.length || eraseTrees" class="hard"
-          >永久删除所选目录 ·
-          请确认所选内容可以安全删除，删除后将无法恢复。</small
+          >{{ tr('永久删除所选目录 · 请确认所选内容可以安全删除，删除后将无法恢复。') }}</small
         >
         <small v-else-if="irreversible" class="hard"
-          >缓存维护和永久移除无法撤销，实际释放量以执行结果为准。</small
+          >{{ tr('缓存维护和永久移除无法撤销，实际释放量以执行结果为准。') }}</small
         >
       </div>
-      <button class="outline" v-if="pending" @click="cancelRead">
-        取消检查
-      </button>
+      <button class="outline" v-if="pending" @click="cancelRead">{{ tr(' 取消检查 ') }}</button>
 
       <button
         :class="review ? 'outline' : 'primary'"
@@ -1420,9 +1338,7 @@ async function execute() {
         "
         @click="preview()"
       >
-        <RefreshCw v-if="expired" />{{
-          expired || review ? "重新检查" : previewFailed ? "重新预览" : "预览清理"
-        }}
+        <RefreshCw v-if="expired" />{{ expired || review ? tr('重新检查') : previewFailed ? tr('重新预览') : tr('预览清理') }}
       </button>
       <button
         v-if="review && !expired && !pending"
@@ -1431,7 +1347,7 @@ async function execute() {
         :disabled="overlap || running || disabled || !countSelected"
         @click="execute"
       >
-        {{ running ? progress || "处理中…" : "继续确认" }}
+        {{ running ? displayMessage(progress) || tr('处理中…') : tr('继续确认') }}
       </button>
     </div>
   </div>

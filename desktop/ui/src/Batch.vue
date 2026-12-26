@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import Proposal from "./Proposal.vue";
@@ -57,10 +58,10 @@ async function act(action: string, request?: string) {
 <template>
   <section class="queue">
     <div class="tools">
-      <h2>并发调度</h2>
-      <select v-model="limit" aria-label="并发上限" :disabled="busy">
-        <option :value="1">串行 · 1 项</option>
-        <option :value="2">并发 · 2 项</option>
+      <h2>{{ tr('并发调度') }}</h2>
+      <select v-model="limit" :aria-label="tr('并发上限')" :disabled="busy">
+        <option :value="1">{{ tr('串行 · 1 项') }}</option>
+        <option :value="2">{{ tr('并发 · 2 项') }}</option>
       </select>
       <button
         class="primary"
@@ -69,24 +70,17 @@ async function act(action: string, request?: string) {
         :disabled="
           !ready || pending || busy || unresolved || inventory.state.paused
         "
-      >
-        调度已核对任务（{{ ready }}）
-      </button>
+      >{{ tr(' 调度已核对任务（{0}） ', displayMessage(ready)) }}</button>
     </div>
-    <p class="meta">
-      仅调度本机计划中的独立文本任务。每项都要单独审批，开始前再次核对依赖。
-    </p>
-    <p v-if="unresolved" role="status">
-      有执行结果或交接待核对，已暂停新调度。请先核对回执。
-    </p>
-    <p v-if="notice" role="status">{{ notice }}</p>
+    <p class="meta">{{ tr(' 仅调度本机计划中的独立文本任务。每项都要单独审批，开始前再次核对依赖。 ') }}</p>
+    <p v-if="unresolved" role="status">{{ tr(' 有执行结果或交接待核对，已暂停新调度。请先核对回执。 ') }}</p>
+    <p v-if="notice" role="status">{{ displayMessage(notice) }}</p>
     <article v-for="t in tasks" :key="t.request">
       <b>{{ t.tool }} · {{ t.ticket }}</b>
       <div class="row">
         <span
-          >{{ labels[t.status] }}
-          <template v-if="t.count != null">
-            · {{ t.count }} 个前置任务</template
+          >{{ displayMessage(labels[t.status]) }}
+          <template v-if="t.count != null">{{ tr(' · {0} 个前置任务', t.count) }}</template
           ></span
         >
         <button
@@ -94,15 +88,11 @@ async function act(action: string, request?: string) {
           v-if="['new', 'ready', 'blocked'].includes(t.status)"
           :disabled="pending || inventory.state.paused"
           @click="act('check', t.request)"
-        >
-          核对依赖
-        </button>
+        >{{ tr(' 核对依赖 ') }}</button>
         <button
           v-if="t.status === 'queued'"
           @click="act('stop_proposal', t.request)"
-        >
-          取消排队
-        </button>
+        >{{ tr(' 取消排队 ') }}</button>
       </div>
       <Proposal
         v-if="t.card"
@@ -118,15 +108,13 @@ async function act(action: string, request?: string) {
           t.recipient && t.status === 'finished' && t.card?.phase === 'stopped'
         "
       >
-        <span>接收会话 {{ t.recipient }}</span
+        <span>{{ tr('接收会话 {0}', t.recipient) }}</span
         ><button
           data-handoff
           :disabled="pending || inventory.state.paused"
           class="outline"
           @click="act('handoff', t.request)"
-        >
-          核对并交接
-        </button>
+        >{{ tr(' 核对并交接 ') }}</button>
       </div>
     </article>
   </section>

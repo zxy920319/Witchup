@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, nextTick, ref, watch } from "vue";
 import {
   ChevronRight,
@@ -51,7 +52,7 @@ const filter = ref("");
 const list = ref<HTMLElement>();
 const stamp = (s?: number) =>
   s
-    ? new Date(s * 1000).toLocaleString("zh-CN", {
+    ? new Date(s * 1000).toLocaleString(language(), {
         month: "numeric",
         day: "numeric",
         hour: "2-digit",
@@ -143,23 +144,18 @@ watch(
   <div ref="list" class="tree-feed">
     <div v-if="data?.items?.length" class="tree-tools">
       <span
-        >{{ items.length }} 个检出 ·
-        {{ items.filter(attention).length }} 个需复核</span
+        >{{ tr('{0} 个检出 · {1} 个需复核', items.length, items.filter(attention).length) }}</span
       >
       <input
         v-if="data.items.length > 5"
         v-model="filter"
         type="search"
-        aria-label="筛选仓库、分支或路径"
-        placeholder="仓库、分支或路径"
+        :aria-label="tr('筛选仓库、分支或路径')"
+        :placeholder="tr('仓库、分支或路径')"
       />
     </div>
     <p v-if="!items.length" class="tree-note">
-      {{
-        data?.items?.length
-          ? "没有匹配的工作树"
-          : "还没有可核验的仓库。请在管理中检查常用目录和盘点结果。"
-      }}
+      {{ data?.items?.length ? tr('没有匹配的工作树') : tr('还没有可核验的仓库。请在管理中检查常用目录和盘点结果。') }}
     </p>
     <div v-for="t in visible" :key="t.id" class="tree-entry">
       <button
@@ -172,28 +168,26 @@ watch(
         <span class="tree-text">
           <span class="tree-title"
             ><strong>{{ t.project }}</strong
-            ><span v-if="t.main">主仓库</span></span
+            ><span v-if="t.main">{{ tr('主仓库') }}</span></span
           >
           <span v-if="t.branch || t.head" class="tree-branch"
-            >{{ t.branch || "游离 HEAD" }} · {{ t.head?.slice(0, 8) }}</span
+            >{{ t.branch || tr('游离 HEAD') }} · {{ t.head?.slice(0, 8) }}</span
           >
           <span class="tree-line" :class="{ warn: attention(t) }">
             <template v-if="t.error"
-              >{{ t.error }}{{ t.prunable ? " · 失效登记" : "" }}</template
+              >{{ displayMessage(t.error) }}{{ t.prunable ? tr(' · 失效登记') : "" }}</template
             >
             <template v-else>
-              {{ sync(t)
-              }}<template v-if="t.changed"> · 修改 {{ t.changed }}</template
-              ><template v-if="t.untracked">
-                · 未跟踪 {{ t.untracked }}</template
-              ><template v-if="t.conflicts"> · 冲突 {{ t.conflicts }}</template>
+              {{ displayMessage(sync(t)) }}<template v-if="t.changed">{{ tr(' · 修改 {0}', t.changed) }}</template
+              ><template v-if="t.untracked">{{ tr(' · 未跟踪 {0}', t.untracked) }}</template
+              ><template v-if="t.conflicts">{{ tr(' · 冲突 {0}', t.conflicts) }}</template>
             </template>
-            <template v-if="t.busy"> · 进程占用</template>
-            <template v-else-if="t.active"> · 盘点时有活动</template>
-            <template v-if="t.locked"> · 已锁定</template>
+            <template v-if="t.busy">{{ tr(' · 进程占用') }}</template>
+            <template v-else-if="t.active">{{ tr(' · 盘点时有活动') }}</template>
+            <template v-if="t.locked">{{ tr(' · 已锁定') }}</template>
           </span>
           <span v-if="t.time" class="tree-last"
-            >{{ stamp(t.time) }} 提交 · {{ t.title }}</span
+            >{{ tr('{0} 提交 · {1}', displayMessage(stamp(t.time)), t.title) }}</span
           >
         </span>
         <ChevronRight class="tree-chevron" aria-hidden="true" />
@@ -205,40 +199,22 @@ watch(
             (a) => a.replaceAll('/', '\\') !== t.path,
           )"
           :key="alias"
-        >
-          登记路径 · {{ alias }}
+        >{{ tr(' 登记路径 · {0}', alias) }}
         </p>
         <template v-if="!t.error">
-          <p v-if="data.fetchedAt">
-            Git 工作区 · {{ stamp(data.fetchedAt) }} 核对 ·
-            {{ modified(t) ? "有本地变更，发生时间未知" : "未检出可见变更" }}
+          <p v-if="data.fetchedAt">{{ tr(' Git 工作区 · {0} 核对 · {1}', displayMessage(stamp(data.fetchedAt)), modified(t) ? tr('有本地变更，发生时间未知') : tr('未检出可见变更')) }}
+          </p>
+          <p>{{ tr(' 跟踪分支 · {0} · {1}。远端实时状态未知。 ', t.upstream || tr('未知'), displayMessage(sync(t))) }}</p>
+          <p>{{ tr(' 目标分支 · {0} · {1}', t.target || tr('未知'), t.contained === undefined ? tr('合入情况未知') : t.contained ? tr('本地目标已包含此提交') : tr('本地目标未包含此提交')) }}
           </p>
           <p>
-            跟踪分支 · {{ t.upstream || "未知" }} ·
-            {{ sync(t) }}。远端实时状态未知。
-          </p>
-          <p>
-            目标分支 · {{ t.target || "未知" }} ·
-            {{
-              t.contained === undefined
-                ? "合入情况未知"
-                : t.contained
-                  ? "本地目标已包含此提交"
-                  : "本地目标未包含此提交"
-            }}
-          </p>
-          <p>
-            {{ t.busy || (t.active ? "盘点时有活动或占用迹象" : "当前占用未知")
-            }}<template v-if="t.observed">
-              · 盘点于 {{ stamp(t.observed) }}</template
+            {{ t.busy || (t.active ? tr('盘点时有活动或占用迹象') : tr('当前占用未知')) }}<template v-if="t.observed">{{ tr(' · 盘点于 {0}', displayMessage(stamp(t.observed))) }}</template
             >
           </p>
           <p
             v-if="t.contained && (modified(t) || t.active || t.busy)"
             class="warn"
-          >
-            提交已合入，仍有本地内容或活动需复核。
-          </p>
+          >{{ tr(' 提交已合入，仍有本地内容或活动需复核。 ') }}</p>
         </template>
         <div class="tree-links">
           <button
@@ -251,11 +227,9 @@ watch(
               :is="link.source === 'pulls' ? GitPullRequest : MessagesSquare"
               aria-hidden="true"
             />
-            {{ link.label }}
+            {{ displayMessage(link.label) }}
           </button>
-          <button type="button" @click="emit('manage', t.path)">
-            进入管理 →
-          </button>
+          <button type="button" @click="emit('manage', t.path)">{{ tr(' 进入管理 → ') }}</button>
         </div>
       </div>
     </div>
@@ -265,14 +239,11 @@ watch(
       class="tree-more"
       @click="all = !all"
     >
-      {{ all ? "收起" : "展开全部 " + items.length + " 个检出" }}
+      {{ all ? tr('收起') : tr('展开全部 {0} 个检出', items.length) }}
     </button>
-    <p v-if="items.length" class="tree-note">
-      依据本机 Git 记录，未联网同步。仅统计可见变更。
-    </p>
+    <p v-if="items.length" class="tree-note">{{ tr(' 依据本机 Git 记录，未联网同步。仅统计可见变更。 ') }}</p>
     <p v-if="data?.outside" class="tree-note">
-      {{ data.outside }} 条登记位于授权范围之外，未读取。
-    </p>
+      {{ tr('{0} 条登记位于授权范围之外，未读取。 ', data.outside) }}</p>
   </div>
 </template>
 

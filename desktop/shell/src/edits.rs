@@ -71,7 +71,7 @@ fn run(
             && cleanup::confirm_action(
                 w,
                 &format!("{verb}\n{names}"),
-                windows_sys::w!("确认本机文本操作"),
+                "确认本机文本操作",
             )
             && live()
     };
@@ -86,7 +86,7 @@ fn run(
         Action::Inspect => {
             *slot = None;
             let paths = rfd::FileDialog::new().set_parent(w)
-                .set_title("选择同一目录下的文本文件，最多 12 个")
+                .set_title(crate::language::text("选择同一目录下的文本文件，最多 12 个"))
                 .pick_files()
                 .ok_or("cancelled")?;
             let (session, draft) = edits::Session::inspect(dir, &paths, |n| {

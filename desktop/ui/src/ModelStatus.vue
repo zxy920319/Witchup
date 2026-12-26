@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, ref, watch } from "vue";
 import { subscriptionGuard } from "./subscription";
 
@@ -104,7 +105,7 @@ const rows = computed(() => {
           : s.value === false
             ? no
             : "未知",
-      time: new Date(s.at_ms).toLocaleTimeString("zh-CN", { hour12: false }),
+      time: new Date(s.at_ms).toLocaleTimeString(language(), { hour12: false }),
     };
   });
 });
@@ -114,10 +115,10 @@ const rows = computed(() => {
     <span v-if="allowed"
       >{{ allowed.device }} · {{ allowed.source }} · {{ allowed.model }}</span
     >
-    <span v-else>{{ messages[connection] || "无已授权目标" }}</span>
+    <span v-else>{{ displayMessage(messages[connection]) || tr('无已授权目标') }}</span>
     <dl>
       <div v-for="row in rows" :key="row.title">
-        <dt>{{ row.title }}</dt>
+        <dt>{{ displayMessage(row.title) }}</dt>
         <dd>
           {{ row.value }} <time v-if="row.time">{{ row.time }}</time>
         </dd>

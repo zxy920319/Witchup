@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { Search, ChevronLeft, ChevronRight } from "@lucide/vue";
 defineProps<{ label: string; types: string[]; count: number; size: number }>();
 const query = defineModel<string>("query", { required: true });
@@ -11,19 +12,19 @@ const page = defineModel<number>("page", { required: true });
       ><Search :size="16" aria-hidden="true" /><input
         type="search"
         v-model="query"
-        :aria-label="'搜索' + label"
-        placeholder="搜索名称或路径"
+        :aria-label="tr('搜索{0}', displayMessage(label))"
+        :placeholder="tr('搜索名称或路径')"
     /></label>
-    <select :aria-label="label + '分类'" v-model="category">
-      <option value="">全部分类</option>
+    <select :aria-label="tr('{0}分类', displayMessage(label))" v-model="category">
+      <option value="">{{ tr('全部分类') }}</option>
       <option v-for="name in types" :key="name" :value="name">
         {{ name }}
       </option>
     </select>
-    <nav v-if="count > size" :aria-label="label + '翻页'">
+    <nav v-if="count > size" :aria-label="tr('{0}翻页', displayMessage(label))">
       <button
         type="button"
-        aria-label="上一页"
+        :aria-label="tr('上一页')"
         :disabled="page === 0"
         @click="page--"
       >
@@ -34,25 +35,22 @@ const page = defineModel<number>("page", { required: true });
       >
       <button
         type="button"
-        aria-label="下一页"
+        :aria-label="tr('下一页')"
         :disabled="(page + 1) * size >= count"
         @click="page++"
       >
         <ChevronRight :size="16" />
       </button>
     </nav>
-    <small v-else-if="count" aria-live="polite">{{ count }} 项</small>
+    <small v-else-if="count" aria-live="polite">{{ tr('{0} 项', count) }}</small>
   </div>
-  <p v-if="!count" role="status">
-    没有匹配的目录。<button
+  <p v-if="!count" role="status">{{ tr(' 没有匹配的目录。') }}<button
       class="inv-link"
       @click="
         query = '';
         category = '';
       "
-    >
-      清除筛选
-    </button>
+    >{{ tr(' 清除筛选 ') }}</button>
   </p>
 </template>
 <style scoped>

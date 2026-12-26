@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ChevronRight, Coins, GitBranch, GitPullRequest } from "@lucide/vue";
 
@@ -125,7 +126,7 @@ const interval = computed(() => {
 const total = computed(() =>
   measured.value
     .reduce((n, r) => n + BigInt(r.usage!.total), 0n)
-    .toLocaleString(),
+    .toLocaleString(language()),
 );
 function reset() {
   agent.value = device.value = state.value = selected.value = "";
@@ -164,7 +165,7 @@ watch(
 );
 const when = (t?: number) =>
   t
-    ? new Date(t * 1000).toLocaleString("zh-CN", {
+    ? new Date(t * 1000).toLocaleString(language(), {
         month: "numeric",
         day: "numeric",
         hour: "2-digit",
@@ -186,48 +187,47 @@ function linked(r: Row, source: "pulls" | "trees") {
 <template>
   <div class="session-area">
     <p class="origin" v-if="data?.notice">
-      {{ data.notice
-      }}<template v-if="data.sources"> · {{ data.sources }} 个项目</template>
+      {{ displayMessage(data.notice) }}<template v-if="data.sources">{{ tr(' · {0} 个项目', data.sources) }}</template>
     </p>
     <template v-if="rows.length">
       <div class="filters">
-        <select v-model="agent" aria-label="会话 Agent">
-          <option value="">全部 Agent</option>
+        <select v-model="agent" :aria-label="tr('会话 Agent')">
+          <option value="">{{ tr('全部 Agent') }}</option>
           <option v-for="a in agents" :key="a">{{ a }}</option>
         </select>
         <select
           v-model="device"
           v-if="!props.device && devices.length > 1"
-          aria-label="会话设备"
+          :aria-label="tr('会话设备')"
         >
-          <option value="">全部设备</option>
+          <option value="">{{ tr('全部设备') }}</option>
           <option v-for="d in devices" :key="d" :value="d">
             {{ d.slice(0, 8) }}
           </option>
         </select>
-        <select v-model="state" aria-label="会话状态">
-          <option value="">全部状态</option>
+        <select v-model="state" :aria-label="tr('会话状态')">
+          <option value="">{{ tr('全部状态') }}</option>
           <option v-for="(label, id) in names" :key="id" :value="id">
-            {{ label }}
+            {{ displayMessage(label) }}
           </option>
         </select>
-        <select v-model="days" aria-label="会话最近联系时间">
-          <option :value="0">不限时间</option>
-          <option :value="1">24 小时</option>
-          <option :value="7">近 7 天</option>
-          <option :value="30">近 30 天</option>
+        <select v-model="days" :aria-label="tr('会话最近联系时间')">
+          <option :value="0">{{ tr('不限时间') }}</option>
+          <option :value="1">{{ tr('24 小时') }}</option>
+          <option :value="7">{{ tr('近 7 天') }}</option>
+          <option :value="30">{{ tr('近 30 天') }}</option>
         </select>
-        <select v-model="limit" aria-label="会话条数">
-          <option :value="5">最近 5 条</option>
-          <option :value="10">最近 10 条</option>
-          <option :value="0">全部 · 分页</option>
+        <select v-model="limit" :aria-label="tr('会话条数')">
+          <option :value="5">{{ tr('最近 5 条') }}</option>
+          <option :value="10">{{ tr('最近 10 条') }}</option>
+          <option :value="0">{{ tr('全部 · 分页') }}</option>
         </select>
       </div>
       <div v-if="filtered.length" class="usage">
         <Coins :size="16" aria-hidden="true" />
-        <strong>{{ measured.length ? total + " Token" : "用量未提供" }}</strong>
-        <span>{{ measured.length }} / {{ filtered.length }} 条可计量</span>
-        <span v-if="measured.length">本机已核对部分 · 按会话累计 · {{ modelNames }} · {{ interval }}</span>
+        <strong>{{ measured.length ? total + " Token" : tr('用量未提供') }}</strong>
+        <span>{{ tr('{0} / {1} 条可计量', measured.length, filtered.length) }}</span>
+        <span v-if="measured.length">{{ tr('本机已核对部分 · 按会话累计 · {0} · {1}', modelNames, interval) }}</span>
       </div>
       <div
         v-for="r in visible"
@@ -244,42 +244,33 @@ function linked(r: Row, source: "pulls" | "trees") {
           <ChevronRight class="caret" :size="16" />
           <span>
             <b
-              >{{ r.agent }}{{ r.child ? " · 子会话" : "" }}
+              >{{ r.agent }}{{ r.child ? tr(' · 子会话') : "" }}
               <template v-if="r.key">· {{ r.key }}</template></b
             >
-            <small>{{ r.project }} · {{ when(r.contact) }}</small>
+            <small>{{ r.project }} · {{ displayMessage(when(r.contact)) }}</small>
           </span>
           <span class="right">
-            <span class="state" :data-state="code(r)">{{
-              code(r) === "expired" ? "状态过期" : r.title
-            }}</span>
-            <small>{{
-              r.usage ? r.usage.total.toLocaleString() + " Token" : "用量未知"
-            }}</small>
+            <span class="state" :data-state="code(r)">{{ code(r) === "expired" ? tr('状态过期') : r.title }}</span>
+            <small>{{ r.usage ? r.usage.total.toLocaleString(language()) + " Token" : tr('用量未知') }}</small>
           </span>
         </button>
         <div v-if="selected === r.ref" class="detail">
           <p>
-            {{ r.source }} · 设备 {{ r.device.slice(0, 8)
-            }}<template v-if="r.turn"> · 第 {{ r.turn }} 轮</template>
+            {{ r.source }}{{ tr(' · 设备 ') }}{{ r.device.slice(0, 8)
+            }}<template v-if="r.turn">{{ tr(' · 第 {0} 轮', r.turn) }}</template>
           </p>
           <p>
-            {{ r.action }} · 最近活动 {{ when(r.time) }} · 最后联系
-            {{ when(r.contact) }}
+            {{ tr('{0} · 最近活动 {1} · 最后联系 {2}', displayMessage(r.action), displayMessage(when(r.time)), displayMessage(when(r.contact))) }}
           </p>
-          <p v-if="r.lastTool">最近工具事件 {{ when(r.lastTool) }}</p>
-          <p v-if="r.localState && r.source !== '本机'">
-            本机委托 · {{ r.localState }}
+          <p v-if="r.lastTool">{{ tr('最近工具事件 {0}', displayMessage(when(r.lastTool))) }}</p>
+          <p v-if="r.localState && r.source !== '本机'">{{ tr(' 本机委托 · {0}', displayMessage(r.localState)) }}
           </p>
-          <p v-if="r.pendingReceipt">有回执待核对，请勿重复执行。</p>
-          <p v-if="r.session">
-            Hub 会话 {{ r.session
-            }}<template v-if="r.child"> · 子会话 {{ r.child }}</template>
+          <p v-if="r.pendingReceipt">{{ tr('有回执待核对，请勿重复执行。') }}</p>
+          <p v-if="r.session">{{ tr(' Hub 会话 ') }}{{ r.session
+            }}<template v-if="r.child">{{ tr(' · 子会话 {0}', r.child) }}</template>
           </p>
           <div v-if="r.board && r.projectId" class="board-links">
-            <button type="button" @click="emit('board', r.projectId, '')">
-              项目看板
-            </button>
+            <button type="button" @click="emit('board', r.projectId, '')">{{ tr(' 项目看板 ') }}</button>
             <button
               v-for="(id, index) in r.tickets"
               :key="id"
@@ -290,82 +281,59 @@ function linked(r: Row, source: "pulls" | "trees") {
             </button>
           </div>
           <p v-else>
-            {{
-              r.tickets?.length
-                ? "关联工单 " + (r.ticketLabels || r.tickets).join("、")
-                : "暂无已核实的工单关联"
-            }}
+            {{ r.tickets?.length ? tr('关联工单 {0}', (r.ticketLabels || r.tickets).join("、")) : tr('暂无已核实的工单关联') }}
           </p>
-          <p v-if="r.branch">分支 {{ r.branch }}</p>
+          <p v-if="r.branch">{{ tr('分支 {0}', r.branch) }}</p>
           <div v-if="r.usage" class="measure">
             <b
-              >本机用量 · {{ r.usage.model || "模型未知"
-              }}{{ r.usage.partial ? " · 部分计量" : "" }}</b
+              >{{ tr('本机用量 · {0}{1}', r.usage.model || tr('模型未知'), r.usage.partial ? tr(' · 部分计量') : "") }}</b
             >
-            <p>
-              输入 {{ r.usage.input }}（其中缓存
-              {{ r.usage.cached ?? "未知" }}） · 输出
-              {{ r.usage.output }}（其中推理 {{ r.usage.reasoning ?? "未知" }}）
-            </p>
+            <p>{{ tr(' 输入 {0}（其中缓存 {1}） · 输出 {2}（其中推理 {3}） ', r.usage.input, r.usage.cached ?? tr('未知'), r.usage.output, r.usage.reasoning ?? tr('未知')) }}</p>
             <span v-for="(g, i) in r.usage.groups" :key="i"
-              >{{ g.category }} {{ g.tokens.toLocaleString() }}</span
+              >{{ displayMessage(g.category) }} {{ g.tokens.toLocaleString(language()) }}</span
             >
-            <p v-if="r.usage.meter">
-              本机 Codex · {{ when(r.usage.start) }} 至 {{ when(r.usage.end) }}
-              <button type="button" @click="emit('meter',r.usage.meter,r.ref)">查看问题与轮次</button>
+            <p v-if="r.usage.meter">{{ tr(' 本机 Codex · ') }}{{ displayMessage(when(r.usage.start)) }}{{ tr(' 至 ') }}{{ displayMessage(when(r.usage.end)) }}
+              <button type="button" @click="emit('meter',r.usage.meter,r.ref)">{{ tr('查看问题与轮次') }}</button>
             </p>
           </div>
-          <p v-else-if="r.meterState === 'shared'">多个执行共用同一会话，无法拆分用量。请在 Token 用量中查看整份记录。</p>
-          <p v-else-if="r.meterState === 'unknown'">已选择记录，但没有可靠用量。</p>
-          <p v-else-if="r.meterState === 'missing'">本机尚无这条会话的授权统计。可在 Token 用量中选择记录。</p>
-          <p v-else-if="r.meterState === 'unbound'">没有可靠的原生会话绑定。</p>
+          <p v-else-if="r.meterState === 'shared'">{{ tr('多个执行共用同一会话，无法拆分用量。请在 Token 用量中查看整份记录。') }}</p>
+          <p v-else-if="r.meterState === 'unknown'">{{ tr('已选择记录，但没有可靠用量。') }}</p>
+          <p v-else-if="r.meterState === 'missing'">{{ tr('本机尚无这条会话的授权统计。可在 Token 用量中选择记录。') }}</p>
+          <p v-else-if="r.meterState === 'unbound'">{{ tr('没有可靠的原生会话绑定。') }}</p>
           <p v-else>
-            {{
-              r.child
-                ? "子会话没有独立计量，未重复计入。"
-                : r.request
-                  ? "没有已授权且能与本次执行核对的用量。"
-                  : "Hub 活动未关联本机计量，无法确定 Token。"
-            }}
+            {{ r.child ? tr('子会话没有独立计量，未重复计入。') : r.request ? tr('没有已授权且能与本次执行核对的用量。') : tr('Hub 活动未关联本机计量，无法确定 Token。') }}
           </p>
           <div class="actions">
             <button
               type="button"
               v-if="r.request"
               @click="emit('task', r.request)"
-            >
-              查看本机委托
-            </button>
+            >{{ tr(' 查看本机委托 ') }}</button>
             <button
               type="button"
               v-if="linked(r, 'pulls')"
               @click="emit('jump', 'pulls', linked(r, 'pulls'))"
             >
-              <GitPullRequest :size="14" />查看 PR
-            </button>
+              <GitPullRequest :size="14" />{{ tr('查看 PR ') }}</button>
             <button
               type="button"
               v-if="linked(r, 'trees')"
               @click="emit('jump', 'trees', linked(r, 'trees'))"
             >
-              <GitBranch :size="14" />查看工作树
-            </button>
+              <GitBranch :size="14" />{{ tr('查看工作树 ') }}</button>
           </div>
           <details v-if="r.session && !r.request">
-            <summary>手动交接</summary>
-            <p>
-              请在 Hub
-              核对原会话，暂不能直接接续。可选择以下引用交给已授权的执行者。
-            </p>
+            <summary>{{ tr('手动交接') }}</summary>
+            <p>{{ tr(' 请在 Hub 核对原会话，暂不能直接接续。可选择以下引用交给已授权的执行者。 ') }}</p>
             <textarea
-              aria-label="会话交接引用"
+              :aria-label="tr('会话交接引用')"
               rows="3"
               readonly
               :value="
                 [
-                  '项目 ' + (r.projectId || r.project),
-                  '会话 ' + r.session,
-                  r.child && '子会话 ' + r.child,
+                  tr('项目 ') + (r.projectId || r.project),
+                  tr('会话 ') + r.session,
+                  r.child && tr('子会话 ') + r.child,
                   ...(r.tickets || []).map((t) => '工单 ' + t),
                 ]
                   .filter(Boolean)
@@ -377,13 +345,9 @@ function linked(r: Row, source: "pulls" | "trees") {
         </div>
       </div>
       <div v-if="filtered.length > size" class="pages">
-        <button v-if="limit" type="button" @click="limit = 0">
-          查看全部 {{ filtered.length }} 条
-        </button>
+        <button v-if="limit" type="button" @click="limit = 0">{{ tr(' 查看全部 {0} 条 ', filtered.length) }}</button>
         <template v-else>
-          <button type="button" :disabled="page === 0" @click="page--">
-            上一页
-          </button>
+          <button type="button" :disabled="page === 0" @click="page--">{{ tr(' 上一页 ') }}</button>
           <span
             >{{ start + 1 }}–{{ start + visible.length }} /
             {{ filtered.length }}</span
@@ -392,18 +356,13 @@ function linked(r: Row, source: "pulls" | "trees") {
             type="button"
             :disabled="start + size >= filtered.length"
             @click="page++"
-          >
-            下一页
-          </button>
+          >{{ tr(' 下一页 ') }}</button>
         </template>
       </div>
-      <p v-if="!filtered.length">
-        没有符合筛选的会话。<button type="button" @click="reset">
-          清空筛选
-        </button>
+      <p v-if="!filtered.length">{{ tr(' 没有符合筛选的会话。') }}<button type="button" @click="reset">{{ tr(' 清空筛选 ') }}</button>
       </p>
     </template>
-    <p v-else>当前范围内暂无可显示的会话。</p>
+    <p v-else>{{ tr('当前范围内暂无可显示的会话。') }}</p>
   </div>
 </template>
 <style scoped>

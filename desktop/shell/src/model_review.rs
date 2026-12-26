@@ -34,7 +34,7 @@ pub async fn model_review(
         }
         let confirm = |msg: &str| {
             valid()
-                && cleanup::confirm_action(&window, msg, windows_sys::w!("本机模型记录"))
+                && cleanup::confirm_action(&window, msg, "本机模型记录")
                 && valid()
         };
         let answer = match request {
@@ -77,7 +77,7 @@ pub async fn model_publishers(
     tauri::async_runtime::spawn_blocking(move||{
  let active=||window.label()=="main"&&window.is_visible().unwrap_or(false)&&d.job.lock().is_ok_and(|j|!j.paused&&!j.quitting);
  if !active(){return Err(())}
- if online&&!cleanup::confirm_action(&window,"仅本次向 Hugging Face 请求五家固定发布者的公开目录？每家最多 80 条，24 小时内复用缓存。不会上传本机文件、模型名称或登录信息。",windows_sys::w!("确认更新公开目录")){return Ok(None)}
+ if online&&!cleanup::confirm_action(&window,"仅本次向 Hugging Face 请求五家固定发布者的公开目录？每家最多 80 条，24 小时内复用缓存。不会上传本机文件、模型名称或登录信息。","确认更新公开目录"){return Ok(None)}
  if !active(){return Err(())}
  wumode_core::models::publishers::publishers(&d.dir,online,&active).map(Some).map_err(|_|())
  }).await.map_err(|_|())?

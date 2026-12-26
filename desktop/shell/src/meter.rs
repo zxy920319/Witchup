@@ -154,11 +154,11 @@ pub async fn token_meter(
     ) {
         let Some(file) = rfd::AsyncFileDialog::new()
             .set_parent(&window)
-            .set_title(if request["action"] == "track_start" {
+            .set_title(crate::language::text(if request["action"] == "track_start" {
                 "持续跟踪所选 Codex 会话 · 关窗后继续，停止或退出后结束"
             } else {
                 "选择本机 Codex 会话 · 仅提取用量与事件类型"
-            })
+            }))
             .add_filter("Codex JSONL", &["jsonl"])
             .pick_file()
             .await

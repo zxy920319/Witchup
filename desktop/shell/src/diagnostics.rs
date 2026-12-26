@@ -100,7 +100,7 @@ fn inspect(
     let mut candidates = desktop.candidates.try_lock().map_err(|_| ())?;
     let confirm = |message: &str| {
         visible()
-            && cleanup::confirm_action(&window, message, windows_sys::w!("本机工具检查"))
+            && cleanup::confirm_action(&window, message, "本机工具检查")
             && visible()
     };
     let name = tool.name();
@@ -141,7 +141,7 @@ fn inspect(
     } else {
         if matches!(action, Action::Select) {
             let Some(path) = rfd::FileDialog::new().set_parent(&window)
-                .set_title(format!("选择 {name} 候选程序"))
+                .set_title(crate::language::text(format!("选择 {name} 候选程序")))
                 .add_filter("本地程序", &["exe", "cmd", "bat"])
                 .pick_file()
             else {
@@ -255,7 +255,7 @@ pub async fn selected_capacity(
             return Err(());
         }
         let Some(paths) = rfd::FileDialog::new().set_parent(&window)
-            .set_title("选择本机目录，仅查询所在盘容量，不扫描内容")
+            .set_title(crate::language::text("选择本机目录，仅查询所在盘容量，不扫描内容"))
             .pick_folders()
         else {
             return Ok(None);

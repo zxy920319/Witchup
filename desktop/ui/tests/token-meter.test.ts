@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setLanguage } from "../src/i18n";
 import { beforeEach, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
@@ -338,4 +339,25 @@ it("keeps all responses in the reconciliation when the ranked chart only shows t
   expect(v.findAll(".tm-toggle")).toHaveLength(1);
   expect(v.get(".tm-toggle").text()).toContain("第 12 轮");
   v.unmount();
+});
+
+it("keeps wire categories and custom issue names when editing in English", async () => {
+  api(q => q.action === "list" ? [] : structuredClone(report));
+  const v = open();
+  try {
+    await flushPromises();
+    await button(v, "选择或更新").trigger("click");
+    await flushPromises();
+    setLanguage("en-US");
+    await flushPromises();
+    expect(v.text()).toContain("测试范围");
+    await v.get(".tm-toggle").trigger("click");
+    await v.get('[aria-label="Correct issue"]').setValue("权限修复");
+    const category = v.get('[aria-label="Correct activity"]');
+    expect(category.text()).toContain("Fix");
+    await category.setValue("修复");
+    await button(v, "Save correction").trigger("click");
+    await flushPromises();
+    expect(asked()).toContainEqual({ action: "correct", id: "a", session, version: 1, category: "修复", issue: "权限修复" });
+  } finally { v.unmount(); setLanguage("zh-CN"); }
 });

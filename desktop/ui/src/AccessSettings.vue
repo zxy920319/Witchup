@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { ui, locale, setLanguage, saveFailed } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { computed, onMounted, onUnmounted, nextTick, ref } from "vue";
@@ -250,7 +251,7 @@ onUnmounted(() => {
           :aria-pressed="tab === index"
           @click="tab = index"
         >
-          {{ label }}
+          {{ displayMessage(label) }}
         </button>
       </div>
       <section class="wu-flat" v-show="tab === 0">
@@ -279,13 +280,7 @@ onUnmounted(() => {
                   status ? (status.scan ? ui.scanning : ui.noScan) : ui.checkActivity
                 }}
                 ·
-                {{
-                  status
-                    ? status.monitor
-                      ? ui.monitorOn
-                      : ui.monitorOff
-                    : ui.checkMonitor
-                }}
+                {{ status ? status.monitor ? ui.monitorOn : ui.monitorOff : ui.checkMonitor }}
               </p>
               <p v-if="trayError" role="alert">
                 {{ ui.trayError }}
@@ -339,7 +334,7 @@ onUnmounted(() => {
             </div>
           </div></template
         >
-        <Feedback v-if="message" :tone="messageTone" :title="message" reveal />
+        <Feedback v-if="message" :tone="messageTone" :title="displayMessage(message)" reveal />
       </section>
       <AiPage v-if="tab === 1" ref="ai" />
       <section class="wu-flat" v-show="tab === 2">
@@ -355,30 +350,30 @@ onUnmounted(() => {
           @ai="select(1)"
           @refresh="emit('refresh')"
         />
-        <Feedback v-if="message" :tone="messageTone" :title="message" reveal />
+        <Feedback v-if="message" :tone="messageTone" :title="displayMessage(message)" reveal />
         <Feedback v-if="!status" :tone="unavailable ? 'warning' : 'info'"
-          :title="unavailable ? '暂时无法核对授权，仍可从托盘停止。' : '正在读取本机授权…'" />
+          :title="unavailable ? tr('暂时无法核对授权，仍可从托盘停止。') : tr('正在读取本机授权…')" />
       </section>
       <section class="wu-flat" v-show="tab === 3">
-        <h2 class="wu-title">组件与外部调用</h2>
+        <h2 class="wu-title">{{ tr('组件与外部调用') }}</h2>
         <UpdateCheck
           :version="status?.version"
           :receiver="status?.receiver_check"
         />
         <LoginEntry v-if="tab === 3" mode="advanced" />
-        <h2 class="wu-title">项目范围</h2>
+        <h2 class="wu-title">{{ tr('项目范围') }}</h2>
         <div class="wu-panel">
           <div class="wu-row">
             <ShieldCheck />
             <div class="wu-grow">
-              <b>{{ projectLabel }}</b>
-              <p>仅接收工单审核，不开放本机文件。</p>
+              <b>{{ displayMessage(projectLabel) }}</b>
+              <p>{{ tr('仅接收工单审核，不开放本机文件。') }}</p>
             </div>
-            <button class="wu-link" @click="tab = 2">管理设备连接</button>
+            <button class="wu-link" @click="tab = 2">{{ tr('管理设备连接') }}</button>
           </div>
         </div>
         <details class="wu-sheet">
-          <summary>查看文件盘点记录</summary>
+          <summary>{{ tr('查看文件盘点记录') }}</summary>
           <ServiceStatus />
         </details>
 
@@ -392,52 +387,26 @@ onUnmounted(() => {
           "
           class="wu-sheet"
         >
-          <summary>排查旧版项目绑定</summary>
-          <p>仅用于核对旧版 Client 的项目绑定，不影响当前设备连接。</p>
+          <summary>{{ tr('排查旧版项目绑定') }}</summary>
+          <p>{{ tr('仅用于核对旧版 Client 的项目绑定，不影响当前设备连接。') }}</p>
           <p>
-            {{
-              offline
-                ? "当前离线，本机仍可停止。"
-                : masked
-                  ? "尚未重新核对绑定。"
-                  : status.check
-                    ? checks[status.check]
-                    : "还没有本次连接的核对结果。你仍可使用本机功能。"
-            }}
+            {{ offline ? tr('当前离线，本机仍可停止。') : masked ? tr('尚未重新核对绑定。') : status.check ? displayMessage(checks[status.check]) : tr('还没有本次连接的核对结果。你仍可使用本机功能。') }}
           </p>
           <div v-if="!masked && status.check === 'matched' && status.pairing">
-            <p>
-              Hub 来源 <code>{{ status.pairing.origin }}</code>
+            <p>{{ tr(' Hub 来源 ') }}<code>{{ status.pairing.origin }}</code>
             </p>
-            <p>
-              设备 <code>{{ status.pairing.device }}</code>
+            <p>{{ tr(' 设备 ') }}<code>{{ status.pairing.device }}</code>
             </p>
-            <p>
-              项目 <code>{{ status.pairing.project }}</code>
+            <p>{{ tr(' 项目 ') }}<code>{{ status.pairing.project }}</code>
             </p>
-            <p>
-              核对时间
-              {{
-                new Date(status.pairing.checked_at * 1000).toLocaleString(
-                  "zh-CN",
-                )
-              }}
-              ·
-              {{
-                status.pairing.expires_at === null
-                  ? "Client 回读为长期授权"
-                  : "授权有效至 " +
-                    new Date(status.pairing.expires_at * 1000).toLocaleString(
-                      "zh-CN",
-                    )
-              }}。撤销请前往 Hub 设备授权。
+            <p>{{ tr(' 核对时间 {0} · {1}。撤销请前往 Hub 设备授权。 ', new Date(status.pairing.checked_at * 1000).toLocaleString(
+                  language(),
+                ), status.pairing.expires_at === null ? tr('Client 回读为长期授权') : tr('授权有效至 {0}', new Date(status.pairing.expires_at * 1000).toLocaleString(
+                      language(),
+                    ))) }}</p>
+            <p>{{ tr(' 启动项目执行 {0} · Memory 读取 {1} · Vault 管理 {2}', displayMessage(label(status.pairing.execution_start)), displayMessage(label(status.pairing.memory_read)), displayMessage(label(status.pairing.vault_manage))) }}
             </p>
-            <p>
-              启动项目执行 {{ label(status.pairing.execution_start) }} · Memory
-              读取 {{ label(status.pairing.memory_read) }} · Vault 管理
-              {{ label(status.pairing.vault_manage) }}
-            </p>
-            <p>项目权限不授予本机目录访问权。</p>
+            <p>{{ tr('项目权限不授予本机目录访问权。') }}</p>
           </div>
           <button
             class="outline"
@@ -445,23 +414,19 @@ onUnmounted(() => {
             data-recheck
             :disabled="busy"
             @click="recheck"
-          >
-            重新核对原绑定
-          </button>
+          >{{ tr(' 重新核对原绑定 ') }}</button>
           <button
             v-if="!offline && bindingFloor === Infinity"
             class="outline"
             @click="emit('retry')"
-          >
-            重试连接检查
-          </button>
+          >{{ tr(' 重试连接检查 ') }}</button>
         </details>
         <details class="wu-sheet">
-          <summary>本机访问范围与数据使用</summary>
+          <summary>{{ tr('本机访问范围与数据使用') }}</summary>
           <article v-for="[title, note] of scopes" :key="title">
             <div>
-              <b>{{ title }}</b>
-              <p>{{ note }}</p>
+              <b>{{ displayMessage(title) }}</b>
+              <p>{{ displayMessage(note) }}</p>
             </div>
           </article>
         </details>

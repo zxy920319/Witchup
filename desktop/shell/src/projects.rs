@@ -48,7 +48,7 @@ fn run(w: &tauri::WebviewWindow, d: &Desktop, action: Action) -> Result<View, St
             && cleanup::confirm_action(
                 w,
                 &format!("{op}\n{name}\n{path}"),
-                windows_sys::w!("确认本机项目操作"),
+                "确认本机项目操作",
             )
             && visible()
     };

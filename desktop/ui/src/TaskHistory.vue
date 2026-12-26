@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import Feedback from "./Feedback.vue";
 import DevelopmentRun from "./DevelopmentRun.vue";
@@ -218,9 +219,9 @@ function locate(id: string) {
     <div class="wu-wrap">
       <header>
         <div>
-          <h1>任务中心</h1>
+          <h1>{{ tr('任务中心') }}</h1>
           <span v-if="view === 2"
-            >本机开发和受托任务各最近 100 条 · 回执送达不代表工单验收通过</span
+            >{{ tr('本机开发和受托任务各最近 100 条 · 回执送达不代表工单验收通过') }}</span
           >
         </div>
         <button
@@ -232,46 +233,35 @@ function locate(id: string) {
             refresh();
           "
         >
-          <RefreshCw />{{ loading || dev.busy ? "核对中…" : "刷新" }}
+          <RefreshCw />{{ loading || dev.busy ? tr('核对中…') : tr('刷新') }}
         </button>
       </header>
-      <div class="wu-tabs" role="group" aria-label="任务状态">
+      <div class="wu-tabs" role="group" :aria-label="tr('任务状态')">
         <button
           v-for="(label, i) in ['需处理', '进行中', '历史记录']"
           :key="i"
           :aria-pressed="view === i"
           @click="view = i"
         >
-          {{ label }}
-          {{
-            i === 2
-              ? ""
-              : (current?.filter(([, p]) => needs(p) === (i === 0)).length ??
-                  0) + (i === 0 ? dev.pending.length : dev.active.length)
-          }}
+          {{ displayMessage(label) }}
+          {{ i === 2 ? "" : (current?.filter(([, p]) => needs(p) === (i === 0)).length ?? 0) + (i === 0 ? dev.pending.length : dev.active.length) }}
         </button>
       </div>
       <Feedback v-if="view !== 2 && (!connected || inventory.state.paused)"
         class="task-feedback" tone="warning"
-        :title="inventory.state.paused ? '已暂停接收新任务' : '尚未确认 Hub 连接'"
-        :detail="dev.error
-          ? '这里只显示本机任务。开发任务暂时无法核对，显示上次记录。请检查设备连接后刷新。'
-          : '这里只显示本机任务。请在设备连接页核对接收状态。'">
-        <button @click="emit('settings')">检查设备连接</button>
+        :title="inventory.state.paused ? tr('已暂停接收新任务') : tr('尚未确认 Hub 连接')"
+        :detail="dev.error ? tr('这里只显示本机任务。开发任务暂时无法核对，显示上次记录。请检查设备连接后刷新。') : tr('这里只显示本机任务。请在设备连接页核对接收状态。')">
+        <button @click="emit('settings')">{{ tr('检查设备连接') }}</button>
       </Feedback>
       <Feedback v-else-if="dev.error" class="task-feedback" tone="info"
-        title="开发任务暂时无法核对，显示上次记录。请检查设备连接后刷新。" />
+        :title="tr('开发任务暂时无法核对，显示上次记录。请检查设备连接后刷新。')" />
       <div v-if="view !== 2" class="wu-panel task-list">
         <DevelopmentRun v-for="r in mobile" :key="r.request" :run="r" />
         <div v-if="view === 0 && dev.active.length" class="wu-row">
-          <button class="wu-link" @click="view = 1">
-            查看正在执行的 {{ dev.active.length }} 项开发任务 →
-          </button>
+          <button class="wu-link" @click="view = 1">{{ tr(' 查看正在执行的 {0} 项开发任务 → ', dev.active.length) }}</button>
         </div>
 
-        <div v-if="!current && !mobile.length" class="wu-row">
-          本机任务记录暂时无法核对，请点击「刷新」。
-        </div>
+        <div v-if="!current && !mobile.length" class="wu-row">{{ tr(' 本机任务记录暂时无法核对，请点击「刷新」。 ') }}</div>
         <div
           v-else-if="
             !visible?.length &&
@@ -281,7 +271,7 @@ function locate(id: string) {
           "
           class="wu-row"
         >
-          {{ view ? "当前没有正在进行的本机任务" : "当前没有需要处理的本机任务" }}
+          {{ view ? tr('当前没有正在进行的本机任务') : tr('当前没有需要处理的本机任务') }}
         </div>
         <div
           v-if="
@@ -292,29 +282,19 @@ function locate(id: string) {
           "
           class="wu-row"
         >
-          <button class="wu-link" @click="view = 2">
-            查看已关票的开发任务 →
-          </button>
+          <button class="wu-link" @click="view = 2">{{ tr(' 查看已关票的开发任务 → ') }}</button>
         </div>
         <div v-for="[id, phase] in visible" :key="id" class="wu-row">
           <div class="wu-grow">
-            <b>{{
-              phase === "change_review"
-                ? "检查文件变更"
-                : phase === "review"
-                  ? "核对本机请求"
-                  : needs(phase)
-                    ? "核对执行状态"
-                    : "正在处理"
-            }}</b>
+            <b>{{ phase === "change_review" ? tr('检查文件变更') : phase === "review" ? tr('核对本机请求') : needs(phase) ? tr('核对执行状态') : tr('正在处理') }}</b>
             <p>{{ id }}</p>
           </div>
-          <button class="wu-link" @click="locate(id)">查看任务</button>
+          <button class="wu-link" @click="locate(id)">{{ tr('查看任务') }}</button>
         </div>
       </div>
       <Batch v-if="inventory.state.batch?.length" />
       <details class="wu-sheet">
-        <summary>更多任务工具</summary>
+        <summary>{{ tr('更多任务工具') }}</summary>
         <InstallCheck />
         <LocalTask :answers="tasks.filter((t) => t.text && !t.pending)" />
         <Schedule v-if="!inventory.state.batch?.length" />
@@ -328,41 +308,33 @@ function locate(id: string) {
             <Search /><input
               data-filter
               type="search"
-              aria-label="搜索受托任务"
+              :aria-label="tr('搜索受托任务')"
               v-model="query"
-              placeholder="标题、工单号或请求 ID"
+              :placeholder="tr('标题、工单号或请求 ID')"
             />
           </div>
-          <select aria-label="工具" v-model="tool">
-            <option value="">全部工具</option>
+          <select :aria-label="tr('工具')" v-model="tool">
+            <option value="">{{ tr('全部工具') }}</option>
             <option v-for="v in ['codex', 'dsh', 'agy', 'grok', 'codebuddy']" :key="v" :value="v">
               {{ v.toUpperCase() }}
             </option>
           </select>
-          <select aria-label="记录筛选" v-model="filter">
-            <option value="">全部记录</option>
-            <option value="changes">受托变更</option>
-            <option value="pending">回执待同步</option>
-            <option value="text">有文本结果</option>
-            <option value="cancelled">已取消</option>
-            <option value="unknown">状态待核实</option>
+          <select :aria-label="tr('记录筛选')" v-model="filter">
+            <option value="">{{ tr('全部记录') }}</option>
+            <option value="changes">{{ tr('受托变更') }}</option>
+            <option value="pending">{{ tr('回执待同步') }}</option>
+            <option value="text">{{ tr('有文本结果') }}</option>
+            <option value="cancelled">{{ tr('已取消') }}</option>
+            <option value="unknown">{{ tr('状态待核实') }}</option>
           </select>
-          <span>{{ filtered.length + matches.length }} 条</span>
+          <span>{{ tr('{0} 条', filtered.length + matches.length) }}</span>
         </div>
         <p
           class="meta"
           role="status"
           v-if="loading || failed || (!filtered.length && !matches.length)"
         >
-          {{
-            loading
-              ? "正在读取本机记录…"
-              : failed
-                ? "无法核对本机记录，请刷新重试。"
-                : tasks.length
-                  ? "没有匹配的记录"
-                  : "暂无本机受托任务"
-          }}
+          {{ loading ? tr('正在读取本机记录…') : failed ? tr('无法核对本机记录，请刷新重试。') : tasks.length ? tr('没有匹配的记录') : tr('暂无本机受托任务') }}
         </p>
         <DevelopmentRun v-for="r in matches" :key="r.request" :run="r" />
         <article
@@ -372,21 +344,11 @@ function locate(id: string) {
           <div>
             <b
               >{{ t.tool.toUpperCase() }} ·
-              {{
-                uncertain(t)
-                  ? "回执不一致，待核实"
-                  : phases[t.phase] || "状态待核实"
-              }}</b
+              {{ uncertain(t) ? tr('回执不一致，待核实') : displayMessage(phases[t.phase]) || tr('状态待核实') }}</b
             >
             <span
-              >{{ new Date(t.started * 1000).toLocaleString("zh-CN") }} ·
-              {{
-                uncertain(t)
-                  ? "送达状态待核实"
-                  : t.pending
-                    ? t.pending + " 条回执待同步"
-                    : "回执已送达"
-              }}</span
+              >{{ new Date(t.started * 1000).toLocaleString(language()) }} ·
+              {{ uncertain(t) ? tr('送达状态待核实') : t.pending ? tr('{0} 条回执待同步', displayMessage(t.pending)) : tr('回执已送达') }}</span
             >
             <AutoFinish
               v-if="t.completion"
@@ -397,39 +359,26 @@ function locate(id: string) {
             <div
               class="checks"
               v-if="t.change && t.checks"
-              aria-label="本机验证"
+              :aria-label="tr('本机验证')"
             >
               <span
                 v-for="(label, id) in checkNames"
                 :key="id"
                 :class="{ passed: t.checks[id] === 'Passed' }"
-                >{{ label }} ·
-                {{
-                  t.checks[id] === "Passed"
-                    ? "通过"
-                    : t.checks[id] === "NotRun"
-                      ? "未运行"
-                      : "待核实"
-                }}</span
+                >{{ displayMessage(label) }} ·
+                {{ t.checks[id] === "Passed" ? tr('通过') : t.checks[id] === "NotRun" ? tr('未运行') : tr('待核实') }}</span
               >
             </div>
             <details>
-              <summary>工单 {{ t.ticket }}</summary>
+              <summary>{{ tr('工单 {0}', t.ticket) }}</summary>
               <p v-if="t.checkout">
-                {{
-                  t.checkout === "released"
-                    ? "已释放受托占用。没有可核验的清理登记时保留工作树"
-                    : "工作树已登记，待核对回执与租约，禁止回收"
-                }}
-              </p>
-              项目 {{ t.project }}<br />请求 {{ t.request }}
-              <p v-if="t.change">
-                验证状态仅依据本机执行回执，送达状态单独记录。
-              </p>
+                {{ t.checkout === "released" ? tr('已释放受托占用。没有可核验的清理登记时保留工作树') : tr('工作树已登记，待核对回执与租约，禁止回收') }}
+              </p>{{ tr(' 项目 ') }}{{ t.project }}<br />{{ tr('请求 ') }}{{ t.request }}
+              <p v-if="t.change">{{ tr(' 验证状态仅依据本机执行回执，送达状态单独记录。 ') }}</p>
               <ol v-if="!uncertain(t)">
                 <li v-for="[kind, at, ack] in t.events" :key="kind">
-                  {{ new Date(at * 1000).toLocaleString("zh-CN") }} ·
-                  {{ events[kind] }} · {{ ack ? "已送达" : "待同步" }}
+                  {{ new Date(at * 1000).toLocaleString(language()) }} ·
+                  {{ displayMessage(events[kind]) }} · {{ ack ? tr('已送达') : tr('待同步') }}
                 </li>
               </ol>
             </details>
@@ -443,18 +392,13 @@ function locate(id: string) {
             class="outline"
             data-open-answer
             @click="emit('open', t.cursor)"
-          >
-            查看结果
-          </button>
+          >{{ tr(' 查看结果 ') }}</button>
         </article>
         <footer v-if="filtered.length > 10">
-          <button :disabled="!page" @click="page--">上一页</button>第
-          {{ page + 1 }} 页<button
+          <button :disabled="!page" @click="page--">{{ tr('上一页') }}</button>{{ tr('第 ') }}{{ page + 1 }}{{ tr(' 页') }}<button
             :disabled="(page + 1) * 10 >= filtered.length"
             @click="page++"
-          >
-            下一页
-          </button>
+          >{{ tr(' 下一页 ') }}</button>
         </footer>
       </section>
     </div>

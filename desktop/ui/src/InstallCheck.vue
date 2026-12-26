@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import ToolInstances from "./ToolInstances.vue";
@@ -73,38 +74,28 @@ async function check(action: "default" | "select" | "recheck") {
     class="install"
     @toggle="($event.target as HTMLDetailsElement).open || reset()"
   >
-    <summary>本机工具检查</summary>
-    <p>
-      这里只检查安装文件，不检查登录状态。手动选择的文件仅用于本次核验，不改变任务使用的工具。
-    </p>
+    <summary>{{ tr('本机工具检查') }}</summary>
+    <p>{{ tr(' 这里只检查安装文件，不检查登录状态。手动选择的文件仅用于本次核验，不改变任务使用的工具。 ') }}</p>
     <div class="actions">
       <select
         v-model="tool"
-        aria-label="检查工具"
+        :aria-label="tr('检查工具')"
         :disabled="busy"
         @change="reset"
       >
         <option v-for="(label, id) in tools" :key="id" :value="id">
-          {{ label }}
+          {{ displayMessage(label) }}
         </option>
       </select>
-      <button class="outline" :disabled="busy" @click="check('default')">
-        检查默认安装
-      </button>
-      <button class="outline" :disabled="busy" @click="check('select')">
-        选择候选程序
-      </button>
-      <button class="outline" :disabled="busy" @click="check('recheck')">
-        复核候选文件
-      </button>
+      <button class="outline" :disabled="busy" @click="check('default')">{{ tr(' 检查默认安装 ') }}</button>
+      <button class="outline" :disabled="busy" @click="check('select')">{{ tr(' 选择候选程序 ') }}</button>
+      <button class="outline" :disabled="busy" @click="check('recheck')">{{ tr(' 复核候选文件 ') }}</button>
     </div>
-    <p role="status" v-if="busy">正在检查 {{ tools[tool] }}…</p>
-    <p role="status" v-else-if="error">
-      检查未完成。请确认文件名与工具匹配，且位于可访问的本机目录。
-    </p>
+    <p role="status" v-if="busy">{{ tr('正在检查 {0}…', tools[tool]) }}</p>
+    <p role="status" v-else-if="error">{{ tr(' 检查未完成。请确认文件名与工具匹配，且位于可访问的本机目录。 ') }}</p>
     <p role="status" v-else-if="finding">
       {{ tools[tool] }} · {{ finding.source }} {{ finding.version }} ·
-      {{ labels[finding.status] }}
+      {{ displayMessage(labels[finding.status]) }}
     </p>
   </details>
   <ToolInstances :tools="tools" :finding="finding" />

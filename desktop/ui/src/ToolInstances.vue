@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, onBeforeUnmount, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { stage } from "./development";
@@ -148,7 +149,7 @@ function remaining(percent: number) {
   return `剩余 ${value}%`;
 }
 function when(s: number | null) {
-  return s ? new Date(s * 1000).toLocaleString() : "未知";
+  return s ? new Date(s * 1000).toLocaleString(language()) : "未知";
 }
 function windowStatus(w: QuotaWindow) {
   const now = Date.now() / 1000;
@@ -185,28 +186,25 @@ function install(r: Instance) {
     class="instances"
     @toggle="($event.target as HTMLDetailsElement).open || clear()"
   >
-    <summary>受托工具实例、额度与接入诊断</summary>
-    <p>
-      只读本机显示当前开发项目的委托。核对 Hub
-      后，还可查看同一配对下其他已授权项目中能确认归属的当前委托。不会查找其他聊天或调用模型。
-    </p>
+    <summary>{{ tr('受托工具实例、额度与接入诊断') }}</summary>
+    <p>{{ tr(' 只读本机显示当前开发项目的委托。核对 Hub 后，还可查看同一配对下其他已授权项目中能确认归属的当前委托。不会查找其他聊天或调用模型。 ') }}</p>
     <div class="actions">
       <select
-        aria-label="按工具筛选实例"
+        :aria-label="tr('按工具筛选实例')"
         v-model="filter"
         @change="(busy || usage || message) && clear()"
       >
-        <option value="">全部工具</option>
+        <option value="">{{ tr('全部工具') }}</option>
         <option v-for="(label, id) in tools" :key="id" :value="id">
-          {{ label }}
+          {{ displayMessage(label) }}
         </option>
       </select>
       <select
         v-if="projects.length > 1"
         v-model="project"
-        aria-label="按项目筛选实例"
+        :aria-label="tr('按项目筛选实例')"
       >
-        <option value="">全部已核对项目</option>
+        <option value="">{{ tr('全部已核对项目') }}</option>
         <option v-for="p in projects" :key="p" :value="p">{{ p }}</option>
       </select>
       <button
@@ -214,173 +212,116 @@ function install(r: Instance) {
         type="button"
         :disabled="busy"
         @click="load(false)"
-      >
-        只读本机
-      </button>
+      >{{ tr(' 只读本机 ') }}</button>
       <button
         class="outline"
         type="button"
         :disabled="busy"
         @click="load(true)"
-      >
-        核对 Hub
-      </button>
+      >{{ tr(' 核对 Hub ') }}</button>
     </div>
-    <p>
-      委托额度按实例单独显示。「只读本机」仅重读本机证据，不查询账号。核对 Hub
-      仅用于确认授权和委托活动。
-    </p>
-    <section v-if="filter === 'agy'" aria-label="Antigravity 账号额度">
-      <button type="button" class="outline" :disabled="busy" @click="readUsage">
-        查询 AGY 账号额度
-      </button>
-      <p>仅查询本机当前登录账号，不调用模型，不归入项目委托。结果显示 15 秒。</p>
+    <p>{{ tr(' 委托额度按实例单独显示。「只读本机」仅重读本机证据，不查询账号。核对 Hub 仅用于确认授权和委托活动。 ') }}</p>
+    <section v-if="filter === 'agy'" :aria-label="tr('Antigravity 账号额度')">
+      <button type="button" class="outline" :disabled="busy" @click="readUsage">{{ tr(' 查询 AGY 账号额度 ') }}</button>
+      <p>{{ tr('仅查询本机当前登录账号，不调用模型，不归入项目委托。结果显示 15 秒。') }}</p>
       <template v-if="usage">
-        <p>来源 AGY {{ usage.version }} · 查询于 {{ when(usage.recordedAt) }}</p>
-        <p v-for="w in usage.windows" :key="w.id">
-          Gemini 周额度 · {{ w.remainingPercent == null ? "剩余未知" : remaining(w.remainingPercent) }}
-          <span v-if="w.resetsAt != null">
-            · 预计重置 {{ when(w.resetsAt) }}
-            {{ w.resetsAt <= Date.now() / 1000 ? " · 已到预计时间，恢复待确认" : "" }}
+        <p>{{ tr('来源 AGY {0} · 查询于 {1}', usage.version, displayMessage(when(usage.recordedAt))) }}</p>
+        <p v-for="w in usage.windows" :key="w.id">{{ tr(' Gemini 周额度 · ') }}{{ w.remainingPercent == null ? tr('剩余未知') : remaining(w.remainingPercent) }}
+          <span v-if="w.resetsAt != null">{{ tr(' · 预计重置 {0} {1}', displayMessage(when(w.resetsAt)), w.resetsAt <= Date.now() / 1000 ? tr(' · 已到预计时间，恢复待确认') : "") }}
           </span>
         </p>
       </template>
     </section>
     <p role="status" v-if="busy || message">
-      {{ reading ? "正在核对账号额度…" : busy ? "正在核对…" : message }}
+      {{ reading ? tr('正在核对账号额度…') : busy ? tr('正在核对…') : displayMessage(message) }}
     </p>
     <template v-if="view">
-      <p>
-        开发项目 {{ view.project }} · 共显示 {{ rows.length }} 条 · 快照在 15
-        秒后隐藏
-      </p>
-      <p v-if="!rows.length">没有匹配的已绑定委托。未登记不代表工具未运行。</p>
+      <p>{{ tr(' 开发项目 {0} · 共显示 {1} 条 · 快照在 15 秒后隐藏 ', view.project, rows.length) }}</p>
+      <p v-if="!rows.length">{{ tr('没有匹配的已绑定委托。未登记不代表工具未运行。') }}</p>
       <article v-for="r of rows" :key="r.request">
         <b
           >{{ tools[r.agent] || r.agent }} ·
-          {{ r.key || r.ticket || "未知工单" }}</b
+          {{ r.key || r.ticket || tr('未知工单') }}</b
         >
         <p>
-          {{
-            stage({
+          {{ tr('{0} · {1} 开始 ', displayMessage(stage({
               request: r.request,
               ticket: r.ticket ?? "",
               phase: r.phase,
               turn: r.turn,
-            })
-          }}
-          · {{ when(r.started) }} 开始
-        </p>
+            })), displayMessage(when(r.started))) }}</p>
         <dl>
-          <dt>所属项目</dt>
+          <dt>{{ tr('所属项目') }}</dt>
           <dd>
-            {{ r.project }}{{ r.project !== view.project ? " · 仅查看" : "" }}
+            {{ r.project }}{{ r.project !== view.project ? tr(' · 仅查看') : "" }}
           </dd>
-          <dt>用途</dt>
-          <dd>受托开发</dd>
-          <dt>初次预检版本</dt>
-          <dd>{{ r.version || "未知" }}</dd>
-          <dt>当前安装</dt>
-          <dd>{{ install(r) }}</dd>
-          <dt>登录</dt>
-          <dd>未知，未探测账号。请在工具中核对登录。</dd>
-          <dt>剩余额度</dt>
+          <dt>{{ tr('用途') }}</dt>
+          <dd>{{ tr('受托开发') }}</dd>
+          <dt>{{ tr('初次预检版本') }}</dt>
+          <dd>{{ r.version || tr('未知') }}</dd>
+          <dt>{{ tr('当前安装') }}</dt>
+          <dd>{{ displayMessage(install(r)) }}</dd>
+          <dt>{{ tr('登录') }}</dt>
+          <dd>{{ tr('未知，未探测账号。请在工具中核对登录。') }}</dd>
+          <dt>{{ tr('剩余额度') }}</dt>
           <dd>
             <template v-if="r.quota?.windows.length">
               <div v-for="w in r.quota.windows" :key="w.limitId + '/' + w.name">
                 {{ w.limitId }} ·
-                {{ w.name === "primary" ? "主窗口" : "次窗口" }}
-                {{ w.durationMins == null ? "" : w.durationMins + " 分钟" }} ·
-                {{
-                  w.remainingPercent == null
-                    ? "剩余未知"
-                    : "剩余 " + w.remainingPercent + "%"
-                }}
-                · {{ windowStatus(w) }} · {{ when(w.recordedAt) }}
-                <span v-if="w.resetsAt">
-                  · 预计重置 {{ when(w.resetsAt) }}</span
+                {{ w.name === "primary" ? tr('主窗口') : tr('次窗口') }}
+                {{ w.durationMins == null ? "" : tr('{0} 分钟', w.durationMins) }} ·
+                {{ w.remainingPercent == null ? tr('剩余未知') : tr('剩余 {0}%', w.remainingPercent) }}
+                · {{ displayMessage(windowStatus(w)) }} · {{ displayMessage(when(w.recordedAt)) }}
+                <span v-if="w.resetsAt">{{ tr(' · 预计重置 {0}', displayMessage(when(w.resetsAt))) }}</span
                 >
               </div>
             </template>
-            <template v-else-if="r.quota?.source === 'codex_turn'">
-              剩余未知。Codex 本次委托曾受限 · 本机记录时间
-              {{ when(r.quota.limitedAt) }}。
+            <template v-else-if="r.quota?.source === 'codex_turn'">{{ tr(' 剩余未知。Codex 本次委托曾受限 · 本机记录时间 ') }}{{ displayMessage(when(r.quota.limitedAt)) }}。
               <span v-if="r.quota.status === 'later_success'"
-                >后续调用成功 · {{ when(r.quota.successAt) }}。</span
-              >
-              额度恢复待确认，请在 Codex 中核对。
-            </template>
-            <template v-else>
-              剩余未知。{{
-                r.quota?.status === "unsupported"
-                  ? "此工具尚未接入额度来源。"
-                  : "本机委托没有可核实的额度记录。"
-              }}
+                >{{ tr('后续调用成功 · {0}。', displayMessage(when(r.quota.successAt))) }}</span
+              >{{ tr(' 额度恢复待确认，请在 Codex 中核对。 ') }}</template>
+            <template v-else>{{ tr(' 剩余未知。{0}', r.quota?.status === "unsupported" ? tr('此工具尚未接入额度来源。') : tr('本机委托没有可核实的额度记录。')) }}
             </template>
           </dd>
-          <dt>能力实测</dt>
+          <dt>{{ tr('能力实测') }}</dt>
           <dd>
-            {{
-              r.lastAnswer
-                ? "已收到有效开发回答 · " + when(r.lastAnswer)
-                : "未确认有效回答"
-            }}
+            {{ r.lastAnswer ? tr('已收到有效开发回答 · {0}', displayMessage(when(r.lastAnswer))) : tr('未确认有效回答') }}
           </dd>
-          <dt>执行</dt>
+          <dt>{{ tr('执行') }}</dt>
           <dd>{{ r.execution }}</dd>
-          <dt>工作树引用</dt>
-          <dd>{{ r.worktree || "未知" }}</dd>
-          <dt>会话引用</dt>
-          <dd>{{ r.session || "未知" }}</dd>
-          <dt>Hook 上报</dt>
+          <dt>{{ tr('工作树引用') }}</dt>
+          <dd>{{ r.worktree || tr('未知') }}</dd>
+          <dt>{{ tr('会话引用') }}</dt>
+          <dd>{{ r.session || tr('未知') }}</dd>
+          <dt>{{ tr('Hook 上报') }}</dt>
           <dd>
-            <strong class="hook-status" :data-state="r.hookStatus">{{
-              hookLabels[r.hookStatus] ?? hookLabels.idle
-            }}</strong>
-            <span v-if="r.hookStatus === 'disabled'"> · 仅指本次启动</span>
-            <div v-if="r.activity?.observed">
-              最近收到事件 · {{ when(r.activity.observed) }}
+            <strong class="hook-status" :data-state="r.hookStatus">{{ displayMessage(hookLabels[r.hookStatus] ?? hookLabels.idle) }}</strong>
+            <span v-if="r.hookStatus === 'disabled'">{{ tr(' · 仅指本次启动') }}</span>
+            <div v-if="r.activity?.observed">{{ tr(' 最近收到事件 · {0}', displayMessage(when(r.activity.observed))) }}
             </div>
             <div v-else-if="r.hookStatus !== 'disabled'">
-              {{ r.activity ? "本机未收到事件" : "未取得活动记录" }}
+              {{ r.activity ? tr('本机未收到事件') : tr('未取得活动记录') }}
             </div>
             <div v-if="r.activity?.pending">
-              {{ r.activity.pending }} 条待确认，请核对网络与授权。
-            </div>
-            <div v-if="r.activity?.receipt">
-              Hub 最近确认 · {{ when(r.activity.receipt) }}
+              {{ tr('{0} 条待确认，请核对网络与授权。 ', displayMessage(r.activity.pending)) }}</div>
+            <div v-if="r.activity?.receipt">{{ tr(' Hub 最近确认 · {0}', displayMessage(when(r.activity.receipt))) }}
             </div>
           </dd>
-          <dt>委托回执</dt>
+          <dt>{{ tr('委托回执') }}</dt>
           <dd>
-            {{ r.pendingReceipt ? "待上报，请核对原委托" : "未见待补回执" }}
+            {{ r.pendingReceipt ? tr('待上报，请核对原委托') : tr('未见待补回执') }}
           </dd>
-          <dt>Hub 观察</dt>
+          <dt>{{ tr('Hub 观察') }}</dt>
           <dd>
-            {{
-              r.hub
-                ? (r.hub.expired ? "已过期 · " : "已确认 · ") +
-                  new Date(r.hub.received).toLocaleString()
-                : view.refreshed
-                  ? "最近记录中无唯一匹配，状态未知"
-                  : "未查询或缺少原始配对与会话记录"
-            }}
+            {{ r.hub ? (r.hub.expired ? tr('已过期 · ') : tr('已确认 · ')) + new Date(r.hub.received).toLocaleString(language()) : view.refreshed ? tr('最近记录中无唯一匹配，状态未知') : tr('未查询或缺少原始配对与会话记录') }}
           </dd>
-          <dt>当前连接</dt>
+          <dt>{{ tr('当前连接') }}</dt>
           <dd>
-            {{
-              r.hub?.connection === "connected"
-                ? "已连接"
-                : r.hub?.connection === "disconnected"
-                  ? "已断开，请核对网络与工具"
-                  : "未知"
-            }}
+            {{ r.hub?.connection === "connected" ? tr('已连接') : r.hub?.connection === "disconnected" ? tr('已断开，请核对网络与工具') : tr('未知') }}
           </dd>
         </dl>
       </article>
-      <p>
-        核对 Hub 时，仅查询已授权的 Codex 会话。Hook 状态来自本次启动记录和本机活动队列，正常上报表示已有回执，不代表当前在线。
-      </p>
+      <p>{{ tr(' 核对 Hub 时，仅查询已授权的 Codex 会话。Hook 状态来自本次启动记录和本机活动队列，正常上报表示已有回执，不代表当前在线。 ') }}</p>
     </template>
   </details>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed } from "vue";
 import { HardDrive, Folder, Clock3 } from "@lucide/vue";
 import type { Scan } from "./inventory";
@@ -47,9 +48,7 @@ const groups = computed(() => {
   <section class="history-list">
     <article v-for="group in groups" :key="group.key">
       <h2 v-if="!group.other">
-        <HardDrive v-if="group.key.length === 1" /><Folder v-else />{{
-          group.key.length === 1 ? group.key + " 盘" : group.key
-        }}
+        <HardDrive v-if="group.key.length === 1" /><Folder v-else />{{ group.key.length === 1 ? tr('{0} 盘', group.key) : group.key }}
       </h2>
       <template v-for="older in [false, true]" :key="String(older)">
         <component
@@ -57,7 +56,7 @@ const groups = computed(() => {
           v-if="older ? group.other || group.rows.length > 1 : !group.other"
         >
           <summary v-if="older">
-            <Clock3 />{{ group.other ? "未完成的扫描" : "更早的记录" }} ·
+            <Clock3 />{{ group.other ? tr('未完成的扫描') : tr('更早的记录') }} ·
             {{ group.rows.length - (group.other ? 0 : 1) }}
           </summary>
           <div
@@ -77,7 +76,7 @@ const groups = computed(() => {
                 "
                 >{{ date(row.started) }}</span
               >
-              · {{ labels[row.status] || row.status }}
+              · {{ displayMessage(labels[row.status]) || displayMessage(row.status) }}
               <small :title="row.ranges?.join('\n')"
                 ><template
                   v-if="
@@ -85,13 +84,9 @@ const groups = computed(() => {
                     row.ranges?.length !== 1 ||
                     !/^[a-z]:\\?$/i.test(row.ranges[0])
                   "
-                  >{{ scope(row.ranges)
-                  }}{{ group.other ? "" : " · " }}</template
+                  >{{ displayMessage(scope(row.ranges)) }}{{ group.other ? "" : " · " }}</template
                 ><template v-if="!group.other"
-                  >{{ row.files.toLocaleString() }} 个文件 · {{ size(row.bytes)
-                  }}{{
-                    (row.ranges?.length ?? 0) > 1 ? "（合计）" : ""
-                  }}</template
+                  >{{ tr('{0} 个文件 · {1}{2}', row.files.toLocaleString(language()), size(row.bytes), (row.ranges?.length ?? 0) > 1 ? tr('（合计）') : "") }}</template
                 ></small
               >
             </div>
@@ -100,10 +95,8 @@ const groups = computed(() => {
               class="inv-link"
               :data-scan-row="row.id === current ? row.id : undefined"
               @click="$emit('open', row.id)"
-            >
-              查看明细
-            </button>
-            <small v-else-if="!group.other">仅摘要</small>
+            >{{ tr(' 查看明细 ') }}</button>
+            <small v-else-if="!group.other">{{ tr('仅摘要') }}</small>
           </div>
         </component>
       </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { receiverMessage } from "./receiver";
 import { ref, onUnmounted } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -135,7 +136,7 @@ async function checkOptional() {
   probeError.value = false;
   try {
     optional.value = await invoke<Optional>("optional_versions");
-    checked.value = new Date().toLocaleTimeString("zh-CN");
+    checked.value = new Date().toLocaleTimeString(language());
   } catch {
     probeError.value = true;
   } finally {
@@ -164,21 +165,12 @@ async function compare() {
       <div class="wu-row">
         <Boxes />
         <div class="wu-grow">
-          <b id="update-heading">组件与版本</b>
+          <b id="update-heading">{{ tr('组件与版本') }}</b>
           <p>
             WuMode {{ props.version || "" }} ·
-            {{
-              props.receiver === "verified"
-                ? "启动时已通过任务组件检查"
-                : receiverMessage(props.receiver)
-                  ? receiverMessage(props.receiver)
-                  : props.receiver === "distribution"
-                    ? "请检查安装包和文件组件"
-                    : "组件状态待核对"
-            }}
+            {{ props.receiver === "verified" ? tr('启动时已通过任务组件检查') : receiverMessage(props.receiver) ? displayMessage(receiverMessage(props.receiver)) : props.receiver === "distribution" ? tr('请检查安装包和文件组件') : tr('组件状态待核对') }}
           </p>
-          <p v-if="checked && optional" role="status">
-            已核对本机文件 · {{ checked }}
+          <p v-if="checked && optional" role="status">{{ tr(' 已核对本机文件 · {0}', displayMessage(checked)) }}
           </p>
         </div>
         <button
@@ -187,38 +179,34 @@ async function compare() {
           :disabled="probing"
           @click="checkOptional"
         >
-          {{ probing ? "正在核对…" : "检查组件" }}
+          {{ probing ? tr('正在核对…') : tr('检查组件') }}
         </button>
       </div>
       <div class="wu-check-result" aria-live="polite">
-        <p v-if="probeError">暂时无法核对可选工具，仍可比较桌面版本。</p>
+        <p v-if="probeError">{{ tr('暂时无法核对可选工具，仍可比较桌面版本。') }}</p>
         <div v-if="optional" class="result">
           <p>
             Client ·
-            {{ clients[optional.installation?.client ?? "unavailable"] }}
+            {{ displayMessage(clients[optional.installation?.client ?? "unavailable"]) }}
           </p>
           <p>
             Skill ·
-            {{ skills[optional.installation?.skill_revision ?? "unavailable"] }}
+            {{ displayMessage(skills[optional.installation?.skill_revision ?? "unavailable"]) }}
           </p>
           <dl>
             <div v-for="tool in optional.tools" :key="tool.tool">
-              <dt>{{ names[tool.tool] }}</dt>
-              <dd>{{ tool.matched_version ?? "未核实" }}</dd>
+              <dt>{{ displayMessage(names[tool.tool]) }}</dt>
+              <dd>{{ tool.matched_version ?? tr('未核实') }}</dd>
             </div>
           </dl>
-          <p>
-            仅显示与已核验文件匹配的版本。未测试登录和协议，也未授予调用权限。
-          </p>
+          <p>{{ tr(' 仅显示与已核验文件匹配的版本。未测试登录和协议，也未授予调用权限。 ') }}</p>
         </div>
       </div>
     </div>
     <details class="wu-sheet">
-      <summary>比较版本与安装更新</summary>
+      <summary>{{ tr('比较版本与安装更新') }}</summary>
       <div class="row">
-        <p>
-          选择已解包的版本目录，比较宿主与文件组件。不会下载、安装或停止任务。
-        </p>
+        <p>{{ tr(' 选择已解包的版本目录，比较宿主与文件组件。不会下载、安装或停止任务。 ') }}</p>
         <button
           class="outline"
           type="button"
@@ -226,65 +214,48 @@ async function compare() {
           :disabled="busy"
           @click="compare"
         >
-          {{ busy ? "正在核对…" : "比较本地版本" }}
+          {{ busy ? tr('正在核对…') : tr('比较本地版本') }}
         </button>
       </div>
       <div class="wu-check-result" aria-live="polite">
-        <p v-if="error">
-          无法验证当前安装或所选目录。请使用完整的签名版本，并检查清单、证书与文件。
-        </p>
+        <p v-if="error">{{ tr(' 无法验证当前安装或所选目录。请使用完整的签名版本，并检查清单、证书与文件。 ') }}</p>
         <div v-if="report" class="result">
-          <strong>当前 {{ report.current }} → 目标 {{ report.target }}</strong>
-          <p>{{ reasons[report.decision] }}</p>
+          <strong>{{ tr('当前 {0} → 目标 {1}', report.current, report.target) }}</strong>
+          <p>{{ displayMessage(reasons[report.decision]) }}</p>
           <ul
             v-if="
               report.activity && Object.values(report.activity).some(Boolean)
             "
-            aria-label="比较时尚未结束的工作"
+            :aria-label="tr('比较时尚未结束的工作')"
           >
             <template v-for="(label, name) in activities" :key="name">
-              <li v-if="report.activity[name]">{{ label }}</li>
+              <li v-if="report.activity[name]">{{ displayMessage(label) }}</li>
             </template>
           </ul>
-          <p v-if="report.changed.length">
-            变更组件：{{
-              report.changed
+          <p v-if="report.changed.length">{{ tr(' 变更组件：{0}', report.changed
                 .map((name) =>
-                  name === "WuMode.exe" ? "桌面宿主" : "文件组件",
+                  name === "WuMode.exe" ? "桌面宿主" : tr('文件组件'),
                 )
-                .join("、")
-            }}
+                .join("、")) }}
           </p>
-          <p>
-            清单声明的来源：{{ report.source
-            }}{{ report.internal ? "（内部演练）" : "" }}
+          <p>{{ tr(' 清单声明的来源：{0}{1}', report.source, report.internal ? tr('（内部演练）') : "") }}
           </p>
-          <p>仅核对本地文件，尚未验证发布记录。</p>
+          <p>{{ tr('仅核对本地文件，尚未验证发布记录。') }}</p>
         </div>
       </div>
-      <h2>更新准备</h2>
-      <p>
-        选择已批准的 .release.json 清单。安装前会再次确认，失败时检查 Windows
-        Installer 是否恢复了原版本。
-      </p>
+      <h2>{{ tr('更新准备') }}</h2>
+      <p>{{ tr(' 选择已批准的 .release.json 清单。安装前会再次确认，失败时检查 Windows Installer 是否恢复了原版本。 ') }}</p>
       <div class="row">
-        <button type="button" :disabled="installing" @click="install(false)">
-          下载并安装更新
-        </button>
+        <button type="button" :disabled="installing" @click="install(false)">{{ tr(' 下载并安装更新 ') }}</button>
         <button
           type="button"
           class="outline"
           :disabled="installing"
           @click="install(true)"
-        >
-          使用离线安装包
-        </button>
+        >{{ tr(' 使用离线安装包 ') }}</button>
       </div>
-      <p role="status">{{ progress }}</p>
-      <p>
-        暂停接收新扫描、复制、隔离和受托任务，已有任务可继续。10
-        分钟后自动解除，不改变托盘暂停设置。
-      </p>
+      <p role="status">{{ displayMessage(progress) }}</p>
+      <p>{{ tr(' 暂停接收新扫描、复制、隔离和受托任务，已有任务可继续。10 分钟后自动解除，不改变托盘暂停设置。 ') }}</p>
       <div class="row">
         <button
           data-drain
@@ -292,38 +263,28 @@ async function compare() {
           type="button"
           :disabled="waiting"
           @click="prepare(true)"
-        >
-          暂停接收新任务
-        </button>
+        >{{ tr(' 暂停接收新任务 ') }}</button>
         <button
           class="outline"
           type="button"
           :disabled="waiting"
           @click="prepare(null)"
-        >
-          查看进度
-        </button>
+        >{{ tr(' 查看进度 ') }}</button>
         <button
           data-resume
           class="outline"
           type="button"
           :disabled="waiting"
           @click="prepare(false)"
-        >
-          解除更新暂停
-        </button>
+        >{{ tr(' 解除更新暂停 ') }}</button>
       </div>
-      <p v-if="lost" role="alert">
-        无法核对暂停状态，请重新查看进度。暂勿安装。
-      </p>
+      <p v-if="lost" role="alert">{{ tr(' 无法核对暂停状态，请重新查看进度。暂勿安装。 ') }}</p>
       <div v-else-if="drain" role="status">
-        <p v-if="!drain.draining">未启用更新暂停。</p>
-        <p v-else-if="Object.values(drain.activity).some(Boolean)">
-          正在等待以下工作结束或完成核对。
-        </p>
-        <p v-else>本次检查未发现待处理工作。尚未安装或切换版本。</p>
+        <p v-if="!drain.draining">{{ tr('未启用更新暂停。') }}</p>
+        <p v-else-if="Object.values(drain.activity).some(Boolean)">{{ tr(' 正在等待以下工作结束或完成核对。 ') }}</p>
+        <p v-else>{{ tr('本次检查未发现待处理工作。尚未安装或切换版本。') }}</p>
         <template v-for="(label, name) in activities" :key="name">
-          <p v-if="drain.activity[name]">{{ label }}</p>
+          <p v-if="drain.activity[name]">{{ displayMessage(label) }}</p>
         </template>
       </div>
     </details>

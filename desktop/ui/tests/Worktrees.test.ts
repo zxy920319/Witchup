@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setLanguage } from "../src/i18n";
 import { it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises, enableAutoUnmount } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
@@ -834,4 +835,19 @@ it("shows measured drive changes without counting interrupted operations as rele
   expect(w.text()).toContain("1 个已清理");
   expect(w.text()).toContain("Git 登记已移除");
   w.unmount();
+});
+
+it("switches the open removal preview and cancels the original intent", async () => {
+  const { w, click, cancel } = await screen();
+  try {
+    await click("永久删除…");
+    setLanguage("en-US");
+    await flushPromises();
+    const dialog = w.get(".confirm-dialog").text();
+    for (const label of ["Permanently delete this worktree?", "Cannot be undone", "local-only files cannot be recovered", "D:/a", "topic"])
+      expect(dialog).toContain(label);
+    await cancel();
+    expect(call).toHaveBeenLastCalledWith("worktree_manager", { action: "confirm_cancel", values: ["preview-1"] });
+    expect(call.mock.calls.some(([, a]) => (a as any)?.action === "confirm_commit")).toBe(false);
+  } finally { w.unmount(); setLanguage("zh-CN"); }
 });

@@ -50,7 +50,7 @@ pub fn route() -> Option<i32> {
     if handle.is_null() || handle as isize == -1 {
         rfd::MessageDialog::new()
             .set_title("WuMode")
-            .set_description(&note.1)
+            .set_description(crate::language::text(&note.1))
             .show();
     } else {
         let _ = writeln!(output, "{}", note.1);

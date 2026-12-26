@@ -259,7 +259,7 @@ fn edit(
         Some(v) => format!("将登录项从 {v} 改到当前安装？\n{note}\n{cmd}"),
         None => format!("{note}\n{cmd}"),
     };
-    if !cleanup::confirm_action(w, &prompt, windows_sys::w!("确认登录启动设置")) || !visible()
+    if !cleanup::confirm_action(w, &prompt, "确认登录启动设置") || !visible()
     {
         return read();
     }
@@ -439,7 +439,7 @@ pub async fn uri_entry(
  let live=||window.label()=="main"&&window.is_visible().unwrap_or(false)&&crate::product_enabled()&&!cfg!(feature="smoke");
  if !live(){return Err("窗口不可用".to_owned())}
  let _guard=d.candidates.try_lock().map_err(|_|"请稍后再试")?;
-  wumode_core::tools::skill_sync::uri_handler(current_handler,register,|p|cleanup::confirm_action(&window,&format!("允许此 CLI 为当前 Windows 用户注册 WuMode / Witchup 链接？今后浏览器可请求启动 CLI。本次不打开链接。\n{p}"),windows_sys::w!("确认注册启动器")),live).map_err(|_|"无法核验 CLI 或注册结果，请重新检查。".to_owned())
+  wumode_core::tools::skill_sync::uri_handler(current_handler,register,|p|cleanup::confirm_action(&window,&format!("允许此 CLI 为当前 Windows 用户注册 WuMode / Witchup 链接？今后浏览器可请求启动 CLI。本次不打开链接。\n{p}"),"确认注册启动器"),live).map_err(|_|"无法核验 CLI 或注册结果，请重新检查。".to_owned())
  }).await.map_err(|_|"操作中断")?
 }
 #[test]

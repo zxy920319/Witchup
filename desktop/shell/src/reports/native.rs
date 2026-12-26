@@ -90,7 +90,8 @@ pub fn toast(
         "空间变化提醒"
     };
     // Never put local paths on the lock screen.
-    let body = summary
+    let title = crate::language::text(title).replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let body = crate::language::text(summary)
         .chars()
         .take(150)
         .collect::<String>()

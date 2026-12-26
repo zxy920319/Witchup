@@ -250,7 +250,7 @@ fn execute(
         Request::Folder => {
             let path = rfd::FileDialog::new()
                 .set_parent(&window)
-                .set_title("选择要管理绑定的本机目录")
+                .set_title(crate::language::text("选择要管理绑定的本机目录"))
                 .pick_folder()
                 .ok_or("cancelled")?;
             ready(&d, &window)?;
@@ -312,7 +312,7 @@ fn execute(
                 folder.path, p.project_id, p.origin
             );
             ready(&d, &window)?;
-            if !cleanup::confirm_action(&window, &text, windows_sys::w!("确认项目目录变更"))
+            if !cleanup::confirm_action(&window, &text, "确认项目目录变更")
             {
                 return Err("cancelled");
             }

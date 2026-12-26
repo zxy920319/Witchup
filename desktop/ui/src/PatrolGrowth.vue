@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { computed } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ref } from "vue";
@@ -55,27 +56,26 @@ const duration = computed(() => {
 <template>
   <section class="notice patrol-growth">
     <strong role="alert"
-      >{{ ["", "值得关注", "明显增长", "严重增长"][alert.level] }} ·
-      {{ duration }}内增加 {{ size(alert.bytes) }}</strong
+      >{{ tr('{0} · {1}内增加 {2}', displayMessage(["", "值得关注", "明显增长", "严重增长"][alert.level]), displayMessage(duration), size(alert.bytes)) }}</strong
     >
-    <p>扫描 #{{ alert.previous }} 至 #{{ alert.scan }} · 按文件逻辑大小计算</p>
+    <p>{{ tr('扫描 #{0} 至 #{1} · 按文件逻辑大小计算', alert.previous, alert.scan) }}</p>
     <ScanChanges
       v-if="record?.available && record.change"
       :key="record.id"
       :scan="record"
-      :label="record.ranges?.join('、') || '巡检目录'"
+      :label="record.ranges?.join('、') || tr('巡检目录')"
       :size="size"
     />
-    <p v-else>本次对比明细暂不可用，请查看扫描历史。</p>
+    <p v-else>{{ tr('本次对比明细暂不可用，请查看扫描历史。') }}</p>
     <div class="actions">
-      <button :disabled="loading" @click="action()">查看增长文件</button>
-      <button :disabled="loading" @click="action(true)">打开巡检目录</button>
-      <button @click="$emit('cleanup')">进入清理预览</button>
+      <button :disabled="loading" @click="action()">{{ tr('查看增长文件') }}</button>
+      <button :disabled="loading" @click="action(true)">{{ tr('打开巡检目录') }}</button>
+      <button @click="$emit('cleanup')">{{ tr('进入清理预览') }}</button>
     </div>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="loading">正在读取…</p>
+    <p v-if="error" role="alert">{{ displayMessage(error) }}</p>
+    <p v-if="loading">{{ tr('正在读取…') }}</p>
     <template v-if="files">
-      <p>按增长量排序，最多列出 50 个文件。移动或重命名也可能显示为新增。</p>
+      <p>{{ tr('按增长量排序，最多列出 50 个文件。移动或重命名也可能显示为新增。') }}</p>
       <div v-for="[path, bytes] in files" :key="path" class="file">
         <span>{{ path }}</span
         ><b>+{{ size(bytes) }}</b>

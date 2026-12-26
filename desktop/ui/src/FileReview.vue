@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ref, computed } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { preferences } from "./preferences";
@@ -50,10 +51,10 @@ const advice = computed(() => {
 </script>
 <template>
   <details>
-    <summary>清理建议</summary>
-    <p>{{ id < 0 ? "合并结果" : "本机扫描 #" + id }} · {{ file.path }}</p>
-    <p>{{ advice }}</p>
-    <p>尚未确认创建程序或文件用途。清理前请核对是否仍在使用。</p>
+    <summary>{{ tr('清理建议') }}</summary>
+    <p>{{ id < 0 ? tr('合并结果') : tr('本机扫描 #{0}', id) }} · {{ file.path }}</p>
+    <p>{{ displayMessage(advice) }}</p>
+    <p>{{ tr('尚未确认创建程序或文件用途。清理前请核对是否仍在使用。') }}</p>
     <div
       v-if="
         !readonly &&
@@ -62,10 +63,10 @@ const advice = computed(() => {
         file.category !== 'protected'
       "
     >
-      <select v-model="choice" aria-label="文件清理偏好" :disabled="pending">
-        <option value="" disabled>选择文件偏好</option>
+      <select v-model="choice" :aria-label="tr('文件清理偏好')" :disabled="pending">
+        <option value="" disabled>{{ tr('选择文件偏好') }}</option>
         <option v-for="(label, key) in preferences" :key="key" :value="key">
-          {{ label }}
+          {{ displayMessage(label) }}
         </option>
       </select>
       <button
@@ -73,13 +74,11 @@ const advice = computed(() => {
         data-prefer
         :disabled="pending || !choice"
         @click="prefer"
-      >
-        设置偏好
-      </button>
-      <p>生效期间不列入清理预览。提醒到期后可在清理规则中查看。</p>
+      >{{ tr(' 设置偏好 ') }}</button>
+      <p>{{ tr('生效期间不列入清理预览。提醒到期后可在清理规则中查看。') }}</p>
     </div>
   </details>
-  <p role="status" v-if="message">{{ message }}</p>
+  <p role="status" v-if="message">{{ displayMessage(message) }}</p>
 </template>
 <style scoped>
 summary {

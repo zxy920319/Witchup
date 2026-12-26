@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayMessage } from "./messages";
 import { ref, watch, nextTick } from "vue";
 import { CircleCheck, CircleAlert, Info, TriangleAlert } from "@lucide/vue";
 const props = defineProps<{
@@ -41,8 +42,8 @@ watch(
       :role="urgent ? 'alert' : 'status'"
       aria-atomic="true"
     >
-      <b>{{ title }}</b>
-      <div v-if="detail">{{ detail }}</div>
+      <b>{{ displayMessage(title) }}</b>
+      <div v-if="detail">{{ displayMessage(detail) }}</div>
     </div>
     <div class="feedback-actions" v-if="$slots.default"><slot /></div>
   </div>

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { tr, displayMessage } from "../src/messages";
 import { shallowMount } from "@vue/test-utils";
 import { afterEach, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
@@ -77,4 +78,21 @@ it("still works with blocked storage and explains the limitation", async () => {
     settings.unmount();
     stop();
   }
+});
+
+
+it("substitutes once and preserves opaque input and unknown messages", () => {
+  setLanguage("en-US");
+  expect(tr("第 {0} 轮 · {1}", 2, "删除 $& {0}")).toBe("Turn 2 · 删除 $& {0}");
+  expect(displayMessage("永久删除这 2 个目录？")).toBe("Permanently delete these 2 directories?");
+  expect(displayMessage("D:/测试/{1}")).toBe("D:/测试/{1}");
+});
+
+it("keeps all message arguments in the English catalogs", () => {
+  const catalogs = import.meta.glob<Record<string, string>>("../src/locales/*.json", { eager: true, import: "default" });
+  const slots = (s: string) => (s.match(/\{[\w:]*\}/g) ?? []).sort();
+  expect(Object.keys(catalogs).length).toBeGreaterThan(0);
+  for (const dict of Object.values(catalogs))
+    for (const [source, value] of Object.entries(dict))
+      expect(slots(value), source).toEqual(slots(source));
 });

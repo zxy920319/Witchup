@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import DuplicateCheck from "./DuplicateCheck.vue";
@@ -174,15 +175,13 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <details data-projects @toggle="toggle">
-    <summary>本机项目与索引</summary>
-    <p>
-      从已保存目录登记项目。归档保留实际文件。查询只读取与此项目匹配的最新快照。
-    </p>
-    <button :disabled="busy" @click="run('list')">刷新登记</button>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <summary>{{ tr('本机项目与索引') }}</summary>
+    <p>{{ tr(' 从已保存目录登记项目。归档保留实际文件。查询只读取与此项目匹配的最新快照。 ') }}</p>
+    <button :disabled="busy" @click="run('list')">{{ tr('刷新登记') }}</button>
+    <p v-if="error" role="alert">{{ displayMessage(error) }}</p>
     <fieldset v-if="data" :disabled="busy">
       <div class="tools">
-        <button @click="select()">新建</button>
+        <button @click="select()">{{ tr('新建') }}</button>
         <button
           v-for="p in data.items"
           :key="p.id.join()"
@@ -196,51 +195,42 @@ onBeforeUnmount(() => {
               .map((n) => n.toString(16).padStart(2, "0"))
               .join("")
           }}
-          · v{{ p.version }}{{ p.archived ? " 已归档" : "" }}
+          · v{{ p.version }}{{ p.archived ? tr(' 已归档') : "" }}
         </button>
       </div>
       <div class="tools">
         <input
           v-model="name"
           maxlength="100"
-          placeholder="项目名称"
+          :placeholder="tr('项目名称')"
           @input="reset"
         />
-        <button @click="run('add')">添加目录</button>
+        <button @click="run('add')">{{ tr('添加目录') }}</button>
         <select v-model="root" @change="reset">
-          <option :value="null">选择已保存目录</option>
+          <option :value="null">{{ tr('选择已保存目录') }}</option>
           <option
             v-for="c in data.choices"
             :key="c.id.join()"
             :value="c.id"
             :disabled="!c.label"
           >
-            {{ c.label || "不可读" }}
+            {{ displayMessage(c.label) || tr('不可读') }}
           </option>
         </select>
         <button :disabled="!hasRoot || !name.trim()" @click="run('save')">
-          {{ rev ? "更新登记" : "保存登记" }}
+          {{ rev ? tr('更新登记') : tr('保存登记') }}
         </button>
         <button
           :disabled="scanning || !hasRoot || !name.trim()"
           @click="run('save', 0, true)"
-        >
-          保存并扫描
-        </button>
-        <button v-if="rev" :disabled="!unchanged" @click="run('archive')">
-          归档
-        </button>
+        >{{ tr(' 保存并扫描 ') }}</button>
+        <button v-if="rev" :disabled="!unchanged" @click="run('archive')">{{ tr(' 归档 ') }}</button>
       </div>
-      <p v-if="rev && !unchanged">请先保存登记，或重新选择原项目后查询。</p>
-      <p v-if="rev && !hasRoot" role="alert">
-        登记目录已失效，请选择其他目录改绑并保存，或归档项目。
-      </p>
-      <p v-if="rev && unchanged && hasRoot && scan">
-        当前快照 #{{ scan
-        }}{{ partial ? " · 部分完成" : "" }}，仅可查询匹配的单项目范围。
-      </p>
+      <p v-if="rev && !unchanged">{{ tr('请先保存登记，或重新选择原项目后查询。') }}</p>
+      <p v-if="rev && !hasRoot" role="alert">{{ tr(' 登记目录已失效，请选择其他目录改绑并保存，或归档项目。 ') }}</p>
+      <p v-if="rev && unchanged && hasRoot && scan">{{ tr(' 当前快照 #{0}{1}，仅可查询匹配的单项目范围。 ', scan, partial ? tr(' · 部分完成') : "") }}</p>
       <div v-if="rev && unchanged && hasRoot" class="tools">
-        <button :disabled="scanning" @click="run('scan')">扫描此项目</button>
+        <button :disabled="scanning" @click="run('scan')">{{ tr('扫描此项目') }}</button>
         <select
           v-model="mode"
           @change="
@@ -248,62 +238,46 @@ onBeforeUnmount(() => {
             reset();
           "
         >
-          <option value="files">文件</option>
-          <option value="folders">子目录</option>
-          <option value="duplicates">重复项</option>
+          <option value="files">{{ tr('文件') }}</option>
+          <option value="folders">{{ tr('子目录') }}</option>
+          <option value="duplicates">{{ tr('重复项') }}</option>
         </select>
         <input
           v-if="mode !== 'duplicates' || content"
           v-model="filter"
-          :placeholder="
-            mode === 'folders' ? '目录前缀，以反斜杠结尾' : '筛选文件路径'
-          "
+          :placeholder="mode === 'folders' ? tr('目录前缀，以反斜杠结尾') : tr('筛选文件路径')"
           @input="reset"
         />
-        <button data-query :disabled="!scan || scanning" @click="run('search')">
-          查询已登记范围
-        </button>
+        <button data-query :disabled="!scan || scanning" @click="run('search')">{{ tr(' 查询已登记范围 ') }}</button>
       </div>
       <template v-if="data.page && mode === 'duplicates' && !content && scan">
-        <p>扫描 #{{ scan }} 未保存内容摘要。可单独授权核对本项目的重复文件。</p>
+        <p>{{ tr('扫描 #{0} 未保存内容摘要。可单独授权核对本项目的重复文件。', scan) }}</p>
         <DuplicateCheck
           :id="scan"
           folder=""
           :models="false"
           :partial="!!partial"
-          :size="(n) => (n == null ? '未知' : n.toLocaleString() + ' 字节')"
+          :size="(n) => (n == null ? '未知' : n.toLocaleString(language()) + ' 字节')"
           @close="reset"
         />
       </template>
       <template v-else-if="data.page">
-        <p v-if="!data.page.files.length && !data.page.folders.length">
-          没有匹配项
-        </p>
+        <p v-if="!data.page.files.length && !data.page.folders.length">{{ tr(' 没有匹配项 ') }}</p>
         <p>
-          {{ data.page.device }} · 扫描 #{{ scan }}
+          {{ data.page.device }}{{ tr(' · 扫描 #') }}{{ scan }}
           <span v-if="data.page.change"
-            >新增 {{ data.page.change.added }} · 移除
-            {{ data.page.change.removed }} · 变化
-            {{ data.page.change.delta }} 字节</span
-          ><span v-else>暂无可比较的基线</span>
+            >{{ tr('新增 {0} · 移除 {1} · 变化 {2} 字节', data.page.change.added, data.page.change.removed, data.page.change.delta) }}</span
+          ><span v-else>{{ tr('暂无可比较的基线') }}</span>
         </p>
         <ul>
           <li v-for="r in data.page.files" :key="r.path">
-            {{ r.path }} · {{ r.bytes }} 字节{{
-              r.duplicate ? " · 重复项" : ""
-            }}
+            {{ tr('{0} · {1} 字节{2}', r.path, r.bytes, r.duplicate ? tr(' · 重复项') : "") }}
           </li>
           <li v-for="r in data.page.folders" :key="r.name">
-            {{ r.name || "目录直属文件" }} · {{ r.files }} 项 ·
-            {{ r.bytes }} 字节
-          </li>
+            {{ tr('{0} · {1} 项 · {2} 字节 ', r.name || tr('目录直属文件'), r.files, r.bytes) }}</li>
         </ul>
-        <button :disabled="!offset" @click="run('search', offset - 50)">
-          上一页
-        </button>
-        <button :disabled="!data.page.more" @click="run('search', offset + 50)">
-          下一页
-        </button>
+        <button :disabled="!offset" @click="run('search', offset - 50)">{{ tr(' 上一页 ') }}</button>
+        <button :disabled="!data.page.more" @click="run('search', offset + 50)">{{ tr(' 下一页 ') }}</button>
       </template>
     </fieldset>
   </details>

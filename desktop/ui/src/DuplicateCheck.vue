@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, X, ChevronLeft, ChevronRight } from "@lucide/vue";
@@ -136,43 +137,39 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <div class="duplicates" aria-label="按范围查重" role="region">
+  <div class="duplicates" :aria-label="tr('按范围查重')" role="region">
     <div class="config">
       <label
-        >查重范围<select
-          aria-label="查重范围"
+        >{{ tr('查重范围') }}<select
+          :aria-label="tr('查重范围')"
           v-model="folder"
           :disabled="running || busy"
           @change="reset"
         >
-          <option value="">全部盘点位置</option>
-          <option v-if="props.folder" :value="props.folder">
-            当前目录及子目录
-          </option>
+          <option value="">{{ tr('全部盘点位置') }}</option>
+          <option v-if="props.folder" :value="props.folder">{{ tr(' 当前目录及子目录 ') }}</option>
         </select></label
       >
       <label
-        >文件类型<select
-          aria-label="文件类型"
+        >{{ tr('文件类型') }}<select
+          :aria-label="tr('文件类型')"
           v-model="models"
           :disabled="running || busy"
           @change="reset"
         >
-          <option :value="false">全部文件</option>
-          <option :value="true">模型候选</option>
+          <option :value="false">{{ tr('全部文件') }}</option>
+          <option :value="true">{{ tr('模型候选') }}</option>
         </select></label
       >
       <label
-        >文件大小<select
-          aria-label="文件大小"
+        >{{ tr('文件大小') }}<select
+          :aria-label="tr('文件大小')"
           v-model="minimum"
           :disabled="running || busy"
           @change="reset"
         >
-          <option :value="0">非空文件</option>
-          <option v-for="n in [1, 4, 16, 64, 100, 512]" :value="n" :key="n">
-            至少 {{ n }} MiB
-          </option>
+          <option :value="0">{{ tr('非空文件') }}</option>
+          <option v-for="n in [1, 4, 16, 64, 100, 512]" :value="n" :key="n">{{ tr(' 至少 {0} MiB ', n) }}</option>
         </select></label
       >
       <button
@@ -181,7 +178,7 @@ onBeforeUnmount(() => {
         class="outline"
         @click="status(true)"
       >
-        {{ stopping ? "正在停止…" : "停止查重" }}
+        {{ stopping ? tr('正在停止…') : tr('停止查重') }}
       </button>
       <button
         v-else
@@ -190,82 +187,48 @@ onBeforeUnmount(() => {
         :disabled="busy"
         @click="run"
       >
-        {{ result ? "重新查重" : "开始查重" }}
+        {{ result ? tr('重新查重') : tr('开始查重') }}
       </button>
       <button
         class="dismiss"
-        aria-label="收起查重"
+        :aria-label="tr('收起查重')"
         :disabled="running"
         @click="emit('close')"
       >
         <X />
       </button>
     </div>
-    <p v-if="folder">目录范围 · {{ folder }}</p>
+    <p v-if="folder">{{ tr('目录范围 · {0}', folder) }}</p>
     <p v-if="running" role="status">
-      {{
-        progress
-          ? "已核对 " +
-            progress.checked.toLocaleString() +
-            " 个文件 · 读取 " +
-            size(progress.read_bytes)
-          : "等待确认或正在筛选同大小文件…"
-      }}
+      {{ progress ? tr('已核对 {0} 个文件 · 读取 {1}', progress.checked.toLocaleString(language()), size(progress.read_bytes)) : tr('等待确认或正在筛选同大小文件…') }}
     </p>
-    <p v-else-if="!result">
-      只核对索引中大小相同的候选，忽略搜索词。跳过空文件、硬链接和受保护文件，不会删除文件。
-    </p>
-    <p v-if="message" role="status">{{ message }}</p>
+    <p v-else-if="!result">{{ tr(' 只核对索引中大小相同的候选，忽略搜索词。跳过空文件、硬链接和受保护文件，不会删除文件。 ') }}</p>
+    <p v-if="message" role="status">{{ displayMessage(message) }}</p>
     <template v-if="result">
       <p role="status">
-        <b>{{
-          result.stats.groups
-            ? result.stats.groups +
-              " 组重复文件 · " +
-              result.stats.matched +
-              " 个文件"
-            : result.stats.checked
-              ? "已核对的文件中未发现重复项"
-              : result.stats.skipped
-                ? "没有可完成核对的文件"
-                : "范围内没有大小相同的候选"
-        }}</b>　范围内
-        {{ result.stats.eligible.toLocaleString() }} 个候选，已核对
-        {{ result.stats.checked.toLocaleString() }} 个，读取
-        {{ size(result.stats.read_bytes) }}。
+        <b>{{ result.stats.groups ? tr('{0} 组重复文件 · {1} 个文件', result.stats.groups, result.stats.matched) : result.stats.checked ? tr('已核对的文件中未发现重复项') : result.stats.skipped ? tr('没有可完成核对的文件') : tr('范围内没有大小相同的候选') }}</b>{{ tr('　范围内 ') }}{{ result.stats.eligible.toLocaleString(language()) }}{{ tr(' 个候选，已核对 ') }}{{ result.stats.checked.toLocaleString(language()) }}{{ tr(' 个，读取 ') }}{{ size(result.stats.read_bytes) }}。
       </p>
       <p v-if="partial || result.stats.skipped" class="incomplete">
-        {{ partial ? "原盘点范围不完整。" : ""
-        }}{{
-          result.stats.skipped
-            ? "跳过 " +
-              result.stats.skipped +
-              " 个已变化、链接或无法读取的候选。"
-            : ""
-        }}结果仅覆盖已核对的文件。
-      </p>
+        {{ tr('{0}{1}结果仅覆盖已核对的文件。 ', partial ? tr('原盘点范围不完整。') : "", result.stats.skipped ? tr('跳过 {0} 个已变化、链接或无法读取的候选。', result.stats.skipped) : "") }}</p>
       <div v-if="result.rows.length" class="groups">
         <template v-for="(row, i) in result.rows" :key="row.entry">
           <div
             class="group"
             v-if="!i || result.rows[i - 1].group !== row.group"
-          >
-            第 {{ row.group }} 组　{{ row.copies }} 份 · 每份
-            {{ size(row.bytes) }}
+          >{{ tr(' 第 {0} 组　{1} 份 · 每份 {2}', displayMessage(row.group), row.copies, size(row.bytes)) }}
           </div>
           <div class="member">
             <bdi>{{ row.path }}</bdi><button
               :disabled="busy"
               @click="read(offset, row.entry)"
             >
-              <FolderOpen />定位
-            </button>
+              <FolderOpen />{{ tr('定位 ') }}</button>
           </div>
         </template>
       </div>
       <div class="pages" v-if="result.stats.matched > 50">
         <button
-          aria-label="上一页"
+          :aria-label="tr('上一页')"
           :disabled="busy || !offset"
           @click="read(offset - 50)"
         >
@@ -273,7 +236,7 @@ onBeforeUnmount(() => {
         </button>
         {{ offset / 50 + 1 }} / {{ Math.ceil(result.stats.matched / 50) }}
         <button
-          aria-label="下一页"
+          :aria-label="tr('下一页')"
           :disabled="busy || offset + 50 >= result.stats.matched"
           @click="read(offset + 50)"
         >

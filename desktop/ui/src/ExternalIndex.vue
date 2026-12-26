@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { ref, onBeforeUnmount } from "vue";
 
 // Isolated, one-window preview of a user-supplied, redacted index.
@@ -100,57 +101,47 @@ function preview() {
 </script>
 <template>
   <details @toggle="!($event.target as HTMLDetailsElement).open && revoke('')">
-    <summary>核对外部会话索引</summary>
-    <p>
-      只核对你提供的脱敏清单。不会查找会话、读取正文、上传或接管任务。切走页面、收起或到期会清除本次数据。
-    </p>
+    <summary>{{ tr('核对外部会话索引') }}</summary>
+    <p>{{ tr(' 只核对你提供的脱敏清单。不会查找会话、读取正文、上传或接管任务。切走页面、收起或到期会清除本次数据。 ') }}</p>
     <label
-      >来源
-      <select v-model="source" :disabled="active">
+      >{{ tr('来源 ') }}<select v-model="source" :disabled="active">
         <option>Codex</option>
         <option>DSH</option>
       </select></label
     >
     <label
-      >项目代号
-      <input
+      >{{ tr('项目代号 ') }}<input
         v-model="project"
         autocomplete="off"
         inputmode="numeric"
         maxlength="9"
         :disabled="active"
-        placeholder="例如 11"
+        :placeholder="tr('例如 11')"
     /></label>
-    <button v-if="!active" :disabled="!alias.test(project)" @click="grant">
-      仅授权本窗口核对两分钟
-    </button>
+    <button v-if="!active" :disabled="!alias.test(project)" @click="grant">{{ tr(' 仅授权本窗口核对两分钟 ') }}</button>
     <template v-else>
-      <button @click="revoke()">撤销并清除</button>
+      <button @click="revoke()">{{ tr('撤销并清除') }}</button>
       <template v-if="!rows.length">
-        <p>
-          每行按顺序填写来源、项目、工作树、任务、会话和更新时间（Unix
-          秒），用英文逗号分隔。四个代号请使用各自唯一的 1 至 9
-          位正整数，勿粘贴真实路径、密钥或对话。
-        </p>
+        <p>{{ tr(' 每行按顺序填写来源、项目、工作树、任务、会话和更新时间（Unix 秒），用英文逗号分隔。四个代号请使用各自唯一的 1 至 9 位正整数，勿粘贴真实路径、密钥或对话。 ') }}</p>
         <textarea
           v-model="raw"
           maxlength="8192"
           autocomplete="off"
           spellcheck="false"
-          aria-label="脱敏会话索引"
+          :aria-label="tr('脱敏会话索引')"
           :placeholder="[source, project, 31, 41, 101, 1700000000].join(',')"
         />
-        <button :disabled="!raw.trim()" @click="preview">核对关联</button>
+        <button :disabled="!raw.trim()" @click="preview">{{ tr('核对关联') }}</button>
       </template>
       <template v-else>
-        <p>来自手动清单，未经受托执行账本验证。代号仅在本次核对中有效。</p>
+        <p>{{ tr('来自手动清单，未经受托执行账本验证。代号仅在本次核对中有效。') }}</p>
         <table>
           <thead>
             <tr>
-              <th>工作树</th>
-              <th>任务</th>
-              <th>会话</th>
-              <th>更新时间</th>
+              <th>{{ tr('工作树') }}</th>
+              <th>{{ tr('任务') }}</th>
+              <th>{{ tr('会话') }}</th>
+              <th>{{ tr('更新时间') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -158,13 +149,13 @@ function preview() {
               <td>{{ row.tree }}</td>
               <td>{{ row.ticket }}</td>
               <td>{{ row.session }}</td>
-              <td>{{ new Date(row.updated * 1000).toLocaleString() }}</td>
+              <td>{{ new Date(row.updated * 1000).toLocaleString(language()) }}</td>
             </tr>
           </tbody>
         </table>
       </template>
     </template>
-    <p role="status">{{ note }}</p>
+    <p role="status">{{ displayMessage(note) }}</p>
   </details>
 </template>
 <style scoped>

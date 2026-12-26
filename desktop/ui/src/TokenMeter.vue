@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, ref, onBeforeUnmount, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, FilePlus2, MonitorCog, ShieldCheck } from "@lucide/vue";
@@ -91,13 +92,13 @@ const tools: Record<string, string> = {
   other: "其他",
 };
 const fmt = (n: number | bigint | null | undefined) =>
-  n == null ? "未知" : n.toLocaleString("zh-CN");
+  n == null ? "未知" : n.toLocaleString(language());
 const stamp = (time?: string) =>
   !time
     ? "时间未知"
     : Number.isNaN(Date.parse(time))
       ? time
-      : new Date(time).toLocaleString("zh-CN");
+      : new Date(time).toLocaleString(language());
 const rows = computed(() => data.value?.rows ?? []);
 const tracking = ref<Tracking>();
 const live = computed(() =>
@@ -107,7 +108,7 @@ const live = computed(() =>
 );
 const recent = ref<"new" | "failed" | "">("");
 const detail = ref<HTMLElement>();
-const clock = (ms: number) => new Date(ms).toLocaleTimeString("zh-CN");
+const clock = (ms: number) => new Date(ms).toLocaleTimeString(language());
 function drill(which: "new" | "failed") {
   clear();
   recent.value = which;
@@ -361,13 +362,13 @@ const analyze = () => {
   <div class="token-meter">
     <div class="tm-line tm-title">
       <div>
-        <h2>Token 用量</h2>
-        <p>仅统计你主动选择的本机 Codex JSONL。其他工具暂不可计量。</p>
+        <h2>{{ tr('Token 用量') }}</h2>
+        <p>{{ tr('仅统计你主动选择的本机 Codex JSONL。其他工具暂不可计量。') }}</p>
       </div>
       <div class="tm-actions">
         <select
           v-if="sessions.length"
-          aria-label="本机用量记录"
+          :aria-label="tr('本机用量记录')"
           :value="data?.session ?? ''"
           :disabled="!!busy"
           @change="
@@ -376,9 +377,9 @@ const analyze = () => {
             })
           "
         >
-          <option value="" disabled>选择已导入记录</option>
+          <option value="" disabled>{{ tr('选择已导入记录') }}</option>
           <option v-for="s in sessions" :key="s.session" :value="s.session">
-            {{ stamp(s.at) }} · {{ s.model || "模型未知" }} ·
+            {{ displayMessage(stamp(s.at)) }} · {{ s.model || tr('模型未知') }} ·
             {{ fmt(s.total) }} · {{ s.session.slice(0, 8) }}
           </option>
         </select>
@@ -387,55 +388,34 @@ const analyze = () => {
           :disabled="!!busy"
           @click="load('import')"
         >
-          <FilePlus2 />选择或更新文件
-        </button>
+          <FilePlus2 />{{ tr('选择或更新文件 ') }}</button>
         <button
           v-if="!tracking?.active"
           class="primary"
           :disabled="!!busy"
           @click="load('track_start')"
-        >
-          开始跟踪
-        </button>
-        <button v-else :disabled="!!busy" @click="stopTracking">
-          停止跟踪
-        </button>
+        >{{ tr(' 开始跟踪 ') }}</button>
+        <button v-else :disabled="!!busy" @click="stopTracking">{{ tr(' 停止跟踪 ') }}</button>
       </div>
     </div>
-    <p v-if="error" class="tm-error" role="alert">{{ error }}</p>
-    <p v-if="tracking?.disconnected" class="tm-warning">
-      跟踪已中断，仅显示上次保存的记录。请核对来源并重新选择文件。
-    </p>
-    <div v-if="tracking?.active && !live" class="tm-line tm-warning">
-      正在跟踪另一会话 · {{ tracking.session.slice(0, 8) }}
+    <p v-if="error" class="tm-error" role="alert">{{ displayMessage(error) }}</p>
+    <p v-if="tracking?.disconnected" class="tm-warning">{{ tr(' 跟踪已中断，仅显示上次保存的记录。请核对来源并重新选择文件。 ') }}</p>
+    <div v-if="tracking?.active && !live" class="tm-line tm-warning">{{ tr(' 正在跟踪另一会话 · ') }}{{ tracking.session.slice(0, 8) }}
       <button
         :disabled="!!busy"
         @click="load('read', { session: tracking.session })"
-      >
-        查看跟踪
-      </button>
+      >{{ tr(' 查看跟踪 ') }}</button>
     </div>
     <p v-if="busy || message" role="status">
-      {{
-        busy === "analyze"
-          ? "正在本机分析，统计仍可查看…"
-          : busy === "cancel"
-            ? "正在取消分析…"
-            : busy
-              ? "正在读取…"
-              : message
-      }}
+      {{ busy === "analyze" ? tr('正在本机分析，统计仍可查看…') : busy === "cancel" ? tr('正在取消分析…') : busy ? tr('正在读取…') : displayMessage(message) }}
     </p>
-    <p v-if="!data && !busy" class="tm-empty">
-      选择一份会话文件，查看分项统计、问题分布和每轮明细。无需启动模型。
-    </p>
+    <p v-if="!data && !busy" class="tm-empty">{{ tr(' 选择一份会话文件，查看分项统计、问题分布和每轮明细。无需启动模型。 ') }}</p>
     <template v-if="data">
-      <section v-if="live" class="tm-live" aria-label="本次跟踪">
+      <section v-if="live" class="tm-live" :aria-label="tr('本次跟踪')">
         <div class="tm-line">
-          <strong>跟踪中 · 自 {{ clock(live.started) }} 起</strong>
+          <strong>{{ tr('跟踪中 · 自 {0} 起', clock(live.started)) }}</strong>
           <small
-            >上次检查 {{ clock(live.checked) }} · 数据更新
-            {{ clock(live.updated) }}</small
+            >{{ tr('上次检查 {0} · 数据更新 {1}', clock(live.checked), clock(live.updated)) }}</small
           >
         </div>
         <div class="tm-actions">
@@ -443,36 +423,23 @@ const analyze = () => {
             :disabled="!live.responses"
             :aria-pressed="recent === 'new'"
             @click="drill('new')"
-          >
-            新增 {{ live.responses ? fmt(live.added) + " Token" : "待计量" }} ·
-            {{ live.responses }} 个响应
-          </button>
+          >{{ tr(' 新增 {0} · {1} 个响应 ', live.responses ? fmt(live.added) + " Token" : tr('待计量'), live.responses) }}</button>
           <button
             :disabled="!live.failedTurns.length"
             :aria-pressed="recent === 'failed'"
             @click="drill('failed')"
-          >
-            明确失败 · {{ live.failedTurns.length }} 轮
-          </button>
+          >{{ tr(' 明确失败 · {0} 轮 ', live.failedTurns.length) }}</button>
           <span
-            >已标测试相关 ·
-            {{
-              live.tests ? fmt(live.testTokens) + " Token" : "尚未识别"
-            }}</span
+            >{{ tr('已标测试相关 · {0}', live.tests ? fmt(live.testTokens) + " Token" : tr('尚未识别')) }}</span
           >
         </div>
-        <p>
-          最后事件 {{ stamp(live.event) }} ·
-          {{
-            live.pending ? "有新活动或未完整记录，等待计量。" : ""
-          }}关窗后继续，退出应用后结束。
-        </p>
+        <p>{{ tr(' 最后事件 {0} · {1}关窗后继续，退出应用后结束。 ', displayMessage(stamp(live.event)), live.pending ? tr('有新活动或未完整记录，等待计量。') : "") }}</p>
       </section>
       <div class="tm-report">
         <div class="tm-amount">
-          <p>总量 · 含缓存</p>
+          <p>{{ tr('总量 · 含缓存') }}</p>
           <strong>{{ fmt(data.totals.total) }}</strong>
-          <p>{{ rows.length }} 个响应 · {{ turns.length }} 轮</p>
+          <p>{{ tr('{0} 个响应 · {1} 轮', rows.length, turns.length) }}</p>
         </div>
         <dl>
           <div v-for="[key, name] in metrics" :key="key">
@@ -482,22 +449,19 @@ const analyze = () => {
         </dl>
       </div>
       <p class="tm-meta">
-        {{ stamp(rows[0]?.at) }} — {{ stamp(rows.at(-1)?.at) }} · 本机记录
-        {{ data.session.slice(0, 12) }} ·
-        {{ data.complete ? "计量完整" : "部分计量" }} ·
-        {{ balanced ? "两维度与总量一致" : "部分数据未知或尚未对账" }}
+        {{ tr('{0} — {1} · 本机记录 {2} · {3} · {4}', displayMessage(stamp(rows[0]?.at)), displayMessage(stamp(rows.at(-1)?.at)), data.session.slice(0, 12), data.complete ? tr('计量完整') : tr('部分计量'), balanced ? tr('两维度与总量一致') : tr('部分数据未知或尚未对账')) }}
       </p>
       <details v-if="data.warnings.length" class="tm-warning" open>
-        <summary>{{ data.warnings.length }} 条数据提示</summary>
-        <p v-for="(w, i) in data.warnings.slice(0, 10)" :key="i">{{ w }}</p>
+        <summary>{{ tr('{0} 条数据提示', data.warnings.length) }}</summary>
+        <p v-for="(w, i) in data.warnings.slice(0, 10)" :key="i">{{ displayMessage(w) }}</p>
         <details v-if="data.warnings.length > 10">
-          <summary>其余提示</summary>
-          <p v-for="(w, i) in data.warnings.slice(10)" :key="i">{{ w }}</p>
+          <summary>{{ tr('其余提示') }}</summary>
+          <p v-for="(w, i) in data.warnings.slice(10)" :key="i">{{ displayMessage(w) }}</p>
         </details>
       </details>
       <div class="tm-charts">
         <div v-for="chart in charts" :key="chart.key" class="tm-chart">
-          <h3>{{ chart.title }}</h3>
+          <h3>{{ displayMessage(chart.title) }}</h3>
           <button
             v-for="g in chart.items"
             :key="g.name"
@@ -508,12 +472,8 @@ const analyze = () => {
             @click="pick(chart.key, g.name)"
           >
             <span
-              >{{ g.name }} <small>{{ g.count }} 个响应</small></span
-            ><b>{{
-              g.missing === g.count
-                ? "未知"
-                : fmt(g.known) + (g.missing ? " · 部分" : "")
-            }}</b>
+              >{{ chart.key === 'category' || g.name === '未归类' ? displayMessage(g.name) : g.name }} <small>{{ tr('{0} 个响应', g.count) }}</small></span
+            ><b>{{ g.missing === g.count ? tr('未知') : fmt(g.known) + (g.missing ? tr(' · 部分') : "") }}</b>
             <i
               :style="{
                 width:
@@ -523,49 +483,42 @@ const analyze = () => {
               }"
             ></i>
           </button>
-          <p v-if="!chart.items.length">暂时没有可归类的响应。</p>
+          <p v-if="!chart.items.length">{{ tr('暂时没有可归类的响应。') }}</p>
         </div>
       </div>
       <details v-if="!tracking?.active" class="tm-model">
         <summary>
-          <MonitorCog />本地模型分析 <small>可选 · 只发送脱敏摘要</small>
+          <MonitorCog />{{ tr('本地模型分析 ') }}<small>{{ tr('可选 · 只发送脱敏摘要') }}</small>
         </summary>
-        <p>
-          按匿名序号、轮次、工具计数和 Token
-          分段推断。模型看不到对话或问题名称，跨段归类请人工复核。仅连接下面的本机地址，请确认服务不会转发请求。
-        </p>
+        <p>{{ tr(' 按匿名序号、轮次、工具计数和 Token 分段推断。模型看不到对话或问题名称，跨段归类请人工复核。仅连接下面的本机地址，请确认服务不会转发请求。 ') }}</p>
         <div class="tm-actions">
-          <select aria-label="本机模型服务" v-model="route" :disabled="!!busy">
+          <select :aria-label="tr('本机模型服务')" v-model="route" :disabled="!!busy">
             <option value="ollama:11434">Ollama · 127.0.0.1:11434</option>
             <option
               v-for="p in [1234, 8080, 11434]"
               :key="p"
               :value="'compatible:' + p"
-            >
-              兼容接口 · 127.0.0.1:{{ p }}
+            >{{ tr(' 兼容接口 · 127.0.0.1:{0}', p) }}
             </option>
           </select>
           <input
             v-model="model"
             :disabled="!!busy"
-            aria-label="本机模型名称"
-            placeholder="已安装的本机模型名称"
+            :aria-label="tr('本机模型名称')"
+            :placeholder="tr('已安装的本机模型名称')"
             maxlength="200"
             autocomplete="off"
           />
         </div>
         <template v-if="data.preview.length">
           <div class="tm-line">
-            <b>发送预览 · {{ previewIndex + 1 }} / {{ data.preview.length }}</b>
+            <b>{{ tr('发送预览 · {0} / {1}', previewIndex + 1, data.preview.length) }}</b>
             <div class="tm-actions">
-              <button :disabled="previewIndex === 0" @click="previewIndex--">
-                上一段</button
+              <button :disabled="previewIndex === 0" @click="previewIndex--">{{ tr(' 上一段') }}</button
               ><button
                 :disabled="previewIndex + 1 >= data.preview.length"
                 @click="previewIndex++"
-              >
-                下一段
-              </button>
+              >{{ tr(' 下一段 ') }}</button>
             </div>
           </div>
           <pre>{{ data.preview[previewIndex] }}</pre>
@@ -575,17 +528,14 @@ const analyze = () => {
                 type="checkbox"
                 v-model="consent"
                 :disabled="!!busy"
-              />仅本次允许发送以上
-              {{ data.preview.length }} 段摘要给所选本机模型</label
+              />{{ tr('仅本次允许发送以上 ') }}{{ data.preview.length }}{{ tr(' 段摘要给所选本机模型') }}</label
             >
             <button
               v-if="busy === 'analyze' || busy === 'cancel'"
               class="outline"
               :disabled="busy === 'cancel'"
               @click="cancel"
-            >
-              取消分析
-            </button>
+            >{{ tr(' 取消分析 ') }}</button>
             <button
               v-else
               class="primary"
@@ -594,40 +544,28 @@ const analyze = () => {
               "
               @click="analyze"
             >
-              <ShieldCheck />开始本机分析
-            </button>
+              <ShieldCheck />{{ tr('开始本机分析 ') }}</button>
           </div>
         </template>
-        <p v-else>没有可供分析的响应。</p>
+        <p v-else>{{ tr('没有可供分析的响应。') }}</p>
       </details>
       <div class="tm-line">
-        <h3 ref="detail">响应明细 · {{ visible.length }}</h3>
+        <h3 ref="detail">{{ tr('响应明细 · {0}', visible.length) }}</h3>
         <div class="tm-actions">
-          <button v-if="unclassified" @click="pick('issue', '未归类')">
-            未归类 {{ unclassified.count }}
+          <button v-if="unclassified" @click="pick('issue', '未归类')">{{ tr(' 未归类 {0}', unclassified.count) }}
           </button>
           <select
             v-model="turn"
-            aria-label="查看轮次"
+            :aria-label="tr('查看轮次')"
             @change="
               limit = 20;
               expanded = '';
             "
           >
-            <option value="">全部轮次</option>
-            <option v-for="t in turns" :key="t" :value="String(t)">
-              第 {{ t }} 轮
-            </option>
+            <option value="">{{ tr('全部轮次') }}</option>
+            <option v-for="t in turns" :key="t" :value="String(t)">{{ tr(' 第 {0} 轮 ', t) }}</option>
           </select>
-          <button v-if="filter || turn || recent" @click="clear">
-            清除筛选{{ filter ? " · " + filter.name : "" }}
-            {{
-              recent === "failed"
-                ? " · 新增失败响应"
-                : recent
-                  ? " · 本次新增"
-                  : ""
-            }}
+          <button v-if="filter || turn || recent" @click="clear">{{ tr(' 清除筛选{0} {1}', filter ? " · " + (filter.kind === "category" || filter.name === "未归类" ? displayMessage(filter.name) : filter.name) : "", recent === "failed" ? tr(' · 新增失败响应') : recent ? tr(' · 本次新增') : "") }}
           </button>
         </div>
       </div>
@@ -638,45 +576,37 @@ const analyze = () => {
           @click="select(r)"
         >
           <ChevronRight /><span
-            >第 {{ r.turn }} 轮 · {{ r.issue || "未归类"
-            }}<small
-              >{{ stamp(r.at) }} · {{ r.model || "模型未知" }} ·
-              {{ r.category || "未归类"
-              }}{{ r.manual ? " · 已修正" : "" }}</small
+            >{{ tr('第 {0} 轮 · {1}', r.turn, r.issue && r.issue !== '未归类' ? r.issue : tr('未归类')) }}<small
+              >{{ displayMessage(stamp(r.at)) }} · {{ r.model || tr('模型未知') }} ·
+              {{ displayMessage(r.category) || tr('未归类') }}{{ r.manual ? tr(' · 已修正') : "" }}</small
             ><small v-if="r.failures" class="tm-error"
-              >失败 {{ fmt(r.failures) }} 次</small
+              >{{ tr('失败 {0} 次', fmt(r.failures)) }}</small
             ></span
           ><b>{{ fmt(r.total) }} Token</b>
         </button>
         <div v-if="expanded === r.id" class="tm-detail">
-          <p>
-            响应 {{ r.id }} · 失败 {{ fmt(r.failures) }} 次 ·
-            {{
-              r.tools.map((t) => tools[t] ?? "其他").join("、") || "无工具记录"
-            }}
+          <p>{{ tr(' 响应 {0} · 失败 {1} 次 · {2}', r.id, fmt(r.failures), r.tools.map((t) => displayMessage(tools[t] ?? "其他")).join("、") || tr('无工具记录')) }}
           </p>
           <p>
             {{
-              metrics.map(([k, label]) => label + " " + fmt(r[k])).join(" · ")
+              metrics.map(([k, label]) => displayMessage(label) + " " + fmt(r[k])).join(" · ")
             }}
           </p>
           <p v-if="r.basis">
-            {{ r.basis
-            }}<template v-if="r.confidence != null">
-              · 置信度 {{ Math.round(r.confidence * 100) }}%</template
+            {{ displayMessage(r.basis) }}<template v-if="r.confidence != null">{{ tr(' · 置信度 {0}%', Math.round(r.confidence * 100)) }}</template
             >
           </p>
-          <p v-if="r.advice">{{ r.advice }}</p>
+          <p v-if="r.advice">{{ displayMessage(r.advice) }}</p>
           <div class="tm-actions">
             <input
               v-model="issue"
               maxlength="48"
-              aria-label="修正问题"
-              placeholder="输入问题名称"
+              :aria-label="tr('修正问题')"
+              :placeholder="tr('输入问题名称')"
               :disabled="!!busy"
             />
-            <select aria-label="修正活动" v-model="category" :disabled="!!busy">
-              <option v-for="c in categories" :key="c">{{ c }}</option>
+            <select :aria-label="tr('修正活动')" v-model="category" :disabled="!!busy">
+              <option :value="c" v-for="c in categories" :key="c">{{ displayMessage(c) }}</option>
             </select>
             <button
               class="outline"
@@ -684,15 +614,13 @@ const analyze = () => {
               @click="
                 load('correct', { id: r.id, issue: issue.trim(), category })
               "
-            >
-              保存修正
-            </button>
+            >{{ tr(' 保存修正 ') }}</button>
           </div>
           <details v-if="r.advice" class="tm-handoff">
-            <summary>预览复盘建议</summary>
-            <p>核对后可手动带到 Idea 或 Memory。不会自动发送或保存。</p>
+            <summary>{{ tr('预览复盘建议') }}</summary>
+            <p>{{ tr('核对后可手动带到 Idea 或 Memory。不会自动发送或保存。') }}</p>
             <textarea
-              aria-label="脱敏复盘建议"
+              :aria-label="tr('脱敏复盘建议')"
               readonly
               rows="3"
               :value="[r.basis, r.advice].filter(Boolean).join('\n')"
@@ -701,38 +629,26 @@ const analyze = () => {
           </details>
         </div>
       </div>
-      <button v-if="limit < visible.length" @click="limit += 20">
-        再显示 20 个响应
-      </button>
-      <p v-if="!visible.length">当前筛选没有响应。</p>
+      <button v-if="limit < visible.length" @click="limit += 20">{{ tr(' 再显示 20 个响应 ') }}</button>
+      <p v-if="!visible.length">{{ tr('当前筛选没有响应。') }}</p>
       <div class="tm-actions tm-footer">
         <button
           :disabled="!!busy"
           @click="load('read', { session: data.session })"
-        >
-          重读本机统计
-        </button>
+        >{{ tr(' 重读本机统计 ') }}</button>
         <button
           :disabled="!!busy || !!tracking?.active"
           @click="load('rebuild')"
-        >
-          重新选文件并重建
-        </button>
+        >{{ tr(' 重新选文件并重建 ') }}</button>
         <button
           v-if="!confirmForget"
           :disabled="!!busy"
           @click="confirmForget = true"
-        >
-          移除本机记录
-        </button>
+        >{{ tr(' 移除本机记录 ') }}</button>
         <template v-else>
-          <p>将移除本机统计和修正，源文件保留。</p>
-          <button class="tm-error" :disabled="!!busy" @click="load('forget')">
-            确认移除
-          </button>
-          <button :disabled="!!busy" @click="confirmForget = false">
-            取消
-          </button>
+          <p>{{ tr('将移除本机统计和修正，源文件保留。') }}</p>
+          <button class="tm-error" :disabled="!!busy" @click="load('forget')">{{ tr(' 确认移除 ') }}</button>
+          <button :disabled="!!busy" @click="confirmForget = false">{{ tr(' 取消 ') }}</button>
         </template>
       </div>
     </template>

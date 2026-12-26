@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 type Answer = {
@@ -169,37 +170,25 @@ async function run(
 </script>
 <template>
   <details @toggle="!($event.target as HTMLDetailsElement).open && end()">
-    <summary>本机任务工作树</summary>
-    <p>
-      从可信仓库的当前提交创建独立分支。可手动编辑，或另行授权 Codex、
-      DeepSeek Harness、Antigravity、Grok 或 CodeBuddy 在新工作树中执行一次任务。
-    </p>
+    <summary>{{ tr('本机任务工作树') }}</summary>
+    <p>{{ tr(' 从可信仓库的当前提交创建独立分支。可手动编辑，或另行授权 Codex、 DeepSeek Harness、Antigravity、Grok 或 CodeBuddy 在新工作树中执行一次任务。 ') }}</p>
     <fieldset :disabled="busy">
       <template v-if="id === undefined">
         <label
-          >文件操作授权
-          <select v-model="task">
-            <option :value="false">仅一次</option>
-            <option :value="true">本次任务期间允许，最长 15 分钟</option>
+          >{{ tr('文件操作授权 ') }}<select v-model="task">
+            <option :value="false">{{ tr('仅一次') }}</option>
+            <option :value="true">{{ tr('本次任务期间允许，最长 15 分钟') }}</option>
           </select></label
         >
-        <p>
-          选择主仓库下已有的
-          <code>.wumode/worktrees</code>
-          目录可建立受托工作树。此操作仅建树，不授权删除。
-        </p>
-        <button data-begin @click="run()">选择仓库与存放目录…</button>
-        <button data-latest-codex @click="run(false, 'latest_codex')">
-          查看上次工作树回答
-        </button>
-        <button data-stale @click="run(true)">
-          逐条核对超过七天的缺失工作树登记…
-        </button>
+        <p>{{ tr(' 选择主仓库下已有的 ') }}<code>.wumode/worktrees</code>{{ tr(' 目录可建立受托工作树。此操作仅建树，不授权删除。 ') }}</p>
+        <button data-begin @click="run()">{{ tr('选择仓库与存放目录…') }}</button>
+        <button data-latest-codex @click="run(false, 'latest_codex')">{{ tr(' 查看上次工作树回答 ') }}</button>
+        <button data-stale @click="run(true)">{{ tr(' 逐条核对超过七天的缺失工作树登记… ') }}</button>
       </template>
       <template v-else>
         <p>{{ location }}</p>
         <label
-          >执行工具<select v-model="agent" aria-label="工作树执行工具">
+          >{{ tr('执行工具') }}<select v-model="agent" :aria-label="tr('工作树执行工具')">
             <option value="codex">Codex</option>
             <option value="dsh">DeepSeek Harness</option>
             <option value="agy">Antigravity</option>
@@ -208,53 +197,46 @@ async function run(
           </select></label
         >
         <label
-          >交给 {{ agentName() }} 的任务<textarea
+          >{{ tr('交给 ') }}{{ displayMessage(agentName()) }}{{ tr(' 的任务') }}<textarea
             data-codex-task
             v-model="prompt"
             rows="3"
             maxlength="1500"
-            placeholder="描述要修改的内容和验收要求"
+            :placeholder="tr('描述要修改的内容和验收要求')"
           />
         </label>
-        <small>{{ promptLength() }} / 1500 字节</small>
+        <small>{{ tr('{0} / 1500 字节', promptLength()) }}</small>
         <button
           data-run-codex
           :disabled="!prompt.trim() || promptLength() > 1500"
           @click="run(false, agent)"
-        >
-          核对任务并运行 {{ agentName() }}…
-        </button>
-        <button data-install-deps @click="run(false, 'install')">
-          根据锁文件安装依赖…
-        </button>
-        <button data-remove-tree @click="run(false, 'remove_tree')">
-          移除本次工作树，保留分支…
-        </button>
-        <p>只支持现有目录内的小型文本文件。覆盖或撤下时原件保留在工作树外。</p>
+        >{{ tr(' 核对任务并运行 {0}… ', displayMessage(agentName())) }}</button>
+        <button data-install-deps @click="run(false, 'install')">{{ tr(' 根据锁文件安装依赖… ') }}</button>
+        <button data-remove-tree @click="run(false, 'remove_tree')">{{ tr(' 移除本次工作树，保留分支… ') }}</button>
+        <p>{{ tr('只支持现有目录内的小型文本文件。覆盖或撤下时原件保留在工作树外。') }}</p>
         <select
-          aria-label="文件操作"
+          :aria-label="tr('文件操作')"
           v-model="action"
           @change="
             text = '';
             source = undefined;
           "
         >
-          <option value="add">新增</option>
-          <option value="replace">覆盖</option>
-          <option value="remove">撤下</option>
+          <option value="add">{{ tr('新增') }}</option>
+          <option value="replace">{{ tr('覆盖') }}</option>
+          <option value="remove">{{ tr('撤下') }}</option>
         </select>
         <input
           v-model="name"
-          aria-label="任务文件相对路径"
+          :aria-label="tr('任务文件相对路径')"
           placeholder="src/demo.ts"
         />
         <label v-if="answers?.length && action !== 'remove' && !text"
-          >引用已送达的任务回答
-          <select
+          >{{ tr('引用已送达的任务回答 ') }}<select
             data-source
             @change="fill(($event.target as HTMLSelectElement).value)"
           >
-            <option value="">选择回答，仅载入文本…</option>
+            <option value="">{{ tr('选择回答，仅载入文本…') }}</option>
             <option
               v-for="row in answers"
               :key="row.request"
@@ -264,7 +246,7 @@ async function run(
             </option>
           </select>
         </label>
-        <p v-if="source">来源 {{ source.tool }} · {{ source.request }}</p>
+        <p v-if="source">{{ tr('来源 {0} · {1}', source.tool, source.request) }}</p>
         <textarea
           @input="source = undefined"
           v-if="action !== 'remove'"
@@ -272,22 +254,18 @@ async function run(
           spellcheck="false"
           maxlength="65536"
           rows="8"
-          aria-label="完整新内容"
+          :aria-label="tr('完整新内容')"
         />
         <button
           data-apply
           :disabled="!name || (!text && action !== 'remove')"
           @click="run()"
-        >
-          核对并确认本次变更…
-        </button>
+        >{{ tr(' 核对并确认本次变更… ') }}</button>
       </template>
     </fieldset>
-    <button v-if="busy || id !== undefined" data-end @click="end()">
-      取消并结束授权
-    </button>
+    <button v-if="busy || id !== undefined" data-end @click="end()">{{ tr(' 取消并结束授权 ') }}</button>
     <p role="status" style="white-space: pre-wrap">
-      {{ busy ? "正在核对或执行，可取消…" : status }}
+      {{ busy ? tr('正在核对或执行，可取消…') : displayMessage(status) }}
     </p>
   </details>
 </template>

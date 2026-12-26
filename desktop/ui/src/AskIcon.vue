@@ -1,12 +1,13 @@
 <script setup lang="ts">
+import { tr } from "./messages";
 import { CircleHelp } from "@lucide/vue";
 </script>
 <template>
   <button
     type="button"
     class="outline ask-icon"
-    title="这是什么"
-    aria-label="这是什么"
+    :title="tr('这是什么')"
+    :aria-label="tr('这是什么')"
   >
     <CircleHelp aria-hidden="true" />
   </button>

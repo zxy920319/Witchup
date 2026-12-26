@@ -38,11 +38,11 @@ fn template(count: usize, save: bool, detail: &str) -> Vec<u32> {
         0,
         0,
     ]);
-    words.extend(wide(if save {
+    words.extend(wide(&crate::language::text(if save {
         "加入常用目录"
     } else {
         "确认扫描范围"
-    }));
+    })));
     words.push(10);
     words.extend(wide("Microsoft YaHei UI"));
     let mut item = |class: u16, id: i32, rect: [u16; 4], flags: u32, text: &str| {
@@ -53,7 +53,7 @@ fn template(count: usize, save: bool, detail: &str) -> Vec<u32> {
         words.extend([style as u16, (style >> 16) as u16, 0, 0]);
         words.extend(rect);
         words.extend([id as u16, 0xffff, class]);
-        words.extend(wide(text));
+        words.extend(wide(&crate::language::text(text)));
         words.push(0);
     };
     item(
@@ -61,7 +61,7 @@ fn template(count: usize, save: bool, detail: &str) -> Vec<u32> {
         100,
         [10, 9, 306, 25],
         0,
-        &if count == 0 { detail.to_owned() } else { format!("{count} 个目录 · {detail}") },
+        &if count == 0 { detail.to_owned() } else { crate::language::text("{count} 个目录 · {detail}").replacen("{count}", &count.to_string(), 1).replacen("{detail}", &crate::language::text(detail), 1) },
     );
     item(
         0x80,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { invoke } from "@tauri-apps/api/core";
 import { onBeforeUnmount, ref, useId } from "vue";
 const dialog = ref<HTMLDialogElement>();
@@ -34,12 +35,12 @@ defineExpose({confirm, review});
 </script>
 <template>
   <dialog ref="dialog" class="model-change" :aria-labelledby="title" @cancel.prevent="settle(false)">
-    <h2 :id="title">仍有任务在使用 AI，确定更改吗？</h2>
-    <p>{{ label }}</p>
-    <p>更改后，使用旧配置的分析或审核结果可能被丢弃。可以等任务结束后再改。</p>
+    <h2 :id="title">{{ tr('仍有任务在使用 AI，确定更改吗？') }}</h2>
+    <p>{{ displayMessage(label) }}</p>
+    <p>{{ tr('更改后，使用旧配置的分析或审核结果可能被丢弃。可以等任务结束后再改。') }}</p>
     <div>
-      <button class="outline" autofocus @click="settle(false)">保留当前配置</button>
-      <button class="primary" data-confirm-change @click="settle(true)">继续更改</button>
+      <button class="outline" autofocus @click="settle(false)">{{ tr('保留当前配置') }}</button>
+      <button class="primary" data-confirm-change @click="settle(true)">{{ tr('继续更改') }}</button>
     </div>
   </dialog>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import AskIcon from "./AskIcon.vue";
 
 import { onMounted, ref, onBeforeUnmount } from "vue";
@@ -128,51 +129,34 @@ onBeforeUnmount(() => {
 <template>
   <section>
     <h2>
-      {{
-        focusKind === "cache"
-          ? "Docker 构建缓存"
-          : focusKind === "images"
-            ? "Docker 镜像与引用"
-            : "本机 Docker"
-      }}
+      {{ focusKind === "cache" ? tr('Docker 构建缓存') : focusKind === "images" ? tr('Docker 镜像与引用') : tr('本机 Docker') }}
     </h2>
-    <p>
-      默认保护所有容器。关联的镜像和卷不能移除。只连接本机管道。移除不会进入隔离区。运行中的容器和被引用的卷不能移除。
-    </p>
-    <button class="outline" data-docker :disabled="busy" @click="run()">
-      读取本机资源
-    </button>
-    <button v-if="view" class="outline" @click="reset">清空快照</button>
+    <p>{{ tr(' 默认保护所有容器。关联的镜像和卷不能移除。只连接本机管道。移除不会进入隔离区。运行中的容器和被引用的卷不能移除。 ') }}</p>
+    <button class="outline" data-docker :disabled="busy" @click="run()">{{ tr(' 读取本机资源 ') }}</button>
+    <button v-if="view" class="outline" @click="reset">{{ tr('清空快照') }}</button>
     <p v-if="busy || info" role="status">
-      {{ busy ? "等待本机确认或核对…" : info }}
+      {{ busy ? tr('等待本机确认或核对…') : displayMessage(info) }}
     </p>
     <template v-if="view">
       <div v-if="before.length" class="notice">
-        <b>操作前后 · Docker 报告容量</b>
+        <b>{{ tr('操作前后 · Docker 报告容量') }}</b>
         <p v-for="group in before" :key="group[0]">
           {{ group[0] }} · {{ group[2] }} →
-          {{ view[1].totals.find((t) => t[0] === group[0])?.[2] ?? "未报告" }}
+          {{ view[1].totals.find((t) => t[0] === group[0])?.[2] ?? tr('未报告') }}
         </p>
         <small
-          >同一引擎两次读数，包含同期其他操作，不能推算宿主磁盘释放量。</small
+          >{{ tr('同一引擎两次读数，包含同期其他操作，不能推算宿主磁盘释放量。') }}</small
         >
       </div>
-      <p class="notice">
-        已保护
-        {{
-          view[1].rows.filter((r) => r.kind === "container" && r.protected)
-            .length
-        }}
-        个容器。Docker
-        的估算包含已停止的受保护容器，不能作为实际可释放空间。请以下方逐项核对结果为准。
-      </p>
+      <p class="notice">{{ tr(' 已保护 {0} 个容器。Docker 的估算包含已停止的受保护容器，不能作为实际可释放空间。请以下方逐项核对结果为准。 ', view[1].rows.filter((r) => r.kind === "container" && r.protected)
+            .length) }}</p>
       <table>
         <thead>
           <tr>
-            <th>类型</th>
-            <th>数量</th>
-            <th>容量</th>
-            <th>引擎估算（未扣保护）</th>
+            <th>{{ tr('类型') }}</th>
+            <th>{{ tr('数量') }}</th>
+            <th>{{ tr('容量') }}</th>
+            <th>{{ tr('引擎估算（未扣保护）') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -195,15 +179,12 @@ onBeforeUnmount(() => {
         </tbody>
       </table>
       <label
-        >构建缓存
-        <select
+        >{{ tr('构建缓存 ') }}<select
           v-model.number="days"
           :disabled="stale"
-          aria-label="构建缓存时间范围"
+          :aria-label="tr('构建缓存时间范围')"
         >
-          <option v-for="d in [3, 7, 30, 90, 180]" :value="d" :key="d">
-            超过 {{ d }} 天未用
-          </option>
+          <option v-for="d in [3, 7, 30, 90, 180]" :value="d" :key="d">{{ tr(' 超过 {0} 天未用 ', d) }}</option>
         </select></label
       >
       <button
@@ -211,18 +192,16 @@ onBeforeUnmount(() => {
         :disabled="stale"
         class="outline"
         @click="run({ kind: 'prune_cache', ...(days === 30 ? {} : { days }) })"
-      >
-        清理超过 {{ days }} 天未用的构建缓存
-      </button>
-      <p>{{ view[1].rows.length }} 项 · 快照保留 2 分钟</p>
+      >{{ tr(' 清理超过 {0} 天未用的构建缓存 ', days) }}</button>
+      <p>{{ tr('{0} 项 · 快照保留 2 分钟', view[1].rows.length) }}</p>
       <table>
         <thead>
           <tr>
-            <th>类型</th>
-            <th>名称</th>
-            <th>容量</th>
-            <th>状态或驱动</th>
-            <th>操作</th>
+            <th>{{ tr('类型') }}</th>
+            <th>{{ tr('名称') }}</th>
+            <th>{{ tr('容量') }}</th>
+            <th>{{ tr('状态或驱动') }}</th>
+            <th>{{ tr('操作') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -230,7 +209,7 @@ onBeforeUnmount(() => {
             v-for="(row, i) in view[1].rows.slice(page * 30, page * 30 + 30)"
             :key="i"
           >
-            <td>{{ kinds[row.kind] }}</td>
+            <td>{{ displayMessage(kinds[row.kind]) }}</td>
             <td>
               <AskIcon
                 v-if="explain"
@@ -245,7 +224,7 @@ onBeforeUnmount(() => {
               />{{ row.name }}<br />{{ row.id.slice(0, 20) }}
             </td>
             <td>{{ row.size }}</td>
-            <td>{{ row.state }}</td>
+            <td>{{ displayMessage(row.state) }}</td>
             <td>
               <button
                 class="outline"
@@ -253,7 +232,7 @@ onBeforeUnmount(() => {
                 :disabled="stale || !row.eligible || row.protected"
                 @click="run({ kind: 'remove', index: page * 30 + i })"
               >
-                {{ row.eligible && !row.protected ? "移除" : "受保护" }}
+                {{ row.eligible && !row.protected ? tr('移除') : tr('受保护') }}
               </button>
               <button
                 :disabled="stale"
@@ -265,20 +244,17 @@ onBeforeUnmount(() => {
                   })
                 "
               >
-                {{ row.protected ? "解除保护" : "保护" }}
+                {{ row.protected ? tr('解除保护') : tr('保护') }}
               </button>
             </td>
           </tr>
         </tbody>
       </table>
       <footer v-if="view[1].rows.length > 30">
-        <button :disabled="!page" @click="page--">上一页</button>第
-        {{ page + 1 }} 页<button
+        <button :disabled="!page" @click="page--">{{ tr('上一页') }}</button>{{ tr('第 ') }}{{ page + 1 }}{{ tr(' 页') }}<button
           :disabled="(page + 1) * 30 >= view[1].rows.length"
           @click="page++"
-        >
-          下一页
-        </button>
+        >{{ tr(' 下一页 ') }}</button>
       </footer>
     </template>
   </section>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown } from "@lucide/vue";
@@ -64,29 +65,25 @@ function toggle() {
 <template>
   <div class="scan-change">
     <div class="change-line">
-      <b :title="title">{{ title }}</b><span
+      <b :title="displayMessage(title)">{{ displayMessage(title) }}</b><span
         v-if="!subset"
-        title="扫描文件的逻辑大小"
+        :title="tr('扫描文件的逻辑大小')"
         >{{ size(scan.bytes) }}</span
       >
       <button
         class="inv-link"
         v-if="change"
-        title="查看目录变化"
+        :title="tr('查看目录变化')"
         :aria-expanded="expanded"
         @click="toggle"
       >
-        {{ subset ? "查看各盘变化" : "较上次完整扫描 " + delta(change.delta) }}
+        {{ subset ? tr('查看各盘变化') : tr('较上次完整扫描 {0}', delta(change.delta)) }}
         <ChevronDown />
       </button>
       <span
         v-else
-        :title="
-          scan.status === 'partial'
-            ? '部分扫描无法可靠对比'
-            : '需要同范围的完整扫描'
-        "
-        >暂无对比</span
+        :title="scan.status === 'partial' ? tr('部分扫描无法可靠对比') : tr('需要同范围的完整扫描')"
+        >{{ tr('暂无对比') }}</span
       >
     </div>
     <p
@@ -94,51 +91,37 @@ function toggle() {
       :key="total.position"
       class="skill-total"
     >
-      {{ scan.ranges?.[total.position] }} · {{ total.count }} 个技能 ·
-      {{ size(total.bytes) }}
+      {{ scan.ranges?.[total.position] }} · {{ total.count }}{{ tr(' 个技能 · ') }}{{ size(total.bytes) }}
       <template v-if="total.net !== null && total.delta !== null">
         ·
-        {{
-          total.net > 0
-            ? "净增 " + total.net + " 个"
-            : total.net < 0
-              ? "净减 " + Math.abs(total.net) + " 个"
-              : "数量不变"
-        }}
+        {{ total.net > 0 ? tr('净增 {0} 个', total.net) : total.net < 0 ? tr('净减 {0} 个', Math.abs(total.net)) : tr('数量不变') }}
         · {{ delta(total.delta) }}
       </template>
-      <template v-else> · 首次完整记录</template>
+      <template v-else>{{ tr(' · 首次完整记录') }}</template>
     </p>
     <div v-if="change && expanded" class="change-body">
       <template v-if="!subset"
-        >新增 {{ change.added }} 项 · 减少 {{ change.removed }} 项 · 大小变化
-        {{ change.resized }} 项
-        <small v-if="change.same_size"
-          >大小相同的文件中，{{ change.same_size.changed }} 项内容变化，{{
-            change.same_size.unverified
-          }}
-          项未核对内容。</small
+        >{{ tr('新增 ') }}{{ change.added }}{{ tr(' 项 · 减少 ') }}{{ change.removed }}{{ tr(' 项 · 大小变化 ') }}{{ change.resized }}{{ tr(' 项 ') }}<small v-if="change.same_size"
+          >{{ tr('大小相同的文件中，{0} 项内容变化，{1} 项未核对内容。', change.same_size.changed, displayMessage(change.same_size.unverified)) }}</small
         ></template
       >
-      <p v-if="loading" role="status">正在核对两次扫描…</p>
-      <p v-else-if="error" role="status">对比明细已过期或无法读取。</p>
+      <p v-if="loading" role="status">{{ tr('正在核对两次扫描…') }}</p>
+      <p v-else-if="error" role="status">{{ tr('对比明细已过期或无法读取。') }}</p>
       <template v-else>
-        <button class="inv-link" v-if="root" @click="load()">
-          返回扫描范围 · {{ root }}
+        <button class="inv-link" v-if="root" @click="load()">{{ tr(' 返回扫描范围 · {0}', root) }}
         </button>
-        <p v-if="!rows.length">本层没有净大小变化。</p>
+        <p v-if="!rows.length">{{ tr('本层没有净大小变化。') }}</p>
         <div v-for="[name, net] in rows" :key="name" class="change-line">
           <button
             v-if="multi && !root && name"
             class="inv-link"
             @click="load(name)"
           >
-            {{ name }}</button><span v-else>{{ name || "本层文件" }}</span>
+            {{ name }}</button><span v-else>{{ name || tr('本层文件') }}</span>
           <b :class="{ reduced: net < 0 }">{{ delta(net) }}</b>
         </div>
         <small
-          >按逻辑大小比较，最多显示变化最大的 32
-          项。包含其他程序产生的变化。</small
+          >{{ tr('按逻辑大小比较，最多显示变化最大的 32 项。包含其他程序产生的变化。') }}</small
         >
       </template>
     </div>
