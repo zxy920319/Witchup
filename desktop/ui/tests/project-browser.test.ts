@@ -60,3 +60,35 @@ it("suppresses late replies and clears details after revocation", async () => {
   expect(w.find("select").exists()).toBe(false);
   w.unmount();
 });
+
+it("keeps manual access usable without the Client and clears a previous tool report", async () => {
+  const state = { state: "unsupported", projects };
+  invoke
+    .mockReset()
+    .mockResolvedValueOnce({ state: "listed", projects })
+    .mockResolvedValueOnce(state)
+    .mockResolvedValueOnce({
+      ...state,
+      readiness: {
+        state: "ready",
+        next: "复制看板地址",
+        checks: [],
+        instances: [],
+      },
+    });
+  const w = mount(ProjectBrowser, { props });
+  await w.get("button").trigger("click");
+  await flushPromises();
+  await w.get("select").setValue("alpha");
+  await flushPromises();
+  await w
+    .findAll("button")
+    .find((b) => b.text() === "检查本机")!
+    .trigger("click");
+  await flushPromises();
+  expect(w.text()).toContain("可用 · 复制看板地址");
+  await w.get('[aria-label="检查工具"]').setValue("cursor");
+  expect(w.text()).not.toContain("可用 · 复制看板地址");
+  expect(invoke).toHaveBeenCalledTimes(3);
+  w.unmount();
+});

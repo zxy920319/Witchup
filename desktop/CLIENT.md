@@ -146,3 +146,20 @@ v1 查询携带 requestId、operationId（既有执行 ID）、expectedRevision�
 在设备连接页选择「查看项目」，再选一个项目。即使没有单独安装 Client，也能粘贴 Hub 看板链接完成配对。列表与摘要权限独立。仅在需要时从已获准目录寻找工作树，或用系统对话框选择本机仓库。核验 GitHub 仓库编号需要可用的 GitHub CLI。确认的目录只保存在本机，不改变手机开发授权。多工作树需要明确选择。没有仓库的项目可以直接查看看板。
 
 关闭窗口时，向 `WuMode.exe --project-status` 的标准输入传一个 JSON 对象后关闭输入。用 `{}` 获取当前配对的项目列表，传 `{"project":"列表中的 UUID"}` 查询单个项目，加 `"locate":true` 查看候选。此命令不允许写入目录选择。denied 表示未获权限，unsupported 表示 Hub 缺少新版摘要能力，offline 表示连接暂不可用。项目浏览不调用模型，也不会上传本机历史。
+
+### 按操作检查本机是否就绪
+
+选择项目后点击「检查本机」。向 `--project-status` 的项目请求添加 `"check":{"operation":"manual","tool":"codex"}` 可以取得相同结果。operation 支持 manual、development、hook。工具支持 codex、agy、dsh、grok、codebuddy、cursor、other。检查不提交工单、不启动模型、不更改权限或修复配置。
+
+手动接入可复制看板地址。受管开发依赖同项目同目录的有效开发授权、工具与任务组件。Hook 单独核对每个委托，配置存在不代表已有活动。Cursor 仅在主动检查时调用已核验 CLI 的修复预览。确认差异后可在终端应用同一计划，再检查。无需 Hook 也可以手动接入。
+
+#### 提供给 Hub #373 与 #137 的脱敏样例
+
+仅在项目授权范围内读取 readiness.handoff。由调用侧关联当前授权项目。旧版续租协议不附加字段，当前不自动发送。以下场景为独立样本。
+
+| 场景 | 示例 |
+|---|---|
+| 已授权 | `{"code":"TOOL_APPROVED","operation":"development","state":"ready","observed_at":1700000000,"revision":3}` |
+| 撤权 | `{"state":"denied"}`，清空既有检查和实例信息 |
+| 断网 | `{"state":"offline"}`，当前可用性未知 |
+| 过期 | `{"code":"HOOK_WORKING","operation":"hook","state":"unknown","observed_at":1700000000,"revision":3}`，超过 60 秒重新检查 |
