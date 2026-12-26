@@ -570,7 +570,7 @@ onBeforeUnmount(() => {
           :disabled="busy"
           @click="run('add')"
         >
-          <Plus />添加文件夹
+          <Plus />保存到常用目录
         </button>
         <details class="folder-menu">
           <summary aria-label="更多目录操作"><Ellipsis /></summary>

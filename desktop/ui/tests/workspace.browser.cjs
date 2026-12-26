@@ -4,7 +4,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const assert = require("node:assert/strict");
 (async () => {
-  const b = await chromium.launch({ channel: "msedge", headless: true });
+  const b = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: "msedge" }), headless: true });
   try {
     const p = await b.newPage({
       viewport: { width: 960, height: 700 },
@@ -108,6 +108,8 @@ const assert = require("node:assert/strict");
         },
         invoke: async (op, args) => {
           window.ops.push([op, args]);
+          if (op === "decision_mark") return {seen: true, later:0};
+          if (op === "decision_open") return "pr";
           if (op === "worktree_manager")
             return { rules: [], items: [], history: [], notes: [] };
           if (op !== "workspace_read") return null;
@@ -118,6 +120,11 @@ const assert = require("node:assert/strict");
             login: "example",
             partial: false,
             repoCount: 1,
+            decisions: src === "pulls" ? [{
+              token:"a".repeat(64),expiry:time+3600,source:"pulls",rank:2,
+              reason:"请你评审",seen:false,later:0,
+              targets:[{label:"#42 · 按项目查看最近工作",project,id:"demo"}],
+            }] : [],
             items: items[src],
             events: items[src].map((r) => ({
               id: src,
@@ -154,6 +161,13 @@ const assert = require("node:assert/strict");
         ),
       );
     await click("读取 GitHub");
+    await p.getByText("请你评审").waitFor();
+    assert.equal(await p.locator("[data-decision-count]").innerText(), "1");
+    await click("标为已读");
+    await p.getByText("已读",{exact:true}).waitFor();
+    await p.locator(".decision-link").click();
+    assert.ok(await p.evaluate(()=>window.ops.some(([op])=>op==="decision_open")));
+    assert.equal(await p.locator("[data-decision-count]").innerText(), "1");
     await p.waitForFunction(() =>
       window.ops.some(([op]) => op === "workspace_viewed"),
     );
@@ -184,7 +198,11 @@ const assert = require("node:assert/strict");
       }
     }
     await click("空间管理");
-    await p.getByRole("heading", { name: "Workspace 管理" }).waitFor();
+    await p.getByRole("heading", { name: "工作区管理" }).waitFor();
+    await click("工作总览");
+    await p.locator(".ws-tabs").waitFor();
+    await p.evaluate(() => window.dispatchEvent(new Event("wumode-pending")));
+    await p.locator(".trees .tabs [aria-pressed=true]").filter({hasText:"需要你确认"}).waitFor();
     await click("工作总览");
     await p.locator(".ws-tabs").waitFor();
     assert.deepEqual(errors, []);

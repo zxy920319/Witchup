@@ -569,7 +569,9 @@ impl Receiver {
                         let selected = selected.clone();
                         let problem = self.review_problem.clone();
                         *problem.lock().unwrap() = None;
+                        let activity = super::Activity::begin(Use::TicketReview);
                         self.job = Some(std::thread::spawn(move || {
+                            let _activity = activity;
                             let started = std::time::Instant::now();
                             let valid = || {
                                 started.elapsed() < Duration::from_secs(120)

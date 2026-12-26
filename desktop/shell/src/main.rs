@@ -853,13 +853,29 @@ enum SettingsEdit {
 }
 
 #[tauri::command]
+async fn model_settings_impact(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    purpose: Use,
+) -> Result<bool, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        model_settings::change_impact(&dir, purpose).map_err(|_| ())
+    }).await.map_err(|_| ())?
+}
+
+#[tauri::command]
 async fn model_settings_update(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     purpose: Use,
     expected: u32,
     edit: SettingsEdit,
-) -> Result<Saved, ()> {
+    acknowledged: Option<bool>,
+) -> Result<Option<Saved>, ()> {
     if window.label() != "main"
         || !window.is_visible().unwrap_or(false)
         || state.job.lock().map_err(|_| ())?.quitting
@@ -872,7 +888,7 @@ async fn model_settings_update(
         SettingsEdit::Clear => None,
     };
     tauri::async_runtime::spawn_blocking(move || {
-        model_settings::update(&dir, purpose, expected, preference).map_err(|_| ())
+        model_settings::update_reviewed(&dir, purpose, expected, preference, acknowledged.unwrap_or(false)).map_err(|_| ())
     })
     .await
     .map_err(|_| ())?
@@ -1159,6 +1175,9 @@ async fn pick_scan(
     } else {
         grant.quick().map_err(|_| "扫描范围不可用")?
     };
+    if !folder_confirm::confirm_once(&window, folder.path(), &private)? || !window.is_visible().unwrap_or(false) {
+        return Ok(false);
+    }
     begin_scan(state.inner().clone(), image, grant, reconcile, None)
 }
 async fn private_roots(window: &tauri::WebviewWindow, root: &std::path::Path, enabled: bool) -> Option<Vec<PathBuf>> {
@@ -2027,6 +2046,7 @@ fn main() {
             assistant_boards, assistant_pause, assistant_connection, mobile_development, development_history,
             project_link::link_project_choose, project_link::link_project_apply,
             show_tray_menu, codex_available, dsh_available, agy_available, grok_available, codebuddy_available, ai_catalog, model_settings_read,
+            model_settings_impact,
             model_settings_update,
             invalidate_binding,
             recheck_binding,
@@ -2121,6 +2141,9 @@ fn main() {
             diagnostics::inspect_install,
             diagnostics::tool_instances,
             overview::workspace_read,
+            overview::decisions::decision_read,
+            overview::decisions::decision_mark,
+            overview::decisions::decision_open,
             meter::token_meter,
             overview::workspace_viewed,
             overview::workspace_open_pr,

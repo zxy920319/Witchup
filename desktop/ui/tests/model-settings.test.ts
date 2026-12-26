@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { mount, flushPromises } from "@vue/test-utils";
 import { it, expect, vi, beforeEach } from "vitest";
-import { invoke } from "@tauri-apps/api/core";
+
 import ModelSettings from "../src/ModelSettings.vue";
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-const call = vi.mocked(invoke);
+const call = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (op: string, args: unknown) => op === "model_settings_impact" ? Promise.resolve(false) : call(op, args),
+}));
 const profile = {
   protocol: "open_ai_compatible",
   model: "model-1",

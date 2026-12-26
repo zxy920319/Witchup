@@ -206,7 +206,7 @@ const keepNotice = ref(false);
 const confirmDialog = ref<HTMLDialogElement | null>(null);
 const cancelConfirmButton = ref<HTMLButtonElement | null>(null);
 let confirmReturnFocus: HTMLElement | null = null;
-const pending = computed(() => data.value.items.filter((r) => r.pending));
+const pending = computed(() => [...new Map(data.value.items.filter(r => r.pending).map(r => [r.token, r])).values()]);
 const pendingGroups = computed(() => {
   const map = new Map<string, Item[]>();
   for (const row of pending.value) {
@@ -539,6 +539,17 @@ type Progress = {
 const progress = ref<Progress | null>(null);
 let timer: ReturnType<typeof setInterval> | undefined,
   polling = false;
+let pendingRequested = new URLSearchParams(location.search).get("tab") === "pending";
+function showPending() {
+  pendingRequested = false;
+  tab.value = "需要你确认";
+  if (pending.value.length) ensureModels();
+  nextTick(() => {
+    const tab = document.querySelector<HTMLElement>(".trees .tabs [aria-pressed=true]");
+    tab?.focus({ preventScroll: true });
+    tab?.scrollIntoView?.({ block: "nearest" });
+  });
+}
 async function tick() {
   if (polling || confirmBusy.value) return;
   polling = true;
@@ -547,6 +558,10 @@ async function tick() {
       action: "progress",
       values: [],
     });
+    if (pendingRequested && !busy.value && !confirmation.value && !document.querySelector("dialog[open]")) {
+      await run("read");
+      if (pendingRequested) showPending();
+    }
     if (result && !result.total && typeof result.enabled === "boolean") {
       if (data.value.enabled !== result.enabled && !busy.value)
         await run("read");
@@ -584,7 +599,8 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
   if (action === "project_revoke") notice.value = "已撤销项目提醒和完工回收授权。";
   if (action === "budget") notice.value = "已保存项目缓存预算。";
   if (action === "budget_remove") notice.value = "已撤销此项目的预算和清理授权。";
-  if (first) {
+  if (action === "read" && pendingRequested && !confirmation.value) showPending();
+  else if (first) {
     if (eligible.value.some((r) => r.cache)) tab.value = "可以清理";
     else if (pending.value.length) {
       tab.value = "需要你确认";
@@ -864,7 +880,14 @@ async function reveal(target: string) {
     notice.value = "当前盘点没有这个目录，请核对上次扫描范围。";
   }
 }
-defineExpose({ reveal, canLeave: () => !busy.value && !confirmation.value && !progress.value });
+async function revealPending() {
+  pendingRequested = true;
+  await initialRead;
+  if (!pendingRequested || busy.value || confirmation.value || document.querySelector("dialog[open]")) return;
+  await run("read");
+  if (pendingRequested) showPending();
+}
+defineExpose({ reveal, revealPending, canLeave: () => !busy.value && !confirmation.value && !progress.value });
 onMounted(() => {
   initialRead = run("read");
   timer = setInterval(tick, 1200);
@@ -874,7 +897,7 @@ onMounted(() => {
   <main class="trees">
     <header class="page-head">
       <div class="head-copy">
-        <h1>Workspace 管理</h1>
+        <h1>工作区管理</h1>
         <p v-if="data.summary" class="scan-meta">
           最近扫描 {{ fmtTime(data.summary.time) }} ·
           {{ data.summary.roots }} 个常用目录 · {{ data.summary.repos }} 个仓库
@@ -1061,9 +1084,9 @@ onMounted(() => {
         :format="format" @run="run" @history="changeTab('回收记录')" @processes="run('project_processes')" />
       <!-- 需要你确认：原因队列 + 单条决定区 -->
       <template v-else-if="tab === '需要你确认'">
-        <details v-if="pending.length" class="model-picker" :open="!selectedModel">
+        <details v-if="pending.length" class="model-picker">
           <summary>
-            <span>AI 分析模型</span>
+            <span>AI 分析模型（可选）</span>
             <b>{{
               selectedModel
                 ? selectedModel.label
@@ -3172,8 +3195,9 @@ button.overview-card.attention:not(.quiet):enabled:hover { background: #ffeed4; 
   min-height: 36px;
   padding: 6px 15px;
 }
+.cleanbar + .section-hint { padding-inline: 12px; }
 .section-hint {
-  margin: 0 0 12px 2px;
+  margin: 0 0 12px;
   color: #625972;
   font-size: 12.5px;
   line-height: 1.65;
@@ -3817,7 +3841,7 @@ button.overview-card.attention:not(.quiet):enabled:hover { background: #ffeed4; 
 }
 @media (max-width: 760px) {
   .trees {
-    padding: 18px 14px 56px;
+    padding: 18px 16px 56px;
   }
   .page-head {
     flex-wrap: wrap;

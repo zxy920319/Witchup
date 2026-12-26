@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::Value;
 use wumode_core::overview as sources;
+pub mod decisions;
+pub(super) use decisions::update_decision;
 include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
 
 fn active(d: &Desktop) -> bool {
@@ -30,6 +32,10 @@ pub(super) fn read(d: &Desktop, source: &str) -> Result<Value, String> {
         .unwrap_or_default()
         .as_secs()
         .into();
+    let fetched = data["fetchedAt"].as_u64().unwrap_or_default();
+    if sources::decisions::attach(&d.dir, source, &mut data, fetched).is_err() {
+        data["decisionsUnavailable"] = true.into();
+    }
     active(d).then_some(data).ok_or_else(|| "查询已中断".into())
 }
 
@@ -129,8 +135,14 @@ fn open_verified(url: &str) -> Result<(), ()> {
 
 #[tauri::command]
 pub fn workspace_task(window: tauri::WebviewWindow, request: String) -> Result<(), ()> {
-    if !visible(&window)
-        || request.len() > 128
+    if !visible(&window) {
+        return Err(());
+    }
+    show_request(&window, &request)
+}
+
+fn show_request(window: &tauri::WebviewWindow, request: &str) -> Result<(), ()> {
+    if request.len() > 128
         || !request
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_:.".contains(&b))

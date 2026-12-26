@@ -7,6 +7,7 @@ let deviceOnly = true;
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (op: string, ...args: unknown[]) =>
+    op === "model_settings_impact" ? Promise.resolve(false) :
     deviceOnly && op === "model_settings_read"
       ? Promise.resolve({ preference: { model: "Qwen" } })
       : invoke(op, ...args),
@@ -230,7 +231,7 @@ it("uses the current revision when selecting a saved model for review", async ()
     edit: { action: "save", preference },
   });
   const feedback = v.get('[data-purpose-feedback="ticket_review"]').text();
-  expect(feedback).toContain("配置变更前未完成的分析或审核结果将丢弃");
+  expect(v.get(".model-lead").text()).toContain("更改配置可能使未完成的结果失效");
   expect(feedback).toContain("尚未验证连接");
   v.unmount();
 });
@@ -511,6 +512,7 @@ it("keeps an uncertain model save local to its purpose and reads back without re
     await flushPromises();
     const select = v.get('[aria-label="工单审核"]');
     await select.setValue("0");
+    await flushPromises();
     const result = '[data-purpose-feedback="ticket_review"]';
     expect(v.get(result).text()).toContain("正在保存");
     await vi.advanceTimersByTimeAsync(6100);
