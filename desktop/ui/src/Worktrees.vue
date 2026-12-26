@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppDataReview from "./AppDataReview.vue";
 import StorageReview, { type StorageReport } from "./StorageReview.vue";
 import ProjectInsights, { type Project } from "./ProjectInsights.vue";
 import Feedback from "./Feedback.vue";
@@ -1537,6 +1538,7 @@ onMounted(() => {
           <p>没有 Git 检出登记。只单列能核实的缓存或临时副本，不整目录删除。</p>
           <p v-for="path in helpers" :key="path">{{ path }}</p>
         </details>
+        <AppDataReview :format="format" :disabled="!!busy || !!progress || !!data.paused" @refreshed="run('read')" />
         <StorageReview v-if="data.storage" :report="data.storage" :format="format" />
         <details v-if="budget" class="cache-budget">
           <summary>缓存预算与试算<span v-if="alerts"> · {{ alerts }} 个项目触发提醒</span></summary>

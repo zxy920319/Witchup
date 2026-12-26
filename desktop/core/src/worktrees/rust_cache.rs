@@ -104,7 +104,7 @@ fn code(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
-fn session(unit: &Path, entries: &[&Path]) -> bool {
+pub(super) fn session(unit: &Path, entries: &[&Path]) -> bool {
     let Some((package, id)) = unit.parent().map(name).and_then(|n| n.rsplit_once('-')) else {
         return false;
     };
@@ -137,7 +137,7 @@ fn session(unit: &Path, entries: &[&Path]) -> bool {
         })
 }
 
-fn build(unit: &Path, entries: &[&Path]) -> bool {
+pub(super) fn build(unit: &Path, entries: &[&Path]) -> bool {
     let id = name(unit);
     if !unit.parent().is_some_and(|p| slug(name(p)))
         || id.len() != 16
