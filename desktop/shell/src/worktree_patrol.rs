@@ -76,8 +76,9 @@ fn cancel_confirm(id: &str) -> bool {
 }
 
 fn row_bytes(row: &Value) -> u64 {
-    row["size"]["bytes"]
+    row["facts"]["estimate"]
         .as_u64()
+        .or_else(|| row["size"]["bytes"].as_u64())
         .or_else(|| row["facts"]["bytes"].as_u64())
         .unwrap_or(0)
 }
@@ -92,7 +93,8 @@ fn confirm_item(row: &Value) -> Value {
         "modified": row["modified"].clone(),
         "ignored": row["ignored"].clone(),
         "bytes": row_bytes(row),
-        "files": row["facts"]["files"].clone(),
+        "estimate": row["facts"]["estimate"].clone(),
+        "files": row["facts"]["selectedFiles"].as_u64().or_else(||row["facts"]["files"].as_u64()),
         "local": row["facts"]["local"].clone(),
         "localBytes": row["facts"]["localBytes"].clone(),
         "outputs": row["outputs"].clone(),
@@ -159,7 +161,7 @@ fn selection_message(rows: &[Value], pending: bool) -> Result<String, String> {
                 .join("\n")
         )
     } else {
-        "仅删除已勾选且复核通过的目录及符合条件的已合并本地分支。远端分支、待确认项及受保护目录保留。".into()
+        "Rust 缓存仅删除已核验的编译单元，其他勾选项按目录复核清理。远端分支、待确认项及受保护目录保留。".into()
     };
     let amount = if bytes >= 1073741824 {
         format!("{:.1} GiB", bytes as f64 / 1073741824.)
@@ -167,7 +169,7 @@ fn selection_message(rows: &[Value], pending: bool) -> Result<String, String> {
         format!("{:.2} MiB", bytes as f64 / 1048576.)
     };
     let message = format!(
-        "永久删除 {count} 个目录，合计约 {amount}？\nGit 工作树 {git} 个，临时副本 {copies} 个，开发缓存 {} 个。\n{warning}\n操作无法撤销。",
+        "清理 {count} 项，估算约 {amount}？\nGit 工作树 {git} 个，临时副本 {copies} 个，开发缓存 {} 个。\n{warning}\n操作无法撤销。",
         count - git - copies
     );
     if message.encode_utf16().count() > 1800 {
@@ -421,7 +423,7 @@ fn run_selection(
                     return Err("已取消".into());
                 }
             } else if row["kind"].is_string() {
-                review::workspace::selected(state, row, &live)?;
+                review::workspace::selected_scoped(state, row, scope, &live)?;
             } else {
                 let policy = Policy::detect(*id, scope, &repo)?;
                 patrol::selected_git(state, &policy, scope, GH_PIN, row, live)?;
@@ -431,7 +433,10 @@ fn run_selection(
         match attempt() {
             Ok(()) => {
                 removed += 1;
-                bytes += row["facts"]["bytes"].as_u64().unwrap_or_default();
+                bytes += row["facts"]["selectedBytes"]
+                    .as_u64()
+                    .or_else(|| row["facts"]["bytes"].as_u64())
+                    .unwrap_or_default();
             }
             Err(e) => {
                 let reason = e.to_string();
@@ -591,12 +596,20 @@ fn batch_confirm_preview(d: &Desktop, tokens: &[String], pending: bool) -> Resul
             "所选目录，以及其中未提交、未跟踪或独有文件",
             vec!["本地 Git 分支", "远端仓库", "未选中的目录"],
         )
+    } else if rows.iter().all(|r| r["cache"] == true) {
+        (
+            "clean",
+            format!("清理这 {} 项 Rust 缓存？", rows.len()),
+            "清理所选缓存",
+            "仅永久删除通过复核的编译单元，下次编译可能更慢",
+            vec!["项目源码", "共享文件", "未知输出", "工作树和 Git 分支"],
+        )
     } else {
         (
             "clean",
             format!("清理这 {} 个目录？", rows.len()),
             "清理所选目录",
-            "所选目录；符合条件的已合并本地分支也会一并清理",
+            "所选 Rust 缓存中的已验证编译单元、其他选中目录及符合条件的已合并本地分支",
             vec!["远端分支", "待确认项", "受保护目录", "未选中的目录"],
         )
     };
@@ -761,12 +774,7 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, Str
             .filter(|r| selectable(r, false))
             .collect::<Vec<_>>();
         out["tokens"] = json!(eligible.iter().map(|r| &r["token"]).collect::<Vec<_>>());
-        out["bytes"] = json!(
-            eligible
-                .iter()
-                .filter_map(|r| r["facts"]["bytes"].as_u64())
-                .sum::<u64>()
-        );
+        out["bytes"] = json!(eligible.iter().map(|r| row_bytes(r)).sum::<u64>());
     }
     Ok(out)
 }
@@ -1043,6 +1051,11 @@ fn confirmation_intents_are_scoped_single_use_and_expire() {
 
 #[test]
 fn confirmation_preview_uses_the_same_display_size_as_the_queue() {
+    let cache = json!({"path":"D:/cache","cache":true,"facts":{"files":7,"selectedFiles":3,"bytes":4096,"estimate":1024}});
+    let item = confirm_item(&cache);
+    assert_eq!(item["bytes"], 1024);
+    assert_eq!(item["files"], 3);
+    assert_eq!(item["estimate"], 1024);
     let rows = [json!({
         "path": "D:/x",
         "branch": "topic",

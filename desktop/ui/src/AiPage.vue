@@ -151,25 +151,56 @@ async function checkCodebuddy() {
     codebuddyChecking.value = false;
   }
 }
+const native = new Map([
+  ["codex", { model: codex, ready: codexReady, service: "OpenAI" }],
+  ["dsh", { model: dsh, ready: dshReady, service: "DeepSeek" }],
+  ["agy", { model: agy, ready: agyReady, service: "Google" }],
+  ["grok", { model: grok, ready: grokReady, service: "xAI" }],
+  ["codebuddy", { model: codebuddy, ready: codebuddyReady, service: "腾讯" }],
+]);
+function selectable(m: Model) {
+  const cli = native.get(m.protocol);
+  return m.credential === "anonymous" && (!cli || cli.ready.value === true);
+}
 function describe(m: Model) {
-  return m.protocol === "codex"
-    ? "本机命令行 · 使用 Codex 登录，内容发送给 OpenAI"
-    : m.protocol === "dsh"
-      ? "本机命令行 · 使用 DeepSeek Harness 登录，内容发送给 DeepSeek"
-      : m.protocol === "agy"
-        ? "本机命令行 · 使用 Antigravity 登录，内容发送给 Google"
-        : m.protocol === "grok"
-          ? "本机命令行 · 使用 Grok 登录，内容发送给 xAI"
-          : m.protocol === "codebuddy"
-            ? "本机命令行 · 使用 CodeBuddy 登录，内容发送给腾讯"
-            : m.endpoint;
+  const cli = native.get(m.protocol);
+  if (!cli) return m.endpoint;
+  const route =
+    m.protocol === "dsh"
+      ? "本机账号 · deepseek-flash · 不自动切换 API Key"
+      : "本机登录 · 命令行默认模型";
+  return route + " · 发送给 " + cli.service + "，可能消耗额度";
+}
+function supportsReview(m: Model) {
+  return (
+    native.has(m.protocol) ||
+    (m.credential === "anonymous" &&
+      /^http:\/\/(127\.0\.0\.1|localhost)([:/]|$)/.test(m.endpoint))
+  );
+}
+function purposeInfo(p: Use) {
+  const own = saved.value[p];
+  const profile = own?.invalid || own?.preference ? own : saved.value.default;
+  if (profile?.invalid) return "配置无效，请重新选择。";
+  const model = profile?.preference;
+  if (!model) return "尚未选择模型";
+  const cli = native.get(model.protocol);
+  if (cli) {
+    if (cli.ready.value === undefined) return "正在检查本机命令行…";
+    if (!cli.ready.value)
+      return "命令行检查未通过，请检查安装和登录。不会自动切换模型。";
+    const consent =
+      p === "ticket_review" ? "在 Hub 确认后发送" : "核对摘要后发送";
+    return describe(model) + "。" + consent + "，实际调用时验证权限。";
+  }
+  if (p === "ticket_review" && !supportsReview(model))
+    return "此接口不能用于 Hub 审核。请选择本机命令行或免密的本机 HTTP 模型。";
+  return p === "ticket_review"
+    ? "本机 HTTP 服务 · 连接后检查模型列表"
+    : "核对服务地址与摘要后发送";
 }
 function same(a?: Model | null, b?: Model | null) {
-  return a?.protocol === "codex" ||
-    a?.protocol === "dsh" ||
-    a?.protocol === "agy" ||
-    a?.protocol === "grok" ||
-    a?.protocol === "codebuddy"
+  return a && native.has(a.protocol)
     ? a.protocol === b?.protocol
     : JSON.stringify(a) === JSON.stringify(b);
 }
@@ -233,7 +264,7 @@ function feedback(p: Use) {
   switch (state) {
     case "pending": return { tone: "info", title: "正在保存" + label + "设置…" } as const;
     case "reading": return { tone: "info", title: "正在读取" + label + "设置…" } as const;
-    case "saved": return { tone: "success", title: label + "已保存在本机 · " + current, detail: "仅影响后续任务，尚未验证连接。" } as const;
+    case "saved": return { tone: "success", title: label + "已保存在本机 · " + current, detail: "配置变更前未完成的分析或审核结果将丢弃。尚未验证连接。" } as const;
     case "checked": return { tone: "info", title: label + "当前设置 · " + current, detail: "已重新读取本机配置，尚未验证连接。" } as const;
     default: return { tone: "warning", title: label + "的模型更改尚未确认", detail: "请重新读取本机配置，核对当前生效的选项。" } as const;
   }
@@ -334,25 +365,12 @@ async function choose(p: Use, source: string) {
   busy.value = true;
   try {
     const preference =
-      source === "codex"
-        ? codex
-        : source === "dsh"
-          ? dsh
-          : source === "agy"
-            ? agy
-            : source === "grok"
-              ? grok
-              : source === "codebuddy"
-                ? codebuddy
-                : models.value[Number(source)];
-    if (preference?.protocol === "codex" && !codexReady.value) return;
-    if (preference?.protocol === "dsh" && !dshReady.value) return;
-    if (preference?.protocol === "agy" && !agyReady.value) return;
-    if (preference?.protocol === "grok" && !grokReady.value) return;
-    if (preference?.protocol === "codebuddy" && !codebuddyReady.value) return;
+      native.get(source)?.model ?? models.value[Number(source)];
     if (
       source !== "-1" &&
-      (!preference || preference.credential !== "anonymous")
+      (!preference ||
+        !selectable(preference) ||
+        (p === "ticket_review" && !supportsReview(preference)))
     )
       return;
     ++generation;
@@ -386,7 +404,7 @@ async function choose(p: Use, source: string) {
             ? describe(saved.default.preference)
             : "选择用于分析和审核的模型"
         }}
-        · 更改只影响之后的任务。
+        · 更改会影响跟随默认的用途。
       </p>
     </div>
     <div class="default-controls">
@@ -402,21 +420,10 @@ async function choose(p: Use, source: string) {
           v-for="(m, i) in models"
           :key="i"
           :value="i"
-          :disabled="
-            m.credential !== 'anonymous' ||
-            (m.protocol === 'codex' && !codexReady) ||
-            (m.protocol === 'dsh' && !dshReady) ||
-            (m.protocol === 'agy' && !agyReady) ||
-            (m.protocol === 'grok' && !grokReady) ||
-            (m.protocol === 'codebuddy' && !codebuddyReady)
-          "
+          :disabled="!selectable(m)"
         >
           {{ m.model }} ·
-          {{
-            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy" || m.protocol === "grok" || m.protocol === "codebuddy"
-              ? "本机命令行"
-              : m.endpoint
-          }}
+          {{ native.has(m.protocol) ? "本机命令行" : m.endpoint }}
         </option></select
       ><button
         class="outline"
@@ -441,26 +448,19 @@ async function choose(p: Use, source: string) {
       <div class="wu-grow">
         <b>开发任务</b>
         <p>
-          本机工作树任务可选择 Codex、DeepSeek Harness、Antigravity、Grok 或 CodeBuddy。Hub
-          受托任务沿用手机上选择的工具。
+          本机工作树任务可选择 Codex、DeepSeek Harness、Antigravity、Grok 或
+          CodeBuddy。Hub 受托任务沿用手机上选择的工具。
         </p>
       </div>
-      <button class="wu-link" @click="open('tool')">
-        管理本机工具
-      </button>
+      <button class="wu-link" @click="open('tool')">管理本机工具</button>
     </div>
     <template v-for="r in rows" :key="r.id">
     <div class="wu-row">
       <component :is="r.icon" />
       <div class="wu-grow">
         <b>{{ r.label }}</b>
-        <p>
-          {{
-            r.id === "explain"
-              ? "解释 CPU 采样和空间地图中的文件、目录"
-              : "使用 Codex 时，Hub 会在发送前提示确认"
-          }}
-        </p>
+        <p v-if="r.id === 'explain'">解释 CPU 采样和空间地图中的文件、目录</p>
+        <p :data-purpose="r.id">{{ purposeInfo(r.id) }}</p>
       </div>
       <select
         :aria-label="r.label"
@@ -474,20 +474,11 @@ async function choose(p: Use, source: string) {
           :key="i"
           :value="i"
           :disabled="
-            m.credential !== 'anonymous' ||
-            (m.protocol === 'codex' && !codexReady) ||
-            (m.protocol === 'dsh' && !dshReady) ||
-            (m.protocol === 'agy' && !agyReady) ||
-            (m.protocol === 'grok' && !grokReady) ||
-            (m.protocol === 'codebuddy' && !codebuddyReady)
+            !selectable(m) || (r.id === 'ticket_review' && !supportsReview(m))
           "
         >
           {{ m.model }} ·
-          {{
-            m.protocol === "codex" || m.protocol === "dsh" || m.protocol === "agy" || m.protocol === "grok" || m.protocol === "codebuddy"
-              ? "本机命令行"
-              : m.endpoint
-          }}
+          {{ native.has(m.protocol) ? "本机命令行" : m.endpoint }}
         </option>
         <option value="edit">单独配置…</option>
       </select>
@@ -572,11 +563,7 @@ async function choose(p: Use, source: string) {
         </p>
       </div>
       <span :class="dshReady ? 'wu-ok' : 'wu-muted'">{{
-        dshChecking
-          ? "检查中"
-          : dshReady
-            ? "已安装"
-            : "需检查安装"
+        dshChecking ? "检查中" : dshReady ? "已安装" : "需检查安装"
       }}</span>
       <label v-if="dshReady" class="wu-default"
         ><input
@@ -611,11 +598,7 @@ async function choose(p: Use, source: string) {
         </p>
       </div>
       <span :class="agyReady ? 'wu-ok' : 'wu-muted'">{{
-        agyChecking
-          ? "检查中"
-          : agyReady
-            ? "已安装"
-            : "需检查安装"
+        agyChecking ? "检查中" : agyReady ? "已安装" : "需检查安装"
       }}</span>
       <label v-if="agyReady" class="wu-default"
         ><input
@@ -650,11 +633,7 @@ async function choose(p: Use, source: string) {
         </p>
       </div>
       <span :class="grokReady ? 'wu-ok' : 'wu-muted'">{{
-        grokChecking
-          ? "检查中"
-          : grokReady
-            ? "已安装"
-            : "需检查安装"
+        grokChecking ? "检查中" : grokReady ? "已安装" : "需检查安装"
       }}</span>
       <label v-if="grokReady" class="wu-default"
         ><input
@@ -689,11 +668,7 @@ async function choose(p: Use, source: string) {
         </p>
       </div>
       <span :class="codebuddyReady ? 'wu-ok' : 'wu-muted'">{{
-        codebuddyChecking
-          ? "检查中"
-          : codebuddyReady
-            ? "已安装"
-            : "需检查安装"
+        codebuddyChecking ? "检查中" : codebuddyReady ? "已安装" : "需检查安装"
       }}</span>
       <label v-if="codebuddyReady" class="wu-default"
         ><input
@@ -708,20 +683,15 @@ async function choose(p: Use, source: string) {
     </div>
     <div
       class="wu-row"
-      v-for="(m, i) in models.filter(
-        (x) =>
-          x.protocol !== 'codex' &&
-          x.protocol !== 'dsh' &&
-          x.protocol !== 'agy' &&
-          x.protocol !== 'grok' &&
-          x.protocol !== 'codebuddy',
-      )"
+      v-for="(m, i) in models.filter((x) => !native.has(x.protocol))"
       :key="i"
     >
       <Layers />
       <div class="wu-grow">
         <b>{{ m.model }}</b>
-        <p>{{ m.endpoint }} · 分析与审核</p>
+        <p>
+          {{ m.endpoint }} · {{ supportsReview(m) ? "分析与审核" : "仅分析" }}
+        </p>
       </div>
       <span class="wu-muted">{{ active(m) ? "已配置" : "已保存" }}</span>
       <button
@@ -855,7 +825,7 @@ async function choose(p: Use, source: string) {
               dshChecking
                 ? "正在检查…"
                 : dshReady
-                  ? "已核验安装 · 使用本机 DeepSeek Harness 已登录的账号"
+                  ? "已核验安装 · 首次调用时验证账号"
                   : "请检查受支持的 DeepSeek Harness 版本。"
             }}
           </p>
@@ -865,8 +835,8 @@ async function choose(p: Use, source: string) {
         </button>
       </div>
       <p>
-        使用 DeepSeek Harness 时，所选用途的内容会通过本机命令行发送给
-        DeepSeek，可能消耗账号额度。跟随默认的用途也会一起切换。
+        使用本机登录账号调用 deepseek-flash，内容会发送给
+        DeepSeek，可能消耗额度。登录失效时需重新登录，不会自动切换 API Key。
       </p>
       <label class="wu-row" v-for="k in uses" :key="'dsh-' + k">
         <input
@@ -905,7 +875,7 @@ async function choose(p: Use, source: string) {
               agyChecking
                 ? "正在检查…"
                 : agyReady
-                  ? "已核验安装 · 使用本机 Antigravity 已登录的账号"
+                  ? "已核验安装 · 首次调用时验证账号"
                   : "请检查受支持的 Antigravity 版本。"
             }}
           </p>
@@ -915,8 +885,8 @@ async function choose(p: Use, source: string) {
         </button>
       </div>
       <p>
-        使用 Antigravity 时，所选用途的内容会通过本机命令行发送给
-        Google，可能消耗账号额度。跟随默认的用途也会一起切换。
+        使用本机登录账号和 Antigravity 命令行默认模型，内容会发送给
+        Google，可能消耗额度。
       </p>
       <label class="wu-row" v-for="k in uses" :key="'agy-' + k">
         <input
@@ -955,7 +925,7 @@ async function choose(p: Use, source: string) {
               grokChecking
                 ? "正在检查…"
                 : grokReady
-                  ? "已核验安装 · 使用本机 Grok 已登录的账号"
+                  ? "已核验安装 · 首次调用时验证账号"
                   : "请检查受支持的 Grok 版本。"
             }}
           </p>
@@ -1005,12 +975,16 @@ async function choose(p: Use, source: string) {
               codebuddyChecking
                 ? "正在检查…"
                 : codebuddyReady
-                  ? "已核验 PATH 上的 CodeBuddy · 使用本机已登录的账号"
+                  ? "已核验安装 · 首次调用时验证账号"
                   : "请检查 CodeBuddy 命令行是否安装并登录。"
             }}
           </p>
         </div>
-        <button class="outline" @click="checkCodebuddy" :disabled="codebuddyChecking">
+        <button
+          class="outline"
+          @click="checkCodebuddy"
+          :disabled="codebuddyChecking"
+        >
           重新检查
         </button>
       </div>

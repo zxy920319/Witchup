@@ -710,6 +710,9 @@ async fn assistant_connection(
         let disconnect = forget.is_some();
         let mut result =
             model_settings::assistant::settings(&desktop.dir, start, forget).map_err(|_| ())?;
+        if let Some(link) = result.as_object_mut() {
+            link.insert("receiverCheck".into(), serde_json::json!(RECEIVER_CHECK.get()));
+        }
         if disconnect {
             desktop.monitor.lock().map_err(|_| ())?.sync_host(None);
         }
@@ -1625,6 +1628,19 @@ fn main() {
         Some(pins) if worker_image().is_ok() => pins,
         _ => std::process::exit(86),
     };
+    #[cfg(feature = "local-rc")]
+    if std::env::args_os().skip(1).eq(["--verify-staged-rpc"]) {
+        let ok = wumode_core::tools::proposal::check_staged_rpc().is_ok();
+        println!("staged_rpc_verified={ok}");
+        std::process::exit(if ok { 0 } else { 45 });
+    }
+    #[cfg(feature = "local-rc")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--upgrade-login")) {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        let ok = args.len() == 1
+            && args[0].to_str().is_some_and(|v| startup::upgrade_login(v).is_ok());
+        std::process::exit(if ok { 0 } else { 46 });
+    }
     #[cfg(feature = "smoke")]
     if std::env::args_os().skip(1).eq(["--verify-worker"]) {
         std::process::exit(if WORKER_CERT.is_some() && worker_image().is_ok() {
@@ -2101,6 +2117,7 @@ fn main() {
             choices::scan_choice,
             cancel,
             diagnostics::inspect_install,
+            diagnostics::tool_instances,
             diagnostics::selected_capacity,
             cleanup::quick_inventory,
             cleanup::batch::quick_sources,

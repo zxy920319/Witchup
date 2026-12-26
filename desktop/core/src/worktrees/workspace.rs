@@ -2,6 +2,8 @@
 //! All executable paths come from the local inventory, never from model text.
 use super::*;
 use std::collections::{BTreeSet, HashSet};
+#[path = "rust_cache.rs"]
+mod rust_cache;
 const DAY: u64 = 86400;
 const COPY: &str = "临时项目副本";
 const BROWSER: &str = "浏览器测试环境";
@@ -44,8 +46,6 @@ fn excluded(n: &str) -> bool {
 }
 fn kind(p: &Path, repo: &Path) -> Option<&'static str> {
     let n = name(p);
-    let parent = p.parent()?;
-    let up = name(parent);
     let temp = p.strip_prefix(repo).ok()?.components().any(|c| {
         matches!(
             c.as_os_str().to_str(),
@@ -66,19 +66,10 @@ fn kind(p: &Path, repo: &Path) -> Option<&'static str> {
     ) {
         return Some(TOOL);
     }
-    if matches!(n, "incremental" | "build")
-        && matches!(up, "debug" | "release")
-        && parent.parent()?.join(".rustc_info.json").is_file()
-    {
-        return Some(RUST);
-    }
-    if temp
-        && n != "target"
-        && p.join(".rustc_info.json").is_file()
-        && p.join("CACHEDIR.TAG").is_file()
-        && (p.join("debug").is_dir() || p.join("release").is_dir())
-    {
-        return Some(RUST);
+    // A project copy with a real Cargo target may contain unique outputs.
+    // Inspect its children instead of covering them with a parent deletion.
+    if rust_cache::cargo(p) && p.join("target").try_exists().unwrap_or(true) {
+        return None;
     }
     if temp && matches!(n, "go-build" | "go-review-cache") && p.join("README").is_file() {
         return Some(GO);
@@ -380,60 +371,6 @@ fn proof(repo: &Path, p: &Path, k: &str, inv: &Inventory) -> R<Vec<String>> {
                             && (name(f).ends_with("-a") || name(f).ends_with("-d"))
                 })
         }
-        RUST => {
-            let top = |f: &Path| {
-                f.strip_prefix(p)
-                    .unwrap()
-                    .components()
-                    .next()
-                    .unwrap()
-                    .as_os_str()
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            let structure = match n {
-                "incremental" => inv.files.iter().all(|f| {
-                    matches!(
-                        f.extension().and_then(|s| s.to_str()),
-                        Some("o" | "obj" | "bin" | "lock" | "rmeta" | "bc")
-                    )
-                }),
-                "build" => {
-                    inv.files.iter().all(|f| f.parent() != Some(p))
-                        && inv.files.iter().any(|f| {
-                            matches!(name(f), "output" | "invoked.timestamp")
-                                || name(f).ends_with(".rlib")
-                                || name(f).ends_with(".rmeta")
-                        })
-                }
-                _ => inv.files.iter().all(|f| {
-                    matches!(
-                        top(f).as_str(),
-                        "debug" | "release" | "CACHEDIR.TAG" | ".rustc_info.json"
-                    )
-                }),
-            };
-            structure
-                && !inv.files.iter().any(|f| {
-                    matches!(
-                        f.extension().and_then(|s| s.to_str()),
-                        Some(
-                            "blend"
-                                | "py"
-                                | "ps1"
-                                | "md"
-                                | "zip"
-                                | "tar"
-                                | "msi"
-                                | "pem"
-                                | "key"
-                                | "db"
-                                | "sqlite"
-                                | "env"
-                        )
-                    )
-                })
-        }
         TOOL => match n {
             "__pycache__" => inv
                 .files
@@ -460,8 +397,20 @@ fn proof(repo: &Path, p: &Path, k: &str, inv: &Inventory) -> R<Vec<String>> {
 }
 
 pub fn selected(state: &Path, row: &Value, live: &impl Fn() -> bool) -> crate::Result<()> {
+    let repo = Path::new(row["repo"].as_str().ok_or("项目失效")?);
+    selected_scoped(state, row, repo, live)
+}
+pub fn selected_scoped(
+    state: &Path,
+    row: &Value,
+    scope: &Path,
+    live: &impl Fn() -> bool,
+) -> crate::Result<()> {
     if row["eligible"] != true || row["pending"] == true || !row["kind"].is_string() {
         return Err("不符合清理规则".into());
+    }
+    if row["kind"] == RUST {
+        return rust_cache::remove(state, row, scope, live);
     }
     remove(state, row, false, live)
 }
@@ -617,15 +566,49 @@ pub fn scan(
         if keep.iter().any(|k| low.starts_with(k)) {
             continue;
         }
-        if dir.join(".git").try_exists().unwrap_or(true) {
-            if !git(&dir, &["rev-parse", "--show-toplevel"])
-                .ok()
-                .and_then(|v| real(Path::new(&v)).ok())
-                .is_some_and(|p| p == dir)
+        if !matches!(fs::symlink_metadata(dir.join(".git")),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+        {
+            let registration = rust_cache::registration(&dir, roots);
+            if registration.is_err()
+                || !git(&dir, &["rev-parse", "--show-toplevel"])
+                    .ok()
+                    .and_then(|v| real(Path::new(&v)).ok())
+                    .is_some_and(|p| p == dir)
             {
+                // Broken worktree. Only probe fixed Cargo cache locations, never
+                // traverse a historical pointer or borrow the parent Git index.
+                let why = registration.err().unwrap_or("Git 登记失效，仅盘点缓存");
+                for profile in ["debug", "release"] {
+                    for kind in ["incremental", "build"] {
+                        let path = dir.join("target").join(profile).join(kind);
+                        if !rules.iter().any(|r| matches(r, &path))
+                            && visited.insert(path.clone())
+                            && let Some(row) = rust_cache::preview(&dir, &path, Some(why), &live)
+                        {
+                            found.push(row);
+                        }
+                    }
+                }
                 continue;
             }
             project = Some(dir.clone());
+        }
+        if let Some(repo) = &project
+            && matches!(name(&dir), "incremental" | "build")
+            && dir.parent().is_some_and(|p| {
+                matches!(name(p), "debug" | "release")
+                    && p.parent().is_some_and(|t| name(t) == "target")
+            })
+        {
+            if !rules.iter().any(|r| matches(r, &dir))
+                && !roots.iter().any(|r| norm(r).starts_with(&low))
+                && let Some(row) = rust_cache::preview(repo, &dir, None, &live)
+            {
+                // A new selective policy is opt-in. Existing background grants
+                // never silently expand to these plans.
+                found.push(row);
+            }
+            continue;
         }
         if let Some(repo) = &project
             && repo != &dir

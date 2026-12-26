@@ -27,3 +27,30 @@ Run the signed MSI on the intended account. Keep the installation local. The dis
 3. In 受托任务 open 本机任务工作树. Choose a trusted repository and a separate destination. Approve only the intended action. A native Codex task sends relevant code to the provider and can edit files. Check the actual Git changes even when a session completes.
 4. Dependency installation runs package scripts with the current user's privileges. Use trusted projects only. Git removal keeps the branch. Forced removal permanently deletes uncommitted and ignored files.
 5. Check the upgrade, shortcut and uninstall using a dedicated candidate installation. Keep production data and credentials out of fixtures.
+
+## Versioned desktop upgrade
+
+The versioned Windows package uses the existing Preview profile. Run both scripts
+in fresh PowerShell processes from the repository root. Supply the reviewed
+signed CLI image digest, RPC approval and embedded Skill digest from the build
+record. The CLI must match the publisher and digest in the client policy.
+
+```powershell
+./validation/local-rc.ps1 -Worktree042 -Thumbprint $thumbprint -Client $client -ClientHash $expected -DesktopRpcHash $rpc -SkillHash $skill
+./validation/local-msi.ps1 -Worktree042 -Thumbprint $thumbprint -Source $source -Version $version
+```
+
+Both steps verify the signed companion against the compiled RPC digest and
+require a ready installed receiver. For an offline review bundle only, add
+`-StageOnly` to both commands. This permits an absent or different installed
+CLI after the staged check passes. The resulting MSI has a candidate suffix.
+It does not replace the independent CLI or register browser handlers.
+Before rollout, install the matching approved CLI separately and check
+`WuMode.exe --local-client-info` for protocol 1, ready=true and exit code 0.
+Staged verification alone cannot establish task reception.
+
+An upgrade captures the previous per-user MSI version and asks the signed
+new host to migrate only the exact old login command. The Windows startup
+approval flag, missing entries, other installations and custom arguments
+remain untouched. Verify the login target after installation or rollback
+and check the instance count and Hub connection after a natural sign-in.

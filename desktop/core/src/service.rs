@@ -19,9 +19,19 @@ pub struct Reply {
     pub state: &'static str,
     pub epoch: u64,
     pub actions: &'static [&'static str],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances: Option<serde_json::Value>,
 }
 const OFF: &[&str] = &["health", "status", "capabilities", "start"];
-const ON: &[&str] = &["health", "status", "capabilities", "restart", "stop"];
+const ON: &[&str] = &[
+    "health",
+    "status",
+    "capabilities",
+    "restart",
+    "stop",
+    "instances",
+    "instances_refresh",
+];
 #[derive(Serialize, Debug)]
 pub struct Snapshot {
     pub id: i64,
@@ -53,6 +63,17 @@ impl Service {
             && serde_json::from_slice::<Request>(raw)
                 .is_ok_and(|r| r.action == "status" && r.epoch == Some(self.epoch))
     }
+    pub fn instance_query(&self, raw: &[u8]) -> Option<bool> {
+        let q = serde_json::from_slice::<Request>(raw).ok()?;
+        if !self.online || q.epoch != Some(self.epoch) || raw.len() > 4096 {
+            return None;
+        }
+        match q.action.as_str() {
+            "instances" => Some(false),
+            "instances_refresh" => Some(true),
+            _ => None,
+        }
+    }
     pub fn call(&mut self, raw: &[u8], busy: bool) -> Reply {
         let code = if raw.len() > 4096 {
             "too_large"
@@ -66,7 +87,8 @@ impl Service {
                         self.rotate(true)
                     }
                 }
-                "health" | "status" | "capabilities" | "stop" | "restart" => {
+                "health" | "status" | "capabilities" | "stop" | "restart" | "instances"
+                | "instances_refresh" => {
                     if !self.online || q.epoch != Some(self.epoch) {
                         "stale_endpoint"
                     } else if q.action == "stop" || q.action == "restart" {
@@ -86,6 +108,7 @@ impl Service {
             "invalid_request"
         };
         Reply {
+            instances: None,
             code,
             epoch: self.epoch,
             state: if !self.online {
@@ -188,6 +211,21 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn instances_only_accept_current_epoch_without_extra_params() {
+        let mut s = Service::default();
+        let epoch = s.call(br#"{"action":"start"}"#, false).epoch;
+        let payload = |action: &str| {
+            serde_json::to_vec(&serde_json::json!({"action":action,"epoch":epoch})).unwrap()
+        };
+        assert_eq!(s.instance_query(&payload("instances")), Some(false));
+        assert_eq!(s.instance_query(&payload("instances_refresh")), Some(true));
+        let extra = serde_json::json!({"action":"instances","epoch":epoch,"project":"other"});
+        assert_eq!(s.instance_query(extra.to_string().as_bytes()), None);
+        s.call(&payload("restart"), false);
+        assert_eq!(s.instance_query(&payload("instances")), None);
+    }
+
     #[test]
     fn concurrent_lifecycle() {
         let s = std::sync::Mutex::new(Service::default());

@@ -401,7 +401,7 @@ pub(crate) fn open(path: &Path, dir: bool) -> io::Result<File> {
 pub(crate) fn links(file: &File) -> io::Result<u32> {
     Ok(standard(file)?.NumberOfLinks)
 }
-fn standard(file: &File) -> io::Result<FILE_STANDARD_INFO> {
+pub(crate) fn standard(file: &File) -> io::Result<FILE_STANDARD_INFO> {
     let mut info = FILE_STANDARD_INFO::default();
     if unsafe {
         GetFileInformationByHandleEx(

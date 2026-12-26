@@ -24,6 +24,21 @@ it.each([
   expect(v.text()).not.toContain("连接这台电脑");
   v.unmount();
 });
+it("keeps live Hub projects visible when the receiver fails without enabling actions", async () => {
+  invoke.mockReset().mockResolvedValueOnce({
+    projects: 5, origin: "https://hub.test", model: "fixture", development: "demo",
+  });
+  const v = mount(AssistantLink, { props: { check: "RPC_PIN_MISSING" } });
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("assistant_connection", {
+    start: null, forget: null, open: false,
+  });
+  expect(v.text()).toContain("Hub 已连接");
+  expect(v.text()).toContain("5 个项目");
+  expect(v.text()).toContain("暂不能接收任务");
+  expect(v.text()).not.toMatch(/暂停新任务|关闭手机开发授权|忘记本机连接/);
+  v.unmount();
+});
 it("requires a local action to enable development independent of the review model", async () => {
   const link = { projects: 1, device: "fixture", phase: "online", model: "" };
   invoke.mockReset().mockResolvedValueOnce(link)
@@ -202,7 +217,8 @@ it("uses the current revision when selecting a saved model for review", async ()
     credential: "anonymous",
   };
   invoke.mockImplementation(async (op: string) =>
-    op === "ai_catalog" ? [preference] : { revision: 3, preference: null },
+    op === "ai_catalog" ? [preference] :
+      op === "model_settings_update" ? { revision: 4, preference } : { revision: 3, preference: null },
   );
   const v = mount(AiPage);
   await flushPromises();
@@ -213,6 +229,9 @@ it("uses the current revision when selecting a saved model for review", async ()
     expected: 3,
     edit: { action: "save", preference },
   });
+  const feedback = v.get('[data-purpose-feedback="ticket_review"]').text();
+  expect(feedback).toContain("配置变更前未完成的分析或审核结果将丢弃");
+  expect(feedback).toContain("尚未验证连接");
   v.unmount();
 });
 
@@ -249,6 +268,48 @@ it("offers verified native Codex as a real default without changing anything on 
     },
   });
   expect(v.get('[aria-label="工单审核"]').text()).toContain("Codex (OpenAI)");
+  v.unmount();
+});
+
+it("shows inherited DSH and separate Antigravity consent without launching a model", async () => {
+  deviceOnly = false;
+  const profiles: Record<string, unknown> = {
+    default: { protocol: "dsh", model: "DeepSeek Harness (DeepSeek)", credential: "anonymous", endpoint: "dsh://local" },
+    ticket_review: { protocol: "agy", model: "Antigravity (Google)", credential: "anonymous", endpoint: "agy://local" },
+  };
+  invoke.mockReset().mockImplementation(async (op: string, args) => {
+    if (op === "model_settings_read") return { revision: 1, preference: profiles[args.purpose] ?? null };
+    if (op === "ai_catalog") return [];
+    return op === "agy_available" || op === "dsh_available";
+  });
+  const v = mount(AiPage);
+  await flushPromises();
+  const explain = v.get('[data-purpose="explain"]').text();
+  const review = v.get('[data-purpose="ticket_review"]').text();
+  expect(explain).toContain("deepseek-flash");
+  expect(explain).toContain("不自动切换 API Key");
+  expect(review).toContain("Google");
+  expect(review).toContain("在 Hub 确认后发送");
+  expect(review).not.toContain("DeepSeek");
+  expect(invoke.mock.calls.every(([op]) =>
+    op.endsWith("_available") || ["ai_catalog", "model_settings_read"].includes(op),
+  )).toBe(true);
+  v.unmount();
+});
+
+it("shows a sanitized review failure separately from the Hub connection", async () => {
+  deviceOnly = true;
+  invoke.mockReset().mockResolvedValue({
+    projects: 1,
+    device: "fixture",
+    phase: "online",
+    model: "API · CLI · DeepSeek Harness (DeepSeek) · deepseek-flash",
+    reviewProblem: "login",
+  });
+  const v = mount(AssistantLink, { props: { check: "verified" } });
+  await flushPromises();
+  expect(v.text()).toContain("这台电脑可以接收任务");
+  expect(v.text()).toContain("请在所选命令行工具中重新登录");
   v.unmount();
 });
 

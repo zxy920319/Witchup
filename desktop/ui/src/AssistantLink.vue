@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { receiverMessage } from "./receiver";
+import { receiverMessage, receptionReady } from "./receiver";
 import { invoke } from "@tauri-apps/api/core";
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { Monitor, Boxes, ShieldCheck, Cloud, Layers } from "@lucide/vue";
@@ -10,10 +10,18 @@ type Link = {
   device: string;
   development?: string | null;
   phase?: string;
+  reviewProblem?: string | null;
   origin: string;
   code: string;
   projects: number;
   model: string;
+};
+const reviewProblems: Record<string, string> = {
+  login: "上次审核未完成，请在所选命令行工具中重新登录。",
+  format: "上次审核的工单或回复格式不完整，未提交报告。",
+  length: "上次审核的输入超出命令行限制，请精简工单内容。",
+  interrupted: "上次审核中断或超时，请检查模型登录和网络。",
+  delivery: "上次审核未确认送达，请到 Hub 核对工单状态。",
 };
 type LinkCandidate = {
   project_id: string;
@@ -46,7 +54,7 @@ const verified = computed(() => props.check === "verified"),
   connected = computed(() => !!link.value?.projects);
 const ready = computed(
   () =>
-    verified.value && connected.value && !!link.value?.model && !props.paused,
+    connected.value && receptionReady(props.check, link.value?.model) && !props.paused,
 );
 const pending = ref(false);
 const resuming = computed(
@@ -79,7 +87,7 @@ const title = computed(() =>
 let timer = 0,
   live = true;
 async function sync(action = "read") {
-  if (busy.value || !verified.value) return;
+  if (busy.value || !props.check || (!verified.value && action !== "read")) return;
   busy.value = true;
   clearTimeout(timer);
   try {
@@ -326,6 +334,9 @@ onUnmounted(() => {
             : "请检查审核 AI 的服务或登录状态。"
         }}
       </p>
+      <p v-if="ready && link?.reviewProblem" role="status">
+        {{ reviewProblems[link.reviewProblem] }}
+      </p>
       <div class="wu-actions">
         <button v-if="!verified" class="primary" @click="emit('advanced')">
           检查组件
@@ -369,7 +380,7 @@ onUnmounted(() => {
           查看任务
         </button>
         <button
-          v-if="connected && !paused"
+          v-if="verified && connected && !paused"
           class="outline"
           :disabled="busy"
           @click="sync('pause')"
@@ -380,7 +391,7 @@ onUnmounted(() => {
           {{ details ? "收起" : "查看" }}诊断详情
         </button>
       </div>
-      <div v-if="link && (link.development || (verified && connected && !paused))">
+      <div v-if="verified && link && (link.development || (connected && !paused))">
         <p v-if="link.development">已允许 Hub 派发 · {{ link.development }}</p>
         <p v-else>选择本机 Git 仓库后，在 Hub 工单选择这台电脑和 Codex 或 DeepSeek Harness。执行进度和结果可在任务中心查看。</p>
         <button class="outline" :disabled="configuring || busy" @click="configureDevelopment">
@@ -457,7 +468,7 @@ onUnmounted(() => {
       </div>
       <p role="alert" v-if="error">{{ error }}</p>
       <p v-if="details">
-        {{ link?.origin || "尚未连接 Hub" }} ·
+        {{ link?.origin || (link === null ? "尚未连接 Hub" : "Hub 状态待核对") }} ·
         {{ verified ? "任务组件已通过启动检查。" : "组件尚未通过检查。"
         }}<button class="wu-link" @click="emit('advanced')">组件与诊断</button>
       </p>
@@ -488,13 +499,13 @@ onUnmounted(() => {
     <div class="wu-row">
       <ShieldCheck />
       <div class="wu-grow">
-        <b>项目范围</b>
+        <b>{{ connected ? "Hub 已连接" : "Hub 连接" }}</b>
         <p>包含之后新建的项目，不更改本机文件访问范围</p>
       </div>
       <span class="wu-muted">{{
         connected
           ? link?.projects + " 个项目"
-          : unavailable
+          : unavailable || link === undefined
             ? "待核对"
             : resuming
               ? "核对中"
@@ -523,7 +534,7 @@ onUnmounted(() => {
       <button class="wu-link" @click="emit('ai')">AI 与模型</button>
     </div>
   </div>
-  <details v-if="link" class="wu-sheet">
+  <details v-if="verified && link" class="wu-sheet">
     <summary>管理连接</summary>
     <p>停止 Hub 派发请先在 Hub 断开这台电脑。忘记连接仅移除本机记录。</p>
     <button v-if="!forget" class="outline" @click="forget = true">

@@ -1,0 +1,253 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { stage } from "./development";
+
+type Instance = {
+  request: string;
+  execution: string;
+  ticket: string | null;
+  key: string | null;
+  phase: string;
+  turn: number;
+  agent: string;
+  session: string | null;
+  worktree: string | null;
+  started: number | null;
+  lastAnswer: number | null;
+  version: string | null;
+  profileChanged: boolean;
+  pendingReceipt: boolean;
+  hub: {
+    received: string;
+    expired: boolean;
+    connection: "connected" | "disconnected" | "unknown";
+  } | null;
+};
+type Snapshot = { project: string; items: Instance[]; refreshed: boolean };
+const props = defineProps<{
+  tools: Record<string, string>;
+  finding?: { tool: string; status: string; version: string | null };
+}>();
+const view = ref<Snapshot>();
+const message = ref("");
+const busy = ref(false);
+const filter = ref("");
+let revision = 0;
+let expiry: ReturnType<typeof setTimeout>;
+const rows = computed(
+  () =>
+    view.value?.items.filter(
+      (r) => !filter.value || r.agent === filter.value,
+    ) ?? [],
+);
+function clear() {
+  revision++;
+  clearTimeout(expiry);
+  busy.value = false;
+  message.value = "";
+  view.value = undefined;
+}
+function visibility() {
+  if (document.hidden) clear();
+}
+document.addEventListener("visibilitychange", visibility);
+onBeforeUnmount(() => {
+  clear();
+  document.removeEventListener("visibilitychange", visibility);
+});
+async function load(refresh: boolean) {
+  if (busy.value) return;
+  clear();
+  const id = revision;
+  busy.value = true;
+  try {
+    const result = await invoke<Snapshot | null>("tool_instances", { refresh });
+    if (id !== revision) return;
+    if (!result) {
+      message.value = "没有有效的开发授权。请到设备连接核对当前绑定。";
+      return;
+    }
+    if (!Array.isArray(result.items)) throw Error();
+    view.value = result;
+    expiry = setTimeout(() => {
+      clear();
+      message.value = "快照已隐藏，请重新读取。";
+    }, 15000);
+  } catch {
+    if (id === revision)
+      message.value = refresh
+        ? "未能核对 Hub，请检查连接和授权，或只读本机。"
+        : "读取失败，请核对本机授权和任务记录。";
+  } finally {
+    if (id === revision) busy.value = false;
+  }
+}
+function when(s: number | null) {
+  return s ? new Date(s * 1000).toLocaleString() : "未知";
+}
+function install(r: Instance) {
+  const f = props.finding;
+  if (
+    r.profileChanged ||
+    (f?.tool === r.agent && f.version && r.version && f.version !== r.version)
+  )
+    return "版本已变，需重新核验";
+  if (f?.tool === r.agent && f.status === "verified" && f.version)
+    return "默认安装已核验 " + f.version;
+  if (f?.tool === r.agent && f.status === "path_verified")
+    return "已核验 PATH 命令与无头开关";
+  return "未知，可在上方检查默认安装";
+}
+</script>
+<template>
+  <details
+    class="instances"
+    @toggle="($event.target as HTMLDetailsElement).open || clear()"
+  >
+    <summary>受托工具实例与接入诊断</summary>
+    <p>
+      从最近 100
+      条执行记录筛选当前开发授权。仅核对本机委托，不查找其他聊天或调用模型。
+    </p>
+    <div class="actions">
+      <select aria-label="按工具筛选实例" v-model="filter">
+        <option value="">全部工具</option>
+        <option v-for="(label, id) in tools" :key="id" :value="id">
+          {{ label }}
+        </option>
+      </select>
+      <button
+        class="outline"
+        type="button"
+        :disabled="busy"
+        @click="load(false)"
+      >
+        只读本机
+      </button>
+      <button
+        class="outline"
+        type="button"
+        :disabled="busy"
+        @click="load(true)"
+      >
+        核对 Hub
+      </button>
+    </div>
+    <p role="status" v-if="busy || message">
+      {{ busy ? "正在核对…" : message }}
+    </p>
+    <template v-if="view">
+      <p>项目 {{ view.project }} · {{ rows.length }} 条 · 快照在 15 秒后隐藏</p>
+      <p v-if="!rows.length">没有匹配的已绑定委托。未登记不代表工具未运行。</p>
+      <article v-for="r of rows" :key="r.request">
+        <b
+          >{{ tools[r.agent] || r.agent }} ·
+          {{ r.key || r.ticket || "未知工单" }}</b
+        >
+        <p>
+          {{
+            stage({
+              request: r.request,
+              ticket: r.ticket ?? "",
+              phase: r.phase,
+              turn: r.turn,
+            })
+          }}
+          · {{ when(r.started) }} 开始
+        </p>
+        <dl>
+          <dt>用途</dt>
+          <dd>受托开发</dd>
+          <dt>初次预检版本</dt>
+          <dd>{{ r.version || "未知" }}</dd>
+          <dt>当前安装</dt>
+          <dd>{{ install(r) }}</dd>
+          <dt>登录</dt>
+          <dd>未知，未探测账号。请在工具中核对登录。</dd>
+          <dt>能力实测</dt>
+          <dd>
+            {{
+              r.lastAnswer
+                ? "已收到有效开发回答 · " + when(r.lastAnswer)
+                : "未确认有效回答"
+            }}
+          </dd>
+          <dt>执行</dt>
+          <dd>{{ r.execution }}</dd>
+          <dt>工作树引用</dt>
+          <dd>{{ r.worktree || "未知" }}</dd>
+          <dt>会话引用</dt>
+          <dd>{{ r.session || "未知" }}</dd>
+          <dt>委托回执</dt>
+          <dd>
+            {{ r.pendingReceipt ? "待上报，请核对原委托" : "未见待补回执" }}
+          </dd>
+          <dt>Hub 观察</dt>
+          <dd>
+            {{
+              r.hub
+                ? (r.hub.expired ? "已过期 · " : "已确认 · ") +
+                  new Date(r.hub.received).toLocaleString()
+                : view.refreshed
+                  ? "最近记录中无唯一匹配，状态未知"
+                  : "未查询，请核对 Hub"
+            }}
+          </dd>
+          <dt>当前连接</dt>
+          <dd>
+            {{
+              r.hub?.connection === "connected"
+                ? "已连接"
+                : r.hub?.connection === "disconnected"
+                  ? "已断开，请核对网络与工具"
+                  : "未知"
+            }}
+          </dd>
+        </dl>
+      </article>
+      <p>
+        Hook
+        注册与本机收件情况未知，请核对工具配置和本机事件。委托回执只说明任务上报情况。
+      </p>
+    </template>
+  </details>
+</template>
+<style scoped>
+.instances {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border: 1px solid #8794ab55;
+  border-radius: 10px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+article {
+  border-top: 1px solid #8794ab55;
+  padding-top: 12px;
+}
+dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+}
+dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+dt {
+  color: #625e72;
+}
+p {
+  line-height: 1.55;
+}
+</style>
