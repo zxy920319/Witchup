@@ -55,6 +55,23 @@ pub(super) fn registration(dir: &Path, roots: &[PathBuf]) -> Result<(), &'static
     Ok(())
 }
 
+pub(super) fn primary(dir: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    let admin = if registration(dir, roots).is_ok() {
+        if !ordinary(&dot) {
+            return Some(dir.to_owned());
+        }
+        pointer(line(&dot)?.strip_prefix("gitdir: ")?)
+    } else {
+        relocated(dir, roots).ok()?
+    };
+    let root = checked_dir(admin.ancestors().nth(3)?).ok()?;
+    roots
+        .iter()
+        .any(|r| norm(&root).starts_with(norm(r)))
+        .then_some(root)
+}
+
 pub(super) fn cargo(root: &Path) -> bool {
     ordinary(&root.join("Cargo.toml")) && ordinary(&root.join("Cargo.lock"))
 }
@@ -216,6 +233,7 @@ struct Plan {
     base_stamp: String,
     single: u64,
     shared: usize,
+    aliases: BTreeMap<[u32; 3], u64>,
     estimate: u64,
     logical: u64,
     selected: Vec<(usize, [u32; 3])>,
@@ -246,8 +264,11 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
             );
         }
     }
-    let candidates = dependencies::candidates(dir, &inv, &mut seal)?;
+    // A changed or unsupported lockfile invalidates the entire selection.
+    // The local inventory is still useful for per-project capacity trends.
+    let candidates = dependencies::candidates(dir, &inv, &mut seal).unwrap_or_default();
     let mut measured = Vec::new();
+    let mut aliases = BTreeMap::new();
     let (mut single, mut shared) = (0, 0);
     for (i, p) in inv.files.iter().enumerate() {
         if i % 256 == 0 && !live() {
@@ -266,6 +287,7 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
         if unique {
             single += allocated
         } else {
+            aliases.insert(id, allocated);
             shared += 1
         }
         measured.push((id, allocated, info.EndOfFile as u64, unique));
@@ -327,6 +349,7 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
         base_stamp,
         single,
         shared,
+        aliases,
         estimate,
         logical,
         selected,
@@ -462,6 +485,7 @@ pub(super) fn preview(
     dir: &Path,
     roots: &[PathBuf],
     moved: bool,
+    shared: &mut BTreeMap<[u32; 3], u64>,
     live: &impl Fn() -> bool,
 ) -> Option<Value> {
     let _pins = crate::scan::local_directory(dir).ok()?;
@@ -489,6 +513,7 @@ pub(super) fn preview(
     if p.inv.files.is_empty() {
         return None;
     }
+    shared.extend(p.aliases);
     let age = p.inv.latest.elapsed().unwrap_or_default().as_secs() / 3600;
     let recent = age < 24;
 
@@ -523,7 +548,7 @@ pub(super) fn preview(
         allowed
     ])));
     row["facts"] = json!({"bytes":p.inv.bytes,"files":p.inv.files.len(),"types":[],"stamp":p.inv.stamp,
-        "written":p.inv.latest.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs(),"ageHours":age,"singleBytes":p.single,"shared":p.shared,"retained":p.retained,
+        "firstWrite":p.inv.earliest_file.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs(),"written":p.inv.latest.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs(),"ageHours":age,"singleBytes":p.single,"shared":p.shared,"retained":p.retained,
         "estimate":if allowed {p.estimate}else{0},"selectedBytes":p.logical,"selectedFiles":p.selected.len()});
     Some(row)
 }
@@ -749,7 +774,17 @@ fn rust_cache_never_follows_a_junction() -> crate::Result<()> {
     fs::write(other.join(".rustc_info.json"), "{}")?;
     fs::write(other.join("debug/build/unique"), "keep")?;
     crate::file_checks::junction(&repo.join("target"), &other)?;
-    assert!(preview(&repo, &repo.join("target/debug/build"), &[], true, &|| true).is_none());
+    assert!(
+        preview(
+            &repo,
+            &repo.join("target/debug/build"),
+            &[],
+            true,
+            &mut BTreeMap::new(),
+            &|| true
+        )
+        .is_none()
+    );
     assert_eq!(
         fs::read_to_string(other.join("debug/build/unique"))?,
         "keep"
