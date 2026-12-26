@@ -218,7 +218,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.ws-home strong {
+  font-size: inherit;
+  line-height: 1.5;
+}
 .ws-event-copy strong {
+  color: var(--wu-ink);
   font-weight: 550;
 }
 .ws-event-copy span,

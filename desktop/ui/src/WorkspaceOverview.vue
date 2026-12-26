@@ -64,11 +64,10 @@ const mask = computed(() => maskFor(project.value, device.value));
 const projects = computed(() =>
   [
     ...new Set(
-      sources.flatMap(
-        (s) =>
-          data.value[s]?.items
-            .map((row) => row.project || row.repo)
-            .filter(Boolean) || [],
+      sources.flatMap((s) =>
+        [...(data.value[s]?.items || []), ...(data.value[s]?.events || [])]
+          .map((row) => row.project || ("repo" in row && row.repo))
+          .filter(Boolean),
       ),
     ),
   ].sort(),
@@ -191,7 +190,11 @@ async function load(
         !projects.value.includes(project.value)
       )
         project.value = "";
-      if (device.value && !devices.value.includes(device.value))
+      if (
+        device.value &&
+        !sources.some((k) => busy.value[k]) &&
+        !devices.value.includes(device.value)
+      )
         device.value = "";
     }
   }
@@ -422,10 +425,17 @@ onUnmounted(() => {
             <button
               class="ws-event"
               :data-entry="i"
-              @click="jump(row.source, row.ref)"
+              :title="row.title"
+              @click="
+                row.prUrl
+                  ? go('workspace_open_pr', { url: row.prUrl })
+                  : jump(row.source, row.ref)
+              "
             >
               <span class="ws-mark" :class="row.source"
-                ><component :is="icons[row.source]" :size="17"
+                ><component
+                  :is="row.prUrl ? GitPullRequest : icons[row.source]"
+                  :size="17"
               /></span>
               <span class="ws-event-copy"
                 ><strong>{{ row.title }}</strong>

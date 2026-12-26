@@ -314,7 +314,28 @@ impl Binding {
                 };
                 rows.extend(items.iter().cloned());
                 if rows.len() as u64 >= total {
-                    sources.push(json!({"project":owner.project,"repo":owner.name(),"items":rows}));
+                    let mut source =
+                        json!({"project":owner.project,"repo":owner.name(),"items":rows});
+                    // Project-scoped metadata from the same overview used by bind().
+                    // Only the validated event projection reaches the webview.
+                    if begun.elapsed() < Duration::from_secs(30)
+                        && let Ok(v) = owner.query(&client, "overview", json!({}))
+                        && v["session_id"] == session
+                        && v["context"]["ID"] == owner.project
+                        && v["context"]["Repository"]["id"] == owner.github
+                    {
+                        source["keys"] = v["context"]["TicketKeys"].clone();
+                        source["changes"] = v["context"]["Recent"].clone();
+                        source["github"] = json!(owner.github);
+                    } else {
+                        partial = true;
+                    }
+                    if owner.status_for(&client, Some(&session)).ok().as_ref() == Some(&owner.grant)
+                    {
+                        sources.push(source);
+                    } else {
+                        partial = true;
+                    }
                     break;
                 }
                 if items.is_empty() || begun.elapsed() > Duration::from_secs(30) {

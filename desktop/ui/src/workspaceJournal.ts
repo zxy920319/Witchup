@@ -12,6 +12,7 @@ export type JournalEvent = {
   ref: string;
   seen: number;
   commit?: string;
+  prUrl?: string;
 };
 export type Snapshot = {
   scope: string;

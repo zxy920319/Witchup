@@ -22,6 +22,7 @@ type Row = {
   agent: string;
   device: string;
   tickets: string[];
+  ticketLabels?: string[];
   contact: number;
   time: number;
   lastTool?: number;
@@ -263,7 +264,7 @@ function linked(r: Row, source: "pulls" | "trees") {
           <p>
             {{
               r.tickets?.length
-                ? "关联工单 " + r.tickets.join("、")
+                ? "关联工单 " + (r.ticketLabels || r.tickets).join("、")
                 : "暂无已核实的工单关联"
             }}
           </p>

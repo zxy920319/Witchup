@@ -33,35 +33,62 @@ fn call(j: &mut Job, frame: &[u8]) -> Reply {
 pub(super) fn listen(d: Arc<Desktop>) {
     std::thread::spawn(move || {
         let _ = serve(std::io::stdin().lock(), std::io::stdout().lock(), |frame| {
-            let source = d.job.lock().unwrap().service.workspace_query(frame);
-            if let Some(source) = source {
-                let result = overview::read(&d, source);
-                let mut reply = call(&mut d.job.lock().unwrap(), frame);
-                if reply.code == "ok" {
-                    match result {
-                        Ok(data) => reply.workspace = Some(data),
-                        Err(_) => reply.code = "unavailable",
-                    }
-                }
-                return reply;
-            }
-            let query = d.job.lock().unwrap().service.instance_query(frame);
-            let Some(refresh) = query else {
-                return call(&mut d.job.lock().unwrap(), frame);
-            };
-            let result = diagnostics::instances(&d, refresh);
-            let mut j = d.job.lock().unwrap();
-            let mut reply = call(&mut j, frame);
-            if reply.code == "ok" {
-                match result {
-                    Ok(value) if !value.is_null() => reply.instances = Some(value),
-                    Ok(_) => reply.code = "denied",
-                    Err(_) => reply.code = "unavailable",
-                }
-            }
-            reply
+            local_frame(&d, frame)
         });
     });
+}
+fn local_frame(d: &Desktop, frame: &[u8]) -> Reply {
+    let source = d.job.lock().unwrap().service.workspace_query(frame);
+    if let Some(source) = source {
+        let result = overview::read(d, source);
+        let mut reply = call(&mut d.job.lock().unwrap(), frame);
+        if reply.code == "ok" {
+            match result {
+                Ok(data) => reply.workspace = Some(data),
+                Err(_) => reply.code = "unavailable",
+            }
+        }
+        return reply;
+    }
+    let query = d.job.lock().unwrap().service.instance_query(frame);
+    let Some(refresh) = query else {
+        return call(&mut d.job.lock().unwrap(), frame);
+    };
+    let result = diagnostics::instances(d, refresh);
+    let mut j = d.job.lock().unwrap();
+    let mut reply = call(&mut j, frame);
+    if reply.code == "ok" {
+        match result {
+            Ok(value) if !value.is_null() => reply.instances = Some(value),
+            Ok(_) => reply.code = "denied",
+            Err(_) => reply.code = "unavailable",
+        }
+    }
+    reply
+}
+
+#[test]
+fn workspace_protocol_rechecks_authorization_and_restarts() -> wumode_core::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let d = Desktop::local(tmp.path().to_owned());
+    let request = |action: &str, epoch: u64| {
+        let input = serde_json::json!({"action":action,"epoch":epoch}).to_string();
+        let mut out = Vec::new();
+        serve(input.as_bytes(), &mut out, |frame| local_frame(&d, frame)).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out).unwrap()
+    };
+    let epoch = local_frame(&d, br#"{"action":"start"}"#).epoch;
+    let v = request("workspace_trees", epoch);
+    assert_eq!(v["code"], "ok");
+    assert_eq!(v["workspace"]["items"], serde_json::json!([]));
+    assert!(request("workspace_sessions", epoch)["workspace"].is_null());
+    d.job.lock().unwrap().paused = true;
+    assert!(request("workspace_trees", epoch)["workspace"].is_null());
+    d.job.lock().unwrap().paused = false;
+    let fresh = request("restart", epoch)["epoch"].as_u64().unwrap();
+    assert_eq!(request("workspace_hub", epoch)["code"], "stale_endpoint");
+    assert_eq!(request("workspace_trees", fresh)["code"], "ok");
+    Ok(())
 }
 #[derive(Serialize)]
 pub struct Status {

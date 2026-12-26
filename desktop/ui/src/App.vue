@@ -697,17 +697,18 @@ function trayScan() {
   if (!document.querySelector("dialog[open]")) void store.start(false, false);
 }
 onMounted(() => {
+  window.addEventListener("wumode-show-task", workspaceTask);
   window.addEventListener("offline", connectionChanged);
   window.addEventListener("online", connectionChanged);
   if (offline.value) void connectionChanged();
   document.addEventListener("visibilitychange", visibilityChanged);
   window.addEventListener("wumode-tray-scan", trayScan);
   window.addEventListener("wumode-patrol", openPatrol);
-  window.addEventListener("wumode-show-task", workspaceTask);
   void tick();
   window.addEventListener("keydown", keys);
 });
 onUnmounted(() => {
+  window.removeEventListener("wumode-show-task", workspaceTask);
   document.removeEventListener("visibilitychange", visibilityChanged);
   active = false;
   window.removeEventListener("offline", connectionChanged);
@@ -717,7 +718,6 @@ onUnmounted(() => {
   window.removeEventListener("keydown", keys);
   window.removeEventListener("wumode-tray-scan", trayScan);
   window.removeEventListener("wumode-patrol", openPatrol);
-  window.removeEventListener("wumode-show-task", workspaceTask);
 });
 </script>
 <template>

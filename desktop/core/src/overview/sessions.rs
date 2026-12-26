@@ -222,7 +222,21 @@ fn project(input: &Value, hub: bool) -> Value {
             let contact = timestamp(item, "last_contact");
             let (state, title) = hub_state(item);
             let activity = timestamp(item, "last_activity");
-            let row = json!({"ref":key,"agent":agent,"device":device,"project":name(source),
+            let labels: Vec<_> = tickets
+                .iter()
+                .map(|id| {
+                    source["keys"][*id]
+                        .as_str()
+                        .filter(|s| {
+                            !s.is_empty()
+                                && s.len() <= 64
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                        })
+                        .unwrap_or(id)
+                })
+                .collect();
+            let row = json!({"ref":key,"agent":agent,"device":device,"project":name(source),"ticketLabels":labels,
                 "projectId":project,"session":session,"child":child,"tickets":tickets,
                 "time":activity,"contact":contact,"lastTool":timestamp(item,"last_tool"),"action":action(item),
                 "expiry":timestamp(item,"expires_at"),"state":state,"title":title,"source":"Hub"});
@@ -298,7 +312,7 @@ fn project(input: &Value, hub: bool) -> Value {
     }
     let mut items = rows.into_values().collect::<Vec<_>>();
     items.sort_by_key(|row| std::cmp::Reverse(row["contact"].as_i64().unwrap_or(0)));
-    let events = items
+    let mut events = items
         .iter()
         .filter(|row| row["time"].as_i64().is_some_and(|t| t > 0))
         .map(|r| {
@@ -309,9 +323,35 @@ fn project(input: &Value, hub: bool) -> Value {
             };
             json!({"ref":r["ref"],"time":r["time"],"device":r["device"],"actor":"Agent",
             "id":format!("{}:{}",text(r,"ref"),r["time"]),"project":r["project"],
-            "title":format!("{} · {}",text(r,"agent"),action),"detail":text(r,"key")})
+            "title":format!("{} · {}",text(r,"agent"),action),"detail":r["key"].as_str().or_else(||r["ticketLabels"][0].as_str())})
         })
         .collect::<Vec<_>>();
+    for source in sources {
+        let project = name(source);
+        for change in list(source, "changes").iter().take(5) {
+            let Some(number) = change["Number"].as_u64() else {
+                continue;
+            };
+            let url = format!("https://github.com/{project}/pull/{number}");
+            let sha = text(change, "SHA");
+            let merged = timestamp(change, "Merged");
+            if merged == 0
+                || !source["github"].is_u64()
+                || change["Repo"] != source["github"]
+                || change["URL"] != url
+                || !super::github_pr(&url)
+                || sha.len() != 40
+                || !sha.bytes().all(|c| c.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            events.push(
+                json!({"project":project,"id":format!("merged/{project}/{number}"),"ref":url,
+                "title":format!("PR #{number} 已合并"),"detail":"Hub 合并记录","time":merged,
+                "actor":"未知","device":"Hub","commit":sha,"prUrl":url}),
+            );
+        }
+    }
     let notice = if !hub {
         "仅本机受托记录，尚未核对 Hub"
     } else if sources.is_empty() && partial {
@@ -345,6 +385,32 @@ mod tests {
           "agent":"codex","hubSession":SESSION,"key":"DEMO-1","phase":"done","session":"PRIVATE"});
         json!({"device":DEVICE,"project":PROJECT,"repo":repo,"items":[local],"sources":[
             {"project":PROJECT,"repo":repo,"items":[stream.clone(),stream]}]})
+    }
+    #[test]
+    fn project_metadata_never_leaks_bodies_or_other_repositories() {
+        let mut sample = source();
+        let src = &mut sample["sources"][0];
+        src["keys"] = json!({(TICKET):"DEMO-1"});
+        src["github"] = json!(87);
+        let mut row = json!({"Number":19,"Repo":87,"SHA":"b".repeat(40),
+            "URL":"https://github.com/example/demo/pull/19","Merged":"2026-01-02T00:00:00Z",
+            "Data":{"Body":"PRIVATE"}});
+        src["changes"] = json!([row]);
+        row["Repo"] = json!(54);
+        src["changes"].as_array_mut().unwrap().push(row);
+        let result = project(&sample, true);
+        assert_eq!(list(&result, "events").len(), 2);
+        assert_eq!(
+            result["events"][1]["prUrl"],
+            "https://github.com/example/demo/pull/19"
+        );
+        assert!(!result.to_string().contains("PRIVATE"));
+        assert!(
+            result["items"][0]["ticketLabels"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("DEMO-1"))
+        );
     }
     #[test]
     fn exact_binding_joins_while_children_no_ticket_and_weak_links_remain_separate() {
