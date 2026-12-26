@@ -1174,7 +1174,7 @@ fn checkout_case(
 ) -> wumode_core::Result<()> {
     use std::{
         fs,
-        os::windows::fs::OpenOptionsExt,
+        os::windows::{fs::OpenOptionsExt, process::CommandExt},
         time::{Duration, SystemTime},
     };
     fn age(p: &Path) -> std::io::Result<()> {
@@ -1198,6 +1198,7 @@ fn checkout_case(
     let tree = scope.join("task");
     let git = |dir: &Path, args: &[&str]| {
         let r = std::process::Command::new("git")
+            .creation_flags(0x08000000)
             .current_dir(dir)
             .env("GIT_COMMITTER_DATE", "1700000000 +0000")
             .env("GIT_AUTHOR_DATE", "1700000000 +0000")
@@ -1214,7 +1215,8 @@ fn checkout_case(
             .unwrap();
         assert!(
             r.status.success(),
-            "{args:?} {:?}",
+            "{args:?} {} {:?}",
+            r.status,
             String::from_utf8_lossy(&r.stderr)
         );
     };
