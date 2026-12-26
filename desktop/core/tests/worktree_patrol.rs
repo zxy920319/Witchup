@@ -1712,3 +1712,123 @@ fn workspace_project_sample_reports_process_without_control() {
     assert_eq!(snapshot["project"], group["id"]);
     assert!(patrol::activity(&state).unwrap().is_empty());
 }
+
+#[test]
+fn workspace_volume_review_and_explicit_cache_selection() {
+    use patrol::review::*;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
+    let (_tmp, p, _, state) = fixture();
+    let repo = &p.repo;
+    let write = |rel: &str| {
+        let path = repo.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, [7u8; 8192]).unwrap();
+        path
+    };
+    let web = repo.join("ui/.next/cache/webpack");
+    let packed = write("ui/.next/cache/webpack/client/index.pack");
+    write("ui/package.json");
+    write("ui/package-lock.json");
+    write("game/ProjectSettings/ProjectVersion.txt");
+    write("game/Packages/packages-lock.json");
+    write("game/Library/ShaderCache/0123456789abcdef.bin");
+    write(".triton/cache/0123456789abcdef0123456789abcdef/__grp__kernel.json");
+    write(".triton/cache/0123456789abcdef0123456789abcdef/kernel.ptx");
+    for path in [
+        "game/Library/ShaderCache",
+        ".triton/cache",
+        "ui/.next/cache/webpack",
+    ] {
+        old_workspace(&repo.join(path))
+    }
+    for path in [
+        "src-tauri/target/release/bundle/setup.msi",
+        "win-unpacked/resources/app.asar",
+        "test-results/result.png",
+        "docker_data.vhdx",
+        "models/a.gguf",
+        "cache.zip",
+        ".pytest_cache/CACHEDIR.TAG",
+        ".pytest_cache/config.pem",
+        ".pytest_cache/fix.patch",
+        ".pytest_cache/data.sqlite",
+    ] {
+        write(path);
+    }
+    old_workspace(&repo.join(".pytest_cache"));
+    let sparse = repo.join("disk.vhdx");
+    let f = File::create(&sparse).unwrap();
+    let mut returned = 0;
+    assert_ne!(
+        unsafe {
+            DeviceIoControl(
+                f.as_raw_handle(),
+                FSCTL_SET_SPARSE,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        },
+        0
+    );
+    f.set_len(1 << 30).unwrap();
+    drop(f);
+    fs::hard_link(repo.join("cache.zip"), repo.join("copy.zip")).unwrap();
+    let roots = [repo.clone(), repo.join("ui"), repo.clone()];
+    let scan = |execute| workspace::scan(&state, &roots, execute, || true).unwrap();
+    scan(true);
+    assert!(packed.exists());
+    let v = panel(&state).unwrap();
+    let volume = &v["storage"]["volumes"][0];
+    let kinds = &volume["categories"];
+    assert_eq!(kinds["已有归档"]["files"], 2);
+    assert_eq!(kinds["已有归档"]["logical"], 16384);
+    assert_eq!(kinds["已有归档"]["allocated"], 8192);
+    assert_eq!(volume["shared"], 8192);
+    assert_eq!(kinds["虚拟磁盘 · 单独审查"]["logical"], 1 << 30);
+    assert!(kinds["虚拟磁盘 · 单独审查"]["allocated"].as_u64().unwrap() < 1 << 30);
+    for kind in [
+        "Webpack 构建缓存",
+        "Unity 着色器缓存",
+        "Triton 编译缓存",
+        "Tauri 安装包与发布产物",
+        "Electron 安装包与发布产物",
+        "测试证据与镜像",
+        "容器存储 · 单独审查",
+        "模型与运行时文件",
+        "补丁",
+        "数据库",
+        "密钥与凭据",
+    ] {
+        assert!(kinds[kind]["files"].is_number(), "{kind} {v}");
+    }
+    assert_eq!(volume["estimate"], 4 * 8192, "{v}");
+    assert!(workspace::scan(&state, &roots, false, || false).is_err());
+    assert_eq!(panel(&state).unwrap()["storage"], v["storage"]);
+    let row = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "Webpack 构建缓存")
+        .unwrap();
+    write("ui/.next/cache/webpack/local.patch");
+    assert!(workspace::selected(&state, row, &|| true).is_err());
+    assert!(packed.exists());
+    fs::remove_file(web.join("local.patch")).unwrap();
+    old_workspace(&web);
+    scan(false);
+    let list = panel(&state).unwrap();
+    let row = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "Webpack 构建缓存")
+        .unwrap();
+    workspace::selected(&state, row, &|| true).unwrap();
+    assert!(!web.exists() && sparse.exists() && repo.join(".pytest_cache/config.pem").exists());
+    assert!(repo.join("game/Library/ShaderCache").exists());
+}

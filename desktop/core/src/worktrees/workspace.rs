@@ -8,6 +8,8 @@ pub mod budget;
 pub mod projects;
 #[path = "rust_cache.rs"]
 mod rust_cache;
+#[path = "storage.rs"]
+mod storage;
 const DAY: u64 = 86400;
 const COPY: &str = "临时项目副本";
 const BROWSER: &str = "浏览器测试环境";
@@ -83,6 +85,9 @@ fn excluded(n: &str) -> bool {
     ) || n.starts_with("rollback-")
 }
 fn kind(p: &Path, repo: &Path) -> Option<&'static str> {
+    if let Some(k) = storage::generated(p, repo) {
+        return Some(k);
+    }
     let n = name(p);
     let temp = p.strip_prefix(repo).ok()?.components().any(|c| {
         matches!(
@@ -150,6 +155,7 @@ struct Inventory {
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
     bytes: u64,
+    allocations: Vec<(u64, u64)>,
     stamp: String,
     latest: SystemTime,
     earliest_file: SystemTime,
@@ -160,6 +166,7 @@ fn inventory(root: &Path, live: &impl Fn() -> bool) -> R<Inventory> {
 fn inspect_tree(root: &Path, live: &impl Fn() -> bool, selective: bool) -> R<Inventory> {
     let mut ids = BTreeMap::new();
     let mut files = vec![];
+    let mut allocations = vec![];
     let mut dirs = vec![];
     let mut todo = vec![root.to_owned()];
     let mut bytes = 0;
@@ -183,7 +190,15 @@ fn inspect_tree(root: &Path, live: &impl Fn() -> bool, selective: bool) -> R<Inv
         // Selective Cargo cleanup handles shared files separately, including
         // retained metadata. Whole-directory cleanup must reject every alias.
         if !selective || meta.is_dir() {
-            let id = unique_id(&file(&p, false)?)?;
+            let h = file(&p, false)?;
+            let id = unique_id(&h)?;
+            if !meta.is_dir() {
+                let info = crate::scan::standard(&h).map_err(|_| "磁盘占用未知")?;
+                allocations.push((
+                    meta.len(),
+                    u64::try_from(info.AllocationSize).map_err(|_| "分配量未知")?,
+                ));
+            }
             for n in id {
                 digest.update(n.to_le_bytes());
             }
@@ -209,6 +224,7 @@ fn inspect_tree(root: &Path, live: &impl Fn() -> bool, selective: bool) -> R<Inv
         }
     }
     Ok(Inventory {
+        allocations,
         ids,
         files,
         dirs,
@@ -348,6 +364,14 @@ fn proof(repo: &Path, p: &Path, k: &str, inv: &Inventory) -> R<Vec<String>> {
     let n = name(p);
     if inv.files.is_empty() {
         return Err("空目录".into());
+    }
+    if storage::opt_in(k) {
+        return storage::proven(k, p, inv)
+            .then(Vec::new)
+            .ok_or("缓存结构不匹配".into());
+    }
+    if inv.files.iter().any(|f| storage::review_kind(f).is_some()) {
+        return Err("混有应单独审查的文件".into());
     }
     if k == COPY {
         let pointer = p.parent().unwrap().join("candidate.json");
@@ -493,7 +517,14 @@ fn remove(state: &Path, row: &Value, manual: bool, live: &impl Fn() -> bool) -> 
     if inv.latest.elapsed().unwrap_or_default() < grace {
         return Err("近期仍有工作".into());
     }
-    resources(state, &dir, live)?;
+    let check = if storage::opt_in(k) {
+        dir.ancestors()
+            .nth(if k == storage::WEB { 3 } else { 2 })
+            .ok_or("构建目录未知")?
+    } else {
+        &dir
+    };
+    resources(state, check, live)?;
     if idle(&dir, grace, 250000)?.0 != inv.bytes {
         return Err("占用或文件变化".into());
     }
@@ -594,6 +625,7 @@ fn scan_inner(
     let rules = load(&c, "p")?;
     let holds = load(&c, "h")?;
     let mut projects = projects::Index::default();
+    let mut space = storage::Index::default();
     let mut found = Vec::new();
     let mut notes = Vec::new();
     let mut visited = BTreeSet::new();
@@ -644,6 +676,7 @@ fn scan_inner(
                                 roots,
                                 true,
                                 &mut projects.shared,
+                                &mut space,
                                 &live,
                             )
                         {
@@ -664,8 +697,15 @@ fn scan_inner(
         {
             if !rules.iter().any(|r| matches(r, &dir))
                 && !roots.iter().any(|r| norm(r).starts_with(&low))
-                && let Some(row) =
-                    rust_cache::preview(repo, &dir, roots, false, &mut projects.shared, &live)
+                && let Some(row) = rust_cache::preview(
+                    repo,
+                    &dir,
+                    roots,
+                    false,
+                    &mut projects.shared,
+                    &mut space,
+                    &live,
+                )
             {
                 // A new selective policy is opt-in. Existing background grants
                 // never silently expand to these plans.
@@ -683,9 +723,15 @@ fn scan_inner(
                 continue;
             }
             if matches!(k, GO | NODE | PYTHON) {
-                if let Some(row) =
-                    rust_cache::preview(repo, &dir, roots, false, &mut projects.shared, &live)
-                {
+                if let Some(row) = rust_cache::preview(
+                    repo,
+                    &dir,
+                    roots,
+                    false,
+                    &mut projects.shared,
+                    &mut space,
+                    &live,
+                ) {
                     found.push(row);
                 }
                 continue;
@@ -714,6 +760,7 @@ fn scan_inner(
             let inv = match inventory(&dir, &live) {
                 Ok(inv) => inv,
                 Err(reason) => {
+                    space.partial = true;
                     if execute {
                         skipped(state, &display(&dir), &reason)?;
                     }
@@ -739,6 +786,9 @@ fn scan_inner(
                 }
                 continue;
             }
+            for (p, (logical, n)) in inv.files.iter().zip(&inv.allocations) {
+                space.observe(p, k, inv.ids[p], *logical, *n, false);
+            }
             let age = inv.latest.elapsed().unwrap_or_default().as_secs();
             if age < if k == BROWSER { 7 * DAY } else { DAY } {
                 continue;
@@ -749,6 +799,18 @@ fn scan_inner(
             let Ok(id) = key(&dir) else { continue };
             let token = hash(&json!([dir, id, k, inv.stamp]));
             let pending = !extra.is_empty();
+            if storage::opt_in(k) {
+                let root = dir
+                    .ancestors()
+                    .nth(if k == storage::WEB { 3 } else { 2 })
+                    .ok_or("未找到构建根目录")?;
+                if let Err(why) = resources(state, root, &live)
+                    .and_then(|_| idle(&dir, Duration::from_secs(DAY), 250000).map(|_| ()))
+                {
+                    notes.push(format!("{} · {why}", display(&dir)));
+                    continue;
+                }
+            }
             let reason = if pending {
                 "存在未匹配的本地内容，请确认是否保留"
             } else if k == COPY {
@@ -759,7 +821,12 @@ fn scan_inner(
                 "可再生缓存已闲置 24 小时"
             };
             let mut row = json!({"kind":k,"path":display(&dir),"repo":display(repo),"head":"","branch":name(&dir),"target":"","reason":reason,"key":id,"token":token,"pending":pending,"eligible":!pending,"reviewPaths":extra.iter().take(6).collect::<Vec<_>>(),"facts":{"files":inv.files.len(),"bytes":inv.bytes,"stamp":inv.stamp,"types":[]}});
-            if execute && !pending && !holds.contains(&row["token"]) {
+            row["facts"]["estimate"] = json!(if pending {
+                0
+            } else {
+                inv.allocations.iter().map(|(_, n)| n).sum::<u64>()
+            });
+            if execute && !storage::opt_in(k) && !pending && !holds.contains(&row["token"]) {
                 match remove(state, &row, false, &live) {
                     Ok(()) => {
                         notes.push(format!("{} · 已移除，{}", display(&dir), k));
@@ -780,11 +847,25 @@ fn scan_inner(
             projects.partial = true;
             continue;
         };
-        for e in children.flatten() {
-            if !e.file_type().is_ok_and(|m| m.is_dir()) {
+        for (i, entry) in children.enumerate() {
+            if i % 512 == 0 && !live() {
+                return Err("已暂停".into());
+            }
+            let Ok(e) = entry else {
+                space.partial = true;
+                continue;
+            };
+            let Ok(ty) = e.file_type() else {
+                space.partial = true;
+                continue;
+            };
+            let p = e.path();
+            if !ty.is_dir() {
+                if ty.is_file() {
+                    space.standalone(&p)
+                }
                 continue;
             }
-            let p = e.path();
             if name(&dir) == "node_modules" && !name(&p).starts_with(".vit") {
                 continue;
             }
@@ -823,6 +904,7 @@ fn scan_inner(
             row["held"] = json!(true);
         }
     }
+    let projects_partial = projects.partial;
     let mut groups = projects.build(roots, &data, &found, &live)?;
     projects::enrich(state, &mut groups, &live)?;
     if !live() {
@@ -831,6 +913,8 @@ fn scan_inner(
     // One atomic snapshot, split below the per-record DPAPI limit.
     let tx = c.unchecked_transaction()?;
     projects::commit(&tx, groups, roots)?;
+    space.partial |= projects_partial;
+    save(&tx, "volumes", &space.snapshot(&found))?;
     tx.execute("DELETE FROM tree_review WHERE k LIKE 'workspace%'", [])?;
     for (i, chunk) in found.chunks(16).enumerate() {
         save(&tx, &format!("workspace{i}"), &json!(chunk))?;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StorageReview, { type StorageReport } from "./StorageReview.vue";
 import ProjectInsights, { type Project } from "./ProjectInsights.vue";
 import Feedback from "./Feedback.vue";
 import StatusToast from "./StatusToast.vue";
@@ -73,6 +74,7 @@ type Budget = {
   limits?: { cap: number; reserve: number; hours: number; automatic: boolean };
 };
 type Panel = {
+  storage?: StorageReport;
   projects?: Project[];
   budgets?: Budget[];
   scheduled?: boolean;
@@ -1450,6 +1452,7 @@ onMounted(() => {
 
       <!-- 可以清理 -->
       <template v-else-if="tab === '可以清理'">
+        <StorageReview v-if="data.storage" :report="data.storage" :format="format" />
         <details v-if="budget" class="cache-budget">
           <summary>缓存预算与试算<span v-if="alerts"> · {{ alerts }} 个项目触发提醒</span></summary>
           <form @submit.prevent="saveBudget">

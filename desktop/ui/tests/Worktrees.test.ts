@@ -781,3 +781,18 @@ it("keeps project resource queries read-only and ignores a late sample from the 
   expect(w.get(".insights input[type=checkbox]").element).toHaveProperty("checked",false);
   w.unmount();
 });
+
+it("separates logical archive cost, shared allocation and cleanup estimates by volume", async () => {
+  const cat = { files: 2, logical: 8192, allocated: 4096, shared: 4096, example: "D:/disk.vhdx" };
+  const volumes = [{ ...cat, drive: "D:", estimate: 0, categories: { "虚拟磁盘 · 单独审查": cat } }];
+  call.mockResolvedValueOnce({ ...data, items: [], storage: { partial: true, time: 123, volumes } });
+  const { w, click } = await screen();
+  await click("可以清理");
+  const block = w.get(".storage-review");
+  expect(block.text()).toContain("实际占用 4.0 KiB");
+  expect(block.text()).toContain("预计可释放 0 B");
+  expect(block.text()).toContain("未压缩内容估算还需 8.0 KiB");
+  expect(block.text()).toContain("统计不完整");
+  expect(block.find("input").exists()).toBe(false);
+  w.unmount();
+});

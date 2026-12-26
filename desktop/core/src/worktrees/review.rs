@@ -457,7 +457,7 @@ pub fn panel(state: &Path) -> crate::Result<Value> {
             items.push(row);
         }
     }
-    Ok(json!({"summary":load(&c,"summary")?.first(),"rules":rules,"items":items}))
+    Ok(json!({"storage":load(&c,"volumes")?.first(),"summary":load(&c,"summary")?.first(),"rules":rules,"items":items}))
 }
 pub fn current(state: &Path, token: &str) -> crate::Result<Value> {
     verify(&panel(state)?, token)

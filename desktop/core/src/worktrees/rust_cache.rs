@@ -239,7 +239,7 @@ struct Plan {
     selected: Vec<(usize, [u32; 3])>,
     retained: usize,
 }
-fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
+fn plan(dir: &Path, live: &impl Fn() -> bool, mut space: Option<&mut storage::Index>) -> R<Plan> {
     let (project, profile) = layout(dir).ok_or("缺少 Cargo 标记")?;
     let mut inv = inspect_tree(dir, live, true)?;
     let incremental = name(dir) == "incremental";
@@ -267,6 +267,13 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
     // A changed or unsupported lockfile invalidates the entire selection.
     // The local inventory is still useful for per-project capacity trends.
     let candidates = dependencies::candidates(dir, &inv, &mut seal).unwrap_or_default();
+    let label = if family(dir) == RUST && ordinary(&project.join("tauri.conf.json")) {
+        "Tauri 构建缓存"
+    } else if incremental {
+        "Rust 增量缓存"
+    } else {
+        family(dir)
+    };
     let mut measured = Vec::new();
     let mut aliases = BTreeMap::new();
     let (mut single, mut shared) = (0, 0);
@@ -284,6 +291,9 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
         seal.update(info.NumberOfLinks.to_le_bytes());
         seal.update(allocated.to_le_bytes());
         let unique = info.NumberOfLinks == 1;
+        if let Some(index) = space.as_deref_mut() {
+            index.observe(p, label, id, info.EndOfFile as u64, allocated, !unique);
+        }
         if unique {
             single += allocated
         } else {
@@ -307,7 +317,9 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
     inv.stamp = format!("{:x}", seal.finalize());
     let mut selected = vec![];
     let (mut estimate, mut logical) = (0, 0);
-    if family(dir) != NODE || shared == 0 {
+    if family(dir) != NODE
+        || shared == 0 && !inv.files.iter().any(|p| storage::review_kind(p).is_some())
+    {
         for i in candidates {
             let (id, allocation, len, unique) = measured[i];
             if unique {
@@ -486,6 +498,7 @@ pub(super) fn preview(
     roots: &[PathBuf],
     moved: bool,
     shared: &mut BTreeMap<[u32; 3], u64>,
+    space: &mut storage::Index,
     live: &impl Fn() -> bool,
 ) -> Option<Value> {
     let _pins = crate::scan::local_directory(dir).ok()?;
@@ -506,7 +519,8 @@ pub(super) fn preview(
     };
     let mut row = json!({"kind":kind,"path":display(dir),"repo":display(repo),"head":"","branch":label,"target":"","key":id,
         "pending":false,"eligible":false,"cache":true,"moved":moved,"repoKey":key(repo).ok(),"project":display(project),"reason":why,"token":hash(&json!([dir,id,"blocked"]))});
-    let Ok(p) = plan(dir, live) else {
+    let Ok(p) = plan(dir, live, Some(space)) else {
+        space.partial = true;
         row["reason"] = json!(why.unwrap_or_else(|| "含链接、文件占用或统计不完整，已保留".into()));
         return Some(row);
     };
@@ -615,7 +629,7 @@ pub(super) fn remove(
             }
         }
     }
-    let planned = plan(&dir, live)?;
+    let planned = plan(&dir, live, None)?;
     let token = hash(&json!([
         dir,
         key(&dir)?,
@@ -654,7 +668,7 @@ pub(super) fn remove(
                     .open(path)?,
             );
         }
-        if plan(&dir, live)?.inv.stamp != planned.inv.stamp {
+        if plan(&dir, live, None)?.inv.stamp != planned.inv.stamp {
             return Err("还原条件已变化".into());
         }
     }
@@ -781,6 +795,7 @@ fn rust_cache_never_follows_a_junction() -> crate::Result<()> {
             &[],
             true,
             &mut BTreeMap::new(),
+            &mut storage::Index::default(),
             &|| true
         )
         .is_none()
