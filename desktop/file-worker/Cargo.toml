@@ -1,6 +1,6 @@
 [package]
 name = "wumode-file-worker"
-version = "0.1.50"
+version = "0.1.53"
 edition = "2024"
 publish = false
 

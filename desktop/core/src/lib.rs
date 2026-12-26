@@ -32,6 +32,7 @@ pub use scan::skill_roots;
 pub use scan::{agent_usage, Grant, Image, scan, scan_measured, scan_reconciled};
 pub use scan::{duplicates, cache, cleanup, edits, mft, observer, projects, saved};
 pub use store::{
+    InventoryCleanup, recover_for_startup,
     combined, Folder, Item, SpaceEntry, Summary, folders, history, history_page, scoped_page, model_page, page, recover,
     selected_page, space_page, space_query, map_file, directory_changes, growing_files,
 };

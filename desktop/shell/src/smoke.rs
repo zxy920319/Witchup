@@ -33,7 +33,7 @@ pub fn directory(tmp: &tempfile::TempDir) -> wumode_core::Result<std::path::Path
     let dir = std::env::temp_dir().join(format!("witchup-smoke-{id}"));
     if std::env::args_os().any(|a| a == "--desktop-proposal") {
         std::fs::create_dir(&dir)?;
-    } else if !std::env::args_os().any(|a| a == "--restore-test")
+    } else if !std::env::args_os().any(|a| a == "--restore-test" || a == "--startup-timing")
         || !dir.join("wumode.db").is_file()
     {
         return Err("missing smoke database".into());
@@ -846,6 +846,32 @@ fn exercise(app: &AppHandle, tmp: &tempfile::TempDir) -> wumode_core::Result<i32
     let Some(w) = app.get_webview_window("main") else {
         return Ok(73);
     };
+    if std::env::args_os().skip(1).eq(["--startup-timing"]) {
+        // A visible, focusable control and a renderer round trip after snapshot().
+        // Measuring process creation or an HWND alone would count a frozen window.
+        if !until(|| {
+            let _ = w.eval(r#"requestAnimationFrame(() => {
+                const button = document.querySelector('.wu-rail [data-files]');
+                if (!button?.getClientRects().length || document.hidden) return;
+                button.focus();
+                if (document.activeElement === button) location.hash = 'startup-ready';
+            })"#);
+            w.url().is_ok_and(|s| s.fragment() == Some("startup-ready"))
+        }) {
+            return Ok(165);
+        }
+        let state = app.state::<Arc<Desktop>>();
+        std::fs::File::create_new(state.dir.join("startup.ready"))?;
+        // Let the harness check retention before the isolated process exits.
+        let start = Instant::now();
+        while !state.dir.join("startup.checked").exists() {
+            if start.elapsed() > Duration::from_secs(300) {
+                return Ok(166);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        return Ok(0);
+    }
     if std::env::args_os().skip(1).eq(["--patrol-smoke"]) {
         let d=app.state::<Arc<Desktop>>();
         if d.dir != tmp.path().join("state"){return Ok(164)}

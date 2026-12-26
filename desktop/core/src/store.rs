@@ -271,6 +271,14 @@ pub fn history(dir: &Path) -> Result<Vec<Summary>> {
 }
 /// Run once, after acquiring the single-instance lock. Never relaunch old work.
 pub fn recover(dir: &Path) -> Result<()> {
+    let mut cleanup = recover_for_startup(dir)?;
+    while cleanup.step()? {}
+    Ok(())
+}
+
+/// Repair interrupted work and invalidate expired snapshots before publishing
+/// history. The caller can reclaim the now-unreachable rows off the UI thread.
+pub fn recover_for_startup(dir: &Path) -> Result<InventoryCleanup> {
     crate::names::migrate_app_data(dir)?;
     crate::coordinator::Ledger::open(dir)?.interrupt_unfinished()?;
     let c = control(dir)?;
@@ -307,14 +315,19 @@ pub fn recover(dir: &Path) -> Result<()> {
     }
     tx.execute("INSERT OR IGNORE INTO keep VALUES(?),(?)", [last, partial])?;
     for id in retained {tx.execute("INSERT OR IGNORE INTO keep VALUES(?)",[id])?;}
-    prune_runs(&tx)?;
+    let runs = retire_runs(&tx)?;
     tx.commit()?;
-    Ok(())
+    if !runs.is_empty() {
+        // Keep the random index pages hot across batches. Limit this extra
+        // cache and the less frequent WAL checkpoints to the cleanup connection.
+        idx.execute_batch("PRAGMA cache_size=-32768; PRAGMA wal_autocheckpoint=8192;")?;
+    }
+    Ok(InventoryCleanup { db: idx, runs })
 }
 // A NOT IN on entries visits every file on the UI thread, even on a clean
 // restart. Seek directly to each next run using the (run, path) index.
 // Include unpublished runs: an interrupted scan may have no checkpoint.
-fn prune_runs(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+fn retire_runs(tx: &rusqlite::Transaction<'_>) -> Result<Vec<i64>> {
     let mut runs = tx.prepare(
         "WITH RECURSIVE runs(id) AS (
            SELECT min(run) FROM entries
@@ -326,13 +339,119 @@ fn prune_runs(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     let stale = runs
         .query_map([], |r| r.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for id in stale {
-        tx.execute("DELETE FROM entries WHERE run=?", [id])?;
-    }
+    // Hide expired snapshots atomically. Partial reclamation must never expose
+    // an incomplete file list, even after shutdown in the middle of a batch.
     tx.execute(
         "DELETE FROM checkpoint WHERE run NOT IN (SELECT id FROM keep)",
         [],
     )?;
+    Ok(stale)
+}
+
+/// A fixed set of run IDs captured before accepting new scans. Never run a
+/// fresh "not in keep" query once the desktop can publish new checkpoints.
+pub struct InventoryCleanup {
+    db: Connection,
+    runs: Vec<i64>,
+}
+
+impl InventoryCleanup {
+    pub fn pending(&self) -> bool {
+        !self.runs.is_empty()
+    }
+
+    /// One short, independently committed write. On restart retire_runs also
+    /// finds unfinished runs without a checkpoint. Preserve newly published
+    /// checkpoints even if a restored control DB reused a scan ID.
+    pub fn step(&mut self) -> Result<bool> {
+        const BATCH: usize = 4096;
+        let Some(&id) = self.runs.last() else {
+            return Ok(false);
+        };
+        let removed = self.db.execute(
+            "DELETE FROM entries WHERE rowid IN (
+                SELECT rowid FROM entries WHERE run=?1
+                AND NOT EXISTS (SELECT 1 FROM checkpoint WHERE run=?1)
+                LIMIT ?2
+            )",
+            params![id, BATCH],
+        )?;
+        if removed < BATCH {
+            self.runs.pop();
+        }
+        Ok(self.pending())
+    }
+}
+
+#[test]
+fn startup_cleanup_yields_to_new_scans_and_resumes_after_interruption() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let control = control(dir)?;
+    control.execute_batch(
+        "INSERT INTO scans(id,status,files,bytes)
+         VALUES(1,'complete',10000,10000),(2,'complete',1,42),(3,'running',0,0);",
+    )?;
+    let mut db = inventory(dir)?;
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+         INSERT INTO entries(run,path,bytes) SELECT 1,i,1 FROM n;
+         INSERT INTO locations SELECT run,rowid,x'01','old' FROM entries;
+         INSERT INTO entries(run,path,bytes) VALUES(2,'retained',42);
+         INSERT INTO checkpoint VALUES(1,10000,10000),(2,1,42);",
+    )?;
+    let mut cleanup = recover_for_startup(dir)?;
+    let rows = history(dir)?;
+    assert_eq!(rows[0].status, "interrupted");
+    assert!(rows[1].available);
+    assert!(!rows[2].available);
+    let remaining = |db: &Connection| {
+        db.query_row("SELECT count(*) FROM entries WHERE run=1", [], |r| r.get::<_, i64>(0))
+    };
+    assert_eq!(remaining(&db)?, 10000);
+    assert!(cleanup.step()?);
+    assert!((1..10000).contains(&remaining(&db)?));
+
+    // A real foreground writer can publish between batches. Its run is
+    // absent from the startup keep table and must still survive cleanup.
+    let writer = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    writer.execute_batch(
+        "INSERT INTO entries(run,path,bytes) VALUES(4,'new',27);
+         INSERT INTO checkpoint VALUES(4,1,27);",
+    )?;
+    writer.commit()?;
+    control.execute_batch(
+        "INSERT INTO scans(id,status,files,bytes) VALUES(4,'partial',1,27);",
+    )?;
+    assert!(cleanup.step()?);
+    drop(cleanup);
+    recover(dir)?;
+    assert_eq!(remaining(&db)?, 0);
+    assert_eq!(db.query_row("SELECT count(*) FROM locations", [], |r| r.get::<_, i64>(0))?, 0);
+    let rows = history(dir)?;
+    assert!(rows.iter().filter(|s| s.available).map(|s| s.id).eq([4, 2]));
+    assert!(!recover_for_startup(dir)?.pending());
+    Ok(())
+}
+
+#[test]
+fn startup_failed_batch_rolls_back_and_retries_without_touching_a_republished_run() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let db = inventory(dir)?;
+    db.execute_batch(
+        "INSERT INTO entries(run,path) VALUES(1,'one'),(2,'two'),(2,'three');
+         CREATE TRIGGER fail_batch BEFORE DELETE ON entries WHEN OLD.path='three'
+         BEGIN SELECT RAISE(ABORT,'simulated I/O failure'); END;",
+    )?;
+    let mut cleanup = recover_for_startup(dir)?;
+    assert!(cleanup.step().is_err());
+    assert!(cleanup.pending());
+    assert_eq!(db.query_row("SELECT count(*) FROM entries", [], |r| r.get::<_, i64>(0))?, 3);
+    db.execute_batch("DROP TRIGGER fail_batch; INSERT INTO checkpoint VALUES(1,1,0);")?;
+    while cleanup.step()? {}
+    assert_eq!(db.query_row("SELECT path FROM entries", [], |r| r.get::<_, String>(0))?, "one");
+    assert_eq!(db.query_row("SELECT run FROM checkpoint", [], |r| r.get::<_, i64>(0))?, 1);
     Ok(())
 }
 
@@ -347,8 +466,15 @@ fn startup_prunes_only_stale_runs() -> Result<()> {
         INSERT INTO entries(run,path) VALUES(1,'old'),(2,'a'),(2,'b'),(5,'unfinished'),(9,'new');
         INSERT INTO checkpoint(run) VALUES(1),(2),(7),(9);",
     )?;
+    tx.commit()?;
     for _ in 0..2 {
-        prune_runs(&tx)?;
+        let tx = db.transaction()?;
+        let runs = retire_runs(&tx)?;
+        tx.commit()?;
+        let mut cleanup = InventoryCleanup { db, runs };
+        while cleanup.step()? {}
+        db = cleanup.db;
+        let tx = &db;
         assert_eq!(
             tx.query_row("SELECT count(*) FROM entries", [], |r| r.get::<_, i64>(0))?,
             3

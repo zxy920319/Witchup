@@ -1233,7 +1233,9 @@ fn run_scan(
             Some(launch()?)
         };
         let mut idx = inventory(dir)?;
-        let tx = idx.transaction()?;
+        // Take the writer slot before reading a baseline. Otherwise a cleanup
+        // commit between the first read and write can cause SQLITE_BUSY_SNAPSHOT.
+        let tx = idx.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut summary = Summary {
             id,
             status: "running".into(),
