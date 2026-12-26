@@ -221,16 +221,9 @@ struct Plan {
     selected: Vec<(usize, [u32; 3])>,
     retained: usize,
 }
-fn identity(h: &File) -> R<[u32; 3]> {
-    let mut i = BY_HANDLE_FILE_INFORMATION::default();
-    if unsafe { GetFileInformationByHandle(h.as_raw_handle() as _, &mut i) } == 0 {
-        return Err("文件身份未知".into());
-    }
-    Ok([i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow])
-}
 fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
     let (project, profile) = layout(dir).ok_or("缺少 Cargo 标记")?;
-    let mut inv = inventory(dir, live)?;
+    let mut inv = inspect_tree(dir, live, true)?;
     let incremental = name(dir) == "incremental";
     let mut units = BTreeMap::new();
     let mut seal = Sha256::new();
@@ -669,7 +662,7 @@ pub(super) fn remove(
     if git_clean(&repo, &dir, roots, moved)? != binding {
         return Err("Git 登记已变化".into());
     }
-    if !live() || inventory(&dir, live)?.stamp != planned.base_stamp {
+    if !live() || inspect_tree(&dir, live, true)?.stamp != planned.base_stamp {
         return Err("目录变化或已暂停".into());
     }
     let c = removals(state)?;

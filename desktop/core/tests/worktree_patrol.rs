@@ -774,6 +774,77 @@ fn old_workspace(p: &Path) {
         .unwrap();
 }
 #[test]
+fn workspace_rejects_replaced_shared_and_busy_files() {
+    for (folder, filename) in [
+        (".pytest_cache", "CACHEDIR.TAG"),
+        ("__pycache__", "data.cpython-312.pyc"),
+    ] {
+        use patrol::review::*;
+        let (tmp, p, _, state) = fixture();
+        fs::write(p.repo.join("data.py"), "pass").unwrap();
+        let dir = p.repo.join(folder);
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join(filename);
+        fs::write(&file, "first").unwrap();
+        old_workspace(&dir);
+        let read = || {
+            workspace::scan(&state, std::slice::from_ref(&p.repo), false, || true).unwrap();
+            panel(&state).unwrap()["items"].clone()
+        };
+        let row = read()[0].clone();
+        assert_eq!(row["eligible"], true);
+        let times = [&file, &dir].map(|p| p.metadata().unwrap().modified().unwrap());
+        fs::rename(&file, tmp.path().join("original")).unwrap();
+        fs::write(&file, "other").unwrap();
+        for (p, time) in [&file, &dir].into_iter().zip(times) {
+            File::options()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(p)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        assert!(workspace::selected(&state, &row, &|| true).is_err());
+        let row = read()[0].clone();
+        let busy = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        assert!(workspace::selected(&state, &row, &|| true).is_err());
+        drop(busy);
+        let outside = tmp.path().join("shared");
+        fs::hard_link(&file, &outside).unwrap();
+        assert!(workspace::selected(&state, &row, &|| true).is_err());
+        assert!(
+            !read()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["eligible"] == true)
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "other");
+        assert_eq!(fs::read_to_string(outside).unwrap(), "other");
+        assert!(patrol::history(&state).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn patrol_retains_shared_checkout_files() {
+    let (tmp, p, tree, state) = fixture();
+    git(&p.repo, &["merge", "--ff-only", "models"]);
+    let outside = p.repo.join("local-copy");
+    fs::hard_link(tree.join("asset.blend"), &outside).unwrap();
+    age(&tree);
+    age(&p.repo.join(".git/worktrees"));
+    let notes = patrol::run(&state, &p, tmp.path(), true, || true).unwrap();
+    assert!(tree.join("asset.blend").exists(), "{notes:?}");
+    assert_eq!(fs::read_to_string(outside).unwrap(), "fixture");
+    assert!(patrol::history(&state).unwrap().is_empty());
+}
+
+#[test]
 fn workspace_copies_caches_and_manual_decision() {
     use patrol::review::*;
     let (_tmp, p, _, state) = fixture();

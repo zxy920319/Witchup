@@ -16,6 +16,14 @@ type Profile = {
   };
   revision: number;
   invalid: boolean;
+  last_call?: {
+    protocol: string;
+    revision: number;
+    version: string;
+    model: string | null;
+    recorded_at: number;
+    outcome: string;
+  } | null;
 };
 const saved = ref<Partial<Record<Use, Profile>>>({});
 const rows = [
@@ -177,9 +185,41 @@ function supportsReview(m: Model) {
       /^http:\/\/(127\.0\.0\.1|localhost)([:/]|$)/.test(m.endpoint))
   );
 }
-function purposeInfo(p: Use) {
+function effective(p: Use) {
   const own = saved.value[p];
-  const profile = own?.invalid || own?.preference ? own : saved.value.default;
+  return own?.invalid || own?.preference ? own : saved.value.default;
+}
+const callResults: Record<string, string> = {
+  success: "上次调用成功",
+  login: "上次登录验证失败，请重新登录",
+  length: "上次输入超限，请精简内容",
+  format: "上次回复格式异常，请重试",
+  interrupted: "上次调用中断，请核对授权和连接",
+  delivery: "上次报告未确认送达，请到 Hub 核对",
+  failed: "上次调用失败，请检查服务",
+  unconfirmed: "最近一次调用尚未确认完成",
+};
+function callHistory(p: Use) {
+  const call = saved.value[p]?.last_call;
+  const profile = effective(p);
+  if (
+    !call ||
+    !profile?.preference ||
+    call.protocol !== profile.preference.protocol ||
+    call.revision !== profile.revision ||
+    !native.get(call.protocol)?.ready.value
+  )
+    return "";
+  const time = new Date(call.recorded_at * 1000).toLocaleString("zh-CN");
+  return [
+    callResults[call.outcome] || callResults.unconfirmed,
+    time,
+    "CLI " + call.version,
+    call.model ?? "命令行默认模型（具体型号未上报）",
+  ].join(" · ");
+}
+function purposeInfo(p: Use) {
+  const profile = effective(p);
   if (profile?.invalid) return "配置无效，请重新选择。";
   const model = profile?.preference;
   if (!model) return "尚未选择模型";
@@ -385,6 +425,9 @@ async function choose(p: Use, source: string) {
         <b>{{ r.label }}</b>
         <p v-if="r.id === 'explain'">解释 CPU 采样和空间地图中的文件、目录</p>
         <p :data-purpose="r.id">{{ purposeInfo(r.id) }}</p>
+        <p v-if="callHistory(r.id)" class="wu-muted" :data-last-call="r.id">
+          {{ callHistory(r.id) }}
+        </p>
       </div>
       <select
         :aria-label="r.label"

@@ -15,6 +15,38 @@ const PYTHON: &str = "Python 字节码";
 const NODE: &str = "npm 依赖";
 const TOOL: &str = "开发工具缓存";
 
+#[test]
+fn nested_junction_and_primary_alias_never_authorize_cleanup() -> crate::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let repo = tmp.path().join("primary");
+    let cache = repo.join("__pycache__");
+    fs::create_dir_all(cache.join("inner"))?;
+    let outside = repo.join("protected");
+    fs::write(&outside, "keep")?;
+    let alias = tmp.path().join("alias");
+    crate::file_checks::junction(&alias, &repo)?;
+    assert!(checked_dir(&alias.join("__pycache__")).is_err());
+    crate::file_checks::junction(&cache.join("inner/other"), &repo)?;
+    assert!(inventory(&cache, &|| true).is_err());
+    assert!(idle(&cache, Duration::ZERO, 100).is_err());
+    assert_eq!(fs::read_to_string(outside)?, "keep");
+    Ok(())
+}
+
+#[test]
+fn nested_symlink_is_never_followed() -> crate::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cache = tmp.path().join("__pycache__");
+    fs::create_dir(&cache)?;
+    let outside = tmp.path().join("protected");
+    fs::write(&outside, "keep")?;
+    std::os::windows::fs::symlink_file(&outside, cache.join("other.pyc"))?;
+    assert!(inventory(&cache, &|| true).is_err());
+    assert!(idle(&cache, Duration::ZERO, 100).is_err());
+    assert_eq!(fs::read_to_string(outside)?, "keep");
+    Ok(())
+}
+
 fn name(p: &Path) -> &str {
     p.file_name().and_then(|x| x.to_str()).unwrap_or("")
 }
@@ -112,6 +144,7 @@ fn kind(p: &Path, repo: &Path) -> Option<&'static str> {
     None
 }
 struct Inventory {
+    ids: BTreeMap<PathBuf, [u32; 3]>,
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
     bytes: u64,
@@ -119,6 +152,10 @@ struct Inventory {
     latest: SystemTime,
 }
 fn inventory(root: &Path, live: &impl Fn() -> bool) -> R<Inventory> {
+    inspect_tree(root, live, false)
+}
+fn inspect_tree(root: &Path, live: &impl Fn() -> bool, selective: bool) -> R<Inventory> {
+    let mut ids = BTreeMap::new();
     let mut files = vec![];
     let mut dirs = vec![];
     let mut todo = vec![root.to_owned()];
@@ -139,6 +176,15 @@ fn inventory(root: &Path, live: &impl Fn() -> bool) -> R<Inventory> {
         {
             return Err("含链接或嵌套仓库".into());
         }
+        // Selective Cargo cleanup handles shared files separately, including
+        // retained metadata. Whole-directory cleanup must reject every alias.
+        if !selective || meta.is_dir() {
+            let id = unique_id(&file(&p, false)?)?;
+            for n in id {
+                digest.update(n.to_le_bytes());
+            }
+            ids.insert(p.clone(), id);
+        }
         latest = latest.max(meta.modified().map_err(|_| "时间未知")?);
         digest.update(p.to_str().ok_or("路径不可读")?.as_bytes());
         digest.update(meta.last_write_time().to_le_bytes());
@@ -158,6 +204,7 @@ fn inventory(root: &Path, live: &impl Fn() -> bool) -> R<Inventory> {
         }
     }
     Ok(Inventory {
+        ids,
         files,
         dirs,
         bytes,
@@ -406,12 +453,17 @@ pub fn selected_scoped(
     if row["cache"] == true {
         return rust_cache::remove(state, row, scope, live);
     }
+    if !checked_dir(Path::new(row["repo"].as_str().ok_or("项目失效")?))?
+        .starts_with(checked_dir(scope)?)
+    {
+        return Err("授权范围已变化".into());
+    }
     remove(state, row, false, live)
 }
 fn remove(state: &Path, row: &Value, manual: bool, live: &impl Fn() -> bool) -> crate::Result<()> {
     let raw = row["path"].as_str().ok_or("目录失效")?;
-    let dir = real(Path::new(raw))?;
-    let repo = real(Path::new(row["repo"].as_str().ok_or("项目失效")?))?;
+    let dir = checked_dir(Path::new(raw))?;
+    let repo = checked_dir(Path::new(row["repo"].as_str().ok_or("项目失效")?))?;
     let _parents = crate::scan::local_directory(dir.parent().ok_or("无父目录")?)?;
     let k = row["kind"].as_str().ok_or("类型失效")?;
     if !dir.starts_with(&repo)
@@ -436,7 +488,7 @@ fn remove(state: &Path, row: &Value, manual: bool, live: &impl Fn() -> bool) -> 
         return Err("近期仍有工作".into());
     }
     resources(state, &dir, live)?;
-    if idle(&dir, &dir, grace, &mut 250000)? != inv.bytes {
+    if idle(&dir, grace, 250000)?.0 != inv.bytes {
         return Err("占用或文件变化".into());
     }
     let _mutation = MUTATION.lock().map_err(|_| "保护不可用")?;
@@ -469,7 +521,10 @@ fn remove(state: &Path, row: &Value, manual: bool, live: &impl Fn() -> bool) -> 
         let _pins = crate::scan::local_directory(p.parent().ok_or("父目录未知")?)?;
         let h = file(p, true)?;
         let m = h.metadata()?;
-        if m.is_dir() != (i >= inv.files.len()) || !m.is_dir() && m.modified()? > inv.latest {
+        if inv.ids.get(p) != Some(&unique_id(&h)?)
+            || m.is_dir() != (i >= inv.files.len())
+            || !m.is_dir() && m.modified()? > inv.latest
+        {
             return Err("文件已变化".into());
         }
         let info = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -542,7 +597,7 @@ pub fn scan(
     let mut sorted = roots.to_vec();
     sorted.sort_by_key(|r| std::cmp::Reverse(r.components().count()));
     for r in sorted {
-        let r = real(&r)?;
+        let r = checked_dir(&r)?;
         todo.push((r, None::<PathBuf>))
     }
     let mut index = BTreeMap::<PathBuf, Vec<String>>::new();
@@ -641,8 +696,15 @@ pub fn scan(
             {
                 continue;
             }
-            let Ok(inv) = inventory(&dir, &live) else {
-                continue;
+            let inv = match inventory(&dir, &live) {
+                Ok(inv) => inv,
+                Err(reason) => {
+                    if execute {
+                        skipped(state, &display(&dir), &reason)?;
+                    }
+                    notes.push(format!("{} · {reason}", display(&dir)));
+                    continue;
+                }
             };
             if k == COPY
                 && inv.dirs.iter().any(|p| {
