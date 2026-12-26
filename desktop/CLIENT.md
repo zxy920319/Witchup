@@ -163,3 +163,17 @@ v1 查询携带 requestId、operationId（既有执行 ID）、expectedRevision�
 | 撤权 | `{"state":"denied"}`，清空既有检查和实例信息 |
 | 断网 | `{"state":"offline"}`，当前可用性未知 |
 | 过期 | `{"code":"HOOK_WORKING","operation":"hook","state":"unknown","observed_at":1700000000,"revision":3}`，超过 60 秒重新检查 |
+
+### 原票核对和受管开发（Hub #206 联验）
+
+在设备连接中选择「查看项目」，选定项目、操作、工具并填写原工单号。核对前先看发送范围和费用。关闭窗口后可用以下只读请求复查同一目标。把两个 ID 换为本机 `--project-status` 列表中的值。
+
+```json
+{"device":"<device>","project":"<project>","check":{"operation":"manual","tool":"other"},"task":"WI-031"}
+```
+
+- T2 只读检查。主动点击「只读核对项目」只核对项目摘要，checked 不证明票号存在或开发成功。旧 Hub 返回 copy，仅复制原票地址。两条路径都不认领、不创建工作树、不调用模型。独立 CLI 只依赖自己的账号和项目授权。
+- T3 本机接入。换设备后重新匹配仓库，授权撤回后不保留旧结果。没有 Client、只有浏览权限、工具未知时仍可复制地址、浏览获准项目和检查环境。Hook 没有事件时单独排查，不阻断手动路径。
+- T5 开发。明确选择受管开发，将上例的 operation 改为 development，tool 选已授权工具。confirm 表示可前往原票，最终由 Hub 登录用户选择同一电脑、同一工具并确认。Deck 不用设备凭据代替用户提交。手机发起同样要求电脑在线、Client 可用、目录和工具授权匹配。子进程沿用父进程选定的票和工作树。
+- 关窗重开后按同一组 ID 和工具复查。existing 时到「查看任务记录」核对 request 和 execution。unknown、pending 或中断时先核对 Hub 原票和本机回执，有问题从原执行继续，禁止自动重发。摘要或授权变化时先刷新设备与项目。changed 只说明观察到工作树变化，merged 需要已验证的 main 记录，delivered 还要求至少一个交付目标且全部完成。没有交付记录时不能由关单推断上线。
+- 隔离联验使用临时 PostgreSQL 与回环 TLS Hub。用授权前、授权后、撤权后的测试配对运行 linked_browser。把一次成功的 reserve 响应通过 stdin 交给 isolated_hub_reservation，复查再次领取为空，重开后同一回执可读。该用例使用合成代码变更，不占用真实模型额度。

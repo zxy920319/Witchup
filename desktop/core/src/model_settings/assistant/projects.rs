@@ -11,6 +11,7 @@ pub struct Query {
     pub device: Option<String>,
     pub locate: bool,
     pub choice: Option<String>,
+    pub task: Option<String>,
     pub check: Option<super::readiness::Check>,
 }
 
@@ -134,8 +135,75 @@ fn list(v: &Value, name: &str) -> Vec<Value> {
         .collect()
 }
 
+fn valid_key(key: &str) -> bool {
+    key.len() <= 64
+        && key.split_once('-').is_some_and(|(prefix, n)| {
+            !prefix.is_empty()
+                && prefix
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+fn inspect(
+    dir: &Path,
+    l: &Link,
+    p: &str,
+    out: &mut Value,
+    check: &super::readiness::Check,
+    task: Option<&str>,
+) -> Result<()> {
+    out["readiness"] = super::readiness::inspect(dir, l, p, out, check)?;
+    let Some(key) = task else { return Ok(()) };
+    let url = format!("{}/app/#board?project={p}&ticket={key}", l.origin);
+    if !valid_key(key) || target(&url)? != (l.origin.clone(), p.to_owned()) {
+        return Err("target".into());
+    }
+    let mut result = match check.operation.as_str() {
+        "manual" if out["state"] == "ready" => json!({"state":"checked"}),
+        "manual" => json!({"state":"copy"}),
+        "development" if out["state"] == "ready" && out["readiness"]["state"] == "ready" => {
+            let Some(b) = l.development.as_ref().filter(|b| b.project == p) else {
+                return Err("binding".into());
+            };
+            b.inspect_ticket(dir, &l.origin, &l.device, key, &check.tool)
+                .unwrap_or_else(|_| json!({"state":"unverified"}))
+        }
+        "development" => json!({"state":"blocked"}),
+        _ => return Err("operation".into()),
+    };
+    result["url"] = json!(url);
+    result["key"] = json!(key);
+    out["task"] = result;
+    if !same_link(dir, l) {
+        *out = json!({"state":"changed"});
+    }
+    Ok(())
+}
+
+#[test]
+fn original_ticket_only() {
+    assert!(valid_key("WI-031"));
+    for key in [
+        "",
+        "WI-",
+        "WI-1&ticket=WI-2",
+        "WI-2#",
+        "A-3/",
+        "A-1\n",
+        "-3",
+    ] {
+        assert!(!valid_key(key))
+    }
+}
+
 pub fn read(dir: &Path, q: Query, pin: Option<[u8; 32]>, picked: Option<PathBuf>) -> Result<Value> {
     let check = q.check.clone();
+    if q.task.is_some() && (check.is_none() || q.device.is_none()) {
+        return Err("explicit target required".into());
+    }
     if check.is_some()
         && (q.choice.is_some() || picked.is_some() || q.locate || q.project.is_none())
     {
@@ -176,7 +244,7 @@ pub fn read(dir: &Path, q: Query, pin: Option<[u8; 32]>, picked: Option<PathBuf>
             if out["state"] == "unsupported"
                 && let Some(check) = &check
             {
-                out["readiness"] = super::readiness::inspect(dir, &l, p, &out, check)?;
+                inspect(dir, &l, p, &mut out, check, q.task.as_deref())?;
             }
             return Ok(out);
         }
@@ -194,7 +262,7 @@ pub fn read(dir: &Path, q: Query, pin: Option<[u8; 32]>, picked: Option<PathBuf>
     let Some(repo) = &s.repository else {
         out["match"] = json!("no_repository");
         if let Some(check) = &check {
-            out["readiness"] = super::readiness::inspect(dir, &l, p, &out, check)?;
+            inspect(dir, &l, p, &mut out, check, q.task.as_deref())?;
             if !same_link(dir, &l) {
                 return Ok(json!({"state":"changed"}));
             }
@@ -236,7 +304,7 @@ pub fn read(dir: &Path, q: Query, pin: Option<[u8; 32]>, picked: Option<PathBuf>
         }
     }
     if let Some(check) = &check {
-        out["readiness"] = super::readiness::inspect(dir, &l, p, &out, check)?;
+        inspect(dir, &l, p, &mut out, check, q.task.as_deref())?;
     }
     if check.is_some()
         || q.locate

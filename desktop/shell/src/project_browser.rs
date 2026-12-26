@@ -9,11 +9,12 @@ pub async fn project_browser(
     window: tauri::WebviewWindow,
     query: Query,
     pick: bool,
+    open: Option<String>,
 ) -> Result<Value, ()> {
     let visible = move || {
         window.label() == "main" && window.is_visible().unwrap_or(false) && product_enabled()
     };
-    if !visible() {
+    if !visible() || (open.is_some() && (pick || query.task.is_none() || query.check.is_none())) {
         return Err(());
     }
     let d = state.inner().clone();
@@ -37,6 +38,15 @@ pub async fn project_browser(
             return Err(());
         }
         let result = projects::read(&d.dir, query, GH_PIN, picked).map_err(|_| ())?;
+        if let Some(expected) = open {
+            let task = &result["task"];
+            if visible()
+                && matches!(expected.as_str(), "checked" | "confirm")
+                && task["state"] == expected
+            {
+                crate::overview::open_verified(task["url"].as_str().ok_or(())?)?;
+            }
+        }
         visible().then_some(result).ok_or(())
     })
     .await

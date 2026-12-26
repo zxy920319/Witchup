@@ -1,6 +1,22 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
 import { ref, onBeforeUnmount } from "vue";
+const emit = defineEmits<{ tasks: [] }>();
+const ticket = ref("");
+const phases: Record<string, string> = {
+  unknown: "执行状态待核实",
+  running: "执行中",
+  pending: "回执待同步",
+  needs_input: "等待答复",
+  review: "待审核",
+  failed: "执行失败",
+  paused: "已暂停",
+  retryable: "可手动重试",
+  stopped: "已停止",
+  done: "工单已完成",
+  waiting: "等待中",
+  merge: "等待合并",
+};
 const props = defineProps<{ device: string; origin: string; check?: string }>();
 type Check = {
   code: string;
@@ -26,6 +42,20 @@ const labels: Record<string, string> = {
 const operation = ref("manual"),
   tool = ref("codex");
 type Snapshot = {
+  task?: {
+    state: string;
+    key: string;
+    url: string;
+    merged?: boolean;
+    delivered?: boolean;
+    ticketState?: string;
+    receipt?: {
+      request?: string;
+      execution?: string;
+      phase: string;
+      changed?: boolean;
+    };
+  };
   readiness?: {
     state: string;
     next: string;
@@ -70,6 +100,8 @@ function forget() {
   clear();
   ids.value = [];
   selected.value = "";
+  ticket.value = "";
+  operation.value = "manual";
 }
 function hide() {
   if (document.hidden) forget();
@@ -80,10 +112,16 @@ onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", hide);
 });
 function resetCheck() {
-  if (data.value) data.value = { ...data.value, readiness: undefined };
+  if (data.value)
+    data.value = { ...data.value, readiness: undefined, task: undefined };
 }
 async function read(mode = "list", choice?: string) {
   const previous = data.value;
+  const target = mode === "task" || mode === "open";
+  if (mode === "list" || mode === "summary") {
+    ticket.value = "";
+    operation.value = "manual";
+  }
   clear();
   const id = seq;
   if (mode === "list") selected.value = "";
@@ -96,12 +134,14 @@ async function read(mode = "list", choice?: string) {
         project,
         locate: mode === "locate",
         choice: choice ?? null,
+        task: target ? ticket.value.trim().toUpperCase() : null,
         check:
-          mode === "check"
+          mode === "check" || target
             ? { operation: operation.value, tool: tool.value }
             : null,
       },
       pick: mode === "pick",
+      open: mode === "open" ? previous?.task?.state : null,
     });
     if (id !== seq) return;
     const value = result ?? previous;
@@ -222,6 +262,91 @@ async function read(mode = "list", choice?: string) {
           {{ data.readiness ? "重新检查" : "检查本机" }}
         </button>
       </div>
+      <template v-if="operation !== 'hook'">
+        <label
+          >原工单号
+          <input
+            v-model="ticket"
+            aria-label="原工单号"
+            maxlength="64"
+            autocomplete="off"
+            placeholder="如 WI-031"
+            @input="resetCheck"
+          />
+        </label>
+        <p>
+          {{ data.summary?.name || selected }} · {{ tool }} ·
+          {{ operation === "manual" ? "只读核对" : "准备改文件" }}
+        </p>
+        <p v-if="operation === 'manual'">
+          只向已连接的 Hub
+          核对项目。工单号用于定位，不认领、不创建工作树、不调用模型，也不计费。
+        </p>
+        <p v-else>
+          预检只查询 Hub 与本机回执。到 Hub
+          原票选同一工具并确认后，工具会在工作树改文件，工单和相关代码可能发送给工具服务商，消耗额度或产生费用。
+        </p>
+        <div class="wu-actions">
+          <button
+            class="outline"
+            :disabled="busy || !/^[A-Z0-9]+-[0-9]+$/i.test(ticket.trim())"
+            @click="read('task')"
+          >
+            {{ operation === "manual" ? "只读核对项目" : "核对原票与执行" }}
+          </button>
+          <button
+            v-if="operation === 'development'"
+            class="wu-link"
+            @click="emit('tasks')"
+          >
+            查看任务记录
+          </button>
+        </div>
+        <template v-if="data.task">
+          <strong
+            >{{ data.task.key }} ·
+            {{
+              data.task.delivered
+                ? "已交付"
+                : data.task.merged
+                  ? "已合入 main"
+                  : data.task.receipt?.changed
+                    ? "已记录代码变更"
+                    : data.task.state === "checked"
+                      ? "项目核对完成，工单内容未读取"
+                      : data.task.state === "confirm"
+                        ? "可前往 Hub 确认"
+                        : data.task.state === "existing"
+                          ? "请核对原执行或依赖"
+                          : "仅提供原票地址"
+            }}</strong
+          >
+          <p v-if="data.task.receipt">
+            {{ phases[data.task.receipt.phase] || "状态待核实" }} ·
+            {{
+              data.task.receipt.execution || "未确认执行编号"
+            }}。请在任务记录核对，勿重复派发。
+          </p>
+          <p v-if="data.task.state === 'unverified'">
+            未能核实票号、工具或授权。请到 Hub 核对后重试。
+          </p>
+          <p v-if="data.task.state === 'existing'">
+            工单状态
+            {{ data.task.ticketState }}。请到原票查看进度，页面不会自动重发。
+          </p>
+          <button
+            v-if="['checked', 'confirm'].includes(data.task.state)"
+            class="outline"
+            @click="read('open')"
+          >
+            {{
+              data.task.state === "confirm"
+                ? "去 Hub 确认派发"
+                : "在 Hub 查看原票"
+            }}
+          </button>
+        </template>
+      </template>
       <template v-if="data.readiness">
         <p role="status">
           {{ states[data.readiness.state] }} · {{ data.readiness.next }}
@@ -257,10 +382,10 @@ async function read(mode = "list", choice?: string) {
       </template>
     </div>
     <label v-if="selected && ids.includes(selected)"
-      >Hub 看板地址
+      >{{ data?.task ? "原票地址（可复制）" : "Hub 看板地址" }}
       <input
         readonly
-        :value="origin + '/app/#board?project=' + selected"
+        :value="data?.task?.url || origin + '/app/#board?project=' + selected"
         @focus="($event.target as HTMLInputElement).select()"
       />
     </label>

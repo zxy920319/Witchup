@@ -115,7 +115,7 @@ pub async fn workspace_board(
     open_verified(&url)
 }
 
-fn open_verified(url: &str) -> Result<(), ()> {
+pub(super) fn open_verified(url: &str) -> Result<(), ()> {
     let target: Vec<u16> = url.encode_utf16().chain([0]).collect();
     let result = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
