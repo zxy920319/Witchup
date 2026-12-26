@@ -114,16 +114,18 @@ fn linked_browser() -> Result<()> {
     let dir=tmp.path();
     let sealed=local_data(entropy(),&serde_json::to_vec(&link)?,true)?;
     db(dir)?.execute("INSERT INTO assistant_link VALUES(1,?)",[sealed])?;
-    let query=serde_json::from_value(json!({"project":project,"check":{"operation":"manual","tool":"other"}}))?;
+    let query=serde_json::from_value(json!({"project":project,"device":link.device,"task":"NEXT-1","check":{"operation":"manual","tool":"other"}}))?;
     let out=projects::read(dir,query,None,None)?;
     assert_eq!(out["state"],expected,"{out}");
     if expected=="ready"{
         assert_eq!(out["match"],"no_repository");
         assert_eq!(out["summary"]["name"],"Next");
+        assert_eq!(out["task"]["state"],"checked");
+        assert!(out["task"]["url"].as_str().unwrap().ends_with("&ticket=NEXT-1"));
         assert_eq!(out["readiness"]["state"],"ready");
         assert!(out["readiness"]["handoff"].as_array().is_some_and(|a|a.len()==4));
     }else{
-        assert!(out["summary"].is_null()&&out["readiness"].is_null());
+        assert!(out["summary"].is_null()&&out["readiness"].is_null()&&out["task"].is_null());
     }
     assert!(super::super::load(dir)?.unwrap().development.is_none());
     assert_eq!(CALLS.load(Ordering::Relaxed),0);

@@ -254,6 +254,7 @@ fn mobile_receipt_survives_reopen() -> Result<()> {
     };
     assert!(admit(&crate::store::control(state.path())?, &o)?);
     assert!(!admit(&crate::store::control(state.path())?, &o)?);
+    handoff::exercise(&o)?;
     assert_eq!(history(state.path(), None)?[0]["phase"], "unknown");
     let info = json!({"summary":"result","answer":"private","changes":" M test.rs"});
     crate::store::control(state.path())?.execute(
@@ -648,4 +649,13 @@ fn pr41_a3_single_rubric_still_decides() -> Result<()> {
         .unwrap();
     assert_eq!(q["text"], "使用哪个目标？");
     Ok(())
+}
+
+#[test]
+#[ignore = "explicit disposable Hub reserve response on stdin"]
+fn isolated_hub_reservation() -> Result<()> {
+    let o: Offer = serde_json::from_reader(std::io::stdin().lock())?;
+    assert_eq!(o.agent()?, "dsh");
+    assert!(uuid(&o.request) && uuid(&o.ticket) && uuid(&o.snapshot));
+    handoff::exercise(&o)
 }

@@ -541,7 +541,7 @@ onUnmounted(() => {
       }}</span>
     </div>
   </div>
-  <ProjectBrowser v-if="link?.device && !paused" :key="link.device" :device="link.device" :origin="link.origin" :check="check" />
+  <ProjectBrowser @tasks="emit('tasks')" v-if="link?.device && !paused" :key="link.device" :device="link.device" :origin="link.origin" :check="check" />
   <h2 class="wu-title">运行偏好</h2>
   <div class="wu-panel">
     <div class="wu-row">

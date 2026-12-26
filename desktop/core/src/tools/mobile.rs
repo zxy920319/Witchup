@@ -86,6 +86,7 @@ fn turn(
 
 mod delivery;
 mod history;
+pub(crate) mod handoff;
 mod instances;
 const CODEX_LIMIT: &str = "Codex 额度已耗尽，请在额度恢复后继续原任务。";
 #[cfg(test)]
@@ -373,6 +374,9 @@ impl Offer {
         Ok(&self.agent)
     }
     fn check(&self, b: &Binding, v: &Value, exec: Option<&str>) -> Result<()> {
+        Self::check_target(b, v, &self.ticket, &self.snapshot, exec)
+    }
+    fn check_target(b: &Binding, v: &Value, ticket: &str, snapshot: &str, exec: Option<&str>) -> Result<()> {
         let c = &v["context"];
         let t = &c["ticket"];
         let assigned = if let Some(e) = exec {
@@ -381,11 +385,11 @@ impl Offer {
             v["state"] == "todo"
         };
         if !assigned
-            || v["ticket_id"] != self.ticket
-            || v["snapshot_id"] != self.snapshot
+            || v["ticket_id"] != ticket
+            || v["snapshot_id"] != snapshot
             || v["device_id"] != b.device
             || t["project_id"] != b.project
-            || t["id"] != self.ticket
+            || t["id"] != ticket
             || v["context_changed"] == true
             || c["charter_changed_since_start"] == true
             || c["leaf"] != true

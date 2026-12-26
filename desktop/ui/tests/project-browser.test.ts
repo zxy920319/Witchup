@@ -92,3 +92,67 @@ it("keeps manual access usable without the Client and clears a previous tool rep
   expect(invoke).toHaveBeenCalledTimes(3);
   w.unmount();
 });
+
+it("requires a fresh user action and never resends when a receipt appears", async () => {
+  const state = {
+    state: "ready",
+    projects,
+    summary: { project_id: "alpha", name: "Team" },
+  };
+  const task = {
+    key: "WI-031",
+    url: "https://test.invalid/app/#board?project=alpha&ticket=WI-031",
+  };
+  invoke
+    .mockReset()
+    .mockResolvedValueOnce({ state: "listed", projects })
+    .mockResolvedValueOnce(state)
+    .mockResolvedValueOnce({ ...state, task: { ...task, state: "checked" } })
+    .mockResolvedValueOnce({ ...state, task: { ...task, state: "confirm" } })
+    .mockResolvedValueOnce({
+      ...state,
+      task: {
+        ...task,
+        state: "existing",
+        receipt: { phase: "review", changed: true, execution: "run1" },
+      },
+    });
+  const w = mount(ProjectBrowser, { props });
+  async function click(label: string) {
+    await w
+      .findAll("button")
+      .find((b) => b.text() === label)!
+      .trigger("click");
+    await flushPromises();
+  }
+  await click("查看项目");
+  await w.get("select").setValue("alpha");
+  await flushPromises();
+  await w.get('[aria-label="原工单号"]').setValue("wi-031");
+  expect(invoke).toHaveBeenCalledTimes(2);
+  await click("只读核对项目");
+  expect(invoke.mock.calls[2][1]).toMatchObject({
+    query: { task: "WI-031", check: { operation: "manual" } },
+    open: null,
+  });
+  expect(w.text()).toContain("工单内容未读取");
+  await w.get('[aria-label="要检查的操作"]').setValue("development");
+  expect(w.text()).toContain("产生费用");
+  expect(w.text()).not.toContain("在 Hub 查看原票");
+  await click("核对原票与执行");
+  await click("去 Hub 确认派发");
+  expect(invoke.mock.calls[4][1]).toMatchObject({
+    query: {
+      task: "WI-031",
+      check: { operation: "development", tool: "codex" },
+    },
+    open: "confirm",
+  });
+  expect(w.text()).toContain("已记录代码变更");
+  expect(w.text()).toContain("run1");
+  expect(w.text()).not.toContain("去 Hub 确认派发");
+  await click("查看任务记录");
+  expect(w.emitted("tasks")).toHaveLength(1);
+  expect(invoke).toHaveBeenCalledTimes(5);
+  w.unmount();
+});
