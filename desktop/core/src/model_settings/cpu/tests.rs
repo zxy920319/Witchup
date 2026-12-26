@@ -280,3 +280,103 @@ fn fenced_reply_and_failure_reasons() {
         Some("truncated")
     );
 }
+
+#[test]
+fn offline_native_analysis_discards_bad_and_late_results_then_recovers() -> crate::Result<()> {
+    use crate::{
+        model_settings::{calls, open},
+        tools::{
+            Tool,
+            harness::analysis_fixture::{self, Reply},
+        },
+    };
+    const OK: &str = r#"{"decision":"正常","evidence":"读数","limits":"单机","next":"观察"}"#;
+    for (tool, protocol, name) in [
+        (Tool::Dsh, Protocol::Dsh, "DeepSeek Harness (DeepSeek)"),
+        (Tool::Agy, Protocol::Agy, "Antigravity (Google)"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let preference = Preference {
+            protocol,
+            endpoint: format!("{}://local", tool.name()),
+            model: name.into(),
+            timeout_seconds: 90,
+            credential: Credential::Anonymous,
+        };
+        // Seed the isolated store without performing installation/login checks.
+        open(path)?.execute(
+            "INSERT INTO model_preferences VALUES('default',1,?)",
+            [serde_json::to_string(&preference)?],
+        )?;
+        let prompt = "本机采样包含中文、换行和引号 \"。\n".repeat(1100);
+        for (reply, cancel, error, expected) in [
+            (Reply::Answer(OK), false, None, "success"),
+            (Reply::Answer("{"), false, Some("invalid"), "format"),
+            (Reply::Answer("{}"), false, Some("fields"), "format"),
+            (
+                Reply::Closed("invalid_grant: token expired"),
+                false,
+                Some("login"),
+                "login",
+            ),
+            (
+                Reply::Stderr("connect ENETUNREACH"),
+                false,
+                Some("offline"),
+                "offline",
+            ),
+            (
+                Reply::Closed("ECONNRESET"),
+                false,
+                Some("offline"),
+                "offline",
+            ),
+            (
+                Reply::Stderr("request timed out"),
+                false,
+                Some("timeout"),
+                "timeout",
+            ),
+            (Reply::Deadline, false, Some("timeout"), "timeout"),
+            (Reply::Answer(OK), true, Some("changed"), "interrupted"),
+            (Reply::Answer(OK), false, None, "success"),
+        ] {
+            let active = Cell::new(true);
+            let approved = Cell::new(false);
+            let answer = reviewed_with(
+                path,
+                8,
+                Subject {
+                    source: Source::Home,
+                    target: id("offline-fixture"),
+                    facts: summary(&rows(), 8).unwrap(),
+                    label: "本机 CPU",
+                    question: QUESTION,
+                    prompt: prompt.clone(),
+                },
+                || effective(path, Use::Explain),
+                || active.get(),
+                |preview| {
+                    assert!(preview.ends_with(&prompt));
+                    approved.set(true);
+                    true
+                },
+                |selected, body, valid| {
+                    assert!(approved.get() && selected == protocol);
+                    assert_eq!(body, prompt);
+                    analysis_fixture::invoke(tool, body, valid, || {
+                        active.set(!cancel);
+                        reply
+                    })
+                },
+            );
+            assert_eq!(answer.err(), error);
+            let observed = calls::view(path, Use::Explain)?.last_call.unwrap();
+            assert_eq!(observed.outcome, expected);
+            assert!(observed.protocol == protocol);
+            assert!(calls::view(path, Use::TicketReview)?.last_call.is_none());
+        }
+    }
+    Ok(())
+}

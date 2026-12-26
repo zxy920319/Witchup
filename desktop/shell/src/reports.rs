@@ -711,7 +711,7 @@ fn run(
             }
         }
         Action::Export { scan } => {
-            if let Some(folder) = rfd::FileDialog::new()
+            if let Some(folder) = rfd::FileDialog::new().set_parent(w)
                 .set_title("保存汇总报告并定位")
                 .pick_folder()
                 && visible()

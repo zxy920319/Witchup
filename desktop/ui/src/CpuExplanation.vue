@@ -16,6 +16,8 @@ const errors: Record<string, string> = {
   samples: "请等到至少有 3 条有效 CPU 读数。",
   changed: "授权、配置或期限已变化，本次结果已丢弃。",
   login: "账号验证失败，请在所选命令行工具中重新登录。",
+  offline: "无法连接模型服务，请检查网络后重试。",
+  timeout: "模型响应超时，请稍后重试。",
   length: "输入超出命令行限制，请缩小分析范围。",
   credential: "请在 Windows 凭据管理器核对本用途和版本的普通凭据。",
   denied: "已取消，未发送数据。",

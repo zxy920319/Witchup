@@ -7,6 +7,19 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+// Provider details may contain paths or credentials. Only return known codes.
+pub(super) fn failure(reason: &str) -> &'static str {
+    match reason {
+        "authentication" => "login",
+        "input too large" => "length",
+        "invalid report" | "invalid content" | "unexpected fields" | "invalid answer" => "invalid",
+        "offline" => "offline",
+        "timeout" => "timeout",
+        "cancelled" => "changed",
+        _ => "provider",
+    }
+}
+
 #[derive(Serialize)]
 pub struct View {
     #[serde(flatten)]
@@ -121,7 +134,7 @@ impl<'a> Attempt<'a> {
     // remain unconfirmed, including after process exit.
     pub(super) fn finish(self, result: &str) {
         let outcome = match result {
-            "success" | "login" | "delivery" | "length" => result,
+            "success" | "login" | "delivery" | "length" | "timeout" | "offline" => result,
             "format" | "invalid" | "fields" | "truncated" => "format",
             "changed" | "interrupted" => "interrupted",
             _ => "failed",

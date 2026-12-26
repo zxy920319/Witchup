@@ -178,6 +178,28 @@ pub(super) fn reviewed(
     active: impl Fn() -> bool,
     review: impl FnOnce(&str) -> bool,
 ) -> Result<Assessment, &'static str> {
+    use crate::tools::harness;
+    reviewed_with(dir, generation, subject, resolve, active, review, |protocol, body, valid| {
+        match protocol {
+            Protocol::Codex => harness::codex_json(body, valid),
+            Protocol::Dsh => harness::dsh_json(body, valid),
+            Protocol::Agy => harness::agy_json(body, valid),
+            Protocol::Grok => harness::grok_json(body, valid),
+            Protocol::Codebuddy => harness::codebuddy_json(body, valid),
+            _ => Err("invalid native route".into()),
+        }
+    })
+}
+
+fn reviewed_with(
+    dir: &Path,
+    generation: u64,
+    subject: Subject,
+    resolve: impl Fn() -> crate::Result<(u32, super::Saved)>,
+    active: impl Fn() -> bool,
+    review: impl FnOnce(&str) -> bool,
+    invoke: impl FnOnce(Protocol, &str, &dyn Fn() -> bool) -> crate::Result<String>,
+) -> Result<Assessment, &'static str> {
     let Subject {
         source,
         target,
@@ -296,19 +318,8 @@ pub(super) fn reviewed(
                             && rev == saved.revision
                             && serde_json::to_vec(current).is_ok_and(|bytes| bytes == stamp)
                     });
-                    let text = match p.protocol {
-                        Protocol::Codex => crate::tools::harness::codex_json(&body, valid),
-                        Protocol::Dsh => crate::tools::harness::dsh_json(&body, valid),
-                        Protocol::Grok => crate::tools::harness::grok_json(&body, valid),
-                        Protocol::Codebuddy => crate::tools::harness::codebuddy_json(&body, valid),
-                        _ => crate::tools::harness::agy_json(&body, valid),
-                    }.inspect_err(|error| {
-                        failure.set(match error.to_string().as_str() {
-                            "authentication" => "login",
-                            "input too large" => "length",
-                            "invalid answer" => "invalid",
-                            _ => "provider",
-                        })
+                    let text = invoke(p.protocol, &body, &valid).inspect_err(|error| {
+                        failure.set(super::calls::failure(error.to_string().as_str()));
                     })?;
                     failure.set("invalid");
                     return Ok(parse_answer(&text).inspect_err(|e| failure.set(*e))?);
@@ -332,7 +343,15 @@ pub(super) fn reviewed(
                 Ok(answer)
             },
         )
-        .map_err(|_| if !valid() { "changed" } else { failure.get() });
+        .map_err(|_| {
+            if Instant::now() >= until && active() {
+                "timeout"
+            } else if !valid() {
+                "changed"
+            } else {
+                failure.get()
+            }
+        });
     if let Some(attempt) = attempt {
         attempt.finish(result.as_ref().map_or_else(|e| *e, |_| "success"));
     }

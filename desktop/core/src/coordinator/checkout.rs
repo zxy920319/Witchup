@@ -5,6 +5,9 @@ use crate::delegation::{Capability, Request};
 
 impl Ledger {
     pub(super) fn checkout_schema(db: &Connection) -> Result<()> {
+        let migration = (!db.table_exists(None, "cache_leases")?)
+            .then(|| db.unchecked_transaction())
+            .transpose()?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS checkout_assignments(
             execution BLOB PRIMARY KEY NOT NULL REFERENCES turns(execution),
@@ -12,12 +15,25 @@ impl Ledger {
             registered INTEGER NOT NULL DEFAULT(unixepoch()), released INTEGER);
             CREATE UNIQUE INDEX IF NOT EXISTS active_checkout ON checkout_assignments(root)
             WHERE released IS NULL;
+CREATE TABLE IF NOT EXISTS cache_leases(
+ execution BLOB PRIMARY KEY NOT NULL REFERENCES checkout_assignments(execution),
+ lease INTEGER NOT NULL, root BLOB NOT NULL, ended INTEGER);
+CREATE TRIGGER IF NOT EXISTS cache_lease_start AFTER INSERT ON checkout_assignments
+BEGIN INSERT INTO cache_leases(execution,lease,root,ended)
+ SELECT NEW.execution,lease,NEW.root,NEW.released FROM turns WHERE execution=NEW.execution; END;
+CREATE TRIGGER IF NOT EXISTS cache_lease_end AFTER UPDATE OF released ON checkout_assignments
+BEGIN UPDATE cache_leases SET ended=NEW.released WHERE execution=NEW.execution; END;
 CREATE TABLE IF NOT EXISTS tree_holds(
 root BLOB PRIMARY KEY NOT NULL, seal BLOB NOT NULL, token TEXT UNIQUE NOT NULL,phase TEXT NOT NULL,marker BLOB);
 CREATE TRIGGER IF NOT EXISTS parked_checkout BEFORE INSERT ON checkout_assignments
 WHEN EXISTS(SELECT 1 FROM tree_holds WHERE root=NEW.root)
 BEGIN SELECT RAISE(ABORT,'parked checkout'); END;",
         )?;
+        if let Some(tx) = migration {
+            db.execute_batch("INSERT OR IGNORE INTO cache_leases(execution,lease,root,ended)
+                SELECT a.execution,t.lease,a.root,a.released FROM checkout_assignments a JOIN turns t USING(execution);")?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -30,8 +46,19 @@ BEGIN SELECT RAISE(ABORT,'parked checkout'); END;",
         own_hold: bool,
     ) -> Result<()> {
         let db = Self::open(state)?;
-        let mut query = db.0.prepare(
-            "SELECT EXISTS(SELECT 1 FROM checkout_assignments WHERE root=?1 AND released IS NULL) OR
+        Self::idle_in(&db.0, parents, own_hold)
+    }
+
+    pub(crate) fn idle_in(
+        db: &Connection,
+        parents: &[std::fs::File],
+        own_hold: bool,
+    ) -> Result<()> {
+        let mut query = db.prepare(
+            "SELECT EXISTS(SELECT 1 FROM checkout_assignments a LEFT JOIN turns t ON t.execution=a.execution
+            LEFT JOIN cache_leases l ON l.execution=a.execution WHERE a.root=?1 AND
+            (a.released IS NULL OR t.lease IS NULL OR t.lease<=0 OR a.released<a.registered
+             OR l.lease IS NOT t.lease OR l.ended IS NOT a.released OR l.root IS NOT a.root)) OR
             (?2=0 AND EXISTS(SELECT 1 FROM tree_holds WHERE root=?1))",
         )?;
         for (i, parent) in parents.iter().enumerate() {
@@ -43,6 +70,36 @@ BEGIN SELECT RAISE(ABORT,'parked checkout'); END;",
             }
         }
         Ok(())
+    }
+
+    // The existing checkout log is the durable lease journal. Correlate an
+    // output with a released task only if its last write falls in the lease.
+    // Replaying on scan after a crash neither grants consent nor invents a release.
+    pub(crate) fn cache_origin(
+        &self,
+        parents: &[std::fs::File],
+        written: i64,
+    ) -> Result<Option<(String, i64, i64)>> {
+        Self::idle_in(&self.0, parents, false)?;
+        let mut q = self.0.prepare(
+            "SELECT lower(hex(a.execution)),t.lease,a.released
+            FROM checkout_assignments a JOIN turns t ON a.execution=t.execution
+            JOIN cache_leases l ON l.execution=a.execution AND l.lease=t.lease AND l.ended=a.released
+            WHERE a.root=? AND ? BETWEEN a.registered AND a.released AND t.lease>0
+            ORDER BY a.rowid DESC LIMIT 1",
+        )?;
+        for parent in parents.iter().rev() {
+            let id = crate::review::checkout_identity(parent)?;
+            if let Some(record) = q
+                .query_row(params![id, written], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()?
+            {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn released_owner(&self, root: [u8; 32]) -> Result<crate::delegation::Target> {
@@ -150,4 +207,37 @@ BEGIN SELECT RAISE(ABORT,'parked checkout'); END;",
             .optional()?
             .map(|released| if released { "released" } else { "reserved" }))
     }
+}
+
+#[test]
+fn cache_origin_replays_releases_and_blocks_uncertain_leases() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("repo");
+    std::fs::create_dir_all(root.join("target/debug"))?;
+    let pins = crate::scan::local_directory(&root.join("target/debug"))?;
+    let id = crate::review::checkout_identity(&pins[pins.len() - 3])?;
+    let ledger = Ledger::open(tmp.path())?;
+    ledger.0.execute_batch("INSERT INTO turns VALUES(x'01',x'01',zeroblob(16),x'01',x'01',x'01',12,1,'applied',NULL,NULL)")?;
+    ledger.0.execute(
+        "INSERT INTO checkout_assignments VALUES(zeroblob(16),?,x'01',x'02',100,NULL)",
+        [id],
+    )?;
+    assert!(ledger.cache_origin(&pins, 110).is_err());
+    ledger
+        .0
+        .execute("UPDATE checkout_assignments SET released=120", [])?;
+    drop(ledger);
+    let ledger = Ledger::open(tmp.path())?;
+    assert_eq!(ledger.cache_origin(&pins, 90)?, None);
+    assert_eq!(
+        ledger.cache_origin(&pins, 110)?,
+        Some(("0".repeat(32), 12, 120))
+    );
+    assert_eq!(ledger.cache_origin(&pins, 130)?, None);
+    ledger.0.execute("UPDATE turns SET lease=13", [])?;
+    assert!(ledger.cache_origin(&pins, 110).is_err());
+    ledger.0.execute("UPDATE turns SET lease=0", [])?;
+    assert!(ledger.cache_origin(&pins, 110).is_err());
+    assert!(Ledger::require_idle(tmp.path(), &pins).is_err());
+    Ok(())
 }

@@ -173,7 +173,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
             ) {
                 return Err("已取消导出".into());
             }
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = rfd::FileDialog::new().set_parent(w)
                 .set_file_name("WuMode-folders.json")
                 .add_filter("JSON", &["json"])
                 .save_file()
@@ -196,7 +196,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
         }
         Action::Import => {
             use std::io::Read;
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = rfd::FileDialog::new().set_parent(w)
                 .add_filter("JSON", &["json"])
                 .pick_file()
             else {
@@ -233,7 +233,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
             .map_err(|_| "未导入。请核对目录是否可访问、身份是否变化及 512 项上限。原范围保留。")?;
         }
         Action::Add => {
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = rfd::FileDialog::new().set_parent(w)
                 .set_title("选择常用扫描目录")
                 .pick_folder()
             else {

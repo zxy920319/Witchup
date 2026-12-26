@@ -54,7 +54,7 @@ pub async fn start_activity(
     let d = state.inner().clone();
     d.activity.stop();
     let generation = d.activity.generation.load(Ordering::Acquire);
-    let Some(folder) = rfd::AsyncFileDialog::new()
+    let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
         .set_title("选择模型所在的原扫描根目录")
         .pick_folder()
         .await

@@ -736,14 +736,20 @@ pub(crate) fn json_body(raw: &str) -> std::result::Result<&str, &'static str> {
     Ok(json)
 }
 
-fn analysis_answer(tool: Tool, bytes: &[u8], code: u32, diagnostic: Diagnostic) -> Result<String> {
-    if diagnostic == Diagnostic::Authentication {
-        return Err("authentication".into());
+fn analysis_failure(diagnostic: Diagnostic) -> &'static str {
+    match diagnostic {
+        Diagnostic::Authentication => "authentication",
+        Diagnostic::Offline => "offline",
+        Diagnostic::Timeout => "timeout",
+        _ => "provider",
     }
+}
+
+fn analysis_answer(tool: Tool, bytes: &[u8], code: u32, diagnostic: Diagnostic) -> Result<String> {
     if diagnostic != Diagnostic::None
         && !(tool == Tool::Dsh && diagnostic == Diagnostic::CatalogLoaded)
     {
-        return Err("provider".into());
+        return Err(analysis_failure(diagnostic).into());
     }
     let mut answer = None;
     let outcome = super::events::assess_message(tool, bytes, code, |raw| {
@@ -768,33 +774,56 @@ fn analysis_answer(tool: Tool, bytes: &[u8], code: u32, diagnostic: Diagnostic) 
     answer.ok_or_else(|| "invalid answer".into())
 }
 
+// Keep cancellation and transport diagnostics identical on both read-only
+// account routes. A partial write is never evidence of a complete answer.
+fn analysis_request(
+    tool: Tool,
+    prompt: &str,
+    active: &dyn Fn() -> bool,
+    run: impl FnOnce(&[u8]) -> Result<Output>,
+) -> Result<String> {
+    use super::process::{ClosedInput, Interrupted};
+    if !active() {
+        return Err("cancelled".into());
+    }
+    let input = match tool {
+        Tool::Dsh => analysis_wire(prompt)?,
+        Tool::Agy => agy_analysis_wire(prompt)?,
+        _ => return Err("unsupported analysis tool".into()),
+    };
+    let result = run(&input);
+    if !active() {
+        return Err("cancelled".into());
+    }
+    let out = match result {
+        Ok(out) => out,
+        Err(e) => {
+            if let Some(closed) = e.downcast_ref::<ClosedInput>() {
+                return Err(analysis_failure(closed.1).into());
+            }
+            if let Some(stop) = e.downcast_ref::<Interrupted>() {
+                return Err(if stop.1 { "timeout" } else { "cancelled" }.into());
+            }
+            return Err(e);
+        }
+    };
+    analysis_answer(tool, &out.stdout, out.code, out.diagnostic)
+}
+
 /// One read-only answer on the installed DSH account route. No tools, files,
 /// commands or web search are mounted; only the pinned official endpoint.
 pub(crate) fn dsh_json(prompt: &str, active: impl Fn() -> bool) -> Result<String> {
-    if !active() {
-        return Err("cancelled".into());
-    }
-    let input = analysis_wire(prompt)?;
-    let package = Package::verify(Tool::Dsh)?;
-    let mut workspace = Workspace::new()?;
-    let patch = native::overlay(false);
-    let path = workspace.dir.path().join("native.yml");
-    std::fs::write(&path, &patch)?;
-    workspace
-        ._pins
-        .file(&path, &format!("{:x}", Sha256::digest(patch.as_bytes())))?;
-    let out = workspace.run(
-        &package,
-        native::DSH_ARGS,
-        true,
-        &input,
-        |_| Ok(()),
-        &active,
-    )?;
-    if !active() {
-        return Err("cancelled".into());
-    }
-    analysis_answer(Tool::Dsh, &out.stdout, out.code, out.diagnostic)
+    analysis_request(Tool::Dsh, prompt, &active, |input| {
+        let package = Package::verify(Tool::Dsh)?;
+        let mut workspace = Workspace::new()?;
+        let patch = native::overlay(false);
+        let path = workspace.dir.path().join("native.yml");
+        std::fs::write(&path, &patch)?;
+        workspace
+            ._pins
+            .file(&path, &format!("{:x}", Sha256::digest(patch.as_bytes())))?;
+        workspace.run(&package, native::DSH_ARGS, true, input, |_| Ok(()), &active)
+    })
 }
 fn agy_analysis_wire(prompt: &str) -> Result<Vec<u8>> {
     if prompt.len() > ANALYSIS_BYTES {
@@ -1210,25 +1239,80 @@ pub(crate) fn grok_json(prompt: &str, active: impl Fn() -> bool) -> Result<Strin
 }
 /// One read-only answer on the installed Antigravity CLI route.
 pub(crate) fn agy_json(prompt: &str, active: impl Fn() -> bool) -> Result<String> {
-    if !active() {
-        return Err("cancelled".into());
-    }
-    let input = agy_analysis_wire(prompt)?;
-    let package = Package::verify(Tool::Agy)?;
-    let workspace = Workspace::new()?;
-    let out = workspace.run(
-        &package,
-        native::AGY_ARGS,
-        true,
-        &input,
-        |_| Ok(()),
-        &active,
-    )?;
-    if !active() {
-        return Err("cancelled".into());
-    }
-    analysis_answer(Tool::Agy, &out.stdout, out.code, out.diagnostic)
+    analysis_request(Tool::Agy, prompt, &active, |input| {
+        let package = Package::verify(Tool::Agy)?;
+        Workspace::new()?.run(&package, native::AGY_ARGS, true, input, |_| Ok(()), &active)
+    })
 }
+#[cfg(test)]
+pub(crate) mod analysis_fixture {
+    use super::*;
+    use crate::tools::process::{ClosedInput, Interrupted, classify};
+    use serde_json::json;
+
+    pub(super) fn stream(tool: Tool, text: &str) -> String {
+        let (init, done) = if tool == Tool::Dsh {
+            (
+                json!({"type":"session","sessionId":"a"}),
+                json!({"type":"final","sessionId":"a","text":text,"reason":{"kind":"completed"}}),
+            )
+        } else {
+            (
+                json!({"event":"init","conversation_id":"a"}),
+                json!({"event":"result","result":{"conversation_id":"a","status":"SUCCESS","num_turns":1,"response":text}}),
+            )
+        };
+        format!("{init}\n{done}\n")
+    }
+
+    pub(crate) enum Reply {
+        Answer(&'static str),
+        Closed(&'static str),
+        Stderr(&'static str),
+        Deadline,
+    }
+
+    // Only the child process is substituted. Encoding, cancellation, diagnostic
+    // classification and the native event protocol are the production paths.
+    pub(crate) fn invoke(
+        tool: Tool,
+        body: &str,
+        valid: &dyn Fn() -> bool,
+        respond: impl FnOnce() -> Reply,
+    ) -> Result<String> {
+        analysis_request(tool, body, valid, |input| {
+            assert!(match tool {
+                Tool::Dsh => analysis_input(input),
+                Tool::Agy => agy_analysis_input(input),
+                _ => false,
+            });
+            let (stdout, stderr) = match respond() {
+                Reply::Answer(text) => (stream(tool, text).into_bytes(), ""),
+                Reply::Stderr(message) => (Vec::new(), message),
+                Reply::Closed(message) => {
+                    return Err(ClosedInput(1, classify(message.as_bytes())).into());
+                }
+                Reply::Deadline => {
+                    return Err(Interrupted(
+                        wumode_file_worker::Launch { pid: 1, created: 1 },
+                        true,
+                    )
+                    .into());
+                }
+            };
+            Ok(Output {
+                agy_flags: false,
+                grok_flags: false,
+                codebuddy_flags: false,
+                code: u32::from(!stderr.is_empty()),
+                stdout,
+                diagnostics: stderr.len(),
+                diagnostic: classify(stderr.as_bytes()),
+            })
+        })
+    }
+}
+
 #[cfg(test)]
 mod agy_tests {
     use super::*;
@@ -1258,22 +1342,8 @@ mod agy_tests {
 
     #[test]
     fn cli_analysis_accepts_one_json_result_and_rejects_failed_or_ambiguous_runs() -> Result<()> {
-        use serde_json::json;
         for tool in [Tool::Dsh, Tool::Agy] {
-            let stream = |text: &str| {
-                let (init, done) = if tool == Tool::Dsh {
-                    (
-                        json!({"type":"session","sessionId":"a"}),
-                        json!({"type":"final","sessionId":"a","text":text,"reason":{"kind":"completed"}}),
-                    )
-                } else {
-                    (
-                        json!({"event":"init","conversation_id":"a"}),
-                        json!({"event":"result","result":{"conversation_id":"a","status":"SUCCESS","num_turns":1,"response":text}}),
-                    )
-                };
-                format!("{init}\n{done}\n")
-            };
+            let stream = |text| analysis_fixture::stream(tool, text);
             let good = stream("```json\n{\"说明\":\"完成\"}\n```");
             let answer = |s: &str, code, diag| analysis_answer(tool, s.as_bytes(), code, diag);
             assert_eq!(answer(&good, 0, Diagnostic::None)?, r#"{"说明":"完成"}"#);

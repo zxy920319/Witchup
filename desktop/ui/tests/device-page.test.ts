@@ -217,7 +217,8 @@ it("uses the current revision when selecting a saved model for review", async ()
     credential: "anonymous",
   };
   invoke.mockImplementation(async (op: string) =>
-    op === "ai_catalog" ? [preference] : { revision: 3, preference: null },
+    op === "ai_catalog" ? [preference] :
+      op === "model_settings_update" ? { revision: 4, preference } : { revision: 3, preference: null },
   );
   const v = mount(AiPage);
   await flushPromises();
@@ -228,6 +229,9 @@ it("uses the current revision when selecting a saved model for review", async ()
     expected: 3,
     edit: { action: "save", preference },
   });
+  const feedback = v.get('[data-purpose-feedback="ticket_review"]').text();
+  expect(feedback).toContain("配置变更前未完成的分析或审核结果将丢弃");
+  expect(feedback).toContain("尚未验证连接");
   v.unmount();
 });
 
@@ -490,5 +494,65 @@ it("does not offer pairing when the Hub cannot be reached", async () => {
   expect(v.text()).toContain("恢复后会自动重试");
   expect(v.text()).not.toContain("打开 Hub 核对");
   expect(v.text()).not.toContain("fixture");
+  v.unmount();
+});
+
+it("keeps an uncertain model save local to its purpose and reads back without rewriting", async () => {
+  deviceOnly = false;
+  invoke.mockReset().mockImplementation(async (op: string) => {
+    if (op === "ai_catalog") return [{ model: "local", endpoint: "http://127.0.0.1:8080/v1", credential: "anonymous" }];
+    if (op === "model_settings_update") return new Promise(() => {});
+    if (op === "model_settings_read") return { revision: 3, preference: null, invalid: false };
+    return false;
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const v = mount(AiPage);
+  try {
+    await flushPromises();
+    const select = v.get('[aria-label="工单审核"]');
+    await select.setValue("0");
+    const result = '[data-purpose-feedback="ticket_review"]';
+    expect(v.get(result).text()).toContain("正在保存");
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(v.get(result).text()).toContain("尚未确认");
+    expect(select.attributes("disabled")).toBeDefined();
+    await v.get(result + " button").trigger("click");
+    await flushPromises();
+    expect(v.get(result).text()).toContain("当前设置");
+    expect(select.attributes("disabled")).toBeUndefined();
+    expect(invoke.mock.calls.filter(([op]) => op === "model_settings_update")).toHaveLength(1);
+    expect(invoke).toHaveBeenLastCalledWith("model_settings_read", { purpose: "ticket_review" });
+  } finally {
+    v.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps an uncertain removal beside the model and only reads the catalog on retry", async () => {
+  deviceOnly = false;
+  const model = { model: "offline-model", endpoint: "http://127.0.0.1:8080/v1", credential: "anonymous" };
+  let writes = 0;
+  invoke.mockReset().mockImplementation(async (op: string, args: any) => {
+    if (op === "ai_catalog") {
+      if (args.remove) {
+        writes++;
+        throw new Error("offline");
+      }
+      return [model];
+    }
+    if (op === "model_settings_read") return { revision: 3, preference: null, invalid: false };
+    return false;
+  });
+  const v = mount(AiPage);
+  await flushPromises();
+  const button = v.findAll("button").find(b => b.text() === "移除")!;
+  await button.trigger("click");
+  await flushPromises();
+  expect(v.get(".removal-error").text()).toContain("尚未确认");
+  expect(button.attributes("disabled")).toBeDefined();
+  await v.get(".removal-error button").trigger("click");
+  await flushPromises();
+  expect(writes).toBe(1);
+  expect(v.find(".removal-error").exists()).toBe(false);
   v.unmount();
 });

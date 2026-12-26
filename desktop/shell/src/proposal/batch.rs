@@ -274,7 +274,7 @@ pub fn batch_action(
                     task.summary().ticket,
                     task.recipient().unwrap()
                 );
-                if rfd::MessageDialog::new()
+                if rfd::MessageDialog::new().set_parent(&window)
                     .set_title("确认任务交接")
                     .set_description(prompt)
                     .set_buttons(rfd::MessageButtons::OkCancel)
