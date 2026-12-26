@@ -169,7 +169,7 @@ pub fn observe_handoff(input: &[u8]) -> Observation {
         Err(_) => Observation::Unavailable,
     }
 }
-fn valid(s: &str) -> bool {
+pub(super) fn valid(s: &str) -> bool {
     s.len() == 36
         && s != "00000000-0000-0000-0000-000000000000"
         && s.bytes().enumerate().all(|(i, b)| {

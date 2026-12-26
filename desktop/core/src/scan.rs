@@ -748,7 +748,7 @@ impl Grant {
         }
         Ok(scope)
     }
-    fn scope(&self) -> Result<Vec<u8>> {
+    pub fn scope(&self) -> Result<Vec<u8>> {
         self.scope_for(self.pins.last().ok_or("missing scope pin")?)
     }
     fn scope_for(&self, root: &File) -> Result<Vec<u8>> {
