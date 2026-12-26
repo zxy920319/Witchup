@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
 import ProjectStar from "./ProjectStar.vue";
 import AskIcon from "./AskIcon.vue";
 import ScanHistory from "./ScanHistory.vue";
@@ -26,6 +27,7 @@ const development=useDevelopment();
 import DeskPanel from "./DeskPanel.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
+  Settings, Inbox, Keyboard, Power,
   Activity,
   Cpu,
   CopyCheck,
@@ -41,7 +43,6 @@ import {
   Square,
   FolderSearch,
   Clock3,
-  TriangleAlert,
 } from "@lucide/vue";
 import { useInventory } from "./inventory";
 import LocalMonitor from "./LocalMonitor.vue";
@@ -115,12 +116,19 @@ onUnmounted(() => {
 });
 function navigateRail(e: MouseEvent) {
   const button = (e.target as HTMLElement).closest("button");
+  // Help, inbox, saved answers and tray controls are auxiliary to the current page.
   if (
-    button &&
-    !button.hasAttribute("data-access") &&
-    !button.closest("dialog")
-  )
+    button?.matches(
+      "[data-files], [data-monitor], [data-cleanup], [data-history], [data-processes], [data-report], [data-tasks], .inv-protection",
+    )
+  ) {
+    // A rail destination starts at its heading. Dismissing settings restores the prior scroll.
+    previousScroll = 0;
     settings.value = false;
+    nextTick(() => {
+      if (window.scrollY) window.scrollTo(0, 0);
+    });
+  }
 }
 import type { Metric } from "./monitor";
 const metric = ref<Metric | "gpu" | "receive" | "send" | "read" | "write">(
@@ -341,6 +349,10 @@ async function toolsPage() {
   pane.value = "results";
   await nextTick();
   catalogPanel.value?.cachePage();
+  await nextTick();
+  const current = document.querySelector<HTMLElement>(".catalog [aria-pressed='true']");
+  current?.focus({ preventScroll: true });
+  current?.scrollIntoView?.({ block: "center" });
 }
 const rules = ref<HTMLDialogElement>();
 const rangeSearch = ref("");
@@ -554,11 +566,6 @@ async function showTasks(request?: string) {
   document.querySelector<HTMLElement>("[data-tasks]")?.focus();
 }
 function keys(e: KeyboardEvent) {
-  if (settings.value) {
-    if (e.key === "Escape" && !document.querySelector("dialog[open]"))
-      settings.value = false;
-    return;
-  }
   if (
     !panel.value?.$el.isConnected ||
     e.defaultPrevented ||
@@ -582,6 +589,10 @@ function keys(e: KeyboardEvent) {
       if (page === "access") settings.value = true;
       else panel.value?.open(page);
     }
+    return;
+  }
+  if (settings.value) {
+    if (plain && !e.repeat && e.key === "Escape") settings.value = false;
     return;
   }
   const filter = document.querySelector<HTMLInputElement>(
@@ -638,6 +649,23 @@ function visibilityChanged() {
 const visibleGrowth = computed(() => store.stale ? [] : store.state.patrol_growth ?? []);
 const patrolAlert = computed(() => !store.stale && !store.state.patrol_snoozed &&
   (store.state.capacity_notice || visibleGrowth.value.length || store.state.patrol_trends?.length));
+const trayFailed = ref(false);
+async function showTray() {
+  trayFailed.value = false;
+  try {
+    await invoke("show_tray_menu");
+  } catch {
+    trayFailed.value = true;
+  }
+}
+watch(() => store.state.paused, () => { trayFailed.value = false; });
+const startupText = computed(() => {
+  const phase = store.state.startup_check;
+  return phase ? (masked.value ? startupChecks.unavailable : startupChecks[phase]) : "";
+});
+const blockingText = computed(() => store.error ||
+  (store.state.failure ? "扫描中断，请检查目录权限和文件组件。上次完成的结果已保留。"
+    : !store.state.ready && store.state.sequence >= 0 ? "文件组件未验证，扫描暂不可用。请使用原安装包修复后重新启动。" : ""));
 function openPatrol() {
   settings.value=false;
   section.value="report";
@@ -671,7 +699,7 @@ onUnmounted(() => {
 </script>
 <template>
   <aside
-    class="wu-rail"
+    class="wu-rail" aria-label="主导航"
     :class="{ configuring: settings }"
     @click.capture="navigateRail"
   >
@@ -679,6 +707,7 @@ onUnmounted(() => {
     <p>本机存储</p>
     <button
       data-files
+      :aria-current="!settings && section === 'files' ? 'page' : undefined"
       :class="{ selected: !settings && section === 'files' }"
       @click="section = 'files'"
     >
@@ -686,6 +715,7 @@ onUnmounted(() => {
     </button>
     <button
       data-monitor
+      :aria-current="!settings && section === 'monitor' ? 'page' : undefined"
       :class="{ selected: !settings && section === 'monitor' }"
       @click="openMonitor()"
     >
@@ -706,6 +736,7 @@ onUnmounted(() => {
     }}</small>
     <button
       data-cleanup
+      :aria-current="!settings && section === 'cleanup' ? 'page' : undefined"
       :class="{ selected: !settings && section === 'cleanup' }"
       @click="section = 'cleanup'"
     >
@@ -713,6 +744,7 @@ onUnmounted(() => {
     </button>
     <button
       data-history
+      :aria-current="!settings && section === 'history' ? 'page' : undefined"
       :class="{ selected: !settings && section === 'history' }"
       @click="section = 'history'"
     >
@@ -720,6 +752,7 @@ onUnmounted(() => {
     </button>
     <button
       data-processes
+      :aria-current="!settings && section === 'processes' ? 'page' : undefined"
       :class="{ selected: !settings && section === 'processes' }"
       @click="section = 'processes'"
     >
@@ -727,19 +760,16 @@ onUnmounted(() => {
     </button>
     <button
       data-report
+      :aria-current="!settings && section === 'report' ? 'page' : undefined"
       :class="{ selected: !settings && section === 'report' }"
       @click="section = 'report'"
     >
-      <Clock3 />巡检与报告<span
-        v-if="patrolAlert"
-        role="alert"
-      >
-        · 空间提醒</span
-      >
+      <Clock3 />巡检与报告<span v-if="patrolAlert" class="patrol-badge">空间提醒</span>
     </button>
-    <p>Assistant</p>
+    <p>任务与设置</p>
     <button
       data-tasks
+      :aria-current="!settings && section === 'tasks' ? 'page' : undefined"
       :class="{ selected: !settings && section === 'tasks' }"
       @click="section = 'tasks'"
     >
@@ -751,10 +781,11 @@ onUnmounted(() => {
     <SavedAnswer ref="saved" />
     <button
       data-access
+      :aria-current="settings ? 'page' : undefined"
       :class="{ selected: settings }"
       @click="settings = true"
     >
-      <ShieldCheck />设置
+      <Settings />设置
     </button>
     <button class="inv-protection" @click="protection">
       <ShieldCheck />保护清单
@@ -776,11 +807,18 @@ onUnmounted(() => {
         ></span
       >
     </button>
-    <button class="panel-link" @click="panel?.open('inbox')">需处理</button>
-    <button @click="panel?.open('help')">快捷键 · F1</button>
-
-    <ProjectStar />
-    <button @click="invoke('quit_desktop')">退出 WuMode / Quit</button>
+    <div class="rail-tools" role="group" aria-label="辅助操作">
+      <button class="panel-link" title="需处理 (Alt + Home)" aria-keyshortcuts="Alt+Home" @click="panel?.open('inbox')">
+        <Inbox aria-hidden="true" /><span>需处理</span>
+      </button>
+      <button title="快捷键 (F1)" aria-keyshortcuts="F1" @click="panel?.open('help')">
+        <Keyboard aria-hidden="true" /><span>快捷键<span class="rail-long"> · F1</span></span>
+      </button>
+      <ProjectStar />
+      <button title="退出 WuMode" @click="invoke('quit_desktop')">
+        <Power aria-hidden="true" /><span>退出<span class="rail-long"> WuMode / Quit</span></span>
+      </button>
+    </div>
   </aside>
   <AccessSettings
     :models="modelSettings"
@@ -843,6 +881,7 @@ onUnmounted(() => {
     ref="cleanupPanel"
     v-else-if="section === 'cleanup'"
     @tools="toolsPage"
+    @inventory="section = 'files'; pane = 'disk'"
     @prepare="prepareCleanup"
   />
   <TaskHistory
@@ -895,48 +934,31 @@ onUnmounted(() => {
         </button>
       </div>
     </header>
-    <div
-      v-if="store.state.startup_check"
-      :class="
-        !masked && store.state.startup_check === 'matched' ? 'notice' : 'alert'
-      "
-      role="status"
-    >
-      <ShieldCheck />{{
-        masked
-          ? startupChecks.unavailable
-          : startupChecks[store.state.startup_check]
-      }}
-    </div>
-    <div
-      class="alert"
-      v-if="
-        store.error ||
-        store.state.failure ||
-        store.state.paused ||
-        (!store.state.ready && store.state.sequence >= 0)
-      "
-      role="alert"
-    >
-      <TriangleAlert />{{
-        store.error ||
-        (store.state.paused
-          ? "已暂停新任务，可从托盘恢复。"
-          : store.state.failure
-            ? "扫描中断，请检查目录权限和文件组件。上次完成的结果已保留。"
-            : "文件组件未验证，扫描暂不可用。请使用原安装包修复后重新启动。")
-      }}
+    <Feedback v-if="blockingText" tone="error" urgent class="inventory-feedback"
+      :title="blockingText" />
+    <Feedback v-if="store.state.paused" tone="warning" class="inventory-feedback"
+      title="已暂停新任务" :detail="trayFailed ? '无法打开菜单，请右键点击系统托盘中的 WuMode 图标。' : '从托盘菜单恢复后即可扫描。'">
+      <button @click="showTray">打开托盘菜单</button>
+    </Feedback>
+    <div v-if="startupText || patrolAlert" class="inventory-reminders">
+      <div v-if="startupText" class="reminder-row">
+        <ShieldCheck aria-hidden="true" />
+        <div role="status">{{ startupText }}</div>
+        <button class="inv-link" v-if="masked || !['matched', 'checking'].includes(store.state.startup_check ?? '')"
+          @click="settings = true">检查连接</button>
+      </div>
+      <div v-if="patrolAlert" class="reminder-row">
+        <HardDrive aria-hidden="true" />
+        <div role="status">{{ store.state.capacity_notice || "巡检发现目录增长" }}</div>
+        <button class="inv-link" @click="openPatrol">查看变化和处理选项</button>
+      </div>
     </div>
     <div class="notice" v-if="store.stale" role="status">
       本机任务状态未知，等待重新核对。历史记录仍可查看。
     </div>
     <div class="notice" v-else-if="store.state.busy" role="status">
-      <progress />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
+      <progress aria-label="扫描进度" />正在扫描 · {{ store.state.progress?.files || 0 }} 个文件 ·
       {{ size(store.state.progress?.bytes || 0) }}
-    </div>
-    <div v-if="patrolAlert" class="notice" role="status">
-      {{ store.state.capacity_notice || "巡检发现目录增长" }}
-      <button class="inv-link" @click="openPatrol">查看变化和处理选项</button>
     </div>
     <nav class="inv-tabs" v-if="!historyView" aria-label="文件盘点">
       <button
@@ -995,14 +1017,14 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
-      <img src="./scan-folder.svg" alt="" />
+      <img src="./scan-folder.svg" alt="" width="210" height="140" />
     </div>
-    <dialog class="inv-dialog" ref="rules" aria-labelledby="ai-scope-title">
+    <dialog class="inv-dialog scope-info" ref="rules" aria-labelledby="ai-scope-title">
       <h2 id="ai-scope-title">AI 目录发现范围</h2>
       <p>
         只在本次选择的磁盘和文件夹内识别。发现以下工具目录时，仅记录目录存在，不进入私密目录。
       </p>
-      <p>
+      <p class="tool-names">
         Codex、DSH、Claude、Gemini、OpenCode、Antigravity、Hermes、Cursor、Windsurf、Cline、Roo、Aider、Continue、Kiro、Qwen、Trae、Kilo、Copilot、OpenClaw
       </p>
       <p>
@@ -1119,8 +1141,8 @@ onUnmounted(() => {
         :scope="rangeSummary"
         @open="openResult"
       />
-      <section v-else class="empty">
-        <Clock3 />
+      <section v-else class="empty page-empty">
+        <Clock3 aria-hidden="true" />
         <h2>暂无扫描记录</h2>
         <span>完成或取消一次扫描后，记录会显示在这里。</span>
       </section>

@@ -102,7 +102,9 @@ it("discards stale requests, retries stalled reads, handles empty and zero byte 
     modelsOnly: true,
     offset: 0,
   });
-  await v.get("[role=alert] button").trigger("click");
+  expect(v.get("[role=alert]").text()).toContain("空间地图暂不可用");
+  expect(v.get("[data-retry-map]").text()).toBe("重新读取");
+  await v.get("[data-retry-map]").trigger("click");
   await tick();
   expect(v.text()).toContain(file.name);
   expect(v.text()).not.toContain("NaN");

@@ -23,7 +23,7 @@ pub async fn link_project_choose(
     let dir = state.dir.clone();
     let chosen =
         tauri::async_runtime::spawn_blocking(move || -> wumode_core::Result<Option<Chosen>> {
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = rfd::FileDialog::new().set_parent(&window)
                 .set_title("选择要关联到 Hub 的本地项目目录")
                 .pick_folder()
             else {

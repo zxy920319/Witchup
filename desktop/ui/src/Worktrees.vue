@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
+import StatusToast from "./StatusToast.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
+import { ChevronRight, FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
 type Item = {
   kind?: string;
   size?: { bytes: number; partial: boolean; note?: string };
@@ -161,6 +163,9 @@ const confirmation = ref<Confirmation | null>(null);
 const confirmTokens = ref<string[]>([]);
 const confirmBusy = ref(false);
 const confirmError = ref("");
+const expiredIntent = ref(false);
+const noticeTone = ref<"success" | "warning" | "info">("info");
+const keepNotice = ref(false);
 const confirmDialog = ref<HTMLDialogElement | null>(null);
 const cancelConfirmButton = ref<HTMLButtonElement | null>(null);
 let confirmReturnFocus: HTMLElement | null = null;
@@ -438,7 +443,7 @@ const progress = ref<Progress | null>(null);
 let timer: ReturnType<typeof setInterval> | undefined,
   polling = false;
 async function tick() {
-  if (polling) return;
+  if (polling || confirmBusy.value) return;
   polling = true;
   try {
     const result = await invoke<Progress | null>("worktree_manager", {
@@ -466,22 +471,15 @@ function ensureModels() {
   if (!models.value.length && !loadingModels.value) void refreshModels();
 }
 function applyPanelResult(action: string, values: string[], result: Panel) {
-  const hadCandidates = eligible.value.length > 0;
   const first =
     !data.value.summary &&
     !data.value.items.length &&
     !data.value.history.length;
   data.value = result;
-  if (
-    first ||
-    action === "scan" ||
-    (action === "read" &&
-      !hadCandidates &&
-      !checked.value.length &&
-      tab.value === "可以清理")
-  )
-    checked.value = eligible.value.map((r) => r.token);
-  else checked.value = chosen.value.map((r) => r.token);
+  // A rescan may discover new directories. Only retain explicitly checked tokens.
+  checked.value = chosen.value.map((r) => r.token);
+  noticeTone.value = "success";
+  keepNotice.value = ["clean", "discard", "remove", "outputs"].includes(action);
   if (first) {
     if (pending.value.length) {
       tab.value = "需要你确认";
@@ -491,6 +489,7 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
   if (action === "clean" || action === "discard") {
     progress.value = null;
     const o = result.outcome;
+    if (o?.skips.length) noticeTone.value = "warning";
     if (o) checked.value = checked.value.filter((id) => !values.includes(id));
     if (o)
       notice.value =
@@ -526,11 +525,8 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
 
 async function showConfirmation(preview: Confirmation, tokens: string[]) {
   confirmError.value = "";
+  expiredIntent.value = false;
   confirmTokens.value = tokens;
-  confirmReturnFocus =
-    document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
   confirmation.value = preview;
   await nextTick();
   const dialog = confirmDialog.value;
@@ -560,6 +556,8 @@ function cancelConfirmation() {
       values: [id],
     }).catch(() => {});
   hideConfirmation();
+  noticeTone.value = "info";
+  keepNotice.value = false;
   if (cancelled) notice.value = "已取消，未删除任何文件。";
 }
 
@@ -568,6 +566,7 @@ async function requestConfirmation(
   tokens: string[],
 ) {
   if (busy.value) return;
+  confirmReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   busy.value = "confirm-preview";
   error.value = "";
   notice.value = "";
@@ -579,11 +578,42 @@ async function requestConfirmation(
     await showConfirmation(preview, tokens);
   } catch (e) {
     error.value = String(e);
+    confirmReturnFocus = null;
   } finally {
     busy.value = "";
   }
 }
 
+async function renewPreview() {
+  const current = confirmation.value;
+  if (!current || !expiredIntent.value || confirmBusy.value) return;
+  confirmBusy.value = true;
+  try {
+    const preview = await invoke<Confirmation>("worktree_manager", {
+      action: "confirm_preview",
+      values: [current.action, ...confirmTokens.value],
+    });
+    confirmation.value = preview;
+    confirmError.value = "";
+    expiredIntent.value = false;
+    const body = confirmDialog.value?.querySelector(".confirm-body");
+    if (body) body.scrollTop = 0;
+  } catch {
+    confirmError.value = "无法重新生成预览。请关闭后重新检查目录。";
+    expiredIntent.value = false;
+  } finally {
+    confirmBusy.value = false;
+    await nextTick();
+    cancelConfirmButton.value?.focus();
+  }
+}
+async function inspectRecords() {
+  hideConfirmation(false);
+  changeTab("回收记录");
+  await run("read");
+  await nextTick();
+  document.querySelector<HTMLElement>(".tab-btn[aria-pressed='true']")?.focus();
+}
 async function commitConfirmation() {
   const current = confirmation.value;
   if (!current || confirmBusy.value || confirmError.value) return;
@@ -608,7 +638,11 @@ async function commitConfirmation() {
       document.querySelector<HTMLElement>(".tab-btn[aria-pressed='true']");
     nextFocus?.focus();
   } catch (e) {
-    confirmError.value = String(e);
+    // Only the pre-commit expiry response guarantees that no mutation began.
+    expiredIntent.value = e === "确认已过期，请关闭后重新核对。";
+    confirmError.value = expiredIntent.value
+      ? "重新核对目录后，再决定是否清理。"
+      : typeof e === "string" && e.trim() ? e : "执行结果尚未确认，请先核对回收记录和本机状态。";
     try {
       const fresh = await invoke<Panel | null>("worktree_manager", {
         action: "read",
@@ -620,9 +654,12 @@ async function commitConfirmation() {
     }
   } finally {
     confirmBusy.value = false;
+    if (confirmError.value) {
+      await nextTick();
+      cancelConfirmButton.value?.focus();
+    }
   }
 }
-
 async function run(action: string, values: string[] = [], answerKey = "") {
   if (
     action === "remove" ||
@@ -662,6 +699,8 @@ async function run(action: string, values: string[] = [], answerKey = "") {
     else {
       const result = await call<Panel | null>();
       if (!result) {
+        noticeTone.value = "info";
+        keepNotice.value = false;
         notice.value = "已取消，未删除任何文件。";
         return;
       }
@@ -702,7 +741,6 @@ onMounted(() => {
   <main class="trees">
     <header class="page-head">
       <div class="head-copy">
-        <p class="eyebrow">本地工作区</p>
         <h1>Workspace 管理</h1>
         <p v-if="data.summary" class="scan-meta">
           最近扫描 {{ fmtTime(data.summary.time) }} ·
@@ -864,12 +902,11 @@ onMounted(() => {
       <span>包括可以清理、需要确认和已受保护的全部记录。</span>
     </div>
 
-    <p v-if="error" role="alert" class="error-banner">
-      <span>{{ error }}</span>
+    <Feedback v-if="error" :title="error" tone="error" urgent reveal class="error-banner">
       <button type="button" :disabled="!!busy" @click="run('read')">
         刷新列表
       </button>
-    </p>
+    </Feedback>
     <details v-if="data.outcome?.skips.length" class="log">
       <summary>查看跳过原因</summary>
       <p v-for="r in data.outcome.skips" :key="r.path">
@@ -877,10 +914,8 @@ onMounted(() => {
       </p>
     </details>
 
-    <div v-if="notice" class="notice-toast" role="status">
-      <span>{{ notice }}</span>
-      <button type="button" aria-label="关闭提示" @click="dismissNotice">×</button>
-    </div>
+    <StatusToast v-if="notice" :message="notice" :tone="noticeTone"
+      :persistent="keepNotice" @dismiss="dismissNotice" />
 
     <fieldset class="panel-body" :disabled="!!busy">
       <!-- 需要你确认：原因队列 + 单条决定区 -->
@@ -1344,7 +1379,7 @@ onMounted(() => {
               )
             "
           >
-            立即清理
+            核对清理范围
           </button>
         </div>
         <p v-if="eligible.length" class="section-hint">
@@ -1366,6 +1401,7 @@ onMounted(() => {
             />
             <details>
               <summary>
+                <ChevronRight class="expand-group" aria-hidden="true" />
                 <b>{{ b.label }}</b> · {{ b.count }} 个
                 <b class="amount">{{ b.size }}</b>
               </summary>
@@ -1731,21 +1767,19 @@ onMounted(() => {
       ref="confirmDialog"
       class="confirm-dialog"
       aria-labelledby="confirm-dialog-title"
+      aria-describedby="confirm-impact"
       @cancel.prevent="cancelConfirmation"
       @click.self="cancelConfirmation"
     >
       <div class="confirm-panel">
         <header class="confirm-head">
-          <p class="confirm-kicker">最后一步 · 请核对</p>
-          <h2 id="confirm-dialog-title">{{ confirmation.title }}</h2>
-          <p class="confirm-sub">
-            此确认约
-            {{ Math.max(1, Math.floor(confirmation.expiresInSeconds / 60)) }}
-            分钟内有效；如果目录状态变化或确认过期，需要重新核对。
+          <h2 id="confirm-dialog-title">{{ expiredIntent ? "重新核对清理范围" : confirmation.title }}</h2>
+          <p class="confirm-sub" id="confirm-impact">
+            删除范围 · {{ confirmation.lose }}。{{ confirmation.recovery }}
           </p>
         </header>
         <div class="confirm-body">
-          <div class="confirm-warning">
+          <div v-if="confirmation.action !== 'clean'" class="confirm-warning">
             <strong>确认前请看</strong>
             <span>{{ confirmation.warning }}</span>
           </div>
@@ -1818,14 +1852,15 @@ onMounted(() => {
             <summary>查看完整核对文本</summary>
             <pre>{{ confirmation.message }}</pre>
           </details>
-          <p v-if="confirmError" class="confirm-error" role="alert">
-            {{ confirmError }}
-          </p>
         </div>
         <footer class="confirm-footer">
-          <span class="confirm-expiry"
-            >取消或关闭不会改动任何文件；确认只对上面这份内容有效。</span
-          >
+          <Feedback v-if="confirmError" class="confirm-error" urgent
+            :tone="expiredIntent ? 'warning' : 'error'"
+            :title="expiredIntent ? '确认已过期，本次未执行' : '请核对操作结果'"
+            :detail="confirmError" />
+          <span v-else class="confirm-expiry">
+            预览有效期约 {{ Math.max(1, Math.floor(confirmation.expiresInSeconds / 60)) }} 分钟。取消不会改动文件。
+          </span>
           <div class="confirm-actions">
             <button
               ref="cancelConfirmButton"
@@ -1847,6 +1882,10 @@ onMounted(() => {
                 confirmBusy ? "正在处理…" : confirmation.confirmLabel
               }}
             </button>
+            <button v-else type="button" class="primary" :disabled="confirmBusy"
+              @click="expiredIntent ? renewPreview() : inspectRecords()">
+              {{ confirmBusy ? "正在核对…" : expiredIntent ? "重新核对" : "核对记录" }}
+            </button>
           </div>
         </footer>
       </div>
@@ -1856,10 +1895,10 @@ onMounted(() => {
 
 <style scoped>
 .trees {
-  --ink: #211a30;
+  --ink: var(--wu-ink);
   --muted: #6f667f;
   --line: #e7e2ef;
-  --purple: #6142b8;
+  --purple: var(--wu-accent);
   --amber: #8a5209;
   --amber-line: #efd2aa;
   --red: #b33a32;
@@ -1944,7 +1983,7 @@ button:disabled {
   color: #fff;
   box-shadow: 0 4px 12px rgba(97, 66, 184, 0.16);
 }
-.trees .primary:hover {
+.trees .primary:enabled:hover {
   background: #4c3298;
   border-color: #4c3298;
 }
@@ -2001,13 +2040,6 @@ button:disabled {
 .head-copy {
   min-width: 0;
 }
-.trees .eyebrow {
-  margin: 0 0 3px;
-  color: var(--purple);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-}
 .page-head h1 {
   margin: 0;
   font-size: 29px;
@@ -2040,14 +2072,14 @@ button:disabled {
 /* Stable overview */
 .overview {
   display: grid;
-  grid-template-columns: 1.25fr 0.95fr 1.1fr;
-  gap: 13px;
-  margin-bottom: 13px;
+  grid-template-columns: 1.1fr 1fr 1.15fr;
+  gap: 1px;
+  margin-bottom: 12px;
   padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  overflow: visible;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--line);
+  overflow: hidden;
 }
 .overview-card {
   position: relative;
@@ -2056,10 +2088,10 @@ button:disabled {
   align-items: flex-start;
   justify-content: flex-start;
   gap: 0;
-  min-height: 106px;
-  padding: 15px 18px 13px;
-  border: 1px solid var(--line);
-  border-radius: 15px;
+  min-height: 0;
+  padding: 14px 16px;
+  border: none;
+  border-radius: 0;
   background: #fff;
   color: var(--ink);
   text-align: left;
@@ -2068,36 +2100,24 @@ button:disabled {
   font-weight: 400;
   box-shadow: none;
 }
-.overview-card:hover {
-  border-color: #cabbe4;
-  background: #fff;
-}
-.overview-card.attention {
-  border-color: var(--amber-line);
-  background: linear-gradient(135deg, #fffaf1, #fff4e3);
-}
-.overview-card.attention:hover {
-  border-color: #e5bd86;
-  background: linear-gradient(135deg, #fffaf1, #fff4e3);
-}
-.overview-card.attention.quiet {
-  border-color: var(--line);
-  background: #fcfbfd;
-}
+.overview-card.attention { background: #fff6e8; }
+.overview-card.attention.quiet { background: #fcfbfd; }
+button.overview-card:enabled:hover { background: #f5f0ff; }
+button.overview-card.attention:not(.quiet):enabled:hover { background: #ffeed4; }
 .overview-label {
-  color: #786e86;
+  color: #695e79;
   font-size: 12.5px;
   font-weight: 600;
 }
 .overview-card.attention .overview-label {
   color: #8b5a1a;
 }
-.overview-main {
+.trees .overview-main {
   display: block;
   margin-top: 3px;
   color: var(--ink);
-  font-size: 24px;
-  font-weight: 750;
+  font-size: 20px;
+  font-weight: 700;
   line-height: 1.3;
   letter-spacing: -0.02em;
 }
@@ -2111,7 +2131,7 @@ button:disabled {
 .overview-note {
   display: block;
   margin-top: 2px;
-  color: #766d85;
+  color: #665c78;
   font-size: 12px;
   line-height: 1.55;
 }
@@ -2218,7 +2238,7 @@ button:disabled {
   border-radius: 99px;
   background: #e9e2f6;
   color: #5b418e;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 700;
 }
 .view-all {
@@ -2240,7 +2260,7 @@ button:disabled {
   color: var(--purple);
 }
 .view-all span {
-  color: #8c7ca5;
+  color: #625475;
   font-weight: 500;
 }
 .view-banner {
@@ -2262,29 +2282,7 @@ button:disabled {
 }
 
 /* Feedback */
-.error-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-  padding: 10px 13px;
-  border: 1px solid #f0cdc7;
-  border-radius: 10px;
-  background: #fdf2ef;
-  color: #8b2e24;
-  font-size: 13px;
-  line-height: 1.55;
-}
-.error-banner button {
-  flex: none;
-  min-height: 30px;
-  padding: 4px 9px;
-  border: 1px solid #e6b5ae;
-  background: #fff;
-  color: #873025;
-  font-size: 12px;
-}
+.error-banner { margin-bottom: 12px; }
 .log {
   margin-bottom: 12px;
   padding: 10px 13px;
@@ -2305,40 +2303,6 @@ button:disabled {
   word-break: break-word;
   line-height: 1.6;
 }
-.notice-toast {
-  position: fixed;
-  right: 24px;
-  bottom: 24px;
-  z-index: 30;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: min(440px, calc(100vw - 48px));
-  padding: 10px 12px 10px 16px;
-  border-left: 4px solid #a58be8;
-  border-radius: 12px;
-  background: #2a223b;
-  color: #fff;
-  box-shadow: 0 12px 32px rgba(34, 21, 68, 0.24);
-  font-size: 13px;
-  line-height: 1.5;
-}
-.notice-toast button {
-  flex: none;
-  width: 26px;
-  height: 26px;
-  min-height: 0;
-  padding: 0;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-  font-size: 18px;
-  line-height: 1;
-}
-.notice-toast button:hover {
-  background: rgba(255, 255, 255, 0.2);
-}
-
 /* Shared AI result */
 .ai-head {
   display: flex;
@@ -3005,7 +2969,7 @@ button:disabled {
 }
 .section-hint {
   margin: 0 0 12px 2px;
-  color: #756c84;
+  color: #625972;
   font-size: 12.5px;
   line-height: 1.65;
 }
@@ -3374,13 +3338,7 @@ button:disabled {
   padding: 21px 26px 14px;
   border-bottom: 1px solid #ece7f3;
 }
-.confirm-kicker {
-  margin: 0 0 3px;
-  color: #a34a2d;
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-}
+
 .confirm-head h2 {
   margin: 0;
   color: #2b2039;
@@ -3391,8 +3349,11 @@ button:disabled {
 }
 .confirm-sub {
   margin: 4px 0 0;
-  color: #756b84;
-  font-size: 12.5px;
+  max-height: 15vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: #74382c;
+  font-size: 14px;
   line-height: 1.65;
 }
 .confirm-body {
@@ -3555,14 +3516,13 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 .confirm-error {
-  margin: 10px 0 0;
-  padding: 9px 11px;
-  border: 1px solid #f0cdc7;
-  border-radius: 9px;
-  background: #fdf2ef;
-  color: #8b2e24;
-  font-size: 12.5px;
-  line-height: 1.55;
+  flex: 1;
+  max-height: 23vh;
+  overflow: auto;
+}
+.confirm-footer:has(.confirm-error) {
+  padding-block: 10px;
+  gap: 12px;
 }
 .confirm-footer {
   display: flex;
@@ -3576,8 +3536,8 @@ button:disabled {
 }
 .confirm-expiry {
   max-width: 340px;
-  color: #7a7089;
-  font-size: 11.5px;
+  color: #625972;
+  font-size: 13px;
   line-height: 1.55;
 }
 .confirm-actions {
@@ -3606,17 +3566,15 @@ button:disabled {
   .trees {
     padding-top: 22px;
   }
-  .overview {
-    gap: 9px;
-  }
+  .overview-card.attention.quiet .overview-main { font-size: 18px; }
   .overview-card {
     padding: 13px 14px 11px;
   }
-  .overview-main {
-    font-size: 21px;
+  .trees .overview-main {
+    font-size: 18px;
   }
   .overview-note {
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .workbench {
     gap: 14px;
@@ -3643,9 +3601,7 @@ button:disabled {
   .page-head {
     flex-wrap: wrap;
   }
-  .overview {
-    grid-template-columns: 1fr;
-  }
+  .overview-card { padding: 10px 12px; }
   .overview-card {
     min-height: 0;
   }
@@ -3657,13 +3613,12 @@ button:disabled {
     gap: 0 12px;
   }
   .tablist {
-    flex-basis: 100%;
-    gap: 18px;
+    gap: 14px;
   }
   .view-all {
     align-self: flex-start;
     margin-left: 0;
-    padding-top: 0;
+    padding-top: 6px;
   }
   .detail-open {
     display: none;
@@ -3677,11 +3632,34 @@ button:disabled {
   .evidence-grid dt {
     margin-top: 4px;
   }
-  .notice-toast {
-    right: 14px;
-    bottom: 14px;
-    max-width: calc(100vw - 28px);
-  }
+
+}
+.overview .overview-card:focus-visible { outline-offset: -3px; }
+.overview .overview-main { font-variant-numeric: tabular-nums; }
+.category .expand-group { width: 16px; height: 16px; color: var(--purple); }
+.category details[open] .expand-group { transform: rotate(90deg); }
+.category summary:hover { color: var(--purple); }
+.category summary, .candidate button, .candidate input { scroll-margin-block: 140px 72px; }
+.cleanbar .primary:disabled {
+  opacity: 1;
+  background: #e4ddee;
+  color: #61576f;
+  border-color: transparent;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+@media (max-height: 560px) {
+  .page-head h1 { font-size: 25px; }
+  .page-head { margin-bottom: 12px; }
+  .trees .overview-main, .overview-card.attention.quiet .overview-main { font-size: 17px; }
+  .tabs { margin: 0 0 10px; padding-top: 4px; }
+  .cleanbar { padding: 8px 12px; top: 49px; }
+  .confirm-head { padding: 15px 22px 12px; }
+  .confirm-head h2 { font-size: 21px; }
+}
+@media (max-width: 650px) {
+  .overview { grid-template-columns: 1fr; }
+  .tablist { flex-basis: 100%; }
 }
 @media (max-width: 620px) {
   .confirm-head,

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed, watch } from "vue";
+import Feedback from "./Feedback.vue";
+import { nextTick, ref, onMounted, onUnmounted, computed, watch } from "vue";
 import type { Scan } from "./inventory";
 import type { Proposal } from "./Proposal.vue";
 import { taskMessage } from "./taskStatus";
@@ -124,18 +125,29 @@ const expanded = ref(false);
 const reviewing = ref(false);
 const confirming = ref(false);
 const clearing = ref(false);
+const historyResult = ref<"success" | "error">();
+const historyButton = ref<HTMLButtonElement>();
 async function clearHistory() {
   if (enabled.value || stopStatus.value || clearing.value) return;
+  historyResult.value = undefined;
   clearing.value = true;
   try {
     await invoke("clear_monitor_history");
     reviewing.value = false;
-    message.value = "已清除本机和服务器的资源历史。";
+    historyResult.value = "success";
   } catch {
-    message.value = "清除失败，请确认监控已停止后重试。";
+    reviewing.value = false;
+    historyResult.value = "error";
   } finally {
     clearing.value = false;
     confirming.value = false;
+    await nextTick();
+    const button = historyButton.value;
+    if (button && !document.hidden && document.activeElement === document.body &&
+        !document.querySelector("dialog[open]") && button.getClientRects().length) {
+      button.focus({ preventScroll: true });
+      button.closest(".archive")?.scrollIntoView?.({ block: "nearest" });
+    }
   }
 }
 const services = ref(false),
@@ -361,6 +373,7 @@ async function start() {
   if (enabled.value || stopStatus.value) return;
   if (clearing.value) return;
   reviewing.value = confirming.value = false;
+  historyResult.value = undefined;
   starting.value = true;
   message.value = "";
   enabled.value = true;
@@ -481,9 +494,9 @@ const time = (n: number) =>
         <Activity />开始监控
       </button>
     </header>
-    <div role="alert" v-if="stopStatus || message" class="alert">
-      {{ stopStatus || message }}
-    </div>
+    <Feedback v-if="stopStatus || message" style="margin-bottom: 16px"
+      :tone="stopStatus && !stopFailed ? 'info' : 'warning'"
+      :urgent="stopFailed" :title="stopStatus || message" />
     <template v-if="latest">
       <SystemOverview
         :latest="latest"
@@ -769,7 +782,7 @@ const time = (n: number) =>
       </details>
     </template>
     <template v-else>
-      <section class="intro">
+      <section class="intro" :aria-busy="!!(enabled || stopStatus)">
         <h2 v-if="enabled || stopStatus">
           {{ enabled ? "正在读取本机数据…" : "正在停止监控…" }}
         </h2>
@@ -838,6 +851,10 @@ const time = (n: number) =>
           >
         </details>
       </section>
+      <Feedback v-if="!enabled && !stopStatus && historyResult" reveal
+        :tone="historyResult" :urgent="historyResult === 'error'" class="history-feedback"
+        :title="historyResult === 'success' ? '已清除本机和服务器的资源历史。' : '清除历史的结果尚未确认'"
+        :detail="historyResult === 'error' ? '请先查看历史记录，核对清除结果后再操作。' : undefined" />
       <div v-if="!enabled && !stopStatus" class="archive">
         <div>
           <b>最近 24 小时</b>
@@ -853,14 +870,14 @@ const time = (n: number) =>
             取消
           </button>
           <button class="primary" :disabled="clearing" @click="clearHistory">
-            确认清除
+            {{ clearing ? "正在清除…" : "确认清除" }}
           </button>
         </template>
         <template v-else>
-          <button class="outline" data-review @click="reviewing = !reviewing">
+          <button ref="historyButton" class="outline" data-review @click="reviewing = !reviewing">
             {{ reviewing ? "收起历史" : "查看本机历史" }}
           </button>
-          <button @click="confirming = true">清除历史</button>
+          <button @click="historyResult = undefined; confirming = true">清除历史</button>
         </template>
       </div>
       <SystemOverview
@@ -890,17 +907,21 @@ const time = (n: number) =>
 }
 
 .intro {
-  padding: 24px;
+  padding: 20px 22px;
 }
 .intro h2 {
-  margin: 0 0 18px;
-  font-size: 19px;
+  margin: 0 0 12px;
+  font-size: 18px;
 }
 .guide {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
   gap: 22px;
 }
+.intro .meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.intro .meta .wu-link { color: var(--wu-accent); padding: 5px 8px; }
+.broker label { margin-bottom: 0; cursor: pointer; }
+.intro .broker p { margin: 0; }
 .guide b {
   color: #573499;
 }
@@ -919,7 +940,9 @@ const time = (n: number) =>
   padding: 18px 0 4px;
   border-radius: 0;
 }
+.history-feedback { margin-top: 16px; scroll-margin-bottom: 125px; }
 .archive {
+  scroll-margin-bottom: 16px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1002,5 +1025,14 @@ select {
 }
 .filters button {
   white-space: nowrap;
+}
+@media (max-height: 650px) {
+  .intro { padding: 16px 18px; }
+  .intro h2 { margin-bottom: 10px; }
+  .guide { gap: 16px; }
+  .intro p, .archive p { font-size: 13px; line-height: 1.55; margin: 4px 0; }
+  .broker { margin-top: 10px; padding: 12px 0 2px; gap: 5px; }
+  .intro summary { padding: 8px 0 2px; }
+  .archive { margin: 14px 0; }
 }
 </style>

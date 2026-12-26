@@ -393,10 +393,13 @@ it("cleans only selected eligible tokens while automatic cleanup is off", async 
   const { w, click, cancel } = await screen();
   expect(w.text()).toContain("预计可释放");
   await click("可以清理");
+  expect(w.text()).toContain("已选 0 项");
+  expect(w.get(".cleanbar button").attributes("disabled")).toBeDefined();
+  await w.get('[aria-label="全选可清理目录"]').setValue(true);
   expect(w.text()).toContain("已选 2 项");
   expect(w.text()).not.toContain("AI 参考");
   await w.get('[aria-label="选择全部开发缓存"]').setValue(false);
-  await click("立即清理");
+  await click("核对清理范围");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
     action: "confirm_preview",
     values: ["clean", "a"],
@@ -639,5 +642,46 @@ it("keeps batch deletion feedback local and never asks for a repository Star", a
   await confirm();
   expect(w.text()).toContain("已清理 1 个目录");
   expect(w.find(".star-note").exists()).toBe(false);
+  w.unmount();
+});
+
+it("renews only the expired preview and never repeats a destructive command", async () => {
+  const { w, click, confirm } = await screen();
+  await click("永久删除…");
+  call.mockRejectedValueOnce("确认已过期，请关闭后重新核对。");
+  await confirm();
+  expect(w.find(".confirm-body .confirm-error").exists()).toBe(false);
+  expect(w.get(".confirm-footer [role=alert]").text()).toContain("未执行");
+  await click("重新核对");
+  const actions = call.mock.calls.map(([, a]) => (a as any)?.action);
+  expect(actions.filter(a => a === "confirm_preview")).toHaveLength(2);
+  expect(actions.filter(a => a === "confirm_commit")).toHaveLength(1);
+  expect(w.find(".confirm-actions .danger-solid").exists()).toBe(true);
+  w.unmount();
+});
+
+it("offers read-only history when the outcome is uncertain", async () => {
+  const { w, click, confirm } = await screen();
+  await click("永久删除…");
+  call.mockRejectedValueOnce("请求超时");
+  await confirm();
+  await click("核对记录");
+  expect(w.find(".confirm-dialog").exists()).toBe(false);
+  expect(call.mock.calls.filter(([,a]) => (a as any)?.action === "confirm_commit")).toHaveLength(1);
+  w.unmount();
+});
+
+it("retains only deliberate selections that are still eligible after a scan", async () => {
+  const [a, b] = data.items.map(item => ({ ...item, pending: false, eligible: true }));
+  call.mockResolvedValueOnce({ ...data, items: [a] });
+  const { w, click } = await screen();
+  await w.get(".cleanbar input").setValue(true);
+  call.mockResolvedValueOnce({ ...data, items: [a, b] });
+  await click("重新扫描");
+  expect(w.get(".cleanbar").text()).toContain("已选 1 项");
+  call.mockResolvedValueOnce({ ...data, items: [b] });
+  await click("重新扫描");
+  expect(w.get(".cleanbar").text()).toContain("已选 0 项");
+  expect(w.get(".cleanbar button").attributes("disabled")).toBeDefined();
   w.unmount();
 });

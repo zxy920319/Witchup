@@ -470,3 +470,17 @@ it("refreshes only the current grant and shows timeout, recovery and failed requ
   expect(v.text()).not.toContain("EventLog");
   v.unmount();
 });
+
+it.each([true, false])("reports history outcome beside its controls (success=%s)", async ok => {
+  const v = mount(LocalMonitor);
+  await flushPromises();
+  await v.get(".archive button:last-child").trigger("click");
+  if (!ok) call.mockRejectedValueOnce("timeout");
+  await v.get(".archive .primary").trigger("click");
+  await flushPromises();
+  const role = ok ? "status" : "alert";
+  expect(v.get(".history-feedback [role=" + role + "]").text()).toContain(ok ? "已清除" : "尚未确认");
+  expect(v.get(".history-feedback + .archive [data-review]").text()).toContain("查看");
+  expect(call.mock.calls.filter(([op]) => op === "clear_monitor_history")).toHaveLength(1);
+  v.unmount();
+});

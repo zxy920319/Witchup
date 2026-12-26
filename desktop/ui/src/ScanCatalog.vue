@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
 import AskIcon from "./AskIcon.vue";
 import SpaceDetails from "./SpaceDetails.vue";
 
@@ -361,10 +362,10 @@ async function use(indices: number[], save: boolean) {
 }
 </script>
 <template>
-  <dialog ref="popup" class="inv-dialog drill" @close="info = undefined">
+  <dialog ref="popup" aria-labelledby="drill-title" class="inv-dialog drill" @close="info = undefined">
     <template v-if="info">
       <div class="inv-bar">
-        <h2>{{ info.git ? "本地 Git 登记" : "文件明细" }}</h2>
+        <h2 id="drill-title">{{ info.git ? "本地 Git 登记" : "文件明细" }}</h2>
         <button class="outline" @click="popup?.close()">关闭</button>
       </div>
       <p>{{ all[info.index]?.path }}</p>
@@ -458,9 +459,9 @@ async function use(indices: number[], save: boolean) {
     </button>
   </nav>
   <p v-if="loading && tab!=='map'" role="status">正在根据扫描记录归纳常用目录…</p>
-  <p v-if="msg" role="status">
-    {{ msg }} <button v-if="!catalog" @click="load">重试</button>
-  </p>
+  <Feedback class="catalog-result" v-if="msg" :tone="catalog ? 'info' : 'warning'" :title="msg">
+    <button v-if="!catalog" :disabled="loading" @click="load">重试</button>
+  </Feedback>
   <SpaceDetails
     v-if="analysis"
     :key="analysis.path"
@@ -733,8 +734,9 @@ async function use(indices: number[], save: boolean) {
   flex-wrap: wrap;
   margin: 12px 0;
 }
+.catalog-result { margin-block: 12px; }
 .catalog button {
-  padding: 7px 10px;
+  padding: 6px 9px;
 }
 .catalog button[aria-pressed="true"] {
   color: #5935ad;

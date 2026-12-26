@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
 import {
   FolderGit2,
   FolderOpen,
@@ -804,8 +805,9 @@ onBeforeUnmount(() => {
       <small>单独确认</small></label
     >
     <div class="inv-foot folder-actions">
-      <div v-if="error || message || busy" class="feedback" aria-live="polite">
-        <span>{{ error || message || "正在核对目录…" }}</span>
+      <Feedback v-if="error || message || busy" class="feedback"
+        :tone="error ? 'error' : 'info'" :urgent="!!error"
+        :title="error || message || '正在核对目录…'">
         <details v-if="failed.length">
           <summary>查看 {{ failed.length }} 个不可用目录</summary>
           <p v-for="path in failed" :key="path">{{ path }}</p>
@@ -813,7 +815,7 @@ onBeforeUnmount(() => {
         <button v-if="failed.length" class="inv-link" @click="skipFailed">
           跳过这些目录
         </button>
-      </div>
+      </Feedback>
       <div class="selection">
         <details v-if="total">
           <summary>已选 {{ total }} 个目录</summary>
@@ -1108,15 +1110,13 @@ details[data-scan-choices] > summary {
   gap: 8px;
   padding: 12px 18px;
   box-shadow: 0 4px 24px #32145818;
-  border-color: #ded6ef;
+  border: 0;
 }
 .folder-actions .feedback {
   flex-basis: 100%;
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  flex-wrap: wrap;
-  font-size: 14px;
+  overflow-wrap: anywhere;
+  max-height: 36vh;
+  overflow: auto;
 }
 .folder-actions details[open] {
   max-height: 28vh;

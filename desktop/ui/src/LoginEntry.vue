@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
 import { ref, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { AppWindow, Search, Network } from "@lucide/vue";
@@ -199,6 +200,6 @@ async function uri(register = false) {
         启用终端打开…
       </button>
     </div>
-    <div class="wu-row" role="alert" v-if="error">{{ error }}</div>
+    <Feedback v-if="error" tone="error" urgent :title="error" class="login-feedback" />
   </div>
 </template>

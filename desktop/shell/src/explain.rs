@@ -391,7 +391,7 @@ pub async fn explain_space(
         let data=if path.starts_with(':'){Some(resource().ok_or("changed")?)}else{None};
         let valid=||active() && (data.is_none()||resource()==data);
         model_settings::space::explain_selected(&d.dir, id, &path, folder, &choice, data.clone(),valid, |preview| {
-            rfd::MessageDialog::new()
+            rfd::MessageDialog::new().set_parent(&window)
                 .set_title("核对本次空间地图分析与发送内容")
                 .set_description(preview)
                 .set_buttons(rfd::MessageButtons::OkCancel)
