@@ -192,6 +192,8 @@ function effective(p: Use) {
 const callResults: Record<string, string> = {
   success: "上次调用成功",
   login: "上次登录验证失败，请重新登录",
+  offline: "上次未能连接模型服务，请检查网络",
+  timeout: "上次响应超时，请稍后重试",
   length: "上次输入超限，请精简内容",
   format: "上次回复格式异常，请重试",
   interrupted: "上次调用中断，请核对授权和连接",

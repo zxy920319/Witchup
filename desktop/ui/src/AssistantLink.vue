@@ -18,6 +18,8 @@ type Link = {
 };
 const reviewProblems: Record<string, string> = {
   login: "上次审核未完成，请在所选命令行工具中重新登录。",
+  offline: "上次审核未能连接模型服务，请检查网络后重试。",
+  timeout: "上次审核响应超时，请稍后重试。",
   format: "上次审核的工单或回复格式不完整，未提交报告。",
   length: "上次审核的输入超出命令行限制，请精简工单内容。",
   interrupted: "上次审核中断或超时，请检查模型登录和网络。",

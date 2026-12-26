@@ -562,12 +562,11 @@ impl Receiver {
                             let report = match review(&selected.url, &selected.name, &task, valid) {
                                 Ok(value) => value,
                                 Err(e) => {
-                                    return finish(Some(match e.to_string().as_str() {
-                                        "authentication" => "login",
-                                        "invalid report" | "invalid content"
-                                        | "unexpected fields" | "invalid answer" => "format",
-                                        "input too large" => "length",
-                                        _ => "interrupted",
+                                    let reason = super::calls::failure(&e.to_string());
+                                    return finish(Some(match reason {
+                                        "invalid" => "format",
+                                        "provider" | "changed" => "interrupted",
+                                        other => other,
                                     }));
                                 }
                             };
