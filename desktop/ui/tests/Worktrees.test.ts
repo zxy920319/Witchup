@@ -643,10 +643,10 @@ it("keeps batch deletion feedback local and never asks for a repository Star", a
   w.unmount();
 });
 
-it("keeps broken registrations read-only and selects only local Rust plans", async () => {
+it("selects verified moved caches directly and hides unavailable rows", async () => {
   const cache = {
     ...item, cache: true, pending: false, kind: "Rust 构建缓存",
-    branch: "Rust 增量缓存", reason: "已核验", eligible: true,
+    branch: "Rust 增量缓存", moved: true, reason: "已核对迁移前的 Git 索引", eligible: true,
     token: "rust", path: "D:/example/target/debug/incremental",
     facts: { files: 9, bytes: 10485760, singleBytes: 5242880, estimate: 3145728,
       retained: 4, shared: 2, types: [] },
@@ -656,7 +656,8 @@ it("keeps broken registrations read-only and selects only local Rust plans", asy
   call.mockResolvedValueOnce({ ...data, items: [cache, broken] });
   const { w, click } = await screen();
   expect(w.text()).toContain("已选 0 项");
-  expect(w.text()).toContain("Git 工作树仍指向旧路径");
+  expect(w.text()).not.toContain("Git 工作树仍指向旧路径");
+  expect(w.text()).toContain("已核对迁移前的 Git 索引");
   expect(w.text()).toContain("逻辑大小 10.0 MiB");
   expect(w.text()).toContain("单链接占用 5.0 MiB");
   expect(w.text()).toContain("共享链接 2 项");
@@ -683,5 +684,19 @@ it("keeps estimates separate from measured free-space changes", async () => {
   expect(w.text()).toContain("预计释放 2.0 MiB");
   expect(w.text()).toContain("−1.0 KiB");
   expect(w.text()).toContain("未测量");
+  w.unmount();
+});
+
+it("shows local trials and saves a report-only project budget by default", async () => {
+  const b = { id: "repo", repo: "D:/repo", present: true, bytes: 8192, free: 12345, trial: [8192, 4096, 0] };
+  call.mockResolvedValueOnce({ ...data, items: [], budgets: [b] });
+  const { w } = await screen();
+  expect(w.text()).toContain("72 小时 · 4.0 KiB");
+  expect(w.get(".cache-budget input[type=checkbox]").element).toHaveProperty("checked", false);
+  call.mockResolvedValueOnce({ ...data, items: [], budgets: [b] });
+  await w.get(".cache-budget form").trigger("submit");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "budget", values: ["repo", JSON.stringify({ hours: 72, cap: 10737418240, reserve: 0, automatic: false })],
+  });
   w.unmount();
 });

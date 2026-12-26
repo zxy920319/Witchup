@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
 type Item = {
   cache?: boolean;
+  origin?: { task: string; lease: number; ended: number };
   kind?: string;
   size?: { bytes: number; partial: boolean; note?: string };
   reviewPaths?: string[];
@@ -57,7 +58,19 @@ type RecordRow = {
   freed?: number;
   estimate?: number;
 };
+type Budget = {
+  id: string;
+  repo: string;
+  bytes: number;
+  trial: number[];
+  free?: number;
+  present: boolean;
+  alert?: boolean;
+  limits?: { cap: number; reserve: number; hours: number; automatic: boolean };
+};
 type Panel = {
+  budgets?: Budget[];
+  scheduled?: boolean;
   paused?: boolean;
   next?: number;
   outcome?: {
@@ -272,9 +285,25 @@ const eligible = computed(() =>
       !r.registration,
   ),
 );
-const retainedCaches = computed(() =>
-  data.value.items.filter((r) => r.cache && !r.eligible),
-);
+const gib = 1024 ** 3;
+const budgetId = ref("");
+const budget = computed(() => data.value.budgets?.find((b) => b.id === budgetId.value) || data.value.budgets?.[0]);
+const alerts = computed(() => data.value.budgets?.filter((b) => b.alert).length ?? 0);
+const cap = ref(10), reserve = ref(0), hours = ref(72), automatic = ref(false);
+function chooseBudget(b?: Budget) {
+  budgetId.value = b?.id ?? "";
+  cap.value = b?.limits ? b.limits.cap / gib : 10;
+  reserve.value = (b?.limits?.reserve ?? 0) / gib;
+  hours.value = b?.limits?.hours ?? 72;
+  automatic.value = b?.limits?.automatic ?? false;
+}
+function saveBudget() {
+  if (!budget.value?.present) return;
+  return run("budget", [budget.value.id, JSON.stringify({
+    hours: hours.value, cap: Math.round(cap.value * gib),
+    reserve: Math.round(reserve.value * gib), automatic: automatic.value,
+  })]);
+}
 const estimate = computed(() =>
   eligible.value.some((r) => !hasKnownSize(r))
     ? "大小未知"
@@ -496,6 +525,10 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
     !data.value.items.length &&
     !data.value.history.length;
   data.value = result;
+  if (action === "budget" || action === "budget_remove" || budgetId.value !== budget.value?.id)
+    chooseBudget(budget.value);
+  if (action === "budget") notice.value = "已保存项目缓存预算。";
+  if (action === "budget_remove") notice.value = "已撤销此项目的预算和清理授权。";
   if (
     first ||
     action === "scan" ||
@@ -507,7 +540,8 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
     checked.value = eligible.value.filter((r) => !r.cache).map((r) => r.token);
   else checked.value = chosen.value.map((r) => r.token);
   if (first) {
-    if (pending.value.length) {
+    if (eligible.value.some((r) => r.cache)) tab.value = "可以清理";
+    else if (pending.value.length) {
       tab.value = "需要你确认";
       ensureModels();
     } else if (eligible.value.length) tab.value = "可以清理";
@@ -1343,17 +1377,40 @@ onMounted(() => {
 
       <!-- 可以清理 -->
       <template v-else-if="tab === '可以清理'">
-        <details v-if="retainedCaches.length" class="category">
-          <summary>已保留的 Rust 缓存 · {{ retainedCaches.length }} 项</summary>
-          <article v-for="r in retainedCaches" :key="r.token" class="line candidate">
-            <strong>{{ r.branch }} · {{ reason(r) }}
-              <small>{{ r.path }}</small>
-              <small>{{ cacheInfo(r) }}</small>
-            </strong>
-          </article>
+        <details v-if="budget" class="cache-budget">
+          <summary>缓存预算与试算<span v-if="alerts"> · {{ alerts }} 个项目触发提醒</span></summary>
+          <form @submit.prevent="saveBudget">
+            <select aria-label="预算项目" :value="budget.id"
+              @change="chooseBudget(data.budgets?.find(b => b.id === ($event.target as HTMLSelectElement).value))">
+              <option v-for="b in data.budgets" :key="b.id" :value="b.id">
+                {{ b.alert ? "已超限 · " : "" }}{{ b.repo }}{{ b.limits?.automatic ? " · 已授权" : "" }}
+              </option>
+            </select>
+            <template v-if="budget.present">
+              <p>缓存独占 {{ format(budget.bytes) }} · 磁盘可用 {{ budget.free == null ? "未知" : format(budget.free) }}</p>
+              <p>预计可回收 <span v-for="(label, i) in ['24 小时', '72 小时', '7 天']" :key="label">
+                {{ label }} · <b>{{ format(budget.trial[i]) }}</b>
+              </span></p>
+              <div>
+                <label>缓存超过 <input v-model.number="cap" type="number" min="0" max="1048576" step="0.1" required /> GiB</label>
+                <label>或磁盘可用低于 <input v-model.number="reserve" type="number" min="0" max="1048576" step="0.1" required /> GiB</label>
+                <label>闲置满
+                  <select v-model.number="hours"><option :value="24">24 小时</option><option :value="72">72 小时</option><option :value="168">7 天</option></select>
+                </label>
+              </div>
+              <label><input v-model="automatic" type="checkbox" /> 超出预算时自动清理（不勾选则仅提醒）</label>
+              <small>阈值填 0 可关闭该条件。试算与自动清理只包括 Rust、Go 和 Python 缓存。迁移目录和 npm 依赖需手动勾选。</small>
+              <small v-if="!data.scheduled || data.paused">巡检未运行，恢复常用目录巡检后生效。</small>
+            </template>
+            <p v-else>本次扫描没有匹配到该项目的缓存。</p>
+            <div>
+              <button v-if="budget.present" type="submit" class="outline" :disabled="!!busy || (!cap && !reserve)">保存预算</button>
+              <button v-if="budget.limits" type="button" :disabled="!!busy" @click="run('budget_remove', [budget.id])">撤销预算和授权</button>
+            </div>
+          </form>
         </details>
         <p v-if="eligible.some((r) => r.cache)" class="section-hint">
-          Rust 缓存由本机规则核验，需手动勾选。只清理已验证的编译单元，保留共享文件和未知内容。下次编译可能更慢。
+          勾选要清理的缓存。清理后首次构建可能更慢。
         </p>
         <div v-if="eligible.length" class="line cleanbar">
           <label
@@ -1422,7 +1479,8 @@ onMounted(() => {
                     r.kind
                       ? r.reason
                       : r.branch + " → " + r.target + " · 已确认合并满 24 小时"
-                  }}</small><small v-if="r.cache">{{ cacheInfo(r) }}</small></strong
+                  }}</small><small v-if="r.cache">{{ cacheInfo(r) }}</small>
+                  <small v-if="r.origin">关联任务 {{ r.origin.task.slice(0, 8) }} · {{ fmtTime(r.origin.ended) }} 已结束</small></strong
                 >
                 <b>{{ sum([r]) }}</b>
                 <button type="button" @click="run('open', [r.token])">
@@ -3049,6 +3107,22 @@ button:disabled {
   font-size: 12.5px;
   line-height: 1.65;
 }
+.cache-budget {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+  font-size: 13px;
+}
+.cache-budget summary { cursor: pointer; font-weight: 600; }
+.cache-budget summary span { color: var(--amber); }
+.cache-budget form { display: grid; gap: 12px; padding: 14px 0 6px; }
+.cache-budget form > div, .cache-budget p { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0; }
+.cache-budget small { color: var(--muted); }
+.cache-budget select, .cache-budget input[type="number"] {
+  max-width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px; font: inherit; color: inherit; background: transparent;
+}
+.cache-budget input[type="number"] { width: 76px; }
+.cache-budget input[type="checkbox"] { accent-color: var(--purple); }
 .category {
   display: flex;
   align-items: flex-start;

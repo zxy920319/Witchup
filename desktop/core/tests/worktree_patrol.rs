@@ -794,53 +794,59 @@ fn old_workspace(p: &Path) {
 }
 #[test]
 fn workspace_rejects_replaced_shared_and_busy_files() {
-    use patrol::review::*;
-    let (tmp, p, _, state) = fixture();
-    let dir = p.repo.join("__pycache__");
-    fs::create_dir(&dir).unwrap();
-    let file = dir.join("data.pyc");
-    fs::write(&file, "first").unwrap();
-    old_workspace(&dir);
-    let read = || {
-        workspace::scan(&state, std::slice::from_ref(&p.repo), false, || true).unwrap();
-        panel(&state).unwrap()["items"].clone()
-    };
-    let row = read()[0].clone();
-    assert_eq!(row["eligible"], true);
-    let times = [&file, &dir].map(|p| p.metadata().unwrap().modified().unwrap());
-    fs::rename(&file, tmp.path().join("original")).unwrap();
-    fs::write(&file, "other").unwrap();
-    for (p, time) in [&file, &dir].into_iter().zip(times) {
-        File::options()
-            .access_mode(FILE_WRITE_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(p)
-            .unwrap()
-            .set_modified(time)
+    for (folder, filename) in [
+        (".pytest_cache", "CACHEDIR.TAG"),
+        ("__pycache__", "data.cpython-312.pyc"),
+    ] {
+        use patrol::review::*;
+        let (tmp, p, _, state) = fixture();
+        fs::write(p.repo.join("data.py"), "pass").unwrap();
+        let dir = p.repo.join(folder);
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join(filename);
+        fs::write(&file, "first").unwrap();
+        old_workspace(&dir);
+        let read = || {
+            workspace::scan(&state, std::slice::from_ref(&p.repo), false, || true).unwrap();
+            panel(&state).unwrap()["items"].clone()
+        };
+        let row = read()[0].clone();
+        assert_eq!(row["eligible"], true);
+        let times = [&file, &dir].map(|p| p.metadata().unwrap().modified().unwrap());
+        fs::rename(&file, tmp.path().join("original")).unwrap();
+        fs::write(&file, "other").unwrap();
+        for (p, time) in [&file, &dir].into_iter().zip(times) {
+            File::options()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(p)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        assert!(workspace::selected(&state, &row, &|| true).is_err());
+        let row = read()[0].clone();
+        let busy = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
             .unwrap();
+        assert!(workspace::selected(&state, &row, &|| true).is_err());
+        drop(busy);
+        let outside = tmp.path().join("shared");
+        fs::hard_link(&file, &outside).unwrap();
+        assert!(workspace::selected(&state, &row, &|| true).is_err());
+        assert!(
+            !read()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["eligible"] == true)
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "other");
+        assert_eq!(fs::read_to_string(outside).unwrap(), "other");
+        assert!(patrol::history(&state).unwrap().is_empty());
     }
-    assert!(workspace::selected(&state, &row, &|| true).is_err());
-    let row = read()[0].clone();
-    let busy = File::options()
-        .read(true)
-        .share_mode(0)
-        .open(&file)
-        .unwrap();
-    assert!(workspace::selected(&state, &row, &|| true).is_err());
-    drop(busy);
-    let outside = tmp.path().join("shared");
-    fs::hard_link(&file, &outside).unwrap();
-    assert!(workspace::selected(&state, &row, &|| true).is_err());
-    assert!(
-        !read()
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["eligible"] == true)
-    );
-    assert_eq!(fs::read_to_string(file).unwrap(), "other");
-    assert_eq!(fs::read_to_string(outside).unwrap(), "other");
-    assert!(patrol::history(&state).unwrap().is_empty());
 }
 
 #[test]
@@ -861,16 +867,16 @@ fn patrol_retains_shared_checkout_files() {
 fn batch_stops_on_a_second_edit_to_an_already_dirty_primary() {
     use patrol::review::*;
     let (_tmp, p, _, state) = fixture();
-    fs::write(p.repo.join(".gitignore"), "__pycache__/\n").unwrap();
+    fs::write(p.repo.join(".gitignore"), ".pytest_cache/\n").unwrap();
     let note = p.repo.join("note");
     fs::write(&note, "committed").unwrap();
     git(&p.repo, &["add", "."]);
     git(&p.repo, &["commit", "-m", "base"]);
     fs::write(&note, "existing edit").unwrap();
     for n in ["one", "two", "three"] {
-        let dir = p.repo.join(n).join("__pycache__");
+        let dir = p.repo.join(n).join(".pytest_cache");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("cache.pyc"), "tmp").unwrap();
+        fs::write(dir.join("CACHEDIR.TAG"), "tmp").unwrap();
         old_workspace(&dir);
     }
     workspace::scan(&state, std::slice::from_ref(&p.repo), false, || true).unwrap();
@@ -890,7 +896,7 @@ fn batch_stops_on_a_second_edit_to_an_already_dirty_primary() {
     for i in [1, 2] {
         assert!(
             Path::new(items[i]["path"].as_str().unwrap())
-                .join("cache.pyc")
+                .join("CACHEDIR.TAG")
                 .exists()
         );
     }
@@ -927,9 +933,9 @@ fn interrupted_long_cache_never_replays_even_after_rescan() {
         .repo
         .join("x".repeat(115))
         .join("y".repeat(115))
-        .join("__pycache__");
+        .join(".pytest_cache");
     fs::create_dir_all(&dir).unwrap();
-    for n in ["one.pyc", "two.pyc"] {
+    for n in ["CACHEDIR.TAG", "sample"] {
         fs::write(dir.join(n), "data").unwrap();
     }
     old_workspace(&dir);
@@ -1028,7 +1034,8 @@ fn workspace_copies_caches_and_manual_decision() {
     fs::write(unknown.join("local.py"), "local").unwrap();
     let cache = repo.join("__pycache__");
     fs::create_dir(&cache).unwrap();
-    fs::write(cache.join("tool.pyc"), "cache").unwrap();
+    fs::write(repo.join("tool.py"), "source").unwrap();
+    fs::write(cache.join("tool.cpython-312.pyc"), "cache").unwrap();
     let browser = repo.join("artifacts/browser-profile");
     fs::create_dir_all(browser.join("Default")).unwrap();
     fs::write(browser.join("Local State"), "{}").unwrap();
@@ -1039,7 +1046,8 @@ fn workspace_copies_caches_and_manual_decision() {
         panel(&state).unwrap()["items"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .all(|r| r["eligible"] != true)
     );
     for d in [&copy, &unknown, &cache, &browser] {
         old_workspace(d)
@@ -1176,7 +1184,7 @@ fn rust_sample(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
 }
 
 #[test]
-fn workspace_rust_migrated_registration_is_read_only() {
+fn workspace_rust_missing_registration_is_read_only() {
     use patrol::review::*;
     let (tmp, p, tree, state) = fixture();
     let (session, _) = rust_sample(&tree);
@@ -1417,4 +1425,161 @@ fn workspace_rust_real_build_roundtrip() {
         fs::read_to_string(repo.join("src/lib.rs")).unwrap(),
         "pub fn answer() -> u32 {42}\n"
     );
+}
+
+#[test]
+fn workspace_rust_renamed_parent_uses_reciprocal_index() {
+    use patrol::review::*;
+    let (tmp, p, _, state) = fixture();
+    git(&p.repo, &["worktree", "add", "-b", "nested", "nested"]);
+    rust_sample(&p.repo.join("nested"));
+    git(&p.repo.join("nested"), &["add", "-f", "target/debug/build"]);
+    let new = tmp.path().join("renamed");
+    fs::rename(&p.repo, &new).unwrap();
+    let dir = new.join("nested");
+    let marker = fs::read(dir.join(".git")).unwrap();
+    let back = new.join(".git/worktrees/nested/gitdir");
+    let original = fs::read(&back).unwrap();
+    workspace::scan(&state, std::slice::from_ref(&new), false, || true).unwrap();
+    let panel = panel(&state).unwrap();
+    assert!(
+        panel["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["branch"] == "Rust 构建输出"
+                && v["eligible"] == false
+                && v["reason"].as_str().unwrap_or("").contains("跟踪"))
+    );
+    let row = panel["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["branch"] == "Rust 增量缓存")
+        .unwrap();
+    assert!(row["eligible"] == true && row["moved"] == true, "{row}");
+    fs::write(&back, "unrelated").unwrap();
+    assert!(workspace::selected_scoped(&state, row, &new, &|| true).is_err());
+    fs::write(&back, &original).unwrap();
+    workspace::selected_scoped(&state, row, &new, &|| true).unwrap();
+    assert_eq!(fs::read(dir.join(".git")).unwrap(), marker);
+    assert_eq!(fs::read(&back).unwrap(), original);
+    assert!(dir.join("Cargo.toml").exists());
+    assert!(!dir.join("target/debug/incremental/sample-123456789abcd/s-hpeuinmc5a-0oqubht-4czrsec0waezcbib13qjjwefx/query-cache.bin").exists());
+}
+
+#[test]
+fn workspace_selective_go_python_npm_and_personal_profile() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    let repo = &p.repo;
+    let go = repo.join("tmp/go-build");
+    let py = repo.join("lib/__pycache__");
+    let node = repo.join("ui/node_modules");
+    let browser = repo.join("artifacts/browser-profile");
+    for d in [
+        go.join("aa"),
+        py.clone(),
+        node.join("demo"),
+        browser.join("Default"),
+    ] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(repo.join("test.js"), "--user-data-dir browser-profile").unwrap();
+    fs::write(browser.join("Default/Bookmarks"), "personal").unwrap();
+    fs::write(browser.join("Local State"), "{}").unwrap();
+    fs::write(
+        go.join("README"),
+        "cached build artifacts from the Go build system",
+    )
+    .unwrap();
+    let object = go.join("aa").join(format!("{}-d", "a".repeat(64)));
+    fs::write(&object, "cached").unwrap();
+    fs::write(go.join("aa/keep"), "keep").unwrap();
+    fs::write(py.join("../sample.py"), "pass").unwrap();
+    let bytecode = py.join("sample.cpython-312.pyc");
+    fs::write(&bytecode, "compiled").unwrap();
+    fs::write(py.join("orphan.cpython-312.pyc"), "keep").unwrap();
+    let lock = r#"{"lockfileVersion":3,"packages":{"":{},"node_modules/demo":{"integrity":"sha512-test","resolved":"https://example.test/demo","version":"1.0.0"}}}"#;
+    fs::write(node.join("../package.json"), "{}").unwrap();
+    fs::write(node.join("../package-lock.json"), lock).unwrap();
+    fs::write(node.join(".package-lock.json"), lock).unwrap();
+    fs::write(node.join("demo/package.json"), r#"{"version":"1.0.0"}"#).unwrap();
+    for dir in [&node, &py, &go, &browser] {
+        old_workspace(dir)
+    }
+    let roots = [repo.clone(), repo.join("ui")];
+    let scan = || {
+        workspace::scan(&state, &roots, true, || true).unwrap();
+        panel(&state).unwrap()
+    };
+    let v = scan();
+    let rows = v["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{v}");
+    assert!(
+        rows.iter()
+            .all(|r| r["cache"] == true && r["pending"] == false && r["eligible"] == true),
+        "{v}"
+    );
+    assert!(object.exists() && bytecode.exists() && node.join("demo/package.json").exists());
+    let npm = rows.iter().find(|r| r["kind"] == "npm 依赖").unwrap();
+    fs::write(node.join("../package-lock.json"), "{}").unwrap();
+    assert!(workspace::selected(&state, npm, &|| true).is_err());
+    fs::write(node.join("../package-lock.json"), lock).unwrap();
+    for row in rows {
+        workspace::selected(&state, row, &|| true).unwrap();
+    }
+    assert!(!object.exists() && !bytecode.exists() && !node.join("demo/package.json").exists());
+    assert!(go.join("aa/keep").exists() && py.join("orphan.cpython-312.pyc").exists());
+    assert!(
+        node.join("../package-lock.json").exists() && browser.join("Default/Bookmarks").exists()
+    );
+}
+
+#[test]
+fn workspace_cache_budget_trial_permission_pause_revoke_and_failures() {
+    use patrol::review::{
+        panel,
+        workspace::{self, budget::*},
+    };
+    let (_tmp, p, _, state) = fixture();
+    let roots = [p.repo.clone()];
+    let (session, build) = rust_sample(&p.repo);
+    let scan = || workspace::scan(&state, &roots, false, || true).unwrap();
+    let preview = || summary(&state, &panel(&state).unwrap()).unwrap().remove(0);
+    scan();
+    let v = preview();
+    let id = v["id"].as_str().unwrap();
+    let trial = &v["trial"];
+    assert_eq!(trial[0], trial[2]);
+    assert!(trial[1].as_u64().unwrap() > 0);
+    let limits = |automatic| {
+        Some(Limits {
+            hours: 72,
+            cap: 1,
+            reserve: 0,
+            automatic,
+        })
+    };
+    assert!(configure(&state, id, limits(true), |_| false).is_err());
+    configure(&state, id, limits(false), |_| panic!()).unwrap();
+    assert!(preview()["alert"] == true);
+    assert_eq!(patrol(&state, &roots, &|| true).unwrap().len(), 1);
+    configure(&state, id, limits(true), |_| true).unwrap();
+    scan();
+    assert!(patrol(&state, &roots, &|| false).unwrap().is_empty());
+    configure(&state, id, None, |_| panic!()).unwrap();
+    assert!(patrol(&state, &roots, &|| true).unwrap().is_empty());
+    let f = session.join("query-cache.bin");
+    assert!(f.exists());
+    configure(&state, id, limits(true), |_| true).unwrap();
+    fs::write(build.join("out/unknown"), "keep").unwrap();
+    let lines = patrol(&state, &roots, &|| true).unwrap();
+    assert!(
+        !f.exists() && build.join("out/unknown").exists(),
+        "{lines:?}"
+    );
+    let log = patrol::activity(&state).unwrap();
+    assert!(log.iter().any(|r| r["skipped"] == true));
+    assert!(log.iter().any(|r| r["freed"].is_i64()));
 }

@@ -253,20 +253,29 @@ impl Fence {
         self.check(state).map(drop)
     }
 
-    pub(super) fn finish(mut self, state: &Path, mut entry: Value) -> R<()> {
-        let after = self.check(state)?;
-        entry["pending"] = json!(false);
+    fn update(&self, entry: &Value) -> R<()> {
         if self
             .db
             .execute(
                 "UPDATE tree_removals SET body=? WHERE id=?",
-                rusqlite::params![seal(&entry)?, self.row],
+                rusqlite::params![seal(entry)?, self.row],
             )
             .map_err(|_| stop("结果未能写入"))?
             != 1
         {
             return Err(stop("回收记录缺失"));
         }
+        Ok(())
+    }
+
+    pub(super) fn interrupted(self, entry: &Value) -> R<()> {
+        self.update(entry)
+    }
+
+    pub(super) fn finish(mut self, state: &Path, mut entry: Value) -> R<()> {
+        let after = self.check(state)?;
+        entry["pending"] = json!(false);
+        self.update(&entry)?;
         BATCH.with_borrow_mut(|b| {
             if let Some(b) = b {
                 b.repos.insert(self.repo.clone(), after);
