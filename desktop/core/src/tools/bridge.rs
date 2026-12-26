@@ -1,5 +1,6 @@
 //! Native Agent read-back and bounded progress through the existing Client.
 //! No vault dispatch, account switching, claim/start/complete or generic RPC.
+pub mod workspace;
 use super::{
     package::{Pins, profile},
     process::Run,

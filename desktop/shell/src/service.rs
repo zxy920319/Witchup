@@ -34,6 +34,7 @@ fn call(j: &mut Job, frame: &[u8]) -> Reply {
             .is_ok_and(|q| matches!(q["action"].as_str(), Some("stop" | "restart")))
     {
         meter::revoke(j);
+        j.workspace_access.invalidate();
     }
     reply
 }
@@ -46,6 +47,29 @@ pub(super) fn listen(d: Arc<Desktop>) {
     });
 }
 pub(super) fn local_frame(d: &Desktop, frame: &[u8]) -> Reply {
+    let probe = {
+        let mut j = d.job.lock().unwrap();
+        j.service.access_query(frame).and_then(|target| {
+            if j.paused || j.quitting {
+                None
+            } else {
+                j.workspace_access.begin(target)
+            }
+        })
+    };
+    if let Some(probe) = probe {
+        let result = probe.run();
+        let mut j = d.job.lock().unwrap();
+        let mut reply = call(&mut j, br#"{"action":"capabilities"}"#);
+        if j.service.access_query(frame).is_none() || j.paused || j.quitting {
+            reply.code = "stale_endpoint";
+        } else if let Some(report) = j.workspace_access.finish(result) {
+            reply.workspace = serde_json::to_value(report).ok();
+        } else {
+            reply.code = "stale_target";
+        }
+        return reply;
+    }
     let meter = d.job.lock().unwrap().service.meter_query(frame);
     if let Some(q) = meter {
         let result = crate::meter::local(d, &q);
