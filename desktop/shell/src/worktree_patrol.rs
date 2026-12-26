@@ -972,7 +972,7 @@ pub async fn worktree_manager(
         let mut notes = vec![];
         let mut outcome=Value::Null;
         match action.as_str() {
-            "appdata_scan" | "appdata_clean" => {
+            "appdata_scan" | "appdata_clean" | "appdata_budget" => {
                 let _lock = d.candidates.try_lock().map_err(|_| "巡检正在运行，完成后再试")?;
                 let live = || {
                     let j = d.job.lock().unwrap();
@@ -980,6 +980,11 @@ pub async fn worktree_manager(
                 };
                 if !live() {
                     return Err("巡检暂停或本机任务正在运行".into());
+                }
+                if action == "appdata_budget" {
+                    review::workspace::appdata::configure_tool(state,&values).map_err(err)?;
+                    APPDATA_PREVIEW.lock().unwrap().clear();
+                    return Ok(Value::Null);
                 }
                 if action == "appdata_scan" {
                     let result = review::workspace::appdata::scan(state, &live).map_err(err)?;
