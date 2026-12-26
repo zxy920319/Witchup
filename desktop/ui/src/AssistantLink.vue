@@ -6,7 +6,9 @@ import { Monitor, Boxes, ShieldCheck, Cloud, Layers } from "@lucide/vue";
 import DeviceArt from "./DeviceArt.vue";
 const props = defineProps<{ check?: string; paused?: boolean }>();
 const emit = defineEmits<{ tasks: []; advanced: []; ai: []; refresh: [] }>();
+const developmentAgent = ref("codex");
 type Link = {
+  developmentAgent?: string;
   device: string;
   development?: string | null;
   phase?: string;
@@ -259,10 +261,11 @@ async function configureDevelopment() {
     await invoke("mobile_development", {
       device: link.value.device,
       enable: !link.value.development,
+      agent: developmentAgent.value,
     });
     await sync();
   } catch {
-    developmentError.value = "未能更改开发授权。请核对 Client、Codex 或 DeepSeek Harness 登录和项目权限，并确认仓库 origin 使用 GitHub HTTPS 地址，当前提交与远程跟踪分支一致。";
+    developmentError.value = "未能更改开发授权。请核对 Client、所选工具登录和项目权限，并确认仓库 origin 使用 GitHub HTTPS 地址，当前提交与远程跟踪分支一致。";
   } finally {
     configuring.value = false;
   }
@@ -394,8 +397,16 @@ onUnmounted(() => {
         </button>
       </div>
       <div v-if="verified && link && (link.development || (connected && !paused))">
-        <p v-if="link.development">已允许 Hub 派发 · {{ link.development }}</p>
-        <p v-else>选择本机 Git 仓库后，在 Hub 工单选择这台电脑和 Codex 或 DeepSeek Harness。执行进度和结果可在任务中心查看。</p>
+        <p v-if="link.development">已允许 Hub 派发 · {{ link.developmentAgent ?? "codex" }} · {{ link.development }}</p>
+        <label v-else>允许手机派发给
+          <select v-model="developmentAgent">
+            <option value="codex">Codex</option>
+            <option value="dsh">DeepSeek Harness</option>
+            <option value="agy">Antigravity</option>
+            <option value="grok">Grok（关闭沙箱）</option>
+            <option value="codebuddy">CodeBuddy（自动批准）</option>
+          </select>
+        </label>
         <button class="outline" :disabled="configuring || busy" @click="configureDevelopment">
           {{ configuring ? "正在核对…" : link.development ? "关闭手机开发授权" : "选择开发仓库" }}
         </button>

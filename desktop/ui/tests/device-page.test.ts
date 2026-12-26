@@ -49,10 +49,11 @@ it("requires a local action to enable development independent of the review mode
   const v = mount(AssistantLink, { props: { check: "verified" } });
   await flushPromises();
   expect(invoke).toHaveBeenCalledTimes(1);
+  await v.get("select").setValue("grok");
   for (const [label, enable] of [["选择开发仓库", true], ["关闭手机开发授权", false]] as const) {
     await v.findAll("button").find(b => b.text() === label)!.trigger("click");
     await flushPromises();
-    expect(invoke).toHaveBeenCalledWith("mobile_development", {device:"fixture",enable});
+    expect(invoke).toHaveBeenCalledWith("mobile_development", {device:"fixture",enable,agent:"grok"});
     expect(v.text().includes("demo.git")).toBe(enable);
   }
   v.unmount();
