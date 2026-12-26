@@ -166,6 +166,49 @@ impl Preference {
     }
 }
 
+// Some local servers omit optional completion metadata. If present, it must
+// describe a single final text answer, even when a partial answer parses as JSON.
+fn completion(protocol: Protocol, bytes: &[u8]) -> std::result::Result<String, &'static str> {
+    crate::unique::check(bytes).map_err(|_| "invalid")?;
+    let response: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| "invalid")?;
+    if !response["error"].is_null() {
+        return Err("invalid");
+    }
+    let (answer, finish) = match protocol {
+        Protocol::Ollama => {
+            if response.get("done").is_some_and(|done| done != true) {
+                return Err("truncated");
+            }
+            (&response, response.get("done_reason"))
+        }
+        Protocol::OpenAiCompatible => {
+            let [choice] = response["choices"].as_array().ok_or("invalid")?.as_slice() else {
+                return Err("invalid");
+            };
+            (choice, choice.get("finish_reason"))
+        }
+        _ => return Err("invalid"),
+    };
+    if let Some(reason) = finish {
+        match reason.as_str() {
+            Some("stop") => {}
+            Some("length") => return Err("truncated"),
+            _ => return Err("invalid"),
+        }
+    }
+    let message = &answer["message"];
+    if !answer["error"].is_null()
+        || message.get("role").is_some_and(|role| role != "assistant")
+        || !message["refusal"].is_null()
+        || !message["function_call"].is_null()
+        || !(message["tool_calls"].is_null()
+            || message["tool_calls"].as_array().is_some_and(Vec::is_empty))
+    {
+        return Err("invalid");
+    }
+    Ok(message["content"].as_str().ok_or("invalid")?.to_owned())
+}
+
 #[derive(Serialize)]
 pub struct Saved {
     slot: Option<String>,
@@ -305,6 +348,42 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    pub(super) fn reply_once(
+        server: std::net::TcpListener,
+        body: String,
+    ) -> std::thread::JoinHandle<String> {
+        use std::{
+            io::{Read, Write},
+            time::Duration,
+        };
+        std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut data = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = client.read(&mut buf).unwrap();
+                assert!(n > 0);
+                data.extend_from_slice(&buf[..n]);
+                if let Some(idx) = data.windows(4).position(|w| w == b"\r\n\r\n")
+                    && serde_json::from_slice::<serde_json::Value>(&data[idx + 4..]).is_ok()
+                {
+                    break;
+                }
+            }
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+            String::from_utf8(data).unwrap()
+        })
+    }
+
     #[test]
     fn catalog_retains_switched_models_but_never_copies_credentials() -> Result<()> {
         let d = tempfile::tempdir()?;

@@ -114,16 +114,7 @@ fn parse_answer(raw: &str) -> Result<Assessment, &'static str> {
     Ok(answer)
 }
 fn decode(protocol: Protocol, bytes: &[u8]) -> Result<Assessment, &'static str> {
-    let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| "invalid")?;
-    let (path, finish) = match protocol {
-        Protocol::Codex | Protocol::Dsh | Protocol::Agy | Protocol::Grok | Protocol::Codebuddy => return Err("invalid"),
-        Protocol::Ollama => ("/message/content", "/done_reason"),
-        Protocol::OpenAiCompatible => ("/choices/0/message/content", "/choices/0/finish_reason"),
-    };
-    if v.pointer(finish).and_then(|v| v.as_str()) == Some("length") {
-        return Err("truncated");
-    }
-    parse_answer(v.pointer(path).and_then(|v| v.as_str()).ok_or("invalid")?)
+    parse_answer(&super::completion(protocol, bytes)?)
 }
 
 pub fn explain(

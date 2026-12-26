@@ -320,7 +320,6 @@ pub(crate) fn analyze(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
 
     #[test]
     fn preview_catalog_is_read_only_and_never_imports_slots() -> crate::Result<()> {
@@ -393,36 +392,10 @@ mod tests {
         };
         super::super::update(dir.path(), Use::Explain, 0, Some(p))?;
         let id = bound(dir.path())?.remove(0).id;
-        let server = std::thread::spawn(move || {
-            let (mut client, _) = listener.accept().unwrap();
-            client
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut buffer = vec![];
-            let mut chunk = [0; 4096];
-            loop {
-                let n = client.read(&mut chunk).unwrap();
-                assert!(n > 0);
-                buffer.extend_from_slice(&chunk[..n]);
-                if let Some(i) = buffer.windows(4).position(|w| w == b"\r\n\r\n")
-                    && serde_json::from_slice::<Value>(&buffer[i + 4..]).is_ok()
-                {
-                    break;
-                }
-            }
-            let content =
-                json!({"decision":"demo","evidence":"test","limits":"none","next":"wait"})
-                    .to_string();
-            let body = json!({"choices":[{"message":{"content":content}}]}).to_string();
-            write!(
-                client,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            )
-            .unwrap();
-            String::from_utf8(buffer).unwrap()
-        });
+        let content = json!({"decision":"demo","evidence":"test","limits":"none","next":"wait"})
+            .to_string();
+        let body = json!({"choices":[{"message":{"content":content}}]});
+        let server = super::super::tests::reply_once(listener, body.to_string());
         let mut reviewed = String::new();
         let out = analyze(
             dir.path(),
