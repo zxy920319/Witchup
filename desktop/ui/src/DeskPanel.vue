@@ -157,10 +157,10 @@ defineExpose({ open });
         v-if="page === 'inbox' && summary && !inventory.state.failure"
       />
       <p>
-        开发任务按本机记录统计，其他任务按最近的任务卡片统计。未同步的任务不计入。远端待办尚未核对。
+        以上是本机记录。工作区按最近一次盘点统计，未同步的远端待办不计入。
       </p>
 
-      <button class="primary" @click="tasks()">打开任务中心</button>
+      <button class="outline" @click="tasks()">打开任务中心</button>
     </template>
   </dialog>
 </template>

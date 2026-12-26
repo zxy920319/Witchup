@@ -187,6 +187,10 @@ const assert = require("node:assert/strict");
     await p.getByRole("heading", { name: "工作区管理" }).waitFor();
     await click("工作总览");
     await p.locator(".ws-tabs").waitFor();
+    await p.evaluate(() => window.dispatchEvent(new Event("wumode-pending")));
+    await p.locator(".trees .tabs [aria-pressed=true]").filter({hasText:"需要你确认"}).waitFor();
+    await click("工作总览");
+    await p.locator(".ws-tabs").waitFor();
     assert.deepEqual(errors, []);
     assert.ok(
       await p.evaluate(() =>

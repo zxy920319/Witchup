@@ -16,6 +16,7 @@ type Profile = {
     endpoint: string;
     credential: string;
     protocol: string;
+    timeout_seconds?: number;
   };
   revision: number;
   invalid: boolean;
@@ -260,7 +261,9 @@ function purposeInfo(p: Use) {
 function same(a?: Model | null, b?: Model | null) {
   return a && native.has(a.protocol)
     ? a.protocol === b?.protocol
-    : JSON.stringify(a) === JSON.stringify(b);
+    : a?.protocol === b?.protocol && a?.model === b?.model &&
+      a?.endpoint === b?.endpoint && a?.credential === b?.credential &&
+      a?.timeout_seconds === b?.timeout_seconds;
 }
 type Model = NonNullable<Profile["preference"]>;
 const library = ref<Model[]>([]);
@@ -431,6 +434,7 @@ async function choose(p: Use, source: string) {
         (p === "ticket_review" && !supportsReview(preference)))
     )
       return;
+    if (!profile.invalid && same(profile.preference, preference) && source !== "-1") return;
     ++generation;
     const target = source === "-1" ? "跟随默认" : preference.model;
     const scope = useNames[p] + "将改为「" + target + "」。" + (p === "default" ? followers.value : "");
@@ -1114,7 +1118,7 @@ async function choose(p: Use, source: string) {
 </template>
 
 <style scoped>
-.model-icon { flex-shrink:0; color:#6545b9; margin:0 12px; }
+.model-lead .model-icon { flex-shrink:0; width:48px; height:48px; padding:10px; background:#f0ebff; border-radius:14px; color:#6545b9; margin:0 4px; }
 .use-feedback { margin-block: 10px; }
 .removal-error { flex-basis: 100%; }
 .wu-panel .use-feedback { margin: 0 14px 14px; }

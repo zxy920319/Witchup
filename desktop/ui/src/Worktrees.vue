@@ -501,7 +501,8 @@ let timer: ReturnType<typeof setInterval> | undefined,
 let pendingRequested = new URLSearchParams(location.search).get("tab") === "pending";
 function showPending() {
   pendingRequested = false;
-  changeTab("需要你确认");
+  tab.value = "需要你确认";
+  if (pending.value.length) ensureModels();
   nextTick(() => {
     const tab = document.querySelector<HTMLElement>(".trees .tabs [aria-pressed=true]");
     tab?.focus({ preventScroll: true });
@@ -517,8 +518,8 @@ async function tick() {
       values: [],
     });
     if (pendingRequested && !busy.value && !confirmation.value && !document.querySelector("dialog[open]")) {
-      showPending();
       await run("read");
+      if (pendingRequested) showPending();
     }
     if (result && !result.total && typeof result.enabled === "boolean") {
       if (data.value.enabled !== result.enabled && !busy.value)
@@ -557,7 +558,7 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
   if (action === "project_revoke") notice.value = "已撤销项目提醒和完工回收授权。";
   if (action === "budget") notice.value = "已保存项目缓存预算。";
   if (action === "budget_remove") notice.value = "已撤销此项目的预算和清理授权。";
-  if (pendingRequested && !confirmation.value) showPending();
+  if (action === "read" && pendingRequested && !confirmation.value) showPending();
   else if (first) {
     if (eligible.value.some((r) => r.cache)) tab.value = "可以清理";
     else if (pending.value.length) {
@@ -842,8 +843,8 @@ async function revealPending() {
   pendingRequested = true;
   await initialRead;
   if (!pendingRequested || busy.value || confirmation.value || document.querySelector("dialog[open]")) return;
-  showPending();
   await run("read");
+  if (pendingRequested) showPending();
 }
 defineExpose({ reveal, revealPending, canLeave: () => !busy.value && !confirmation.value && !progress.value });
 onMounted(() => {
@@ -1038,9 +1039,9 @@ onMounted(() => {
         :format="format" @run="run" @history="changeTab('回收记录')" @processes="run('project_processes')" />
       <!-- 需要你确认：原因队列 + 单条决定区 -->
       <template v-else-if="tab === '需要你确认'">
-        <details v-if="pending.length" class="model-picker" :open="!selectedModel">
+        <details v-if="pending.length" class="model-picker">
           <summary>
-            <span>AI 分析模型</span>
+            <span>AI 分析模型（可选）</span>
             <b>{{
               selectedModel
                 ? selectedModel.label

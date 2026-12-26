@@ -190,6 +190,7 @@ function modelFiles() {
   );
 }
 const diskPanel = ref<InstanceType<typeof DiskScan>>();
+const specialPreset = computed(() => diskPanel.value && diskPanel.value.mode !== "files" ? diskPanel.value.preset : "");
 async function prepareCleanup() {
   section.value = "files";
   pane.value = "scope";
@@ -1038,7 +1039,7 @@ onUnmounted(() => {
         <ShieldCheck aria-hidden="true" />
         <div role="status">{{ startupText }}</div>
         <button class="inv-link" v-if="masked || !['matched', 'checking'].includes(store.state.startup_check ?? '')"
-          @click="settings = true">检查连接</button>
+          @click="configure(2)">检查连接</button>
       </div>
       <div v-if="patrolAlert" class="reminder-row">
         <HardDrive aria-hidden="true" />
@@ -1066,7 +1067,7 @@ onUnmounted(() => {
         :aria-pressed="activePane === 'disk'"
         @click="pane = 'disk'"
       >
-        选择磁盘
+        {{ specialPreset || "选择磁盘" }}
       </button>
       <button data-folder-scope :aria-pressed="activePane === 'scope'" @click="scopePanel">
         常用目录
@@ -1076,12 +1077,12 @@ onUnmounted(() => {
         :aria-pressed="activePane === 'disk'"
         @click="pane = 'disk'"
       >
-        磁盘扫描
+        {{ specialPreset || "磁盘扫描" }}
       </button>
     </nav>
     <div
       class="inv-hero"
-      v-if="!historyView && !store.state.busy && activePane === 'disk'"
+      v-if="!historyView && !store.state.busy && activePane === 'disk' && !specialPreset"
     >
       <div>
         <h2>{{ store.last ? "重新发现磁盘上的内容" : "选择从哪里开始" }}</h2>

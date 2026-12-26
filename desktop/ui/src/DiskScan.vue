@@ -32,9 +32,6 @@ function reconcileChoices(list: Choice[]) {
   for (const k of ["files", "models", "flows"] as const)
     folders.value[k] = folders.value[k].filter((key) => keys.has(key));
 }
-defineExpose({
-  reconcileChoices,
-});
 const scanMessage = ref("");
 const scanFailed = ref(false);
 const mft = ref(false);
@@ -104,18 +101,20 @@ try {
         config.folders[k].every((v: unknown) => typeof v === "string"),
     )
   ) {
+    if (config.mode === "models" || config.mode === "flows") mode.value = config.mode;
     folders.value = config.folders;
     catalog.value = config.catalog === true;
     sessions.value = config.sessions === true;
   }
 } catch {}
 watch(
-  [folders, sessions, catalog],
+  [mode, folders, sessions, catalog],
   () => {
     try {
       localStorage.setItem(
         presetKey,
         JSON.stringify({
+          mode: mode.value,
           folders: folders.value,
           sessions: sessions.value,
           catalog: catalog.value,
@@ -130,6 +129,7 @@ watch(
 const folderError = ref("");
 const readingFolders = ref(false);
 const preset = computed(() => ({files:"磁盘与额外目录", models:"跨盘模型库", flows:"工作流 JSON 清单"})[mode.value]);
+defineExpose({ reconcileChoices, mode, preset });
 async function directories(kind: "add" | "list") {
   if (readingFolders.value || locked.value) return;
   readingFolders.value = true;
@@ -286,6 +286,7 @@ onBeforeUnmount(() => {
       </div>
       <span class="inv-buttons"><Lock />容器默认保护</span></label
     >
+    <p v-if="mode !== 'files'">仅扫描加入本预设的目录。磁盘选择已保留，返回磁盘扫描后生效。</p>
     <div class="disk-actions">
       <h2 style="margin-right: auto">{{ mode === "files" ? "额外文件夹" : "为" + preset + "添加目录" }}</h2>
       <button :disabled="locked || readingFolders" data-settings @click="directories('list')">
@@ -375,7 +376,7 @@ onBeforeUnmount(() => {
               .join("、")
           }}
           {{ mode === "files" && store.withDocker ? " + Docker" : "" }}</b
-        ><b v-else>请选择磁盘或文件夹</b
+        ><b v-else>{{ mode === "files" ? "请选择磁盘或文件夹" : "请为当前预设选择目录" }}</b
         ><small>
           {{
             mode === "files"
@@ -406,19 +407,16 @@ onBeforeUnmount(() => {
       :tone="scanFailed ? 'error' : 'info'" :urgent="scanFailed">
       <button v-if="scanFailed" :disabled="loading || starting" @click="scanMessage = ''; refresh()">刷新磁盘</button>
     </Feedback>
-    <Feedback v-if="error" tone="error" urgent :title="error">
+    <Feedback v-if="error && mode === 'files'" tone="error" urgent :title="error">
       <button :disabled="loading || starting" @click="refresh">刷新磁盘</button>
     </Feedback>
-    <p v-else-if="mode !== 'files'">
-      仅扫描本预设勾选的目录。已选
-      {{ extra.length }} 个目录。
-    </p>
-    <p v-else-if="!disks.length" role="status">
+
+    <p v-else-if="mode === 'files' && !disks.length" role="status">
       {{
         loading ? "正在读取磁盘…" : "未找到可用的本地固定盘，可选择文件夹扫描。"
       }}
     </p>
-    <p v-else-if="chosen.length > selected.length">
+    <p v-else-if="mode === 'files' && chosen.length > selected.length">
       上次选择的部分磁盘不在线或已更换，请核对后重选。
     </p>
     <p v-else-if="store.state.busy">扫描中，可随时取消。</p>

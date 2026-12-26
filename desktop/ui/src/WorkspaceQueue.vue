@@ -7,8 +7,9 @@ const checked = ref("");
 const reading = ref(false);
 const opening = ref(false);
 const error = ref("");
+let again = false;
 async function refresh() {
-  if (reading.value) return;
+  if (reading.value) { again = true; return; }
   reading.value = true;
   try {
     const { pending } = await invoke<{pending:number}>("worktree_manager", { action: "summary", values: [] });
@@ -18,7 +19,10 @@ async function refresh() {
   } catch {
     count.value = undefined;
     checked.value = "";
-  } finally { reading.value = false; }
+  } finally {
+    reading.value = false;
+    if (again) { again = false; void refresh(); }
+  }
 }
 async function open() {
   if (opening.value) return;
@@ -39,7 +43,7 @@ onUnmounted(() => window.removeEventListener("focus", refresh));
       <small>{{ reading ? "正在核对…" : checked ? checked + " 核对" : "尚未核对" }}</small>
     </div>
     <button v-if="!reading && count === undefined" class="inv-link" @click="refresh">重试</button>
-    <button class="outline" :disabled="opening" data-workspace-pending @click="open">
+    <button :class="count && !reading ? 'primary' : 'outline'" :disabled="opening" data-workspace-pending @click="open">
       {{ count === undefined || reading ? "查看待确认项" : "查看 " + count + " 项待确认" }} ↗
     </button>
     <span v-if="error" role="alert">{{ error }}</span>
@@ -48,6 +52,6 @@ onUnmounted(() => window.removeEventListener("focus", refresh));
 <style scoped>
 .workspace-queue { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:16px 0; border-bottom:1px solid var(--wu-divider); }
 .workspace-queue div { margin-right:auto; }
-.workspace-queue small { display:block; margin-top:4px; color:#665974; }
+.workspace-queue small { display:block; margin:4px 0 0; padding:0; color:#665974; }
 .workspace-queue [role=alert] { color:#98352b; width:100%; }
 </style>

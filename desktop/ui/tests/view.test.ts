@@ -185,6 +185,26 @@ it("keeps sidebar navigation flat without the removed tool pages or the last res
     view.unmount();
   }
 });
+it("lists a cross-drive scan once and clears history origin on rail navigation", async () => {
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") return init;
+    if (op === "scans") return [{...summary, ranges:["C盘","D盘"],available:true}];
+    return [];
+  });
+  const view = mount(App);
+  try {
+    await flushPromises();
+    await view.get("[data-history]").trigger("click");
+    expect(view.findAll(".history-line")).toHaveLength(1);
+    expect(view.get(".history-list").text()).toContain("跨盘扫描 · C、D 盘");
+    await view.get("[data-scan-row]").trigger("click");
+    expect(view.find("[data-back-history]").exists()).toBe(true);
+    await view.get("[data-history]").trigger("click");
+    expect(view.find("[data-back-history]").exists()).toBe(false);
+    await view.get("[data-files]").trigger("click");
+    expect(view.find("[data-back-history]").exists()).toBe(false);
+  } finally { view.unmount(); }
+});
 it("refreshes after a scan and navigates to local history", async () => {
   mock
     .mockResolvedValueOnce(init)

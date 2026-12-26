@@ -512,6 +512,7 @@ it("keeps an uncertain model save local to its purpose and reads back without re
     await flushPromises();
     const select = v.get('[aria-label="工单审核"]');
     await select.setValue("0");
+    await flushPromises();
     const result = '[data-purpose-feedback="ticket_review"]';
     expect(v.get(result).text()).toContain("正在保存");
     await vi.advanceTimersByTimeAsync(6100);
