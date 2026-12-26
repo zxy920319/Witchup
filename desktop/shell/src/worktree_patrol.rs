@@ -89,6 +89,7 @@ fn confirm_item(row: &Value) -> Value {
         "branch": row["branch"].clone(),
         "target": row["target"].clone(),
         "kind": row["kind"].clone(),
+        "external":row["external"],
         "merge": row["merge"].clone(),
         "modified": row["modified"].clone(),
         "ignored": row["ignored"].clone(),
@@ -166,7 +167,7 @@ fn selection_message(rows: &[Value], pending: bool) -> Result<String, String> {
         } else {
             ""
         };
-        format!("开发缓存按核验结果清理，其他勾选项按目录复核。{npm}")
+        format!("只处理勾选项，保留本地与远端分支。{npm}")
     };
     let amount = if bytes >= 1073741824 {
         format!("{:.1} GiB", bytes as f64 / 1073741824.)
@@ -365,7 +366,7 @@ fn selectable(v: &Value, pending: bool) -> bool {
         && (pending || v["pending"] != true)
 }
 fn selected_rows(panel: &Value, tokens: &[String], pending: bool) -> Result<Vec<Value>, String> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = Vec::<PathBuf>::new();
     if tokens.is_empty() {
         return Err("请选择目录".into());
     }
@@ -377,15 +378,34 @@ fn selected_rows(panel: &Value, tokens: &[String], pending: bool) -> Result<Vec<
                 .iter()
                 .find(|r| r["token"] == *t && selectable(r, pending))
                 .ok_or("选择已变化，刷新后重试")?;
-            if !seen.insert(
+            if pending && v["kind"].is_null() {
+                if v["reason"] == "尚未合入" || v["facts"]["nested"] == true || v["facts"].is_null()
+                {
+                    return Err("工作树尚未合入、含嵌套仓库或无法核验，请逐项检查".into());
+                }
+                if tokens.len() > 1
+                    && (v["modified"] != 0 || v["ignored"] != 0 || v["facts"]["local"] != 0)
+                {
+                    return Err(
+                        "工作树含本地修改、暂存、未跟踪或忽略文件。请单独核对，不能批量丢弃。"
+                            .into(),
+                    );
+                }
+            }
+            let path = PathBuf::from(
                 v["path"]
                     .as_str()
                     .ok_or("目录失效")?
                     .replace('/', "\\")
                     .to_lowercase(),
-            ) {
-                return Err("重复目录".into());
+            );
+            if seen
+                .iter()
+                .any(|other| path.starts_with(other) || other.starts_with(&path))
+            {
+                return Err("重复目录或父子目录重叠，请分别选择".into());
             }
+            seen.push(path);
             Ok(v.clone())
         })
         .collect()
@@ -405,6 +425,7 @@ fn run_selection(
     let mut removed = 0;
     let mut bytes = 0u64;
     let mut skips = vec![];
+    let mut failures = vec![];
     let mut scopes = vec![];
     for c in saved::list(state)? {
         let mut path = PathBuf::new();
@@ -434,15 +455,33 @@ fn run_selection(
             }
             let (scope, id, _) = scopes
                 .iter()
-                .find(|(root, _, _)| dir.starts_with(root) && (pending || repo.starts_with(root)))
+                .find(|(root, _, _)| {
+                    dir.starts_with(root) && (row["external"] == true || repo.starts_with(root))
+                })
                 .ok_or("目录不在授权范围内")?;
             let _current = saved::authorize(state, *id, false, |p| {
                 Path::new(p).canonicalize().is_ok_and(|v| v == *scope)
             })?;
-            if pending {
+            if row["external"] == true {
+                if pending || row["kind"].is_string() {
+                    return Err("外部检出须单独核验".into());
+                }
+                let (repo_scope, root_id, _) = scopes
+                    .iter()
+                    .find(|(root, _, _)| repo.starts_with(root))
+                    .ok_or("主仓库授权失效")?;
+                let _primary = saved::authorize(state, *root_id, false, |p| {
+                    Path::new(p).canonicalize().is_ok_and(|v| v == *repo_scope)
+                })?;
+                let policy = Policy::detect(*root_id, repo_scope, &repo)?;
+                patrol::selected_external(state, &policy, repo_scope, scope, row, live)?;
+            } else if pending {
                 let current = review::current(state, token)?;
                 if !selectable(&current, true) {
                     return Err("已保护或已保留".into());
+                }
+                if current["kind"].is_null() {
+                    review::check_discard(&current, rows.len() == 1)?;
                 }
                 if !review::manual(state, token, false, live, |_| {
                     live() && review::current(state, token).is_ok_and(|v| selectable(&v, true))
@@ -467,12 +506,16 @@ fn run_selection(
             }
             Err(e) => {
                 let reason = e.to_string();
-                patrol::skipped(state, path, &reason)?;
-                skips.push(json!({"path":path,"reason":reason}));
+                let list = if patrol::selection_error(state, path, &reason)? {
+                    &mut failures
+                } else {
+                    &mut skips
+                };
+                list.push(json!({"path":path,"reason":reason}));
             }
         }
     }
-    Ok(json!({"removed":removed,"bytes":bytes,"skips":skips}))
+    Ok(json!({"removed":removed,"bytes":bytes,"skips":skips,"failures":failures}))
 }
 fn batch(
     d: &Desktop,
@@ -490,7 +533,16 @@ fn batch(
     if d.job.lock().unwrap().paused || !d.local_task.idle() {
         return Err("巡检已暂停或有任务正在运行".into());
     }
-    let message = selection_message(&rows, pending)?;
+    let mut message = selection_message(&rows, pending)?;
+    if !pending {
+        for row in &rows {
+            message.push('\n');
+            message.push_str(row["path"].as_str().ok_or("目录失效")?);
+        }
+        if message.encode_utf16().count() > 1800 {
+            return Err("请分批选择，以便完整核对路径".into());
+        }
+    }
     let action_label = if pending {
         "永久删除所选目录"
     } else {
@@ -637,8 +689,8 @@ fn batch_confirm_preview(d: &Desktop, tokens: &[String], pending: bool) -> Resul
             "clean",
             format!("清理这 {} 个目录？", rows.len()),
             "清理所选目录",
-            "所选缓存文件、其他选中目录及符合条件的已合并本地分支",
-            vec!["远端分支", "待确认项", "受保护目录", "未选中的目录"],
+            "只处理已勾选且通过复核的工作树和缓存，保留本地与远端分支",
+            vec!["本地及远端分支", "待确认项", "受保护目录", "未选中的目录"],
         )
     };
     let id = remember_confirm(action, tokens, &message);
@@ -731,6 +783,9 @@ fn commit_confirmed(
             let rows = selected_rows(&panel, &intent.tokens, pending)?;
             if d.job.lock().unwrap().paused || !d.local_task.idle() {
                 return Err("巡检已暂停或有任务正在运行".into());
+            }
+            if selection_message(&rows, pending)? != intent.expected {
+                return Err("预览已变化，请重新选择".into());
             }
             let outcome = patrol::cleanup_task(true, || run_selection(d, &rows, pending, visible))
                 .map_err(|e| e.to_string())?;
@@ -1323,9 +1378,13 @@ fn checkout_case(
         } else {
             patrol::cleanup_task(true, || run_selection(&d, &rows, pending, &|| true))?
         };
-        if pending {
-            git(&repo, &["rev-parse", "--verify", "refs/heads/topic"]);
-        }
+        git(&repo, &["rev-parse", "--verify", "refs/heads/topic"]);
+        let audit = &patrol::history(&state)?[0];
+        assert_eq!(audit["branchDeleted"], false);
+        assert_eq!(audit["registeredBefore"], true);
+        assert_eq!(audit["registeredAfter"], false);
+        assert_eq!(audit["pathAfter"], false);
+        assert!(audit["freeBefore"].is_number() && audit["freeAfter"].is_number());
         assert_eq!(res["removed"], 1, "{res}");
         assert!(!tree.exists() && repo.join("test.txt").is_file());
         assert_eq!(patrol::history(&state)?[0]["manual"], true);
@@ -1499,4 +1558,26 @@ fn manual_cleanup_revalidates_and_never_widens_selection() -> wumode_core::Resul
     );
     assert_eq!(patrol::history(&state)?.len(), 1);
     Ok(())
+}
+
+#[test]
+fn batch_refuses_overlaps_stale_registrations_and_local_edits() {
+    let panel = json!({"items":[
+        {"path":"D:/project","token":"parent","eligible":true},
+        {"path":"d:/PROJECT/cache","token":"child","eligible":true},
+        {"path":"D:/gone","token":"stale","registration":true,"eligible":true},
+        {"path":"D:/changed","token":"dirty","pending":true,"modified":1,"facts":{"local":0}},
+        {"path":"D:/untracked","token":"new","pending":true,"modified":1,"facts":{"local":1}},
+        {"path":"D:/unmerged","token":"branch","pending":true,"reason":"尚未合入","facts":{}}
+    ]});
+    assert!(selected_rows(&panel, &["parent".into(), "child".into()], false).is_err());
+    assert!(selected_rows(&panel, &["stale".into()], false).is_err());
+    assert!(selected_rows(&panel, &["dirty".into(), "new".into()], true).is_err());
+    assert!(selected_rows(&panel, &["branch".into()], true).is_err());
+    assert_eq!(
+        selected_rows(&panel, &["child".into()], false)
+            .unwrap()
+            .len(),
+        1
+    );
 }

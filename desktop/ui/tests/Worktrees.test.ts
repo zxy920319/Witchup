@@ -693,7 +693,7 @@ it("selects verified moved caches directly and hides unavailable rows", async ()
     branch: "Rust 增量缓存", moved: true, reason: "已核对迁移前的 Git 索引", eligible: true,
     token: "rust", path: "D:/example/target/debug/incremental",
     facts: { files: 9, bytes: 10485760, singleBytes: 5242880, estimate: 3145728,
-      retained: 4, shared: 2, types: [] },
+      retained: 4, shared: 2, idleUnits: 3, busyUnits: 1, types: [] },
   };
   const broken = { ...cache, token: "broken", eligible: false,
     path: "D:/old/target/debug/build", reason: "Git 工作树仍指向旧路径，仅盘点缓存" };
@@ -704,6 +704,9 @@ it("selects verified moved caches directly and hides unavailable rows", async ()
   expect(w.text()).toContain("已核对迁移前的 Git 索引");
   expect(w.text()).toContain("逻辑大小 10.0 MiB");
   expect(w.text()).toContain("单链接占用 5.0 MiB");
+  expect(w.text()).toContain("闲置单元 3 个");
+  expect(w.text()).toContain("占用中 1 个，已跳过");
+  expect(w.text()).toContain("无需等满 24 小时");
   expect(w.text()).toContain("共享链接 2 项");
   expect(w.text()).toContain("预计释放 3.0 MiB");
   expect(w.find('[aria-label="D:/old/target/debug/build"]').exists()).toBe(false);
@@ -779,5 +782,54 @@ it("keeps project resource queries read-only and ignores a late sample from the 
   expect(w.get(".insights section table tbody").text()).toContain("未知");
   expect(call.mock.calls.map(([,v])=>(v as any).action)).toEqual(["read","sample_project","sample_project"]);
   expect(w.get(".insights input[type=checkbox]").element).toHaveProperty("checked",false);
+  w.unmount();
+});
+
+it("separates logical archive cost, shared allocation and cleanup estimates by volume", async () => {
+  const cat = { files: 2, logical: 8192, allocated: 4096, shared: 4096, example: "D:/disk.vhdx" };
+  const volumes = [{ ...cat, drive: "D:", estimate: 0, categories: { "虚拟磁盘 · 单独审查": cat } }];
+  call.mockResolvedValueOnce({ ...data, items: [], storage: { partial: true, time: 123, volumes } });
+  const { w, click } = await screen();
+  await click("可以清理");
+  const block = w.get(".storage-review");
+  expect(block.text()).toContain("实际占用 4.0 KiB");
+  expect(block.text()).toContain("预计可释放 0 B");
+  expect(block.text()).toContain("未压缩内容估算还需 8.0 KiB");
+  expect(block.text()).toContain("统计不完整");
+  expect(block.find("input").exists()).toBe(false);
+  w.unmount();
+});
+
+it("separates stale registrations and external checkouts from local bulk selection", async () => {
+  const local = { ...item, eligible: true, pending: false, token: "local", path: "D:/local" };
+  const external = { ...local, external: true, token: "external", path: "E:/outside" };
+  const stale = { ...item, registration: true, reason: "失效登记", pending: false, token: "stale", path: "E:/gone" };
+  call.mockResolvedValueOnce({ ...data, items: [local, external, stale] });
+  const { w, click } = await screen();
+  await click("可以清理");
+  expect(w.text()).toContain("失效登记预览 · 1 条");
+  await w.get('[aria-label="全选可清理目录"]').setValue(true);
+  expect(w.get('[aria-label="D:/local"]').element).toHaveProperty("checked", true);
+  expect(w.get('[aria-label="E:/outside"]').element).toHaveProperty("checked", false);
+  expect(w.find('[aria-label="E:/gone"]').exists()).toBe(false);
+  await w.get('[aria-label="E:/outside"]').setValue(true);
+  expect(w.text()).toContain("已选 2 项");
+  w.unmount();
+});
+
+it("shows measured drive changes without counting interrupted operations as released", async () => {
+  const log = { ...data.history[0], task: "batch", drive: "D:", freeBefore: 1024, freeAfter: 2048,
+    pathAfter: false, registeredBefore: true, registeredAfter: false };
+  call.mockResolvedValueOnce({ ...data, items: [], history: [
+    { ...log, path: "E:/failed", drive: "E:", failed: true, pending: true, reason: "清理中断", freeAfter: null },
+    log, { ...log, path: "D:/skip", skipped: true, reason: "文件已变化" }
+  ] });
+  const { w, click } = await screen();
+  await click("回收记录");
+  expect(w.text()).toContain("D: 可用空间 1.0 KiB → 2.0 KiB");
+  expect(w.text()).toContain("E: · 未测量");
+  expect(w.text()).toContain("1 个失败");
+  expect(w.text()).toContain("1 个已清理");
+  expect(w.text()).toContain("Git 登记已移除");
   w.unmount();
 });

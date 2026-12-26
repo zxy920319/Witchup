@@ -31,7 +31,7 @@ fn load(c: &rusqlite::Connection, kind: &str) -> crate::Result<Vec<Value>> {
 fn hash(v: &Value) -> String {
     format!("{:x}", Sha256::digest(v.to_string()))
 }
-fn norm(p: &Path) -> PathBuf {
+pub(super) fn norm(p: &Path) -> PathBuf {
     PathBuf::from(
         p.to_string_lossy()
             .trim_start_matches(r"\\?\")
@@ -107,6 +107,7 @@ pub fn release(state: &Path, id: &str) -> crate::Result<()> {
 }
 fn evidence(dir: &Path) -> crate::Result<Value> {
     let mut files = 0usize;
+    let mut allocated = 0u64;
     let mut bytes = 0u64;
     let mut types = BTreeMap::<String, usize>::new();
     let mut todo = vec![dir.to_owned()];
@@ -121,7 +122,11 @@ fn evidence(dir: &Path) -> crate::Result<Value> {
             let f = f?;
             let p = f.path();
             let m = fs::symlink_metadata(&p)?;
-            let id = unique_id(&file(&p, false)?)?;
+            let h = file(&p, false)?;
+            let id = unique_id(&h)?;
+            if m.is_file() {
+                allocated += u64::try_from(crate::scan::standard(&h)?.AllocationSize)?;
+            }
             stamp.update(p.to_str().ok_or("路径不可读")?.as_bytes());
             for n in id {
                 stamp.update(n.to_le_bytes());
@@ -181,7 +186,7 @@ fn evidence(dir: &Path) -> crate::Result<Value> {
     types.sort_by_key(|x| std::cmp::Reverse(x.1));
     types.truncate(12);
     Ok(
-        json!({"local":local,"localBytes":local_bytes,"localTypes":local_types,"files":files,"bytes":bytes,"types":types,"nested":nested,"active":recent_activity,"stamp":format!("{:x}",stamp.finalize())}),
+        json!({"estimate":allocated,"local":local,"localBytes":local_bytes,"localTypes":local_types,"files":files,"bytes":bytes,"types":types,"nested":nested,"active":recent_activity,"stamp":format!("{:x}",stamp.finalize())}),
     )
 }
 pub(super) fn snapshot(state: &Path, repo: &Path, items: Vec<Value>) -> crate::Result<()> {
@@ -244,7 +249,7 @@ pub(super) fn separate(p: &Policy, row: &Value, raw: &str, roots: &[PathBuf]) ->
     {
         return None;
     }
-    let dir = real(Path::new(raw)).ok()?;
+    let dir = checked_dir(Path::new(raw)).ok()?;
     if !roots.iter().any(|r| dir.starts_with(r)) || p.repo.starts_with(&dir) {
         return None;
     }
@@ -457,7 +462,9 @@ pub fn panel(state: &Path) -> crate::Result<Value> {
             items.push(row);
         }
     }
-    Ok(json!({"summary":load(&c,"summary")?.first(),"rules":rules,"items":items}))
+    Ok(
+        json!({"storage":load(&c,"volumes")?.first(),"summary":load(&c,"summary")?.first(),"rules":rules,"items":items}),
+    )
 }
 pub fn current(state: &Path, token: &str) -> crate::Result<Value> {
     verify(&panel(state)?, token)
@@ -718,6 +725,44 @@ pub fn new_alerts(state: &Path) -> crate::Result<usize> {
         .count();
     save(&c, "notice", &json!(ids))?;
     Ok(count)
+}
+
+// A pending batch is a distinct, explicit discard. The ordinary cleanup
+// queue never accepts a dirty tree. Keep the existing single-item decision
+// for an explicitly reviewed untracked file, never for a staged edit.
+pub fn check_discard(row: &Value, single: bool) -> crate::Result<()> {
+    let dir = checked_dir(Path::new(row["path"].as_str().ok_or("目录失效")?))?;
+    let head = row["head"].as_str().ok_or("提交未知")?;
+    let target = format!(
+        "refs/heads/{}",
+        row["target"].as_str().ok_or("集成分支未知")?
+    );
+    git(&dir, &["merge-base", "--is-ancestor", head, &target])
+        .map_err(|_| "未核实合并，保留工作树和分支")?;
+    let status = git(
+        &dir,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )?;
+    for line in status.split_terminator('\0') {
+        if let Some(raw) = line.strip_prefix("?? ") {
+            if single && workspace::storage::review_kind(Path::new(raw)).is_none() {
+                continue;
+            }
+            return Err("存在未跟踪的本地文件，请逐项处理".into());
+        }
+        if line.starts_with("!! ") {
+            return Err("包含忽略文件，需单独审查".into());
+        }
+        return Err("包含本地差异或暂存区变化，不能批量删除".into());
+    }
+    Ok(())
 }
 
 // Only exact, current, single-row native confirmations can enter this path.
