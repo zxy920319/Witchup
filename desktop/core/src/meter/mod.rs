@@ -2,7 +2,7 @@ mod analysis;
 mod parse;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,6 +16,19 @@ use std::{
 };
 
 const STALE: &str = "会话已更新或移除，请重新读取。";
+/// A session lookup cannot reopen a transcript, create a database, or
+/// default to a different session if the selected record was removed.
+pub(crate) fn for_session(dir: &Path, id: &str) -> Option<Value> {
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let c = rusqlite::Connection::open_with_flags(
+        crate::names::db_path(dir),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    store::get(&c, id).ok().flatten()
+}
 const DB: &str = "无法读取或保存本机用量，请检查数据目录。";
 const INVALID: &str = "用量请求无效。";
 const MISSING: &str = "缺少可信的 Codex 会话标识，无法计量。";

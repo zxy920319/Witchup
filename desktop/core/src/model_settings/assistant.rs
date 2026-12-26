@@ -234,7 +234,7 @@ fn instances_hide_everything_after_local_revocation() -> Result<()> {
         view["scope"],
         crate::overview::sessions::query(path, false)?["scope"]
     );
-    development(path, &device, None, |_| false)?;
+    development(path, &device, None, "", |_| false)?;
     assert!(tool_instances(path, false)?.is_null());
     assert!(crate::overview::sessions::query(path, false).is_err());
     Ok(())
@@ -252,6 +252,7 @@ pub fn development(
     dir: &Path,
     device: &str,
     repo: Option<std::path::PathBuf>,
+    agent: &str,
     confirm: impl FnOnce(&str) -> bool,
 ) -> Result<()> {
     let c = db(dir)?;
@@ -265,8 +266,9 @@ pub fn development(
     link.development = match repo {
         None => None,
         Some(path) => {
-            let b = Binding::bind(path, &link.origin)?;
-            if !confirm(b.name()) {
+            let mut b = Binding::bind(path, &link.origin)?;
+            let description = b.grant(agent)?;
+            if !confirm(&format!("{}\n{}", b.name(), description)) {
                 return Ok(());
             }
             Some(b)
@@ -336,7 +338,7 @@ pub fn settings(dir: &Path, start: Option<String>, forget: Option<String>) -> Re
     Ok(
         json!({"monitor":recent.is_some_and(|v|v.monitor.is_some() && v.failure.is_none()),"device":l.device,"origin":l.origin,"projects":count,"model":model,"phase":phase,
  "reviewProblem":recent.and_then(|v| v.review_problem),
- "development":l.development.as_ref().map(Binding::name),
+ "development":l.development.as_ref().map(Binding::name),"developmentAgent":l.development.as_ref().map(Binding::approved),
  "code":format!("{} {} {}",&check[..4],&check[4..8],&check[8..12]),
  "link":format!("{}/app/#board?project={}&assistant={}.{}.workspace",l.origin,l.root,l.device,fp)}),
     )
@@ -460,19 +462,31 @@ impl Receiver {
                 let Ok(v) = call("reconcile", json!({})) else {
                     continue;
                 };
-                ("register", json!({"generation":v["generation"]}))
+                (
+                    "register",
+                    json!({"generation":v["generation"],"version":if v["developmentVersion"]==2 {2}else{1}}),
+                )
             };
             data["provider"] = json!(provider);
             let binding = l
                 .development
                 .as_ref()
                 .filter(|b| self.enabled && b.project == p);
+            let version = data["version"].as_u64().unwrap_or(1);
+            let binding = binding.filter(|b| {
+                b.advertised()
+                    .is_some_and(|agent| version == 2 || agent == "codex")
+            });
             data["development"] = json!(binding.is_some());
+            if version == 2 {
+                data["developmentAgents"] =
+                    json!(binding.iter().map(|b| b.approved()).collect::<Vec<_>>())
+            }
             if let Some(b) = binding {
                 data["delivery"] = json!(b.allow_delivery);
                 data["computer"] = json!(std::env::var("COMPUTERNAME").unwrap_or_default());
             }
-            data["version"] = json!(1);
+            data["version"] = json!(version);
             data["ready"] = json!(model.is_some());
             data["model"] = json!(name);
             data["capabilities"] = json!(["ticket.review"]);
@@ -482,7 +496,9 @@ impl Receiver {
                 }
                 count += 1;
                 let lease = json!({"leaseId":v["leaseId"],"generation":v["generation"]});
-                self.leases.insert(p.clone(), lease.clone());
+                let mut renewal = lease.clone();
+                renewal["version"] = json!(version);
+                self.leases.insert(p.clone(), renewal);
                 if let Some(b) = binding {
                     development_project = Some(b.project.clone());
                     if op == "register" {
@@ -518,6 +534,7 @@ impl Receiver {
                                     if !load(&dir).ok().flatten().is_some_and(|s| {
                                         s.device == link.device
                                             && s.development.as_ref() == Some(&b)
+                                            && b.advertised().is_some()
                                     }) {
                                         until.store(0, Ordering::Release);
                                         return false;

@@ -2,7 +2,7 @@ use super::*;
 use crate::Result as TestResult;
 use std::io::Write;
 
-pub(super) fn fixture(path: &Path, id: &str) -> TestResult<()> {
+pub(crate) fn fixture(path: &Path, id: &str) -> TestResult<()> {
     let mut f = File::create(path)?;
     writeln!(f, "{}", json!({"type":"session_meta","payload":{"id":id}}))?;
     for n in 1..=3 {

@@ -103,6 +103,101 @@ pub(crate) struct Binding {
     grant: String,
     #[serde(default)]
     pub(crate) allow_delivery: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authorization: Option<DevelopmentGrant>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+struct DevelopmentGrant {
+    agent: String,
+    version: String,
+    // The local signed-in OS profile is the account boundary, not a provider token.
+    local_profile: PathBuf,
+    permissions: String,
+}
+fn risk(agent: &str) -> Result<&'static str> {
+    Ok(match agent {
+        "grok" => "Grok · 关闭沙箱，命令可访问工作树之外的本机资源",
+        "codebuddy" => "CodeBuddy · 自动批准工具操作，命令可访问工作树之外的本机资源",
+        "codex" => "Codex · OpenAI · 自动执行工作树命令",
+        "dsh" => "DeepSeek Harness · DeepSeek · 自动执行工作树命令",
+        "agy" => "Antigravity · Google · 自动执行工作树命令",
+        _ => return Err("unknown agent".into()),
+    })
+}
+fn legacy_agent() -> String {
+    "codex".into()
+}
+impl Binding {
+    pub(crate) fn approved(&self) -> &str {
+        self.authorization
+            .as_ref()
+            .map_or("codex", |g| g.agent.as_str())
+    }
+    fn permits(&self, agent: &str, delivery: bool) -> bool {
+        if agent != self.approved() || (delivery && !self.allow_delivery) || risk(agent).is_err() {
+            return false;
+        }
+        self.authorization.as_ref().is_none_or(|g| {
+            grant_version(agent).ok().as_deref() == Some(g.version.as_str())
+                && risk(agent).ok() == Some(g.permissions.as_str())
+                && profile().ok().as_ref() == Some(&g.local_profile)
+        })
+    }
+    pub(crate) fn advertised(&self) -> Option<&str> {
+        self.permits(self.approved(), false)
+            .then_some(self.approved())
+    }
+    pub(crate) fn grant(&mut self, agent: &str) -> Result<String> {
+        let permissions = risk(agent)?;
+        let version = grant_version(agent)?;
+        if !available(agent)? {
+            return Err("agent unavailable".into());
+        }
+        self.authorization = Some(DevelopmentGrant {
+            agent: agent.to_string(),
+            version: version.clone(),
+            permissions: permissions.into(),
+            local_profile: profile()?,
+        });
+        Ok(format!("{permissions} · {version}"))
+    }
+}
+fn grant_version(agent: &str) -> Result<String> {
+    if agent == "codebuddy" {
+        let manifest = profile()?
+            .join(r"AppData\Roaming\npm\node_modules\@tencent-ai\codebuddy-code\package.json");
+        let file = std::fs::File::open(manifest)?;
+        if file.metadata()?.len() > 262144 {
+            return Err("invalid package".into());
+        }
+        let metadata: Value = serde_json::from_reader(file)?;
+        if metadata["name"] != "@tencent-ai/codebuddy-code" {
+            return Err("unexpected package".into());
+        }
+        let v = field(&metadata, "version")?;
+        if v.len() > 64
+            || !v
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c))
+        {
+            return Err("invalid version".into());
+        }
+        return Ok(v.into());
+    }
+    Ok(instances::profile_version(agent)
+        .ok_or("unsupported version")?
+        .to_owned())
+}
+fn available(agent: &str) -> Result<bool> {
+    match agent {
+        "dsh" => harness::dsh_available(),
+        "agy" => harness::agy_available(),
+        "grok" => harness::grok_available(),
+        "codebuddy" => harness::codebuddy_available(),
+        "codex" => harness::codex_available(),
+        _ => Err("unknown agent".into()),
+    }
 }
 fn client(thread: &str, args: &[&str], body: Value) -> Result<Value> {
     let home = profile()?;
@@ -202,6 +297,7 @@ impl Binding {
                 github: 0,
                 grant: String::new(),
                 allow_delivery: true,
+                authorization: None,
             };
             let Ok(grant) = b.status(&thread) else {
                 continue;
@@ -220,14 +316,6 @@ impl Binding {
             if result.replace(b).is_some() {
                 return Err("ambiguous repository".into());
             }
-        }
-        let codex = harness::codex_available().unwrap_or(false);
-        let dsh = harness::dsh_available().unwrap_or(false);
-        let agy = harness::agy_available().unwrap_or(false);
-        let grok = harness::grok_available().unwrap_or(false);
-        let codebuddy = harness::codebuddy_available().unwrap_or(false);
-        if !codex && !dsh && !agy && !grok && !codebuddy {
-            return Err("codex unavailable".into());
         }
         result.ok_or_else(|| "no matching project".into())
     }
@@ -264,18 +352,13 @@ pub(crate) struct Offer {
     reply: Option<String>,
     #[serde(default)]
     delivery: bool,
-    #[serde(default)]
+    #[serde(default = "legacy_agent")]
     agent: String,
 }
 impl Offer {
-    fn agent(&self) -> &str {
-        match self.agent.as_str() {
-            "dsh" => "dsh",
-            "agy" => "agy",
-            "grok" => "grok",
-            "codebuddy" => "codebuddy",
-            _ => "codex",
-        }
+    fn agent(&self) -> Result<&str> {
+        risk(&self.agent)?;
+        Ok(&self.agent)
     }
     fn check(&self, b: &Binding, v: &Value, exec: Option<&str>) -> Result<()> {
         let c = &v["context"];
@@ -449,7 +532,7 @@ fn question(text: &str) -> Result<Value> {
     )
 }
 // The automation uses the installed, reviewed rubric, never a path from the ticket.
-fn rubric_prompt(context: &Value) -> Result<String> {
+fn rubric_instructions() -> Result<String> {
     use std::io::Read;
     let base = profile()?.join(r".agents\skills\ticket-rubric");
     let mut pins = Pins::default();
@@ -468,6 +551,10 @@ fn rubric_prompt(context: &Value) -> Result<String> {
             .read_to_string(&mut instructions)?;
         instructions.push('\n');
     }
+    Ok(instructions)
+}
+fn rubric_prompt(context: &Value) -> Result<String> {
+    let instructions = rubric_instructions()?;
     let ticket = &context["ticket"];
     let materials = json!({"title":ticket["title"],"definition":ticket["definition"],"dependencies":context["dependencies"],"ancestors":context["ancestors"],"instructions":context["instruction"]["body"],"specs":context["specs"]});
     Ok(format!(
@@ -475,6 +562,7 @@ fn rubric_prompt(context: &Value) -> Result<String> {
     ))
 }
 fn rubric_result(text: &str) -> Result<Option<Value>> {
+    crate::unique::check(text.as_bytes()).map_err(|_| "ambiguous rubric response")?;
     let v: Value = serde_json::from_str(text)?;
     let reason = field(&v, "reason")?;
     match field(&v, "status")? {
@@ -653,15 +741,17 @@ impl Binding {
         } else {
             id()?
         };
+        let o_agent = o.agent()?.to_owned();
         self.execute_with(
             dir,
             o,
             active,
             send,
             || {
-                if !access(&thread, origin)?
-                    .iter()
-                    .any(|a| a["device_id"] == self.device && a["project_id"] == self.project)
+                if !self.permits(o_agent.as_str(), false)
+                    || !access(&thread, origin)?
+                        .iter()
+                        .any(|a| a["device_id"] == self.device && a["project_id"] == self.project)
                     || self.status(&thread)? != self.grant
                 {
                     return Err("revoked".into());
@@ -694,7 +784,10 @@ impl Binding {
         }
         let db = crate::store::control(dir)?;
         let resuming = o.sequence > 0;
-        let agent = o.agent();
+        let agent = o.agent()?;
+        if !self.permits(agent, o.delivery) {
+            return Err("tool not authorized for development".into());
+        }
         let agent_name = match agent {
             "dsh" => "DeepSeek Harness",
             "agy" => "Antigravity",
@@ -715,7 +808,7 @@ impl Binding {
         }
         info["binding"] = serde_json::to_value(self)?;
         if resuming && info["agent"] != agent {
-            info["quota_limited_at"] = Value::Null;
+            return Err("cannot switch tools on resume".into());
         }
         info["agent"] = json!(agent);
         info["ticket"] = json!(o.ticket);
@@ -877,16 +970,12 @@ impl Binding {
                     return Err("expired".into());
                 }
                 fail = "本机开发工具检查失败，请核对安装版本和登录状态。";
-                let ready = match agent {
-                    "dsh" => harness::dsh_available()?,
-                    "agy" => harness::agy_available()?,
-                    "grok" => harness::grok_available()?,
-                    "codebuddy" => harness::codebuddy_available()?,
-                    _ => harness::codex_available()?,
-                };
+                let ready = available(agent)?;
                 if !ready {
                     return Err("paused or signed out".into());
                 }
+                fail = "请先恢复本机评审文件，尚未认领。";
+                rubric_instructions()?;
                 info["checked_version"] = json!(instances::profile_version(agent));
                 // Check the local checkout before taking ownership. An interrupted
                 // claim response is resolved by reading the same Client session.
@@ -1055,7 +1144,7 @@ impl Binding {
             }
             if session.is_none() {
                 loop {
-                    fail = "ticket-rubric 未能完成只读评审，未启动开发。请检查本机技能与 Codex。";
+                    fail = "ticket-rubric 未能完成只读评审，未启动开发。请检查本机技能与所选工具。";
                     verify()?;
                     report("ticket-rubric · 正在核对任务目标、范围与验收")?;
                     let mut rubric = rubric_prompt(&started["context"])?;

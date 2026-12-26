@@ -3,6 +3,9 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ChevronRight, Coins, GitBranch, GitPullRequest } from "@lucide/vue";
 
 type Usage = {
+  meter?: string;
+  start?: number;
+  end?: number;
   total: number;
   input: number;
   output: number;
@@ -13,6 +16,7 @@ type Usage = {
   groups: { category: string; tokens: number }[];
 };
 type Row = {
+  meterState?: "shared" | "unbound" | "missing" | "unknown";
   ref: string;
   source: string;
   title: string;
@@ -55,6 +59,7 @@ const props = defineProps<{
   device?: string;
 }>();
 const emit = defineEmits<{
+  meter: [session: string, ref: string];
   jump: [source: "trees" | "pulls", ref: string];
   task: [request: string];
   board: [project: string, ticket: string];
@@ -109,6 +114,14 @@ const visible = computed(() =>
   filtered.value.slice(start.value, start.value + size.value),
 );
 const measured = computed(() => filtered.value.filter((r) => r.usage != null));
+const modelNames = computed(() =>
+  [...new Set(measured.value.map((r) => r.usage?.model || "模型未知"))].join("、"),
+);
+const interval = computed(() => {
+  const times = measured.value.flatMap((r) => [r.usage?.start, r.usage?.end])
+    .filter((t): t is number => typeof t === "number" && t > 0);
+  return times.length ? when(Math.min(...times)) + " 至 " + when(Math.max(...times)) : "计量时间未知";
+});
 const total = computed(() =>
   measured.value
     .reduce((n, r) => n + BigInt(r.usage!.total), 0n)
@@ -214,7 +227,7 @@ function linked(r: Row, source: "pulls" | "trees") {
         <Coins :size="16" aria-hidden="true" />
         <strong>{{ measured.length ? total + " Token" : "用量未提供" }}</strong>
         <span>{{ measured.length }} / {{ filtered.length }} 条可计量</span>
-        <span v-if="measured.length">本机已核对部分 · 按会话累计</span>
+        <span v-if="measured.length">本机已核对部分 · 按会话累计 · {{ modelNames }} · {{ interval }}</span>
       </div>
       <div
         v-for="r in visible"
@@ -297,7 +310,15 @@ function linked(r: Row, source: "pulls" | "trees") {
             <span v-for="(g, i) in r.usage.groups" :key="i"
               >{{ g.category }} {{ g.tokens.toLocaleString() }}</span
             >
+            <p v-if="r.usage.meter">
+              本机 Codex · {{ when(r.usage.start) }} 至 {{ when(r.usage.end) }}
+              <button type="button" @click="emit('meter',r.usage.meter,r.ref)">查看问题与轮次</button>
+            </p>
           </div>
+          <p v-else-if="r.meterState === 'shared'">多个执行共用同一会话，无法拆分用量。请在 Token 用量中查看整份记录。</p>
+          <p v-else-if="r.meterState === 'unknown'">已选择记录，但没有可靠用量。</p>
+          <p v-else-if="r.meterState === 'missing'">本机尚无这条会话的授权统计。可在 Token 用量中选择记录。</p>
+          <p v-else-if="r.meterState === 'unbound'">没有可靠的原生会话绑定。</p>
           <p v-else>
             {{
               r.child
