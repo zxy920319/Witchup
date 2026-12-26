@@ -87,6 +87,7 @@ fn turn(
 mod delivery;
 mod history;
 mod instances;
+const CODEX_LIMIT: &str = "Codex 额度已耗尽，请在额度恢复后继续原任务。";
 #[cfg(test)]
 mod tests;
 pub(crate) use history::history;
@@ -713,6 +714,9 @@ impl Binding {
             }
         }
         info["binding"] = serde_json::to_value(self)?;
+        if resuming && info["agent"] != agent {
+            info["quota_limited_at"] = Value::Null;
+        }
         info["agent"] = json!(agent);
         info["ticket"] = json!(o.ticket);
         if let Some(reply) = &o.reply {
@@ -1176,8 +1180,14 @@ impl Binding {
                     },
                     live,
                 ).inspect_err(|err| {
-                    if err.to_string()=="Codex quota exhausted"{fail="Codex 额度已耗尽，请在额度恢复后继续原任务。";}else if err.to_string()=="excessive output" {
-                        fail="Codex 输出超出限制，结果未确认。请核对工作树和测试，不要重复派发。";
+                    let reason = err.to_string();
+                    if agent == "codex" && reason == "Codex quota exhausted" {
+                        // Keep the time of this classified failure, never its raw error body.
+                        info["quota_limited_at"] =
+                            json!(std::time::UNIX_EPOCH.elapsed().ok().map(|t| t.as_secs()));
+                        fail = CODEX_LIMIT;
+                    } else if reason == "excessive output" {
+                        fail = "Codex 输出超出限制，结果未确认。请核对工作树和测试，不要重复派发。";
                     }
                 })?;
                 fail = "已收到开发输出，工作树或 Hub 执行状态未能核实。";
