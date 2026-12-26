@@ -132,7 +132,7 @@ pub fn tool_instances(dir: &Path, refresh: bool) -> Result<Value> {
         return Ok(Value::Null);
     };
     let link: Link = serde_json::from_slice(&local_data(entropy(), &blob, false)?)?;
-    let Some(binding) = link.development else {
+    let Some(binding) = link.development.as_ref() else {
         return Ok(Value::Null);
     };
     let allowed = || {
@@ -147,7 +147,35 @@ pub fn tool_instances(dir: &Path, refresh: bool) -> Result<Value> {
     if !allowed() {
         return Ok(Value::Null);
     }
-    let result = binding.instances(&db, refresh)?;
+    // Discovery only. Do not reconcile, register or renew a project for a read.
+    let discover = || -> Result<Vec<String>> {
+        Ok(serde_json::from_value(link.call(
+            &id()?,
+            &link.root,
+            "projects",
+            json!({}),
+        )?)?)
+    };
+    let projects = if refresh {
+        let projects = discover()?;
+        if !projects.contains(&binding.project) {
+            return Ok(Value::Null);
+        }
+        Some(projects)
+    } else {
+        None
+    };
+    let mut result = binding.instances(&db, &link.device, projects.as_deref())?;
+    if refresh
+        && let Some(items) = result["items"].as_array_mut()
+        && items.iter().any(|r| r["project"] != binding.project)
+    {
+        let still_allowed = discover()?;
+        if !still_allowed.contains(&binding.project) {
+            return Ok(Value::Null);
+        }
+        items.retain(|r| still_allowed.iter().any(|p| r["project"] == p.as_str()));
+    }
     if !allowed() || current()?.as_ref() != Some(&blob) {
         return Ok(Value::Null);
     }
@@ -477,7 +505,14 @@ impl Receiver {
                                 link.call(&instance, &b.project, op, data)
                             };
                             if let Some(offer) = offer {
-                                let _ = b.execute(&dir, &link.origin, offer, active, progress);
+                                let _ = b.execute(
+                                    &dir,
+                                    &link.origin,
+                                    &link.device,
+                                    offer,
+                                    active,
+                                    progress,
+                                );
                             } else {
                                 let _ = b.reconcile(&dir, progress);
                                 let _ = b.resend(&dir, progress);
