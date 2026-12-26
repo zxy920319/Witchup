@@ -140,3 +140,9 @@ v1 查询携带 requestId、operationId（既有执行 ID）、expectedRevision�
 2. 发送 `{"action":"preview","tokens":["从上一步选取的 token"]}`。核对路径、空间、文件数和提示，保存返回的 plan。新预览替换前次计划，有效期五分钟。
 3. 明确同意后发送 `{"action":"confirm","plan":"返回的 plan"}`，只执行首项。响应中的 cursor 是已处理项数。每次收到 paused 时，可用 `{"action":"resume","plan":"同一个 plan","cursor":1}` 继续一项，传入当前 cursor。重复提交不会推进。每项重新检查授权和快照，失败停止该批。
 4. 用 `{"action":"status","plan":"同一个 plan"}` 读取进度，或在两个操作之间用 `{"action":"cancel","plan":"同一个 plan"}` 取消剩余项。取消不会恢复已删内容。中断后重开同一入口，先查进度。写入中崩溃的项目标记 unknown，先对照回收记录，不自动重试。计划过期、授权变化或项目发生变化时重新核对并预览。
+
+### 只读项目浏览
+
+在设备连接页选择「查看项目」，再选一个项目。即使没有单独安装 Client，也能粘贴 Hub 看板链接完成配对。列表与摘要权限独立。仅在需要时从已获准目录寻找工作树，或用系统对话框选择本机仓库。核验 GitHub 仓库编号需要可用的 GitHub CLI。确认的目录只保存在本机，不改变手机开发授权。多工作树需要明确选择。没有仓库的项目可以直接查看看板。
+
+关闭窗口时，向 `WuMode.exe --project-status` 的标准输入传一个 JSON 对象后关闭输入。用 `{}` 获取当前配对的项目列表，传 `{"project":"列表中的 UUID"}` 查询单个项目，加 `"locate":true` 查看候选。此命令不允许写入目录选择。denied 表示未获权限，unsupported 表示 Hub 缺少新版摘要能力，offline 表示连接暂不可用。项目浏览不调用模型，也不会上传本机历史。

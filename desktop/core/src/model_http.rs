@@ -194,7 +194,10 @@ fn transfer(
             if url.path() == "/assistant/v1/automation" && matches!(status, 403 | 404 | 409 | 422) {
                 return Err(io::Error::other(AutomationRejected));
             }
-            if url.path() == "/assistant/v1/projects" && matches!(status, 401 | 403) {
+            if url.path() == "/assistant/v1/project-summary" && matches!(status,404|405) {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            if matches!(url.path(),"/assistant/v1/projects"|"/assistant/v1/project-summary") && matches!(status, 401 | 403) {
                 return Err(io::Error::other(AssistantDenied));
             }
             return Err(io::ErrorKind::PermissionDenied.into());

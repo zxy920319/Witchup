@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { Monitor, Boxes, ShieldCheck, Cloud, Layers } from "@lucide/vue";
 import DeviceArt from "./DeviceArt.vue";
+import ProjectBrowser from "./ProjectBrowser.vue";
 const props = defineProps<{ check?: string; paused?: boolean }>();
 const emit = defineEmits<{ tasks: []; advanced: []; ai: []; refresh: [] }>();
 const developmentAgent = ref("codex");
@@ -91,7 +92,7 @@ const title = computed(() =>
 let timer = 0,
   live = true;
 async function sync(action = "read") {
-  if (busy.value || !props.check || (!verified.value && action !== "read")) return;
+  if (busy.value || !props.check || (!verified.value && !["read","start","open","forget"].includes(action))) return;
   busy.value = true;
   clearTimeout(timer);
   try {
@@ -453,6 +454,10 @@ onUnmounted(() => {
         </div>
         <p v-if="linkError" role="alert">{{ linkError }}</p>
       </div>
+      <div v-if="!verified && !paused" class="wu-actions">
+        <button v-if="link === null" class="outline" @click="manual = true">通过看板链接接入项目</button>
+        <button v-else-if="link && !connected" class="outline" :disabled="busy" @click="sync('open')">在 Hub 核对连接</button>
+      </div>
       <div v-if="manual && !link" class="wu-actions">
         <select
           v-if="choices.length > 1"
@@ -536,6 +541,7 @@ onUnmounted(() => {
       }}</span>
     </div>
   </div>
+  <ProjectBrowser v-if="link?.device && !paused" :key="link.device" :device="link.device" :origin="link.origin" :check="check" />
   <h2 class="wu-title">运行偏好</h2>
   <div class="wu-panel">
     <div class="wu-row">
@@ -547,7 +553,7 @@ onUnmounted(() => {
       <button class="wu-link" @click="emit('ai')">AI 与模型</button>
     </div>
   </div>
-  <details v-if="verified && link" class="wu-sheet">
+  <details v-if="link && (verified || manual || !connected)" class="wu-sheet">
     <summary>管理连接</summary>
     <p>停止 Hub 派发请先在 Hub 断开这台电脑。忘记连接仅移除本机记录。</p>
     <button v-if="!forget" class="outline" @click="forget = true">

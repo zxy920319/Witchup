@@ -537,3 +537,11 @@ fn landing(
     }
     None
 }
+
+/// Match only the exact root selected by the user, including a linked worktree.
+pub(crate) fn project_origin(root:&Path)->Option<String>{
+    let _hold=crate::scan::local_directory(root).ok()?;
+    let top=git(root,&["rev-parse","--show-toplevel"]).ok()?;
+    if real(root).ok()?!=real(Path::new(&top)).ok()?{return None}
+    delivery::origin(root).ok().flatten()
+}

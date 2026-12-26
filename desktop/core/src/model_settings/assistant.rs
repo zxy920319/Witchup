@@ -1,4 +1,5 @@
 mod automation;
+pub mod projects;
 use super::{Credential, Protocol, Use, effective};
 use crate::{Result, coordinator::local_data, model_http, store, tools::proposal::uuid};
 use serde::{Deserialize, Serialize};
