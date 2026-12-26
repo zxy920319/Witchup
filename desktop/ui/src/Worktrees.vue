@@ -797,13 +797,24 @@ const picked = computed(() =>
   pending.value.filter((r) => selected.value.includes(r.token)),
 );
 let initialRead: Promise<void> | undefined;
+const insights = ref<InstanceType<typeof ProjectInsights>>();
 async function reveal(target: string) {
   await initialRead;
   if (!target || busy.value || confirmation.value) return;
+  const normalize = (path: string) => path.replaceAll("/", "\\").toLowerCase();
+  const group = data.value.projects?.find(g => g.trees.some(t => normalize(t.path) === normalize(target)));
+  if (group) {
+    changeTab("项目与资源");
+    await nextTick();
+    insights.value?.selectProject(group.id);
+    await nextTick();
+    document.querySelector<HTMLElement>('.trees [aria-label="查看项目"]')?.focus();
+    return;
+  }
   changeTab("全部目录");
   await nextTick();
   const row = Array.from(document.querySelectorAll<HTMLElement>(".trees [data-checkout]"))
-    .find(el => el.dataset.checkout === target);
+    .find(el => normalize(el.dataset.checkout || "") === normalize(target));
   if (row) {
     row.focus();
     row.scrollIntoView?.({ block: "center" });
@@ -1000,7 +1011,7 @@ onMounted(() => {
       :persistent="keepNotice" @dismiss="dismissNotice" />
 
     <fieldset class="panel-body" :disabled="!!busy">
-      <ProjectInsights v-if="tab === '项目与资源'"
+      <ProjectInsights ref="insights" v-if="tab === '项目与资源'"
         :projects="data.projects ?? []" :scheduled="data.scheduled && !data.paused"
         :format="format" @run="run" @history="changeTab('回收记录')" @processes="run('project_processes')" />
       <!-- 需要你确认：原因队列 + 单条决定区 -->

@@ -204,7 +204,7 @@ impl View {
             &[
                 "log",
                 "--no-show-signature",
-                "--since=1.month.ago",
+                "--since=31.days.ago",
                 "--max-count=101",
                 "--format=%H%x00%ct%x00%s",
                 &head,
@@ -484,6 +484,21 @@ pub fn query(dir: &Path) -> Result<Value, String> {
         review::panel(dir).map_err(|_| "盘点不可读，请在 Workspace 管理中重新扫描")?
     };
     let rows = panel["items"].as_array().ok_or("盘点数据不完整")?;
+    // The project index includes checkouts without a cleanup candidate. Reuse
+    // its repository pointers only; an old scan never grants directory access.
+    if !roots.is_empty() {
+        match review::workspace::projects::list(dir) {
+            Ok(groups) => {
+                for group in groups {
+                    let repo = Path::new(text(&group["repo"]));
+                    if group["common"].is_string() && allowed(repo, &roots) {
+                        repos.insert(normal(repo), PathBuf::from(display(repo)));
+                    }
+                }
+            }
+            Err(_) => view.partial = true,
+        }
+    }
     for row in rows.iter().filter(|row| row["kind"].is_null()) {
         let repo = Path::new(text(&row["repo"]));
         if allowed(repo, &roots) {
@@ -651,6 +666,29 @@ mod tests {
         saved::forget(&dir, first)?;
         saved::forget(&dir, other)?;
         assert!(query(&dir)?["items"].as_array().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn project_index_includes_primary_without_cleanup_entry() -> crate::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("state");
+        let root = temp.path().join("projects");
+        fs::create_dir(&dir)?;
+        fs::create_dir(&root)?;
+        run(&root, &["init", "-b", "main", "demo"]);
+        run(
+            &root.join("demo"),
+            &["commit", "--allow-empty", "-m", "example"],
+        );
+        let grant = saved::remember(&dir, &root)?;
+        assert_eq!(query(&dir)?["items"], json!([]));
+        review::workspace::scan(&dir, &[root], false, || true)?;
+        let data = query(&dir)?;
+        assert_eq!(data["items"][0]["main"], true, "{data}");
+        assert_eq!(data["events"][0]["title"], "example");
+        saved::forget(&dir, grant)?;
+        assert_eq!(query(&dir)?["items"], json!([]));
         Ok(())
     }
 

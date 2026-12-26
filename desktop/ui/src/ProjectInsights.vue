@@ -80,6 +80,9 @@ const emit = defineEmits<{
   processes: [];
 }>();
 const selected = ref("");
+defineExpose({ selectProject(id: string) {
+  if (props.projects.some(g => g.id === id)) selected.value = id;
+}});
 const current = computed(
   () =>
     props.projects.find((g) => g.id === selected.value) ?? props.projects[0],
