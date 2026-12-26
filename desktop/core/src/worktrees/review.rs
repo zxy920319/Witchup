@@ -117,6 +117,13 @@ fn evidence(dir: &Path) -> crate::Result<Value> {
             let f = f?;
             let p = f.path();
             let m = fs::symlink_metadata(&p)?;
+            let id = unique_id(&file(&p, false)?)?;
+            stamp.update(p.to_str().ok_or("路径不可读")?.as_bytes());
+            for n in id {
+                stamp.update(n.to_le_bytes());
+            }
+            stamp.update(m.last_write_time().to_le_bytes());
+            stamp.update(m.len().to_le_bytes());
             if f.file_name().eq_ignore_ascii_case(".git") {
                 if m.is_file() {
                     bytes += m.len();
@@ -134,9 +141,6 @@ fn evidence(dir: &Path) -> crate::Result<Value> {
             files += 1;
             bytes += m.len();
             recent_activity |= recent(&p, Duration::from_secs(600))?;
-            stamp.update(p.to_string_lossy().as_bytes());
-            stamp.update(m.last_write_time().to_le_bytes());
-            stamp.update(m.len().to_le_bytes());
             let ext = p
                 .extension()
                 .and_then(|x| x.to_str())
@@ -357,11 +361,17 @@ fn size_hint(dir: &Path, facts: &Value) -> Value {
 pub(super) fn describe(repo: &Path, target: &str, row: &Value, msg: &str) -> Option<Value> {
     let path = row["identity"][2].as_str()?;
     let dir = Path::new(path);
-    if real(Path::new(row["path"].as_str()?)).ok()?.as_path() != dir {
+    if checked_dir(Path::new(row["path"].as_str()?))
+        .ok()?
+        .as_path()
+        != dir
+    {
         return None;
     }
     let facts = evidence(dir).unwrap_or(Value::Null);
-    let reason = if row["generated"] == true && msg == "含忽略文件" {
+    let reason = if facts.is_null() {
+        "文件身份或共享状态无法确认，已保留"
+    } else if row["generated"] == true && msg == "含忽略文件" {
         "包含构建或依赖目录，未证明可重建"
     } else if facts["nested"] == true {
         "含嵌套仓库"
@@ -472,7 +482,7 @@ fn identified(panel: &Value, token: &str) -> crate::Result<Value> {
     if v["registration"] == true {
         return Err("此目录不在可检查范围内，仅显示 Git 提供的信息".into());
     }
-    let d = real(Path::new(v["path"].as_str().ok_or("目录路径不可读")?))
+    let d = checked_dir(Path::new(v["path"].as_str().ok_or("目录路径不可读")?))
         .map_err(|_| "找不到目录，请检查路径或磁盘连接")?;
     if json!(key(&d)?) != v["key"] {
         return Err("路径已指向另一个目录，请重新扫描".into());
@@ -723,8 +733,8 @@ pub fn manual(
         return workspace::manual(state, &row, live, confirm);
     }
     let raw = row["path"].as_str().ok_or("目录失效")?;
-    let dir = real(Path::new(raw))?;
-    let repo = real(Path::new(row["repo"].as_str().ok_or("仓库未知")?))?;
+    let dir = checked_dir(Path::new(raw))?;
+    let repo = checked_dir(Path::new(row["repo"].as_str().ok_or("仓库未知")?))?;
     let branch = format!("refs/heads/{}", row["branch"].as_str().ok_or("分支未知")?);
     if repo.starts_with(&dir)
         || dir.starts_with(repo.join(".git"))
@@ -786,10 +796,19 @@ pub fn manual(
         if outputs_only && (outputs.is_empty() || json!(outputs) != v["outputs"]) {
             return Err("构建目录已变化，请重新扫描".into());
         }
-        let size = idle(&dir, &dir, Duration::ZERO, &mut 2000000)
+        if checked_dir(Path::new(raw))? != dir {
+            return Err("工作树路径已变化".into());
+        }
+        let admin = Path::new(verified["identity"][1].as_str().ok_or("登记未知")?);
+        checked_dir(admin)?;
+        idle(admin, Duration::ZERO, 4096)?;
+        let (size, _) = idle(&dir, Duration::ZERO, 2000000)
             .map_err(|why| format!("{why}，请关闭正在使用这个目录的程序后再试"))?;
         resources(state, &dir, &live)?;
         let facts = evidence(&dir).map_err(|_| "无法核实全部文件，未删除")?;
+        if facts != row["facts"] {
+            return Err("预览后工作树文件身份或内容已变化，请重新扫描".into());
+        }
         Ok((facts, status, outputs, size))
     };
     let before = check()?;
