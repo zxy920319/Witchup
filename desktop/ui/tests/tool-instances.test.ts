@@ -78,6 +78,39 @@ it("filters two projects using the same tool and drops the remote project offlin
   v.unmount();
 });
 
+it("keeps local Hook events, prior receipts and dispatch observations separate", async () => {
+  const v = mount(ToolInstances, { props });
+  const item = snapshot.items[0];
+  call.mockResolvedValueOnce({
+    ...snapshot,
+    refreshed: true,
+    items: [
+      {
+        ...item,
+        hooksDisabled: true,
+        activity: { observed: 0, receipt: 0, pending: 0 },
+      },
+      {
+        ...item,
+        request: "receipt",
+        activity: { observed: 2, receipt: 1, pending: 3 },
+      },
+    ],
+  });
+  await v.findAll("button")[1].trigger("click");
+  await flushPromises();
+  const [empty, pending] = v.findAll("article");
+  expect(empty.text()).toContain("启动已禁用 Hook");
+  expect(empty.text()).toContain("未收到事件");
+  expect(empty.text()).not.toContain("Hub 最近确认");
+  expect(pending.text()).toContain("最近收到事件");
+  expect(pending.text()).toContain("3 条待确认");
+  expect(pending.text()).toContain("Hub 最近确认");
+  expect(pending.text()).toContain("未见待补回执");
+  expect(pending.text()).toContain("无唯一匹配");
+  v.unmount();
+});
+
 it("discards a late reply when the panel has been closed", async () => {
   const v = mount(ToolInstances, { props });
   let finish!: (r: typeof snapshot) => void;

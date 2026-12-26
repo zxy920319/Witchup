@@ -9,7 +9,7 @@ fn mobile_resume() -> Result<()> {
         dir.path(),
         None,
         "Create one.txt containing exactly MANGO. Remember the second filename is two.txt. Do not create the second file yet. Do not commit.",
-        |_| Ok(()),
+        |_, _| Ok(()),
         || true,
     )?;
     assert_eq!(
@@ -21,7 +21,7 @@ fn mobile_resume() -> Result<()> {
         dir.path(),
         Some(&thread),
         "Continue. Create the second file now with the same contents as the first. Do not commit.",
-        |_| Ok(()),
+        |_, _| Ok(()),
         || true,
     )?;
     assert_eq!(

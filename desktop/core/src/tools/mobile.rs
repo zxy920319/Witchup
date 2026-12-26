@@ -32,20 +32,20 @@ fn turn(
     root: &Path,
     thread: Option<&str>,
     prompt: &str,
-    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
+    record: impl FnOnce(wumode_file_worker::Launch, Option<bool>) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     if agent == "dsh" {
-        return harness::dsh_turn(root, thread, prompt, record, live);
+        return harness::dsh_turn(root, thread, prompt, |l| record(l, None), live);
     }
     if agent == "agy" {
-        return harness::agy_turn(root, thread, prompt, record, live);
+        return harness::agy_turn(root, thread, prompt, |l| record(l, None), live);
     }
     if agent == "grok" {
-        return harness::grok_turn(root, thread, prompt, record, live);
+        return harness::grok_turn(root, thread, prompt, |l| record(l, None), live);
     }
     if agent == "codebuddy" {
-        return harness::codebuddy_turn(root, thread, prompt, record, live);
+        return harness::codebuddy_turn(root, thread, prompt, |l| record(l, None), live);
     }
     let pkg = Package::verify(Tool::Codex)?;
     let mut args = harness::write_args()?;
@@ -69,7 +69,15 @@ fn turn(
         args.pop();
         args.extend(["resume", thread, "-"]);
     }
-    let (session, answer) = harness::checkout_turn(root, &pkg, &args, prompt, record, live)?;
+    let hooks_disabled = args.windows(2).any(|w| w == ["--disable", "hooks"]);
+    let (session, answer) = harness::checkout_turn(
+        root,
+        &pkg,
+        &args,
+        prompt,
+        |l| record(l, Some(hooks_disabled)),
+        live,
+    )?;
     if !uuid(&session) || thread.is_some_and(|s| s != session) {
         return Err("session changed".into());
     }
@@ -1158,7 +1166,8 @@ impl Binding {
                     tree.path(),
                     session.as_deref(),
                     &input,
-                    |l| {
+                    |l, hooks_disabled| {
+                        info["hooks_disabled"] = json!(hooks_disabled);
                         db.execute(
                             "UPDATE mobile_runs SET phase='running',turn=?,pid=?,birth=? WHERE request=?",
                             rusqlite::params![n, l.pid, l.created, request],
