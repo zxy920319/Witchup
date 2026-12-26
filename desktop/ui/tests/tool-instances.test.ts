@@ -109,12 +109,14 @@ it("keeps local Hook events, prior receipts and dispatch observations separate",
     items: [
       {
         ...item,
+        hookStatus: "disabled",
         hooksDisabled: true,
         activity: { observed: 0, receipt: 0, pending: 0 },
       },
       {
         ...item,
         request: "receipt",
+        hookStatus: "pending",
         activity: { observed: 2, receipt: 1, pending: 3 },
       },
     ],
@@ -122,14 +124,40 @@ it("keeps local Hook events, prior receipts and dispatch observations separate",
   await v.findAll("button")[1].trigger("click");
   await flushPromises();
   const [empty, pending] = v.findAll("article");
-  expect(empty.text()).toContain("启动已禁用 Hook");
-  expect(empty.text()).toContain("未收到事件");
+  expect(empty.text()).toContain("已明确禁用");
+  expect(pending.text()).toContain("等待上报确认");
+  expect(pending.text()).not.toContain("正常上报");
   expect(empty.text()).not.toContain("Hub 最近确认");
   expect(pending.text()).toContain("最近收到事件");
   expect(pending.text()).toContain("3 条待确认");
   expect(pending.text()).toContain("Hub 最近确认");
   expect(pending.text()).toContain("未见待补回执");
   expect(pending.text()).toContain("无唯一匹配");
+  v.unmount();
+});
+
+it("shows one Hook status per instance without guessing registration or using dispatch receipts", async () => {
+  const v = mount(ToolInstances, { props });
+  const item = snapshot.items[0];
+  call.mockResolvedValueOnce({
+    ...snapshot,
+    items: [
+      { ...item, hookStatus: "confirmed", activity: { observed: 1, receipt: 2, pending: 0 } },
+      { ...item, request: "empty", hookStatus: "idle", activity: { observed: 0, receipt: 0, pending: 0 } },
+      { ...item, request: "missing", hookStatus: "idle", activity: null, pendingReceipt: true },
+      { ...item, request: "off", hookStatus: "disabled", activity: { observed: 1, receipt: 2, pending: 1 } },
+    ],
+  });
+  await v.find("button").trigger("click");
+  await flushPromises();
+  expect(v.findAll(".hook-status").map((el) => el.text())).toEqual([
+    "正常上报", "暂未收到活动", "暂未收到活动", "已明确禁用",
+  ]);
+  const rows = v.findAll("article");
+  expect(rows[1].text()).toContain("未收到事件");
+  expect(rows[2].text()).toContain("未取得活动记录");
+  expect(rows[3].text()).toContain("1 条待确认");
+  expect(v.text()).not.toContain("注册情况未知");
   v.unmount();
 });
 

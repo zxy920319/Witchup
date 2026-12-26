@@ -3,6 +3,13 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { stage } from "./development";
 
+const hookLabels = {
+  confirmed: "正常上报",
+  pending: "等待上报确认",
+  idle: "暂未收到活动",
+  disabled: "已明确禁用",
+};
+
 type QuotaWindow = {
   limitId: string;
   name: "primary" | "secondary";
@@ -37,7 +44,7 @@ type Instance = {
     successAt: number | null;
     windows: QuotaWindow[];
   };
-  hooksDisabled: boolean | null;
+  hookStatus: keyof typeof hookLabels;
   activity: { observed: number; receipt: number; pending: number } | null;
   hub: {
     received: string;
@@ -325,37 +332,24 @@ function install(r: Instance) {
           <dd>{{ r.worktree || "未知" }}</dd>
           <dt>会话引用</dt>
           <dd>{{ r.session || "未知" }}</dd>
-          <dt>Hook 接入</dt>
+          <dt>Hook 上报</dt>
           <dd>
-            {{
-              r.hooksDisabled
-                ? "上次记录的启动已禁用 Hook，外部注册情况未知"
-                : "注册情况未知，请在工具中核对活动 Hook"
-            }}
-          </dd>
-          <dt>本机收件</dt>
-          <dd v-if="r.activity?.observed">
-            最近收到事件 · {{ when(r.activity.observed) }}
-          </dd>
-          <dd v-else-if="r.activity">
-            {{
-              r.hooksDisabled
-                ? "未收到事件，符合已记录的启动设置"
-                : "未收到事件，请核对项目和会话的 Hook 配置"
-            }}
-          </dd>
-          <dd v-else>未知，需核对原会话和 CLI 支持情况</dd>
-          <dt>Hook 回执</dt>
-          <dd>
-            <template v-if="r.activity?.pending"
-              >{{ r.activity.pending }} 条待确认，请核对网络与授权。</template
-            >
-            <template v-if="r.activity?.receipt"
-              >Hub 最近确认 · {{ when(r.activity.receipt) }}</template
-            >
-            <template v-else>{{
-              r.activity ? "未见确认回执" : "未知"
-            }}</template>
+            <strong class="hook-status" :data-state="r.hookStatus">{{
+              hookLabels[r.hookStatus] ?? hookLabels.idle
+            }}</strong>
+            <span v-if="r.hookStatus === 'disabled'"> · 仅指本次启动</span>
+            <div v-if="r.activity?.observed">
+              最近收到事件 · {{ when(r.activity.observed) }}
+            </div>
+            <div v-else-if="r.hookStatus !== 'disabled'">
+              {{ r.activity ? "本机未收到事件" : "未取得活动记录" }}
+            </div>
+            <div v-if="r.activity?.pending">
+              {{ r.activity.pending }} 条待确认，请核对网络与授权。
+            </div>
+            <div v-if="r.activity?.receipt">
+              Hub 最近确认 · {{ when(r.activity.receipt) }}
+            </div>
           </dd>
           <dt>委托回执</dt>
           <dd>
@@ -385,8 +379,7 @@ function install(r: Instance) {
         </dl>
       </article>
       <p>
-        核对 Hub 时，每个项目仅检查本次通过授权核验的 Codex 工具会话。Hook
-        回执来自本机活动队列，与委托回执和 Hub 观察分别显示。
+        核对 Hub 时，仅查询已授权的 Codex 会话。Hook 状态来自本次启动记录和本机活动队列，正常上报表示已有回执，不代表当前在线。
       </p>
     </template>
   </details>
@@ -411,6 +404,25 @@ summary {
 }
 select {
   max-width: 100%;
+}
+.hook-status::before {
+  content: "";
+  display: inline-block;
+  width: 0.62em;
+  height: 0.62em;
+  border-radius: 50%;
+  margin-right: 0.45em;
+  vertical-align: 0.06em;
+  background: #8992a2;
+}
+.hook-status[data-state="confirmed"]::before {
+  background: #198353;
+}
+.hook-status[data-state="pending"]::before {
+  background: #ca890e;
+}
+.hook-status[data-state="disabled"]::before {
+  background: #c84a49;
 }
 article {
   border-top: 1px solid #8794ab55;
