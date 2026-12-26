@@ -5,7 +5,7 @@ import { taskSnapshot } from "./taskSnapshot";
 import BindingStatus from "./BindingStatus.vue";
 import DecisionPanel from "./DecisionPanel.vue";
 
-import VolumeSnapshot from "./VolumeSnapshot.vue";
+import WorkspaceQueue from "./WorkspaceQueue.vue";
 import { ref, computed, onBeforeUnmount } from "vue";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
@@ -101,7 +101,10 @@ defineExpose({ open });
       </dl>
     </template>
     <template v-else>
-      <p v-if="development.rows.length">Hub 开发 · 需处理 {{development.pending.length}} · 进行中 {{development.active.length}}</p>
+      <WorkspaceQueue v-if="showing" />
+      <p v-if="development.error">Hub 开发 · 尚未核对</p>
+      <p v-else-if="development.busy">Hub 开发 · 正在核对…</p>
+      <p v-else>Hub 开发 · 需处理 {{development.pending.length}} · 进行中 {{development.active.length}}</p>
       <p v-if="inventory.state.failure || !summary" role="status">
         当前状态待核对 ·
         {{
@@ -156,10 +159,10 @@ defineExpose({ open });
         v-if="page === 'inbox' && summary && !inventory.state.failure"
       />
       <p>
-        开发任务按本机记录统计，其他任务按最近的任务卡片统计。未同步的任务不计入。远端待办尚未核对。
+        以上是本机记录。工作区按最近一次盘点统计，未同步的远端待办不计入。
       </p>
-      <VolumeSnapshot v-if="showing && page === 'inbox'" />
-      <button class="primary" @click="tasks()">打开任务中心</button>
+
+      <button class="outline" @click="tasks()">打开任务中心</button>
     </template>
   </dialog>
 </template>

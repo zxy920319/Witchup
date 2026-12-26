@@ -43,7 +43,7 @@ it("never arms on viewing or changing period, binds the export to the displayed 
   expect(v.findAll("tbody tr")[1].text()).toContain("扫描 #6");
   await v.get("[data-export]").trigger("click");
   await flushPromises();
-  expect(call.mock.calls.map((c) => c[1])).toEqual([
+  expect(call.mock.calls.filter(([op]) => op === "patrol").map((c) => c[1])).toEqual([
     { period: "day", action: { kind: "read" } },
     { period: "month", action: { kind: "read" } },
     { period: "month", action: { kind: "export", scan: 6 } },

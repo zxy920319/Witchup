@@ -18,13 +18,19 @@ function showOverview() {
   visited.value = true;
   overview.value = true;
 }
+async function showPending() {
+  await manage();
+  await manager.value?.revealPending();
+}
 const showManage = () => void manage();
 onMounted(() => {
   window.addEventListener("wumode-overview", showOverview);
+  window.addEventListener("wumode-pending", showPending);
   window.addEventListener("wumode-manage", showManage);
 });
 onUnmounted(() => {
   window.removeEventListener("wumode-overview", showOverview);
+  window.removeEventListener("wumode-pending", showPending);
   window.removeEventListener("wumode-manage", showManage);
 });
 </script>

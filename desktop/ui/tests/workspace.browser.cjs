@@ -4,7 +4,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const assert = require("node:assert/strict");
 (async () => {
-  const b = await chromium.launch({ channel: "msedge", headless: true });
+  const b = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: "msedge" }), headless: true });
   try {
     const p = await b.newPage({
       viewport: { width: 960, height: 700 },
@@ -198,7 +198,11 @@ const assert = require("node:assert/strict");
       }
     }
     await click("空间管理");
-    await p.getByRole("heading", { name: "Workspace 管理" }).waitFor();
+    await p.getByRole("heading", { name: "工作区管理" }).waitFor();
+    await click("工作总览");
+    await p.locator(".ws-tabs").waitFor();
+    await p.evaluate(() => window.dispatchEvent(new Event("wumode-pending")));
+    await p.locator(".trees .tabs [aria-pressed=true]").filter({hasText:"需要你确认"}).waitFor();
     await click("工作总览");
     await p.locator(".ws-tabs").waitFor();
     assert.deepEqual(errors, []);

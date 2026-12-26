@@ -1,6 +1,6 @@
 {
   "productName": "WuMode",
-  "version": "0.1.49",
+  "version": "0.1.50",
   "identifier": "app.wumode.desktop.preview",
   "build": { "frontendDist": "../ui/dist" },
   "app": {

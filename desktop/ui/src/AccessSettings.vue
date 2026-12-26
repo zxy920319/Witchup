@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, nextTick, ref } from "vue";
 const props = defineProps<{
+  startTab?: number;
   models?: boolean;
   projectLabel?: string;
   paused?: boolean;
@@ -14,7 +15,17 @@ import LoginEntry from "./LoginEntry.vue";
 import ServiceStatus from "./ServiceStatus.vue";
 import AiPage from "./AiPage.vue";
 const tabs = ["通用", "AI 与模型", "设备连接", "高级"];
-const tab = ref(props.models ? 1 : 2);
+const tab = ref(props.startTab ?? (props.models ? 1 : 2));
+const tabsEl = ref<HTMLElement>();
+function select(index: number) {
+  tab.value = index;
+  nextTick(() => {
+    const current = tabsEl.value?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    current?.focus({preventScroll: true});
+    window.scrollTo(0, 0);
+  });
+}
+defineExpose({select});
 const trayError = ref(false);
 async function tray() {
   trayError.value = false;
@@ -191,6 +202,7 @@ async function revoke(action: "cancel" | "revoke_monitor", generation: number) {
   }
 }
 onMounted(() => {
+  select(tab.value);
   document.addEventListener("visibilitychange", checkExpiry);
 
   void update();
@@ -206,7 +218,7 @@ onUnmounted(() => {
     previousFocus.isConnected &&
     document.activeElement === document.body
   )
-    previousFocus.focus();
+    previousFocus.focus({ preventScroll: true });
 });
 </script>
 <template>
@@ -229,7 +241,7 @@ onUnmounted(() => {
         </button>
         <button title="关闭设置 (Esc)" aria-label="关闭设置" @click="emit('close')"><X /></button>
       </header>
-      <div class="settings-tabs wu-tabs" role="group" aria-label="设置类别">
+      <div ref="tabsEl" class="settings-tabs wu-tabs" role="group" aria-label="设置类别">
         <button
           v-for="(label, index) in tabs"
           :key="label"

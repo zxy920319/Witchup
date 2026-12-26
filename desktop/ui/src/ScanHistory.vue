@@ -28,11 +28,12 @@ const groups = computed(() => {
             ?.toUpperCase() || "其他范围",
       ),
     );
-    if (!keys.size) keys.add("其他范围");
-    for (const key of keys) {
-      if (!map.has(key)) map.set(key, []);
-      map.get(key)!.push(row);
-    }
+    const drives = [...keys].filter(k => k.length === 1).sort();
+    const key = drives.length > 1
+      ? "跨盘扫描 · " + drives.join("、") + " 盘" + (keys.size > drives.length ? "及其他范围" : "")
+      : keys.size === 1 ? [...keys][0] : "其他范围";
+    if (!map.has(key)) map.set(key, []);
+    map.get(key)!.push(row);
   }
   return [
     ...Array.from(map, ([key, rows]) => ({ key, rows, other: false })),
