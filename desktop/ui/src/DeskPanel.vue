@@ -4,7 +4,8 @@ const development=useDevelopment();
 import { taskSnapshot } from "./taskSnapshot";
 import BindingStatus from "./BindingStatus.vue";
 
-import VolumeSnapshot from "./VolumeSnapshot.vue";
+import WorkspaceQueue from "./WorkspaceQueue.vue";
+import { invoke } from "@tauri-apps/api/core";
 import { ref, computed, onBeforeUnmount } from "vue";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
@@ -49,6 +50,7 @@ function open(next: Page) {
     document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
+  launchError.value = false;
   page.value = next;
   if(next==="inbox") void development.refresh();
   showing.value = true;
@@ -70,7 +72,16 @@ function tasks(request?: string) {
   dialog.value?.close();
   emit("tasks", request);
 }
-defineExpose({ open });
+const launchError = ref(false);
+async function workspace() {
+  try {
+    await invoke("worktree_manager", { action: "window", values: [] });
+  } catch {
+    open("inbox");
+    launchError.value = true;
+  }
+}
+defineExpose({ open, workspace });
 </script>
 <template>
   <dialog ref="dialog" aria-labelledby="desk-title" @close="restore">
@@ -99,6 +110,8 @@ defineExpose({ open });
       </dl>
     </template>
     <template v-else>
+      <p v-if="launchError" role="alert">工作区窗口未能打开，请重试。</p>
+      <WorkspaceQueue v-if="showing" @opened="dialog?.close()" />
       <p v-if="development.rows.length">Hub 开发 · 需处理 {{development.pending.length}} · 进行中 {{development.active.length}}</p>
       <p v-if="inventory.state.failure || !summary" role="status">
         当前状态待核对 ·
@@ -156,7 +169,7 @@ defineExpose({ open });
       <p>
         开发任务按本机记录统计，其他任务按最近的任务卡片统计。未同步的任务不计入。远端待办尚未核对。
       </p>
-      <VolumeSnapshot v-if="showing && page === 'inbox'" />
+
       <button class="primary" @click="tasks()">打开任务中心</button>
     </template>
   </dialog>

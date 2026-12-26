@@ -170,10 +170,12 @@ it("keeps sidebar navigation flat without the removed tool pages or the last res
     const labels = Array.from(rail.element.querySelectorAll(":scope > button"))
       .map((button) => button.textContent?.replace(/\s+/g, " ").trim());
     const cleanup = labels.indexOf("清理与恢复");
-    expect(labels.slice(cleanup + 1, cleanup + 4)).toEqual([
+    expect(labels.slice(cleanup + 1, cleanup + 6)).toEqual([
+      "保护清单",
       "扫描历史",
       "本机进程",
       "巡检与报告",
+      "工作区管理",
     ]);
     expect(rail.get("button[data-tasks]").text()).toContain("任务中心");
     expect(rail.get("button[data-access]").text()).toBe("设置");
@@ -522,7 +524,7 @@ it("can cancel while a scan is already running", async () => {
   await view.get("header button").trigger("click");
   await flushPromises();
   expect(mock).toHaveBeenCalledWith("cancel", { generation: 1 });
-  expect(view.text()).toContain("选择文件夹");
+  expect(view.text()).toContain("选目录并扫描一次");
   view.unmount();
 });
 
@@ -1886,16 +1888,20 @@ it("refreshes the inbox between groups without duplicate requests or stale quota
         for (const label of ["启动中 1", "写入中 1", "等待或核对中 1"])
           expect(panel.text()).toContain(label);
       expect(panel.find("progress").exists()).toBe(false);
-      await panel
+      expect(panel.text()).not.toContain("核对磁盘容量");
+      dialog.close();
+      await v.get("[data-report]").trigger("click");
+      await flushPromises();
+      const report = v.get("main");
+      await report
         .findAll("button")
         .find((b) => b.text().includes("核对磁盘容量"))!
         .trigger("click");
       await flushPromises();
       if (seq === 2) {
-        expect(panel.text()).toContain("容量不可用");
-        expect(panel.find("progress").exists()).toBe(false);
-      } else expect(panel.text()).toContain(free[seq] + ".00 GiB");
-      dialog.close();
+        expect(report.text()).toContain("容量不可用");
+        expect(report.find("progress").exists()).toBe(false);
+      } else expect(report.text()).toContain(free[seq] + ".00 GiB");
       await flushPromises();
     }
   } finally {

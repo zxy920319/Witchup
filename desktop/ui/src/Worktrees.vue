@@ -71,6 +71,7 @@ type Budget = {
   limits?: { cap: number; reserve: number; hours: number; automatic: boolean };
 };
 type Panel = {
+  openPending?: boolean;
   budgets?: Budget[];
   scheduled?: boolean;
   paused?: boolean;
@@ -191,7 +192,7 @@ const keepNotice = ref(false);
 const confirmDialog = ref<HTMLDialogElement | null>(null);
 const cancelConfirmButton = ref<HTMLButtonElement | null>(null);
 let confirmReturnFocus: HTMLElement | null = null;
-const pending = computed(() => data.value.items.filter((r) => r.pending));
+const pending = computed(() => [...new Map(data.value.items.filter(r => r.pending).map(r => [r.token, r])).values()]);
 const pendingGroups = computed(() => {
   const map = new Map<string, Item[]>();
   for (const row of pending.value) {
@@ -482,6 +483,7 @@ const groups = computed(() => {
   }));
 });
 type Progress = {
+  openPending?: boolean;
   cleaning?: boolean;
   enabled?: boolean;
   paused?: boolean;
@@ -494,6 +496,16 @@ type Progress = {
 const progress = ref<Progress | null>(null);
 let timer: ReturnType<typeof setInterval> | undefined,
   polling = false;
+let pendingRequested = false;
+function showPending() {
+  pendingRequested = false;
+  changeTab("需要你确认");
+  nextTick(() => {
+    const tab = document.querySelector<HTMLElement>(".trees .tabs [aria-pressed=true]");
+    tab?.focus({ preventScroll: true });
+    tab?.scrollIntoView?.({ block: "nearest" });
+  });
+}
 async function tick() {
   if (polling || confirmBusy.value) return;
   polling = true;
@@ -502,6 +514,11 @@ async function tick() {
       action: "progress",
       values: [],
     });
+    if (result?.openPending) pendingRequested = true;
+    if (pendingRequested && !busy.value && !confirmation.value && !document.querySelector("dialog[open]")) {
+      showPending();
+      await run("read");
+    }
     if (result && !result.total && typeof result.enabled === "boolean") {
       if (data.value.enabled !== result.enabled && !busy.value)
         await run("read");
@@ -537,7 +554,8 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
     chooseBudget(budget.value);
   if (action === "budget") notice.value = "已保存项目缓存预算。";
   if (action === "budget_remove") notice.value = "已撤销此项目的预算和清理授权。";
-  if (first) {
+  if (result.openPending) showPending();
+  else if (first) {
     if (eligible.value.some((r) => r.cache)) tab.value = "可以清理";
     else if (pending.value.length) {
       tab.value = "需要你确认";
@@ -799,7 +817,7 @@ onMounted(() => {
   <main class="trees">
     <header class="page-head">
       <div class="head-copy">
-        <h1>Workspace 管理</h1>
+        <h1>工作区管理</h1>
         <p v-if="data.summary" class="scan-meta">
           最近扫描 {{ fmtTime(data.summary.time) }} ·
           {{ data.summary.roots }} 个常用目录 · {{ data.summary.repos }} 个仓库
@@ -3710,7 +3728,7 @@ button.overview-card.attention:not(.quiet):enabled:hover { background: #ffeed4; 
 }
 @media (max-width: 760px) {
   .trees {
-    padding: 18px 14px 56px;
+    padding: 18px 16px 56px;
   }
   .page-head {
     flex-wrap: wrap;

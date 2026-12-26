@@ -345,7 +345,7 @@ pub(super) fn schedule(d: &Arc<Desktop>, notice: &mut Option<String>) -> bool {
         .count();
     if pending > 0 || removed > 0 || alerts > 0 {
         *notice = Some(format!(
-            "本次回收 {removed} 项，新增 {pending} 个待确认项，{alerts} 个项目触发缓存预算提醒。请在常用目录中打开 Workspace 管理。"
+            "本次回收 {removed} 项，新增 {pending} 个待确认项，{alerts} 个项目触发缓存预算提醒。请在「需处理」中查看工作区待确认项。"
         ));
     }
     true
@@ -800,6 +800,9 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, Str
     Ok(out)
 }
 
+// One management window. Consume the destination on its next read or progress poll.
+static OPEN_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[tauri::command]
 pub async fn worktree_manager(
     state: State<'_, Arc<Desktop>>,
@@ -814,7 +817,16 @@ pub async fn worktree_manager(
         if !visible() {
             return Err("窗口不可用".into());
         }
+        if action == "summary" && window.label() == "main" {
+            let panel = review::panel(&d.dir).map_err(|_| "工作区尚未核对")?;
+            let tokens = panel["items"].as_array().ok_or("缺少工作区记录")?.iter()
+                .filter(|item| item["pending"] == true)
+                .map(|item| item["token"].as_str().ok_or("缺少工作区标识"))
+                .collect::<Result<std::collections::HashSet<_>, _>>()?;
+            return Ok(json!({"pending": tokens.len()}));
+        }
         if action == "window" && window.label() == "main" {
+            OPEN_PENDING.store(values.first().is_some_and(|s| s == "pending"), std::sync::atomic::Ordering::Release);
             let app = window.app_handle();
             if let Some(w) = app.get_webview_window("worktrees") {
                 w.show()
@@ -827,7 +839,7 @@ pub async fn worktree_manager(
                     "worktrees",
                     tauri::WebviewUrl::App("index.html".into()),
                 )
-                .title("Workspace 管理 · WuMode")
+                .title("工作区管理 · WuMode")
                 .inner_size(960., 700.)
                 .min_inner_size(720., 500.)
                 .build()
@@ -883,7 +895,13 @@ pub async fn worktree_manager(
                 outcome = result;
                 notes = fresh_notes;
             }
-            "progress" => return Ok(PROGRESS.lock().unwrap().clone().unwrap_or_else(||{let j=d.job.lock().unwrap();json!({"enabled":j.patrol.config.recycle,"paused":j.paused,"next":NEXT.load(std::sync::atomic::Ordering::Relaxed)})})),
+            "progress" => {
+                let mut progress = PROGRESS.lock().unwrap().clone().unwrap_or_else(||{let j=d.job.lock().unwrap();json!({"enabled":j.patrol.config.recycle,"paused":j.paused,"next":NEXT.load(std::sync::atomic::Ordering::Relaxed)})});
+                if OPEN_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    progress["openPending"] = json!(true);
+                }
+                return Ok(progress);
+            }
             "clean"|"discard"=>{
                 outcome=batch(&d,&window,&values,action=="discard")?;
                 if outcome.is_null(){return Ok(Value::Null)}
@@ -1039,6 +1057,9 @@ pub async fn worktree_manager(
         );
         panel["enabled"] = json!(d.job.lock().unwrap().patrol.config.recycle);
         panel["history"] = json!(patrol::activity(state).map_err(err)?);
+        if action == "read" && OPEN_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            panel["openPending"] = json!(true);
+        }
         panel["outcome"]=outcome;
         panel["paused"]=json!(d.job.lock().unwrap().paused);
         panel["next"]=json!(NEXT.load(std::sync::atomic::Ordering::Relaxed));

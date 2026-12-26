@@ -261,6 +261,21 @@ function locate(id: string) {
             查看正在执行的 {{ dev.active.length }} 项开发任务 →
           </button>
         </div>
+
+        <div v-if="!current && !mobile.length" class="wu-row">
+          本机任务记录暂时无法核对，请点击「刷新」。
+        </div>
+        <div
+          v-else-if="
+            !visible?.length &&
+            !mobile.length &&
+            !dev.active.length &&
+            !dev.error
+          "
+          class="wu-row"
+        >
+          {{ view ? "当前没有正在进行的本机任务" : "当前没有需要处理的本机任务" }}
+        </div>
         <div
           v-if="
             view === 0 &&
@@ -271,23 +286,8 @@ function locate(id: string) {
           class="wu-row"
         >
           <button class="wu-link" @click="view = 2">
-            已关票的开发任务在「历史记录」中查看 →
+            查看已关票的开发任务 →
           </button>
-        </div>
-        <div v-if="!current && !mobile.length" class="wu-row">
-          本机任务记录暂时无法核对，请点击「刷新」。
-        </div>
-        <div
-          v-else-if="
-            !visible?.length &&
-            !mobile.length &&
-            !dev.active.length &&
-            !(view === 0 && dev.rows.some((r) => r.phase === 'done')) &&
-            !dev.error
-          "
-          class="wu-row"
-        >
-          {{ view ? "当前没有正在进行的本机任务" : "暂无需要处理的本机任务" }}
         </div>
         <div v-for="[id, phase] in visible" :key="id" class="wu-row">
           <div class="wu-grow">

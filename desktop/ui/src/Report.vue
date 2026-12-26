@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted } from "vue";
+import VolumeSnapshot from "./VolumeSnapshot.vue";
+import WorkspaceQueue from "./WorkspaceQueue.vue";
 import Feedback from "./Feedback.vue";
 import { HardDrive, GitBranch, RefreshCw, ChartColumn } from "@lucide/vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -223,6 +225,8 @@ watch(
     <p v-if="!compact && data && !hasFolders && !running && !error">
       在「文件盘点」保存常用目录后，就能开启自动巡检。
     </p>
+    <p v-if="message">{{ message }}</p>
+    <WorkspaceQueue v-if="(!compact && (data || error)) || message" />
     <template v-if="compact">
       <div class="patrol-row worktree-row">
         <div class="disk-icon"><GitBranch :size="21" aria-hidden="true" /></div>
@@ -240,7 +244,7 @@ watch(
             :disabled="checking"
             @click="openTrees"
           >
-            Workspace 管理与回收记录 →
+            工作区管理与回收记录 ↗
           </button>
         </div>
         <button
@@ -306,7 +310,6 @@ watch(
       <button :disabled="busy" @click="load('ignore')">忽略本次全部提醒</button>
     </div>
     <p v-if="snoozed">提醒已暂缓一小时</p>
-    <p v-if="message">{{ message }}</p>
     <p v-if="notice && !snoozed" role="alert">{{ notice }}</p>
     <Feedback v-if="error" tone="error" urgent :title="error"
       :detail="data ? '仍显示上次读取的巡检记录。' : undefined" />
@@ -314,6 +317,7 @@ watch(
     <p v-else-if="!compact && (data?.result || (!message && data?.plan.message))" role="status">
       {{ data?.result || data?.plan.message }}
     </p>
+    <VolumeSnapshot v-if="!compact" />
     <template v-if="data && !compact">
       <nav>
         <select aria-label="报告周期" v-model="period" :disabled="busy" data-period @change="load()">

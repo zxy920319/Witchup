@@ -13,7 +13,7 @@ import {
   Layers,
 } from "@lucide/vue";
 import type {Preview,Row} from './space'
-const props=defineProps<{mapPreview?:Preview}>()
+const props=defineProps<{mapPreview?:Preview; protectionOnly?:boolean; fromCleanup?:boolean}>()
 import Docker from "./Docker.vue";
 import QuickPlan from "./QuickPlan.vue";
 const locked = ref(false);
@@ -28,7 +28,7 @@ function prepareQuick() {
 }
 
 const detail = ref<
-  "files" | "images" | "cache" | "work" | "rules" | "history" | null
+  "files" | "images" | "cache" | "work" | "history" | null
 >(props.mapPreview?"files":null);
 const cacheHint = ref(false);
 // A deferred inventory preview emits "prepare" and would close the newly opened panel.
@@ -39,23 +39,12 @@ function toggleCacheHint() {
   quick.value?.cancelScheduledPreview();
   cacheHint.value = !cacheHint.value;
 }
-function revealDetail(which: "rules" | "work") {
-  nextTick(() => {
-    if (detail.value !== which) return;
-    const target = which === "rules" ? rulesPanel.value : workPanel.value;
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView?.({ block: "start" });
-  });
-}
-defineExpose({
-  protection: () => {
-    detail.value = "rules";
-    revealDetail("rules");
-  },
-});
 function togglePanel(which: typeof detail.value) {
   detail.value = detail.value === which ? null : which;
-  if (detail.value === "rules" || detail.value === "work") revealDetail(detail.value);
+  if (detail.value === "work") nextTick(() => {
+    workPanel.value?.focus({ preventScroll: true });
+    workPanel.value?.scrollIntoView?.({ block: "start" });
+  });
 }
 
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
@@ -63,7 +52,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { preferences } from "./preferences";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
-defineEmits<{ prepare: []; tools: []; inventory: [] }>();
+defineEmits<{ protection: []; back: []; prepare: []; tools: []; inventory: [] }>();
 const needsScan = computed(
   () =>
     !inventory.last ||
@@ -625,11 +614,17 @@ async function load() {
   resetLocations();
   try {
     records.value = await invoke("cleanup_records");
+    loaded.value = true;
   } catch {
+    loaded.value = false;
     message.value = "无法读取本机规则和隔离记录。";
   }
 }
-onMounted(load);
+const loaded = ref(false);
+onMounted(() => {
+  if (props.protectionOnly) rulesPanel.value?.focus();
+  void load();
+});
 async function act(action: string, id = 0) {
   if (busy.value || locked.value) return;
   resetPlan();
@@ -696,20 +691,20 @@ async function act(action: string, id = 0) {
 </script>
 <template>
   <component :is="mapPreview?'section':'main'" class="inventory-view clean-view">
-    <template v-if="!mapPreview">
+    <template v-if="!mapPreview && !protectionOnly">
     <header>
       <div>
-        <h1>快速清理</h1>
+        <h1>清理与恢复</h1>
         <span>只整理这次勾选的内容。扫描过的目录不会整体删除。</span>
       </div>
       <button class="outline" data-tool-cache :disabled="busy || locked"
         @click="inventory.last ? $emit('tools') : toggleCacheHint()">
-        <Package />工具缓存
+        <Package />{{ inventory.last ? "去文件盘点查看工具缓存" : "工具缓存" }}
       </button>
     </header>
     <Feedback v-if="cacheHint && !inventory.last" class="cache-hint" tone="info"
       title="查看工具缓存需要先完成文件盘点。" reveal>
-      <button :disabled="busy || locked" @click="$emit('inventory')">前往文件盘点</button>
+      <button :disabled="busy || locked" @click="$emit('inventory')">去文件盘点选择范围</button>
     </Feedback>
     <nav class="inv-tabs" aria-label="清理时间依据" :inert="locked">
       <button
@@ -728,9 +723,9 @@ async function act(action: string, id = 0) {
       </button>
       <button
         :aria-pressed="detail === 'history'"
-        @click="togglePanel('history')"
+        @click="detail = 'history'"
       >
-        <History />清理记录
+        <History />恢复与记录
       </button>
     </nav>
     <section class="quick" v-show="detail !== 'history'">
@@ -869,7 +864,7 @@ async function act(action: string, id = 0) {
           项个人目录保护</small
         >
       </div>
-      <button class="inv-link" @click="togglePanel('rules')">管理保护</button>
+      <button class="inv-link" @click="$emit('protection')">查看保护清单</button>
     </div>
     </template>
     <CleanupResult v-if="receipt" :value="receipt"/>
@@ -973,6 +968,8 @@ async function act(action: string, id = 0) {
     </div>
     <template v-if="!mapPreview">
     <section v-show="detail === 'history'">
+      <p>隔离文件可核对后恢复。永久清除无法撤销，操作记录仅供核对。</p>
+      <button class="inv-link" :disabled="busy || locked" @click="togglePanel('work')">恢复暂存的工作树与依赖 →</button>
       <div class="tools">
         <h2>隔离区 · {{ records.holds.length }}</h2>
         <button data-refresh-holds @click="load" :disabled="busy">刷新</button>
@@ -1043,11 +1040,25 @@ async function act(action: string, id = 0) {
         </button>
       </div>
     </section>
-    <section v-show="detail === 'rules'">
+    <section v-if="protectionOnly" class="rule-list">
+      <button v-if="fromCleanup" data-back-cleanup @click="$emit('back')">返回清理与恢复</button>
+      <header>
+        <div>
+          <h1 ref="rulesPanel" tabindex="-1" data-rules-title>保护清单</h1>
+          <span>这里的规则用于本机文件清理，不改变扫描范围。</span>
+        </div>
+        <button class="primary" :disabled="busy" @click="act('protect')"><ShieldCheck />添加保护</button>
+      </header>
+      <h2>受保护的目录</h2>
+      <p v-if="loaded && !records.rules.some(r=>r.kind==='protect')">还没有添加个人保护目录。添加后，该目录及子目录将从清理候选中排除。</p>
+      <div class="line" v-for="r in records.rules.filter(r=>r.kind==='protect')" :key="r.id">
+        <div><b>{{ r.path }}</b><p>手动保护 · 包括子目录，清理时跳过</p></div>
+        <button class="outline" :disabled="busy" @click="act('remove', r.id)">移除保护</button>
+      </div>
       <div class="tools">
-        <h2 ref="rulesPanel" tabindex="-1" data-rules-title>清理规则</h2>
+        <h2>排除、白名单与文件偏好</h2>
         <button
-          v-for="(label, kind) in names"
+          v-for="(label, kind) in {exclude:names.exclude,allow:names.allow}" class="outline"
           :key="kind"
           :disabled="busy || locked"
           @click="act(String(kind))"
@@ -1061,7 +1072,7 @@ async function act(action: string, id = 0) {
         天未修改。保护和排除优先，同一目录需要先移除保护或排除规则才能加入白名单。满
         30 天的 .tmp 标为低风险。
       </p>
-      <div class="line" v-for="r in records.rules" :key="r.id">
+      <div class="line" v-for="r in records.rules.filter(r=>r.kind!=='protect')" :key="r.id">
         <div>
           {{ names[r.kind] || preferences[r.kind] }} · {{ r.path }}
           <span v-if="r.expires">
@@ -1079,6 +1090,7 @@ async function act(action: string, id = 0) {
         </button>
       </div>
     </section>
+    <template v-if="!protectionOnly">
     <section v-show="detail === 'work'" :inert="locked">
       <h2 ref="workPanel" tabindex="-1">工作树与依赖</h2>
       <p>先检查本地修改，再决定是否暂存。暂存只移动目录，不会释放空间。</p>
@@ -1327,9 +1339,18 @@ async function act(action: string, id = 0) {
       </div>
     </section>
     </template>
+    </template>
   </component>
 </template>
 <style scoped>
+.rule-list { overflow-wrap: anywhere; }
+.rule-list h1 { outline-offset: 4px; }
+.rule-list h2 { margin: 24px 0 8px; }
+.rule-list .tools { margin-top: 24px; border-top: 1px solid var(--wu-divider); padding-top: 18px; flex-wrap: wrap; }
+.rule-list .tools h2 { margin: 0 auto 0 0; }
+.rule-list p { max-width: 62ch; line-height: 1.7; color: #635875; }
+.rule-list button { flex-shrink: 0; }
+
 .cache-hint { margin-bottom: 12px; }
 h2[tabindex] { scroll-margin-block-start: 28px; }
 h2[tabindex]:focus-visible { outline: 2px solid #7146c1; outline-offset: 3px; }

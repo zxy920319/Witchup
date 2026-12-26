@@ -28,7 +28,7 @@ const development=useDevelopment();
 import DeskPanel from "./DeskPanel.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
-  Settings, Inbox, Keyboard, Power,
+  GitBranch, ExternalLink, Settings, Inbox, Keyboard, Power,
   Activity,
   Cpu,
   CopyCheck,
@@ -128,6 +128,7 @@ function navigateRail(e: MouseEvent) {
     )
   ) {
     // A rail destination starts at its heading. Dismissing settings restores the prior scroll.
+    clearOrigins();
     previousScroll = 0;
     settings.value = false;
     nextTick(() => {
@@ -152,6 +153,7 @@ type Section =
   | "history"
   | "monitor"
   | "cleanup"
+  | "protection"
   | "tasks"
   | "edits"
   | "report"
@@ -160,6 +162,20 @@ const section = ref<Section>("files");
 const ranking = ref(true);
 const selection = ref<SpaceSelection>();
 const modelSettings = ref(false);
+const access = ref<InstanceType<typeof AccessSettings>>();
+const settingsTab = ref(0);
+function configure(index = 0) {
+  settingsTab.value = index;
+  if (settings.value) access.value?.select(index);
+  else settings.value = true;
+}
+function skipToContent() {
+  const title = Array.from(document.querySelectorAll<HTMLElement>("main h1, main")).find(el => el.getClientRects().length);
+  if (!title) return;
+  const heading = title.querySelector<HTMLElement>("h1") || title;
+  heading.tabIndex = -1;
+  heading.focus();
+}
 watch(settings, (open) => {
   if (!open) modelSettings.value = false;
 });
@@ -198,6 +214,7 @@ function openResult(id: number) {
     void store.reopen(id);
   }
   pane.value = "results";
+  cleanupOrigin.value = undefined;
   historyPoint.value = { id, top: window.scrollY };
   section.value = "files";
   nextTick(() =>
@@ -398,12 +415,36 @@ const visibleRanges = computed(() =>
     ),
 );
 const rangeDialog = ref<HTMLDialogElement>();
-const cleanupPanel = ref<InstanceType<typeof Cleanup>>();
-async function protection() {
-  section.value = "cleanup";
-  await nextTick();
-  cleanupPanel.value?.protection();
+const cleanupOrigin = ref<{ top: number; focus: HTMLElement | null }>();
+function clearOrigins() {
+  historyPoint.value = undefined;
+  returnPoint = null;
+  cleanupOrigin.value = undefined;
 }
+function leaveCleanup(target: "protection" | "tools" | "disk") {
+  clearOrigins();
+  cleanupOrigin.value = { top: window.scrollY, focus: document.activeElement as HTMLElement };
+  if (target === "tools") return toolsPage();
+  if (target === "disk") pane.value = "disk";
+  section.value = target === "disk" ? "files" : "protection";
+  nextTick(() => document.querySelector<HTMLElement>("[data-back-cleanup]")?.focus());
+}
+function backToCleanup() {
+  const saved = cleanupOrigin.value;
+  cleanupOrigin.value = undefined;
+  section.value = "cleanup";
+  nextTick(() => {
+    saved?.focus?.focus({ preventScroll: true });
+    window.scrollTo(0, saved?.top || 0);
+  });
+}
+watch(section, dest => {
+  if (dest !== "files" && dest !== "protection") cleanupOrigin.value = undefined;
+  if (dest !== "files" && dest !== "history") {
+    returnPoint = null;
+    historyPoint.value = undefined;
+  }
+});
 const projectPanel = ref<InstanceType<typeof Projects>>();
 const savedPanel = ref<InstanceType<typeof ScanChoices>>();
 watch(savedPanel, (panel) => {
@@ -441,7 +482,7 @@ watch(section, (next) => {
 watch(
   () => store.state.start_settings,
   (start) => {
-    if (start) settings.value = true;
+    if (start) configure(2);
   },
   { once: true },
 );
@@ -591,7 +632,7 @@ function keys(e: KeyboardEvent) {
   if (page) {
     e.preventDefault();
     if (!e.repeat) {
-      if (page === "access") settings.value = true;
+      if (page === "access") configure();
       else panel.value?.open(page);
     }
     return;
@@ -672,6 +713,7 @@ const blockingText = computed(() => store.error ||
   (store.state.failure ? "扫描中断，请检查目录权限和文件组件。上次完成的结果已保留。"
     : !store.state.ready && store.state.sequence >= 0 ? "文件组件未验证，扫描暂不可用。请使用原安装包修复后重新启动。" : ""));
 function openPatrol() {
+  clearOrigins();
   settings.value=false;
   section.value="report";
   void store.refresh();
@@ -703,6 +745,7 @@ onUnmounted(() => {
 });
 </script>
 <template>
+  <button class="skip-main" @click="skipToContent">跳到主内容</button>
   <aside
     class="wu-rail" aria-label="主导航"
     :class="{ configuring: settings }"
@@ -745,7 +788,14 @@ onUnmounted(() => {
       :class="{ selected: !settings && section === 'cleanup' }"
       @click="section = 'cleanup'"
     >
-      <ShieldCheck />清理与恢复
+      <Brush />清理与恢复
+    </button>
+    <button
+      class="inv-protection"
+      :aria-current="!settings && section === 'protection' ? 'page' : undefined"
+      :class="{ selected: !settings && section === 'protection' }"
+      @click="section = 'protection'">
+      <ShieldCheck />保护清单
     </button>
     <button
       data-history
@@ -771,6 +821,9 @@ onUnmounted(() => {
     >
       <Clock3 />巡检与报告<span v-if="patrolAlert" class="patrol-badge">空间提醒</span>
     </button>
+    <button class="workspace-link" title="在独立窗口打开工作区管理" @click="panel?.workspace()">
+      <GitBranch />工作区管理<ExternalLink aria-hidden="true" />
+    </button>
     <p>任务与设置</p>
     <button
       data-tasks
@@ -788,14 +841,11 @@ onUnmounted(() => {
       data-access
       :aria-current="settings ? 'page' : undefined"
       :class="{ selected: settings }"
-      @click="settings = true"
+      @click="configure()"
     >
       <Settings />设置
     </button>
-    <button class="inv-protection" @click="protection">
-      <ShieldCheck />保护清单
-    </button>
-    <button data-access class="device-foot" @click="settings = true">
+    <button data-access class="device-foot" @click="configure(2)">
       <HardDrive /><span
         >这台电脑<small
           ><i :class="{ online: connected && canReceive && !store.state.paused }" />{{
@@ -826,7 +876,7 @@ onUnmounted(() => {
     </div>
   </aside>
   <AccessSettings
-    :models="modelSettings"
+    ref="access" :start-tab="modelSettings ? 1 : settingsTab" :models="modelSettings"
     :project-label="projectScope"
     v-if="settings"
     :offline="offline"
@@ -853,7 +903,7 @@ onUnmounted(() => {
     v-show="monitoring"
     ref="monitor"
     :hub="store.state.paused ? 'paused' : monitorLink"
-    @connect="settings = true"
+    @connect="configure(2)"
     v-model:metric="metric"
     v-model:limit="historyLimit"
     :visible="monitoring"
@@ -866,6 +916,12 @@ onUnmounted(() => {
     :native="store.state.proposal?.native"
     :last="store.last"
   />
+  <Cleanup v-if="section === 'cleanup' || cleanupOrigin"
+    v-show="section === 'cleanup'"
+    @tools="leaveCleanup('tools')" @inventory="leaveCleanup('disk')"
+    @protection="leaveCleanup('protection')" @prepare="prepareCleanup" />
+  <Cleanup v-if="section === 'protection'" protection-only
+    :from-cleanup="!!cleanupOrigin" @back="backToCleanup" />
   <LocalEdits v-if="section === 'edits'" />
   <Report
     v-else-if="section === 'report'"
@@ -882,31 +938,25 @@ onUnmounted(() => {
     <PatrolGrowth v-for="alert in visibleGrowth" :key="alert.scan" :alert="alert" @cleanup="section = 'cleanup'" :history="store.history" :size="size" />
   </Report>
   <Processes v-else-if="section === 'processes'" :size="size" />
-  <Cleanup
-    ref="cleanupPanel"
-    v-else-if="section === 'cleanup'"
-    @tools="toolsPage"
-    @inventory="section = 'files'; pane = 'disk'"
-    @prepare="prepareCleanup"
-  />
   <TaskHistory
     :connected="connected"
-    @settings="settings = true"
+    @settings="configure(2)"
     v-else-if="section === 'tasks'"
     @open="saved?.select($event)"
   />
-  <main v-else-if="!monitoring" class="inventory-view">
-    <button v-if="historyPoint" data-back-history @click="backToHistory">
+  <main v-else-if="!monitoring && section !== 'cleanup' && section !== 'protection'" class="inventory-view">
+    <button v-if="cleanupOrigin" data-back-cleanup @click="backToCleanup"><ChevronLeft />返回清理与恢复</button>
+    <button v-if="historyPoint && !historyView" data-back-history @click="backToHistory">
       <ChevronLeft />返回扫描历史
     </button>
     <p
-      v-if="historyPoint && historyPoint.id !== store.last?.id"
+      v-if="!historyView && historyPoint && historyPoint.id !== store.last?.id"
       role="status"
       class="notice"
     >
       所选记录的明细已被更新，以下显示最近可查的盘点。
     </p>
-    <button v-if="returnPoint" data-return @click="openMonitor">
+    <button v-if="returnPoint && !historyPoint" data-return @click="openMonitor">
       <ChevronLeft />返回本机监控
     </button>
     <header>
@@ -930,15 +980,20 @@ onUnmounted(() => {
         "
         @click="store.start(hash, hash && reconcile, excludePrivate)"
       >
-        <FolderOpen />{{ store.pending ? "等待选择…" : "选择文件夹" }}
+        <FolderOpen />{{ store.pending ? "等待选择…" : "选目录并扫描一次" }}
       </button>
       <div v-else-if="store.last" class="inv-buttons">
         <button class="outline" @click="toolsPage"><Package />工具缓存</button>
         <button class="primary" @click="section = 'cleanup'">
-          <Brush />快速清理
+          <Brush />清理与恢复
         </button>
       </div>
     </header>
+    <label v-if="historyView || activePane === 'scope'" class="once-option">
+      <input type="checkbox" v-model="excludePrivate" :disabled="store.busy" data-exclude-private />
+      单次扫描时排除子目录
+      <span>{{ excludePrivate ? "先选扫描目录，再选要跳过的子目录，核对后开始。" : "不额外排除子目录。仅影响单次扫描。" }}</span>
+    </label>
     <Feedback v-if="blockingText" tone="error" urgent class="inventory-feedback"
       :title="blockingText" />
     <Feedback v-if="store.state.paused" tone="warning" class="inventory-feedback"
@@ -997,7 +1052,11 @@ onUnmounted(() => {
     >
       <div>
         <h2>{{ store.last ? "重新发现磁盘上的内容" : "选择从哪里开始" }}</h2>
-        <p>扫描所选磁盘自动发现常用目录，或直接指定文件夹、导入之前的备份。</p>
+        <label class="once-option">
+          <input type="checkbox" v-model="excludePrivate" :disabled="store.busy" data-exclude-private />
+          单次扫描时排除子目录
+          <span>{{ excludePrivate ? "先选扫描目录，再选排除项，核对后开始。" : "不影响下方磁盘扫描。" }}</span>
+        </label>
         <div class="inv-buttons">
           <button
             class="outline"
@@ -1009,7 +1068,7 @@ onUnmounted(() => {
             "
             @click="store.start(hash, hash && reconcile, excludePrivate)"
           >
-            <FolderOpen />只选文件夹
+            <FolderOpen />选目录并扫描一次
           </button>
           <button
             class="outline"
@@ -1081,32 +1140,7 @@ onUnmounted(() => {
           </Report>
         </template>
       </ScanChoices>
-      <details class="inv-options" v-if="!historyView">
-        <summary>排除规则</summary>
-        <label v-if="!historyView" v-show="activePane !== 'scope'">
-          <input
-            type="checkbox"
-            v-model="excludePrivate"
-            :disabled="store.busy"
-            data-exclude-private
-          />
-          单次「选择文件夹」时排除私密子目录<span
-            >自定义会话位置需手动选择。每次扫描重新选择，取消将放弃本次扫描。</span
-          >
-        </label>
-        <button
-          class="outline"
-          :disabled="
-            store.stale ||
-            store.busy ||
-            store.state.paused ||
-            !store.state.ready
-          "
-          @click="store.start(hash, hash && reconcile, excludePrivate)"
-        >
-          <FolderOpen />选择文件夹
-        </button>
-      </details>
+
     </div>
     <Projects
       v-show="activePane === 'scope'"

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ModelChange from "./ModelChange.vue";
+const change = ref<InstanceType<typeof ModelChange>>();
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
@@ -50,7 +52,7 @@ type Preset = {
 };
 type FeedbackKind = "info" | "success" | "error";
 
-const props = defineProps<{ initialPurpose?: Purpose }>();
+const props = defineProps<{ followers?: string; initialPurpose?: Purpose }>();
 const emit = defineEmits<{ changed: []; "manage-tools": [] }>();
 
 const instance = useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -194,7 +196,7 @@ const scopeNotice = computed(() => {
     purpose.value === "default"
       ? "保存会替换默认模型的配置；清除后需要重新选择默认 AI。"
       : `保存只会替换「${purposeMeta.value.label}」的单独配置；清除后，此用途跟随默认模型。`;
-  return `配置只保存在这台电脑上。${scope} 请确认服务不会把内容转发到其他地方。`;
+  return `配置只保存在这台电脑上。${scope} ${purpose.value === "default" && props.followers ? props.followers + "。" : ""}更改可能使未完成的结果失效。 请确认服务不会把内容转发到其他地方。`;
 });
 
 function isManagedProtocol(protocol: Protocol): protocol is ManagedProtocol {
@@ -408,21 +410,32 @@ async function sync(action: "read" | "save" | "clear") {
   let deadline = 0;
   let focusAfterSync = "";
   try {
-    const request =
+    const request = (acknowledged = false) =>
       action === "read"
         ? invoke<Saved>("model_settings_read", { purpose: purpose.value })
-        : invoke<Saved>("model_settings_update", {
+        : invoke<Saved | null>("model_settings_update", {
+            ...(acknowledged ? { acknowledged } : {}),
             purpose: purpose.value,
             expected,
             edit: action === "save" ? { action, preference } : { action },
           });
-    const result = await Promise.race([
-      request,
+    const update = (confirmed = false) => Promise.race([
+      request(confirmed),
       new Promise<never>((_, reject) => {
         deadline = window.setTimeout(reject, 6000);
       }),
     ]);
+    let result = await update();
     if (token !== attempt) return;
+    if (result === null && action !== "read") {
+      clearTimeout(deadline);
+      const scope = purpose.value === "default" ? props.followers : purposeMeta.value.label;
+      if (!(await change.value?.confirm((action === "clear" ? "清除配置" : "保存 " + preference.model) + " · " + (scope || "默认 AI")))) return;
+      if (token !== attempt) return;
+      result = await update(true);
+    }
+    if (token !== attempt) return;
+    if (!result) throw new Error("unconfirmed");
     saved.value = result;
     if (action !== "read") emit("changed");
     const editablePreference =
@@ -1034,6 +1047,7 @@ async function sync(action: "read" | "save" | "clear") {
         </div>
       </form>
     </div>
+    <ModelChange ref="change" />
   </section>
 </template>
 

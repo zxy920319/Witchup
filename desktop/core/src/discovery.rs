@@ -151,6 +151,7 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
             let mut flow = false;
             let mut start = 0;
             let mut hit = None;
+            let mut github = false;
             for name in parent.split('\\') {
                 let end = start + name.len();
                 let lower = name.to_ascii_lowercase();
@@ -187,7 +188,7 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
                             "候选目录",
                         ))
                     }
-                    "workflows" | "workflow" => {
+                    "workflows" | "workflow" if !github => {
                         flow = file.to_ascii_lowercase().ends_with(".json");
                         Some(("models", &parent[..end], "工作流"))
                     }
@@ -257,6 +258,7 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
                         break;
                     }
                 }
+                github = lower == ".github";
                 start = end + 1;
             }
             if model && !matches!(hit, Some(("models", _, _))) {
@@ -361,7 +363,7 @@ pub fn contents(
                 "GGUF"
             } else if lower.ends_with(".safetensors") || category.starts_with("model") {
                 "模型"
-            } else if lower.ends_with(".json") && lower.contains("workflow") {
+            } else if lower.ends_with(".json") && lower.contains("workflow") && !lower.contains(r"\.github\workflows\") {
                 "工作流候选"
             } else if category == "temporary" {
                 "临时文件候选"
@@ -431,6 +433,8 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
         "skills/review/SKILL.md",
         "skills/review/readme",
         "ComfyUI/workflows/test.json",
+        ".GitHub/Workflows/ci.yml",
+        ".GitHub/Workflows/test.json",
         "models/example.gguf",
         "pip/Cache/x.bin",
         "mcp.json",
@@ -462,8 +466,8 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
             .sum::<u64>()
     };
     assert_eq!(count("skills"), 2);
-    assert_eq!(count("projects"), 9);
-    assert_eq!(count("folders"), 9);
+    assert_eq!(count("projects"), 11);
+    assert_eq!(count("folders"), 11);
     assert_eq!(count("mcp"), 1);
     assert_eq!(count("models"), 2);
     assert_eq!(count("cache"), 2);

@@ -3,7 +3,9 @@ import Feedback from "./Feedback.vue";
 import { ref, onMounted, computed, nextTick } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal, Monitor, ListChecks, Layers, X } from "@lucide/vue";
-import DeviceArt from "./DeviceArt.vue";
+import { Bot } from "@lucide/vue";
+import ModelChange from "./ModelChange.vue";
+const change = ref<InstanceType<typeof ModelChange>>();
 import ModelSettings from "./ModelSettings.vue";
 import InstallCheck from "./InstallCheck.vue";
 const uses = ["default", "explain", "ticket_review"] as const;
@@ -31,6 +33,11 @@ const rows = [
   { id: "explain", label: "本机分析", icon: Monitor },
   { id: "ticket_review", label: "工单审核", icon: ListChecks },
 ] as const;
+const followers = computed(() => {
+  if (rows.some(r => !saved.value[r.id] || changes.value[r.id] === "unknown")) return "跟随默认的用途尚未核对";
+  const names = rows.filter(r => !saved.value[r.id]?.preference && !saved.value[r.id]?.invalid).map(r => r.label);
+  return names.length ? "跟随默认的用途：" + names.join("、") : "各用途已单独配置";
+});
 const codex = {
   protocol: "codex",
   endpoint: "codex://local",
@@ -306,7 +313,7 @@ function feedback(p: Use) {
   switch (state) {
     case "pending": return { tone: "info", title: "正在保存" + label + "设置…" } as const;
     case "reading": return { tone: "info", title: "正在读取" + label + "设置…" } as const;
-    case "saved": return { tone: "success", title: label + "已保存在本机 · " + current, detail: "配置变更前未完成的分析或审核结果将丢弃。尚未验证连接。" } as const;
+    case "saved": return { tone: "success", title: label + "已保存在本机 · " + current, detail: "尚未验证连接。" } as const;
     case "checked": return { tone: "info", title: label + "当前设置 · " + current, detail: "已重新读取本机配置，尚未验证连接。" } as const;
     default: return { tone: "warning", title: label + "的模型更改尚未确认", detail: "请重新读取本机配置，核对当前生效的选项。" } as const;
   }
@@ -418,12 +425,22 @@ async function choose(p: Use, source: string) {
     ++generation;
     changes.value[p] = "pending";
     if (mode.value === "tool") toolUse.value = p;
-    const updated = await bounded(invoke<Profile>("model_settings_update", {
+    const update = (acknowledged = false) => bounded(invoke<Profile | null>("model_settings_update", {
+      ...(acknowledged ? { acknowledged } : {}),
       purpose: p,
       expected: profile.revision,
       edit:
         source !== "-1" ? { action: "save", preference } : { action: "clear" },
     }));
+    let updated = await update();
+    if (updated === null) {
+      const target = source === "-1" ? "跟随默认" : preference.model;
+      if (!(await change.value?.confirm(useNames[p] + "将改为「" + target + "」。" + (p === "default" ? followers.value : "")))) {
+        delete changes.value[p];
+        return;
+      }
+      updated = await update(true);
+    }
     if (!updated || updated.invalid || updated.revision !== profile.revision + 1) throw new Error("unconfirmed");
     saved.value[p] = updated;
     changes.value[p] = "saved";
@@ -437,7 +454,7 @@ async function choose(p: Use, source: string) {
 </script>
 <template>
   <div class="wu-lead model-lead">
-    <DeviceArt :ok="!!saved.default?.preference" />
+    <Bot class="model-icon" :size="48" aria-hidden="true" />
     <div class="wu-grow">
       <h2>默认 AI · {{ name("default") }}</h2>
       <p>
@@ -446,7 +463,9 @@ async function choose(p: Use, source: string) {
             ? describe(saved.default.preference)
             : "选择用于分析和审核的模型"
         }}
-        · 更改会影响跟随默认的用途。
+      </p>
+      <p v-if="saved.default?.preference && !saved.default.invalid && changes.default !== 'unknown'">已保存 · 连接未验证</p>
+      <p>{{ followers }}。更改配置可能使未完成的结果失效。
       </p>
     </div>
     <div class="default-controls">
@@ -581,7 +600,7 @@ async function choose(p: Use, source: string) {
           aria-label="将本机 Codex 设为默认 AI"
           :checked="chosen.includes('default')"
           :disabled="busy || !saved.default || changes.default === 'unknown' || chosen.includes('default')"
-          @change="choose('default', 'codex')"
+          @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose('default', 'codex')"
         />设为默认</label
       >
       <button class="wu-link" @click="open('tool')">管理</button>
@@ -616,7 +635,7 @@ async function choose(p: Use, source: string) {
           aria-label="将本机 DeepSeek Harness 设为默认 AI"
           :checked="chosenDsh.includes('default')"
           :disabled="busy || !saved.default || changes.default === 'unknown' || chosenDsh.includes('default')"
-          @change="choose('default', 'dsh')"
+          @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose('default', 'dsh')"
         />设为默认</label
       >
       <button class="wu-link" @click="open('tool')">管理</button>
@@ -651,7 +670,7 @@ async function choose(p: Use, source: string) {
           aria-label="将本机 Antigravity 设为默认 AI"
           :checked="chosenAgy.includes('default')"
           :disabled="busy || !saved.default || changes.default === 'unknown' || chosenAgy.includes('default')"
-          @change="choose('default', 'agy')"
+          @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose('default', 'agy')"
         />设为默认</label
       >
       <button class="wu-link" @click="open('tool')">管理</button>
@@ -686,7 +705,7 @@ async function choose(p: Use, source: string) {
           aria-label="将本机 Grok 设为默认 AI"
           :checked="chosenGrok.includes('default')"
           :disabled="busy || !saved.default || changes.default === 'unknown' || chosenGrok.includes('default')"
-          @change="choose('default', 'grok')"
+          @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose('default', 'grok')"
         />设为默认</label
       >
       <button class="wu-link" @click="open('tool')">管理</button>
@@ -721,7 +740,7 @@ async function choose(p: Use, source: string) {
           aria-label="将本机 CodeBuddy 设为默认 AI"
           :checked="chosenCodebuddy.includes('default')"
           :disabled="busy || !saved.default || changes.default === 'unknown' || chosenCodebuddy.includes('default')"
-          @change="choose('default', 'codebuddy')"
+          @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose('default', 'codebuddy')"
         />设为默认</label
       >
       <button class="wu-link" @click="open('tool')">管理</button>
@@ -851,7 +870,7 @@ async function choose(p: Use, source: string) {
             (!codexReady && !chosen.includes(k)) ||
             (k === 'default' && chosen.includes(k))
           "
-          @change="choose(k, chosen.includes(k) ? '-1' : 'codex')"
+          @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose(k, chosen.includes(k) ? '-1' : 'codex')"
         />
         <span class="wu-grow">{{
           {
@@ -901,7 +920,7 @@ async function choose(p: Use, source: string) {
             (!dshReady && !chosenDsh.includes(k)) ||
             (k === 'default' && chosenDsh.includes(k))
           "
-          @change="choose(k, chosenDsh.includes(k) ? '-1' : 'dsh')"
+          @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose(k, chosenDsh.includes(k) ? '-1' : 'dsh')"
         />
         <span class="wu-grow">{{
           {
@@ -951,7 +970,7 @@ async function choose(p: Use, source: string) {
             (!agyReady && !chosenAgy.includes(k)) ||
             (k === 'default' && chosenAgy.includes(k))
           "
-          @change="choose(k, chosenAgy.includes(k) ? '-1' : 'agy')"
+          @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose(k, chosenAgy.includes(k) ? '-1' : 'agy')"
         />
         <span class="wu-grow">{{
           {
@@ -1001,7 +1020,7 @@ async function choose(p: Use, source: string) {
             (!grokReady && !chosenGrok.includes(k)) ||
             (k === 'default' && chosenGrok.includes(k))
           "
-          @change="choose(k, chosenGrok.includes(k) ? '-1' : 'grok')"
+          @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose(k, chosenGrok.includes(k) ? '-1' : 'grok')"
         />
         <span class="wu-grow">{{
           {
@@ -1055,7 +1074,7 @@ async function choose(p: Use, source: string) {
             (!codebuddyReady && !chosenCodebuddy.includes(k)) ||
             (k === 'default' && chosenCodebuddy.includes(k))
           "
-          @change="choose(k, chosenCodebuddy.includes(k) ? '-1' : 'codebuddy')"
+          @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose(k, chosenCodebuddy.includes(k) ? '-1' : 'codebuddy')"
         />
         <span class="wu-grow">{{
           {
@@ -1072,15 +1091,18 @@ async function choose(p: Use, source: string) {
       <InstallCheck
     /></template>
     <ModelSettings
+      :followers="followers"
       v-if="mode === 'model'"
       :initial-purpose="purpose"
       @changed="read"
       @manage-tools="open('tool')"
     />
   </dialog>
+  <ModelChange ref="change" />
 </template>
 
 <style scoped>
+.model-icon { flex-shrink:0; color:#6545b9; margin:0 12px; }
 .use-feedback { margin-block: 10px; }
 .removal-error { flex-basis: 100%; }
 .wu-panel .use-feedback { margin: 0 14px 14px; }
