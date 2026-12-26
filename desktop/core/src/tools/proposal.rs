@@ -1142,7 +1142,7 @@ mod tests {
             (Capability::CodexNativeCheck, Tool::Codex, "0.175.0"),
             (Capability::DshNativeCheck, Tool::Dsh, "0.3.0-rc.5"),
             (Capability::DshApiCheck, Tool::Dsh, "0.3.0-rc.5"),
-            (Capability::AgyNativeCheck, Tool::Agy, "1.5.26"),
+            (Capability::AgyNativeCheck, Tool::Agy, "1.6.4"),
         ] {
             let d = tempfile::tempdir()?;
             let mut plan = sample();

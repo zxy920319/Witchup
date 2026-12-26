@@ -49,6 +49,7 @@ fn rejects_partial_or_ambiguous_results() {
 pub mod codebuddy;
 pub mod codex;
 pub mod diagnostic;
+pub mod usage;
 pub mod dsh;
 pub mod native;
 pub use codebuddy::codebuddy_available;
@@ -127,6 +128,7 @@ impl Workspace {
         };
         if login
             && p.tool() != Tool::Codex
+            && !(p.tool() == Tool::Agy && args == usage::ARGS && input.is_empty())
             && !(p.tool() == Tool::Agy
                 && args == native::AGY_ARGS
                 && (native::approved_input(Tool::Agy, input) || agy_analysis_input(input)))

@@ -1706,6 +1706,12 @@ fn main() {
         Some(pins) if worker_image().is_ok() => pins,
         _ => std::process::exit(86),
     };
+    if product_enabled() && std::env::args_os().skip(1).eq(["--agy-usage"]) {
+        match wumode_core::tools::harness::usage::antigravity(|| true) {
+            Ok(data) => {println!("{data}");std::process::exit(0)},
+            Err(_) => {println!(r#"{{"status":"unavailable"}}"#);std::process::exit(45)},
+        }
+    }
     #[cfg(feature = "local-rc")]
     if std::env::args_os().skip(1).eq(["--verify-staged-rpc"]) {
         let ok = wumode_core::tools::proposal::check_staged_rpc().is_ok();
@@ -2198,6 +2204,7 @@ fn main() {
             cancel,
             diagnostics::inspect_install,
             diagnostics::tool_instances,
+            diagnostics::agy_usage,
             overview::workspace_read,
             overview::decisions::decision_read,
             overview::decisions::decision_mark,

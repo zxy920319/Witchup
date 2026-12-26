@@ -50,6 +50,13 @@ const props = defineProps<{
   tools: Record<string, string>;
   finding?: { tool: string; status: string; version: string | null };
 }>();
+type AccountUsage = {
+  recordedAt: number;
+  version: string;
+  windows: { id: string; remainingPercent: number | null; resetsAt: number | null }[];
+};
+const usage = ref<AccountUsage>();
+const reading = ref(false);
 const view = ref<Snapshot>();
 const message = ref("");
 const busy = ref(false);
@@ -71,6 +78,8 @@ const rows = computed(
 function clear() {
   revision++;
   clearTimeout(expiry);
+  usage.value = undefined;
+  reading.value = false;
   busy.value = false;
   message.value = "";
   project.value = "";
@@ -110,6 +119,26 @@ async function load(refresh: boolean) {
   } finally {
     if (id === revision) busy.value = false;
   }
+}
+async function readUsage() {
+  if (busy.value || filter.value !== "agy") return;
+  clear();
+  const id = revision;
+  busy.value = reading.value = true;
+  try {
+    const snapshot = await invoke<AccountUsage>("agy_usage");
+    if (revision !== id || filter.value !== "agy") return;
+    usage.value = snapshot;
+    expiry = setTimeout(clear, 15000);
+  } catch {
+    if (revision === id) message.value = "无法读取额度，请核对 AGY 版本、登录和网络。";
+  } finally {
+    if (revision === id) busy.value = reading.value = false;
+  }
+}
+function remaining(percent: number) {
+  const value = percent > 0 && percent < 0.01 ? "<0.01" : Number(percent.toFixed(2));
+  return `剩余 ${value}%`;
 }
 function when(s: number | null) {
   return s ? new Date(s * 1000).toLocaleString() : "未知";
@@ -158,7 +187,7 @@ function install(r: Instance) {
       <select
         aria-label="按工具筛选实例"
         v-model="filter"
-        @change="busy && clear()"
+        @change="(busy || usage || message) && clear()"
       >
         <option value="">全部工具</option>
         <option v-for="(label, id) in tools" :key="id" :value="id">
@@ -191,11 +220,27 @@ function install(r: Instance) {
       </button>
     </div>
     <p>
-      额度按委托单独显示。刷新仅重读本机证据，不查询账号。核对 Hub
+      委托额度按实例单独显示。「只读本机」仅重读本机证据，不查询账号。核对 Hub
       仅用于确认授权和委托活动。
     </p>
+    <section v-if="filter === 'agy'" aria-label="Antigravity 账号额度">
+      <button type="button" class="outline" :disabled="busy" @click="readUsage">
+        查询 AGY 账号额度
+      </button>
+      <p>仅查询本机当前登录账号，不调用模型，不归入项目委托。结果显示 15 秒。</p>
+      <template v-if="usage">
+        <p>来源 AGY {{ usage.version }} · 查询于 {{ when(usage.recordedAt) }}</p>
+        <p v-for="w in usage.windows" :key="w.id">
+          Gemini 周额度 · {{ w.remainingPercent == null ? "剩余未知" : remaining(w.remainingPercent) }}
+          <span v-if="w.resetsAt != null">
+            · 预计重置 {{ when(w.resetsAt) }}
+            {{ w.resetsAt <= Date.now() / 1000 ? " · 已到预计时间，恢复待确认" : "" }}
+          </span>
+        </p>
+      </template>
+    </section>
     <p role="status" v-if="busy || message">
-      {{ busy ? "正在核对…" : message }}
+      {{ reading ? "正在核对账号额度…" : busy ? "正在核对…" : message }}
     </p>
     <template v-if="view">
       <p>

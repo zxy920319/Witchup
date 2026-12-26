@@ -246,3 +246,43 @@ it("discards a late reply when the panel has been closed", async () => {
   expect(v.text()).not.toContain("project-x");
   v.unmount();
 });
+
+it("separates the current AGY account from dispatches and clears switched or stale replies", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const w = mount(ToolInstances, { props: { tools: { agy: "AGY", dsh:"DSH" } } });
+  try {
+    const filter = w.get("select");
+    await filter.setValue("agy");
+    const button = () => w.get("section button");
+    const snapshot = { version: "1.6.4", recordedAt: 123,
+      windows: [{ id: "gemini-weekly", remainingPercent: 0, resetsAt: 456 }] };
+    call.mockResolvedValueOnce(snapshot);
+    await button().trigger("click");
+    await flushPromises();
+    expect(call).toHaveBeenLastCalledWith("agy_usage");
+    expect(w.text()).toContain("剩余 0%");
+    expect(w.text()).toContain("恢复待确认");
+    vi.advanceTimersByTime(15001);
+    await flushPromises();
+    expect(w.text()).not.toContain("剩余 0%");
+    let finish!: (v: unknown) => void;
+    call.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await button().trigger("click");
+    await filter.setValue("dsh");
+    finish(snapshot);
+    await flushPromises();
+    await filter.setValue("agy");
+    expect(w.text()).not.toContain("剩余 0%");
+    call.mockRejectedValueOnce(new Error("offline"));
+    await button().trigger("click");
+    await flushPromises();
+    expect(w.text()).toContain("无法读取额度");
+    await filter.setValue("dsh");
+    expect(w.text()).not.toContain("无法读取额度");
+    await filter.setValue("agy");
+    call.mockResolvedValueOnce({ ...snapshot, windows: [{...snapshot.windows[0], remainingPercent: 0.001}] });
+    await button().trigger("click");
+    await flushPromises();
+    expect(w.text()).toContain("剩余 <0.01%");
+  } finally { w.unmount(); vi.useRealTimers(); }
+});

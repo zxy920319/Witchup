@@ -110,7 +110,7 @@ const NATIVE: &[(&str, u64, &str)] = &[
     ),
 ];
 
-const AGY: &str = "e138fae489e8a44b1ea1f77f6c2f33de0b30c5223580ab099f9f657445497ae1";
+const AGY: &str = "a96005a611213c9136a0d54c3b842076c2ee93ee7fd40455e24bd84da1203018";
 const GROK: &str = "a9dbc7d1083fac53dae9d4d9f3601b1622290fb2b86ef4468add647ac8bdf1d3";
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
