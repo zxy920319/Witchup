@@ -18,6 +18,7 @@ export type StorageReport = {
   time: number;
   partial: boolean;
   volumes: Volume[];
+  retention?: string[];
 };
 defineProps<{ report: StorageReport; format: (n: number) => string }>();
 const sorted = (v: Volume) =>
@@ -33,6 +34,11 @@ const sorted = (v: Volume) =>
       扫描于 {{ new Date(report.time * 1000).toLocaleString() }} ·
       仅统计已识别的开发缓存、临时副本和审查项。硬链接的实际占用只计一次，虚拟磁盘和容器不计入可释放量。
     </p>
+    <details v-if="report.retention?.length">
+      <summary>安装包留存依据</summary>
+      <p>按项目、发布目录、产品和平台分组。仅手动清理旧版 MSI 和核实匹配的同目录程序。版本或归属不明的文件保留。</p>
+      <p v-for="(line, i) in report.retention" :key="i">{{ line }}</p>
+    </details>
     <p v-if="report.partial" role="status">
       部分文件无法读取，以下统计不完整。可在解除占用后重新扫描。
     </p>

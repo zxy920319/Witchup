@@ -25,7 +25,7 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 windows-sys = { version = "0.61", features = [
  "Win32_Networking_WinHttp",
- "Win32_System_Registry",
+ "Win32_System_Registry","Win32_System_ApplicationInstallationAndServicing",
  "Win32_Security_Cryptography_Catalog","Win32_Security_Cryptography_Sip",
  "Win32_Security_Credentials",
  "Win32_Networking_WinSock","Win32_System_Environment",

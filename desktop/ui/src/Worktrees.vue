@@ -10,6 +10,8 @@ const emit = defineEmits<{ overview: [] }>();
 type Item = {
   external?: boolean;
   cache?: boolean;
+  artifact?: boolean;
+  releaseFiles?: string[];
   origin?: { task: string; lease: number; ended: number };
   kind?: string;
   size?: { bytes: number; partial: boolean; note?: string };
@@ -118,6 +120,7 @@ type Answer = {
 };
 type ConfirmationAction = "remove" | "outputs" | "discard" | "clean";
 type ConfirmationItem = {
+  retention?: string;
   external?: boolean;
   path: string;
   branch?: string;
@@ -280,17 +283,18 @@ const folders = computed(() =>
       !data.value.rules.some((r) => r.path.toLowerCase() === f.toLowerCase()),
   ),
 );
+const categories = ["Git 工作树", "临时项目副本", "开发缓存", "外部检出", "历史安装包与发布产物"];
 const breakdown = computed(() =>
-  ["Git 工作树", "临时项目副本", "开发缓存", "外部检出"].map((label, i) => {
+  categories.map((label, i) => {
     const rows = eligible.value.filter(
       (r) =>
         r.eligible &&
         !r.protected &&
         (i === 0
           ? !r.kind && !r.external
-          : i === 3 ? r.external : i === 1
+          : i === 4 ? r.artifact : i === 3 ? r.external : i === 1
             ? r.kind === "临时项目副本"
-            : r.kind && r.kind !== "临时项目副本"),
+            : !r.artifact && r.kind && r.kind !== "临时项目副本"),
     );
     return {
       label,
@@ -421,9 +425,9 @@ const mode = computed(() =>
     : "已关闭",
 );
 const monthly = computed(() =>
-  ["Git 工作树", "临时项目副本", "开发缓存", "外部检出"].map((label, i) => {
+  categories.map((label, i) => {
     const rows = recent.value.filter((r) =>
-      !r.kind ? i === 0 : r.kind === "临时项目副本" ? i === 1 : i === 2,
+      !r.kind ? i === 0 : r.kind === "临时项目副本" ? i === 1 : r.kind === categories[4] ? i === 4 : i === 2,
     );
     return { label, count: rows.length, size: total(rows) };
   }),
@@ -1639,6 +1643,7 @@ onMounted(() => {
                       ? r.reason
                       : r.branch + " → " + r.target + " · 已确认合并满 24 小时"
                   }}</small><small v-if="r.cache">{{ cacheInfo(r) }}</small>
+                  <small v-if="r.artifact">仅手动清理 · {{ r.releaseFiles?.join("、") }}</small>
                   <small v-if="r.origin">关联任务 {{ r.origin.task.slice(0, 8) }} · {{ fmtTime(r.origin.ended) }} 已结束</small></strong
                 >
                 <b>{{ sum([r]) }}</b>
@@ -2046,6 +2051,7 @@ onMounted(() => {
                 >
                 <span v-if="item.ignored">{{ item.ignored }} 个忽略项</span>
               </div>
+              <p v-if="item.retention" class="confirm-merge">{{ item.retention }}</p>
               <p v-if="item.merge" class="confirm-merge">{{ item.merge }}</p>
               <p v-if="item.outputs?.length" class="confirm-outputs">
                 仅处理：{{ item.outputs.join("、") }}

@@ -455,12 +455,12 @@ fn relocated(repo: &Path, roots: &[PathBuf]) -> R<PathBuf> {
 }
 
 #[derive(PartialEq)]
-struct GitBinding {
+pub(super) struct GitBinding {
     checkout: String,
     snapshot: String,
 }
 
-fn git_clean(repo: &Path, dir: &Path, roots: &[PathBuf], moved: bool) -> R<GitBinding> {
+pub(super) fn git_clean(repo: &Path, dir: &Path, roots: &[PathBuf], moved: bool) -> R<GitBinding> {
     let dot = repo.join(".git");
     let admin = if moved {
         relocated(repo, roots)?
@@ -827,23 +827,7 @@ fn remove_once(
     let lease = rusqlite::Transaction::new_unchecked(&c, rusqlite::TransactionBehavior::Immediate)?;
     let result = (|| -> crate::Result<()> {
         crate::coordinator::Ledger::idle_in(&lease, &pins, false)?;
-        for h in handles {
-            if !live() {
-                return Err("清理中断，请核对记录".into());
-            }
-            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-            if unsafe {
-                SetFileInformationByHandle(
-                    h.as_raw_handle() as _,
-                    FileDispositionInfo,
-                    &info as *const _ as _,
-                    std::mem::size_of_val(&info) as _,
-                )
-            } == 0
-            {
-                return Err("删除中断，请核对记录".into());
-            }
-        }
+        unlink(handles, live)?;
         if planned
             .selected
             .iter()
@@ -864,6 +848,31 @@ fn remove_once(
         return Err(e);
     }
     fence.finish(state, record)?;
+    forget(state, row, &token)
+}
+
+pub(super) fn unlink(handles: Vec<File>, live: &impl Fn() -> bool) -> crate::Result<()> {
+    for h in handles {
+        if !live() {
+            return Err("清理中断，请核对记录".into());
+        }
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        if unsafe {
+            SetFileInformationByHandle(
+                h.as_raw_handle() as _,
+                FileDispositionInfo,
+                &info as *const _ as _,
+                std::mem::size_of_val(&info) as _,
+            )
+        } == 0
+        {
+            return Err("删除中断，请核对记录".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn forget(state: &Path, row: &Value, token: &str) -> crate::Result<()> {
     // The carrier directory survives. Do not keep advertising the old estimate.
     let mut conn = db(state)?;
     let tx = conn.transaction()?;
