@@ -48,7 +48,7 @@ impl Tool {
         match self {
             Tool::Codex => Some(("0.175.0", "Codex standalone")),
             Tool::Dsh => Some(("0.3.0-rc.5", "DeepSeek Harness")),
-            Tool::Agy => Some(("1.5.26", "AGY bin")),
+            Tool::Agy => Some(("1.6.4", "AGY bin")),
             Tool::Grok => Some(("2.0.25", "Grok bin")),
             _ => None,
         }
@@ -208,7 +208,7 @@ impl Registry {
             return Status::WrapperUnverified;
         }
         match (tool, e.version.as_str()) {
-            (Tool::Codex, "0.175.0") | (Tool::Agy, "1.5.26") => Status::IsolationUnverified,
+            (Tool::Codex, "0.175.0") | (Tool::Agy, "1.6.4") => Status::IsolationUnverified,
             _ => Status::ProtocolUnverified,
         }
     }

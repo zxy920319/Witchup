@@ -355,3 +355,22 @@ mod tests {
         }
     }
 }
+
+#[tauri::command]
+pub async fn agy_usage(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+) -> Result<serde_json::Value, ()> {
+    let desktop = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let active = || {
+            crate::product_enabled()
+                && window.label() == "main"
+                && window.is_visible().unwrap_or(false)
+                && desktop.job.lock().is_ok_and(|j| !j.quitting && !j.paused)
+        };
+        wumode_core::tools::harness::usage::antigravity(active).map_err(|_| ())
+    })
+    .await
+    .map_err(|_| ())?
+}
