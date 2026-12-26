@@ -240,6 +240,8 @@ pub enum Diagnostic {
     RuntimeWarning,
     ProviderWarning,
     StorageWarning,
+    Offline,
+    Timeout,
     Other,
 }
 // From createModelListingCache in the pinned Headless build. This is
@@ -307,7 +309,7 @@ fn grok_windows_notice(bytes: &[u8]) -> bool {
     }
     saw
 }
-fn classify(bytes: &[u8]) -> Diagnostic {
+pub(super) fn classify(bytes: &[u8]) -> Diagnostic {
     if catalog_loaded(bytes) {
         return Diagnostic::CatalogLoaded;
     }
@@ -328,11 +330,38 @@ fn classify(bytes: &[u8]) -> Diagnostic {
         "api_key",
         "login required",
         "not logged in",
+        "invalid_grant",
+        "token expired",
+        "login expired",
+        "401 unauthorized",
+        "unauthenticated",
     ]
     .iter()
     .any(|x| s.contains(x))
     {
         Diagnostic::Authentication
+    } else if ["timed out", "deadline exceeded", "etimedout"]
+        .iter()
+        .any(|marker| s.contains(marker))
+    {
+        Diagnostic::Timeout
+    } else if [
+        "network is unreachable",
+        "network unreachable",
+        "enetunreach",
+        "econnreset",
+        "econnrefused",
+        "enotfound",
+        "no such host",
+        "connection reset",
+        "connection refused",
+        "os error 10051",
+        "os error 10065",
+    ]
+    .iter()
+    .any(|marker| s.contains(marker))
+    {
+        Diagnostic::Offline
     } else if s.contains("permission mode") || s.contains("permission preset") {
         Diagnostic::Permissions
     } else if s.contains("unexpected argument") || s.contains("usage:") {
@@ -395,7 +424,7 @@ fn drain(
     Ok(len > 0)
 }
 #[derive(Debug)]
-pub(super) struct ClosedInput(u32, Diagnostic);
+pub(super) struct ClosedInput(pub u32, pub Diagnostic);
 impl std::fmt::Display for ClosedInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "input closed exit={} diagnostic={:?}", self.0, self.1)
@@ -403,7 +432,7 @@ impl std::fmt::Display for ClosedInput {
 }
 impl std::error::Error for ClosedInput {}
 #[derive(Debug)]
-pub(super) struct Interrupted(pub Launch);
+pub(super) struct Interrupted(pub Launch, pub bool);
 impl std::fmt::Display for Interrupted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("interrupted")
@@ -597,12 +626,12 @@ impl Run<'_> {
             }
             if let Err(e) = running() {
                 if !live() {
-                    return Err(Interrupted(id).into());
+                    return Err(Interrupted(id, false).into());
                 }
                 return Err(e);
             }
             if !live() {
-                return Err(Interrupted(id).into());
+                return Err(Interrupted(id, false).into());
             }
             // Drain classification only after an early exit. A partial write
             // must never turn into a successful result, even with exit zero.
@@ -628,7 +657,8 @@ impl Run<'_> {
             let mut diagnostics = 0;
             let mut messages = Vec::new();
             loop {
-                if !live() || start.elapsed() > self.timeout {
+                let timed_out = start.elapsed() > self.timeout;
+                if !live() || timed_out {
                     // Give this job a short cooperative exit window.
                     if identity(h, jobs[0], pi.dwProcessId, self.image)? != id {
                         return Err("ownership changed".into());
@@ -638,7 +668,7 @@ impl Run<'_> {
                     }
                     // This typed interruption is only delivered if finish()
                     // below has verified that the owned job is empty.
-                    return Err(Interrupted(id).into());
+                    return Err(Interrupted(id, timed_out).into());
                 }
                 let more = drain(&mut output, Some(&mut stdout), &mut bytes, stdout_limit)?
                     | drain(
@@ -820,13 +850,10 @@ mod tests {
         .err()
         .ok_or("cancellation lost")?;
         assert!(started.get().is_some());
-        assert!(
-            Some(
-                lost.downcast_ref::<Interrupted>()
-                    .ok_or("unconfirmed stop")?
-                    .0
-            ) == receipt.get()
-        );
+        let cancelled = lost
+            .downcast_ref::<Interrupted>()
+            .ok_or("unconfirmed stop")?;
+        assert!(!cancelled.1 && Some(cancelled.0) == receipt.get());
         assert!(peer.try_wait()?.is_none());
         peer.stdin.take().unwrap().write_all(b"ok")?;
         let reply = peer.wait_with_output()?;
@@ -883,6 +910,7 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(err.to_string(), "interrupted");
+        assert!(err.downcast_ref::<Interrupted>().is_some_and(|stop| stop.1));
         let live = std::cell::Cell::new(true);
         let err = run(b"ok", 5000)
             .execute(

@@ -114,6 +114,8 @@ const errors: Record<string, string> = {
   fields: "模型回复缺少有效字段，或单项超过 500 字。",
   invalid: "无法解析模型返回的 JSON，请重试或更换模型。",
   login: "账号验证失败，请在所选命令行工具中重新登录。",
+  offline: "无法连接模型服务，请检查网络后重试。",
+  timeout: "模型响应超时，请稍后重试。",
   length: "输入超出命令行限制，请缩小分析范围。",
   credential: "无法读取已保存的模型凭据。",
   provider: "模型未响应，请检查连接和超时设置。",
