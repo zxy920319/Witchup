@@ -1603,7 +1603,7 @@ onMounted(() => {
           </button>
         </div>
         <p v-if="eligible.length" class="section-hint">
-          仅清理勾选的目录。确认后会逐项复核，跳过已变化、受保护或正在使用的目录。手动清理不会开启自动清理。
+          历史产物仅删除清单中的文件，保留目录。确认后会逐项复核，跳过已变化、受保护或正在使用的目录。手动清理不会开启自动清理。
         </p>
         <template v-for="b in breakdown" :key="b.label">
           <div v-if="b.count" class="category">

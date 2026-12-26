@@ -1210,6 +1210,17 @@ fn confirmation_intents_are_scoped_single_use_and_expire() {
 }
 
 #[test]
+fn artifact_confirmation_lists_only_the_manifest_and_retention() {
+    let row = json!({"artifact":true,"releaseFiles":["Demo-1.0.9-x64.msi"],"reason":"保留最新及回退",
+        "kind":"历史安装包与发布产物","facts":{"selectedFiles":1,"estimate":4096}});
+    let item = confirm_item(&row);
+    assert_eq!(item["outputs"], row["releaseFiles"]);
+    assert_eq!(item["retention"], row["reason"]);
+    assert_eq!(item["files"], 1);
+    assert!(selection_message(&[row], false).unwrap().contains("历史产物 1 组"));
+}
+
+#[test]
 fn confirmation_preview_uses_the_same_display_size_as_the_queue() {
     let cache = json!({"path":"D:/cache","cache":true,"facts":{"files":7,"selectedFiles":3,"bytes":4096,"estimate":1024}});
     let item = confirm_item(&cache);

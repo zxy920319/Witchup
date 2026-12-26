@@ -92,7 +92,7 @@ fn open(path: &Path, delete: bool) -> crate::Result<File> {
     Ok(f)
 }
 
-#[derive(Serialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 struct Stamp {
     id: [u32; 3],
     len: u64,
@@ -189,12 +189,9 @@ fn plan(
     let mut retained = List::new();
     for (group, list) in [(old, &mut remove), (keep, &mut retained)] {
         for r in group {
-            let _pins = crate::scan::local_directory(r.path.parent().ok_or("目录失效")?)?;
-            let s = stamp(&open(&r.path, false)?)?;
-            if s != r.stamp {
-                return Err("版本文件已变化".into());
-            }
-            list.insert(r.path.clone(), s);
+            // Reuse the digest read under the MSI lock. Execution checks each
+            // digest again on the actual retained or deletion handle.
+            list.insert(r.path.clone(), r.stamp.clone());
         }
     }
     if stage(dir) && old[0].single {
