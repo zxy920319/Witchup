@@ -9,7 +9,7 @@ pub mod projects;
 #[path = "rust_cache.rs"]
 mod rust_cache;
 #[path = "storage.rs"]
-mod storage;
+pub(in crate::worktrees::patrol) mod storage;
 const DAY: u64 = 86400;
 const COPY: &str = "临时项目副本";
 const BROWSER: &str = "浏览器测试环境";

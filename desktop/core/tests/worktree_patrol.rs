@@ -1832,3 +1832,107 @@ fn workspace_volume_review_and_explicit_cache_selection() {
     assert!(!web.exists() && sparse.exists() && repo.join(".pytest_cache/config.pem").exists());
     assert!(repo.join("game/Library/ShaderCache").exists());
 }
+
+#[test]
+fn separate_checkout_requires_explicit_selection_and_preserves_branch() {
+    use patrol::review::*;
+    let (tmp, p, tree, state) = fixture();
+    let second = tmp.path().join("external");
+    fs::create_dir(&second).unwrap();
+    git(
+        &p.repo,
+        &["worktree", "move", "../work tree", "../external/tree"],
+    );
+    assert!(!tree.exists());
+    let path = second.join("tree");
+    let file = path.join("asset.blend");
+    let roots = [p.repo.clone(), second.canonicalize().unwrap()];
+    let scan = || {
+        age(&path);
+        age(&p.repo.join(".git/worktrees"));
+        patrol::run_scoped(&state, &p, &p.repo, true, None, &roots, true, || true).unwrap();
+        panel(&state).unwrap()["items"][0].clone()
+    };
+    let unmerged = scan();
+    assert!(unmerged["eligible"] != true && file.exists());
+    git(&p.repo, &["merge", "--ff-only", "models"]);
+    let first = scan();
+    assert_eq!(first["eligible"], true, "{first}");
+    assert!(path.exists());
+    let execute = |v: &serde_json::Value| {
+        patrol::cleanup_task(true, || {
+            patrol::selected_external(&state, &p, &p.repo, &second, v, || true)
+        })
+    };
+    fs::write(&file, "different").unwrap();
+    assert!(execute(&first).is_err());
+    assert_ne!(scan()["eligible"], true);
+    git(&path, &["add", "asset.blend"]);
+    assert_ne!(scan()["eligible"], true);
+    git(&path, &["restore", "--staged", "--worktree", "asset.blend"]);
+    fs::write(path.join("only.txt"), "unique").unwrap();
+    assert_ne!(scan()["eligible"], true);
+    fs::remove_file(path.join("only.txt")).unwrap();
+    fs::write(p.repo.join(".git/info/exclude"), "*.pem\n").unwrap();
+    fs::write(path.join("private.pem"), "fixture").unwrap();
+    assert_ne!(scan()["eligible"], true);
+    assert!(path.join("private.pem").exists());
+    fs::remove_file(path.join("private.pem")).unwrap();
+    let row = scan();
+    assert_eq!(row["eligible"], true, "{row}");
+    assert!(patrol::selected_external(&state, &p, &p.repo, &path, &row, || true).is_err());
+    assert!(patrol::selected_external(&state, &p, &p.repo, &second, &row, || false).is_err());
+    assert!(file.exists() && patrol::history(&state).unwrap().is_empty());
+    execute(&row).unwrap();
+    assert!(!path.exists());
+    assert_eq!(
+        git(&p.repo, &["rev-parse", "models"]),
+        git(&p.repo, &["rev-parse", "main"])
+    );
+    let history = patrol::history(&state).unwrap();
+    let audit = &history[0];
+    assert_eq!(audit["pathAfter"], false);
+    assert_eq!(audit["registeredAfter"], false);
+    assert_eq!(audit["branchDeleted"], false);
+    assert_eq!(
+        audit["freed"],
+        audit["freeAfter"].as_i64().unwrap() - audit["freeBefore"].as_i64().unwrap()
+    );
+    assert!(execute(&row).is_err());
+    assert_eq!(patrol::history(&state).unwrap().len(), 1);
+}
+
+#[test]
+fn partial_manual_batch_records_failure_instead_of_skip() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    let dir = p.repo.join(".pytest_cache");
+    fs::create_dir(&dir).unwrap();
+    for f in ["CACHEDIR.TAG", "data"] {
+        fs::write(dir.join(f), "synthetic").unwrap()
+    }
+    old_workspace(&dir);
+    workspace::scan(&state, std::slice::from_ref(&p.repo), false, || true).unwrap();
+    let row = &panel(&state).unwrap()["items"][0];
+    patrol::cleanup_task(true, || {
+        let error = workspace::selected(&state, row, &|| fs::read_dir(&dir).unwrap().count() == 2)
+            .unwrap_err();
+        assert!(
+            patrol::selection_error(&state, row["path"].as_str().unwrap(), &error.to_string())
+                .unwrap()
+        );
+        assert!(!patrol::selection_error(&state, "unselected", "未通过核验").unwrap());
+    });
+    let log = patrol::activity(&state).unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0]["skipped"], true);
+    assert_eq!(log[1]["failed"], true);
+    assert_eq!(log[1]["pending"], true);
+    assert!(
+        log[1]["reconciliation"]
+            .as_str()
+            .unwrap()
+            .contains("部分清理")
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+}

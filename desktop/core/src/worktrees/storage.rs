@@ -95,7 +95,7 @@ const TEST: &str = "测试证据与镜像";
 const PACK: &str = "已有归档";
 const RUNTIME: &str = "模型与运行时文件";
 const INSTALL: &str = "安装包与发布产物";
-pub(super) fn review_kind(p: &Path) -> Option<&'static str> {
+pub(in crate::worktrees::patrol) fn review_kind(p: &Path) -> Option<&'static str> {
     let n = name(p).to_ascii_lowercase();
     let ext = n.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     if matches!(
@@ -171,6 +171,18 @@ pub(super) fn review_kind(p: &Path) -> Option<&'static str> {
         })
     {
         return Some(TEST);
+    }
+    // A compiler binary at the root of a Cargo profile is not an installer.
+    // Whether it is rebuildable still depends on the existing output proof.
+    if ext == "exe"
+        && !n.contains("setup")
+        && !n.contains("install")
+        && p.parent().is_some_and(|parent| {
+            matches!(name(parent), "debug" | "release")
+                && parent.parent().is_some_and(|t| name(t) == "target")
+        })
+    {
+        return None;
     }
     if matches!(
         ext,

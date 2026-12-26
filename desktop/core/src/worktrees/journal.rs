@@ -7,6 +7,7 @@ struct Batch {
     pending: BTreeMap<PathBuf, Vec<PathBuf>>,
     repos: BTreeMap<PathBuf, Baseline>,
     stop: Option<String>,
+    unfinished: Option<(PathBuf, i64)>,
 }
 thread_local! {
     static BATCH: std::cell::RefCell<Option<Batch>> = const {std::cell::RefCell::new(None)};
@@ -228,11 +229,31 @@ impl Fence {
             "local":digest(&json!(before.local).to_string()),"protection":before.protections,
             "root":before.root,"common":before.git_dir});
         entry["directoryId"] = json!(key(target)?);
+        entry["drive"] = json!(
+            target
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .split('\\')
+                .next()
+        );
+        entry["freeBefore"] = json!(available(target));
+        entry["pathBefore"] = json!(true);
+        if let Some(admin) = entry["admin"].as_str() {
+            if present(Path::new(admin)) != Some(true) {
+                return Err(stop("移除前未核实 Git 登记"));
+            }
+            entry["registeredBefore"] = json!(true);
+        }
         tag(entry);
         entry["pending"] = json!(true);
         let db = removals(state).map_err(|_| stop("回收记录不可用"))?;
         db.execute("INSERT INTO tree_removals(body) VALUES(?)", [seal(entry)?])
             .map_err(|_| stop("无法登记删除意图，已保留"))?;
+        BATCH.with_borrow_mut(|b| {
+            if let Some(batch) = b {
+                batch.unfinished = Some((target.to_owned(), db.last_insert_rowid()))
+            }
+        });
         Ok(Self {
             row: db.last_insert_rowid(),
             db,
@@ -274,10 +295,15 @@ impl Fence {
 
     pub(super) fn finish(mut self, state: &Path, mut entry: Value) -> R<()> {
         let after = self.check(state)?;
+        measurements(&mut entry, &self.target);
+        if entry["registeredBefore"] == true && entry["registeredAfter"] != false {
+            return Err(stop("Git 登记移除结果未核实"));
+        }
         entry["pending"] = json!(false);
         self.update(&entry)?;
         BATCH.with_borrow_mut(|b| {
             if let Some(b) = b {
+                b.unfinished = None;
                 b.repos.insert(self.repo.clone(), after);
             }
         });
@@ -291,6 +317,48 @@ impl Drop for Fence {
             stop("上一项未核实");
         }
     }
+}
+
+fn measurements(entry: &mut Value, path: &Path) {
+    let after = path.parent().and_then(available);
+    entry["freeAfter"] = json!(after);
+    entry["freed"] = json!(entry["freeBefore"].as_i64().zip(after).map(|(a, b)| b - a));
+    entry["pathAfter"] = json!(present(path));
+    if let Some(admin) = entry["admin"].as_str() {
+        entry["registeredAfter"] = json!(present(Path::new(admin)));
+    }
+}
+
+// Before an intent was written the action was skipped. Once an intent exists,
+// retain that same pending row for reconciliation instead of logging a skip.
+pub(super) fn record_failure(state: &Path, path: &Path, reason: &str) -> crate::Result<bool> {
+    let id = BATCH.with_borrow_mut(|b| {
+        let batch = b.as_mut()?;
+        let (target, id) = batch.unfinished.as_ref()?;
+        if review::norm(target) != review::norm(path) {
+            return None;
+        }
+        let row = *id;
+        batch.unfinished = None;
+        Some(row)
+    });
+    let Some(id) = id else { return Ok(false) };
+    let db = removals(state)?;
+    let bytes: Vec<u8> = db.query_row("SELECT body FROM tree_removals WHERE id=?", [id], |r| {
+        r.get(0)
+    })?;
+    let mut entry: Value = serde_json::from_slice(&local_data(SECRET, &bytes, false)?)?;
+    if entry["pending"] != true {
+        return Err("回收记录已变化".into());
+    }
+    entry["failed"] = json!(true);
+    entry["reason"] = json!(reason);
+    measurements(&mut entry, path);
+    db.execute(
+        "UPDATE tree_removals SET body=? WHERE id=?",
+        rusqlite::params![seal(&entry)?, id],
+    )?;
+    Ok(true)
 }
 
 fn present(path: &Path) -> Option<bool> {

@@ -796,3 +796,37 @@ it("separates logical archive cost, shared allocation and cleanup estimates by v
   expect(block.find("input").exists()).toBe(false);
   w.unmount();
 });
+
+it("separates stale registrations and external checkouts from local bulk selection", async () => {
+  const local = { ...item, eligible: true, pending: false, token: "local", path: "D:/local" };
+  const external = { ...local, external: true, token: "external", path: "E:/outside" };
+  const stale = { ...item, registration: true, reason: "失效登记", pending: false, token: "stale", path: "E:/gone" };
+  call.mockResolvedValueOnce({ ...data, items: [local, external, stale] });
+  const { w, click } = await screen();
+  await click("可以清理");
+  expect(w.text()).toContain("失效登记预览 · 1 条");
+  await w.get('[aria-label="全选可清理目录"]').setValue(true);
+  expect(w.get('[aria-label="D:/local"]').element).toHaveProperty("checked", true);
+  expect(w.get('[aria-label="E:/outside"]').element).toHaveProperty("checked", false);
+  expect(w.find('[aria-label="E:/gone"]').exists()).toBe(false);
+  await w.get('[aria-label="E:/outside"]').setValue(true);
+  expect(w.text()).toContain("已选 2 项");
+  w.unmount();
+});
+
+it("shows measured drive changes without counting interrupted operations as released", async () => {
+  const log = { ...data.history[0], task: "batch", drive: "D:", freeBefore: 1024, freeAfter: 2048,
+    pathAfter: false, registeredBefore: true, registeredAfter: false };
+  call.mockResolvedValueOnce({ ...data, items: [], history: [
+    { ...log, path: "E:/failed", drive: "E:", failed: true, pending: true, reason: "清理中断", freeAfter: null },
+    log, { ...log, path: "D:/skip", skipped: true, reason: "文件已变化" }
+  ] });
+  const { w, click } = await screen();
+  await click("回收记录");
+  expect(w.text()).toContain("D: 可用空间 1.0 KiB → 2.0 KiB");
+  expect(w.text()).toContain("E: · 未测量");
+  expect(w.text()).toContain("1 个失败");
+  expect(w.text()).toContain("1 个已清理");
+  expect(w.text()).toContain("Git 登记已移除");
+  w.unmount();
+});
