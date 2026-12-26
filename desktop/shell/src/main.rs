@@ -31,6 +31,7 @@ mod choices;
 mod folder_confirm;
 mod cleanup;
 mod diagnostics;
+mod overview;
 mod docker;
 mod edits;
 mod explain;
@@ -2118,6 +2119,10 @@ fn main() {
             cancel,
             diagnostics::inspect_install,
             diagnostics::tool_instances,
+            overview::workspace_read,
+            overview::workspace_viewed,
+            overview::workspace_open_pr,
+            overview::workspace_task,
             diagnostics::selected_capacity,
             cleanup::quick_inventory,
             cleanup::batch::quick_sources,

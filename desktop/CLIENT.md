@@ -1,5 +1,23 @@
 # Desktop 与按次调用的 Client
 
+## 查看 Workspace
+
+主窗口侧栏打开 Workspace。默认只核对常用目录、已有盘点及本机已绑定委托。点「核对 Hub 会话」使用已建立的项目读取连接。没有可核验的连接时，详情会说明缺口。点「读取 GitHub」使用本机已登录的 GitHub CLI，首次读取不会自动包含额外协作仓库。「空间管理」和原来的「巡检与报告」均可打开管理视图。
+
+无窗口调用沿用本机 `WuMode.exe --local-service` 标准输入协议。先发一行 `{"action":"start"}`，然后用实际返回的数字 epoch 替换下例中的 123。每次只查一个来源，失败不影响下一个查询。
+
+```jsonl
+{"action":"workspace_trees","epoch":123}
+{"action":"workspace_sessions","epoch":123}
+{"action":"workspace_hub","epoch":123}
+{"action":"workspace_pulls","epoch":123}
+{"action":"workspace_pulls_shared","epoch":123}
+```
+
+成功读取 `workspace.items` 和 `workspace.events`。时间为 Unix 秒，`partial` 表示覆盖不完整。会话选本机或含 Hub 其一，PR 选默认或含协作仓库其一，不能把两个范围的结果相加。活动按来源、项目、事件 ID 和时间去重，同一仓库的同一完整提交可合并来源。按设备与项目筛选后按时间倒序。已看掩码 `seen` 的 1、2、4、8 位值依次对应全部、项目、设备、项目及设备。读取不会标记已看，只有前台实际显示的条目会更新本地进度。
+
+查询不接受自选路径、账号或命令。服务重启后旧 epoch 失效，重新获取后再查。来源不可用、撤权或范围变化时丢弃旧明细。核对 Hub 需有效开发授权及已有读取连接。Git 只比较本机现有跟踪记录，不会 fetch。开放 PR 的待评审筛选受搜索索引延迟影响。会话只展示有明确本地授权和执行引用的计量，未接入时用量未知，不能用时长或工具次数推算。
+
 ## 从手机派发 Codex 开发任务（试用）
 
 1. 使用已配对的 WuMode 和带有项目执行权限的统一 Client 设备。在「设置 → 设备连接」选择开发仓库并核对授权。首版只支持一个本机仓库。仓库根目录需要有独立的 .git 目录，origin 为 Hub 登记的 GitHub HTTPS 地址，HEAD 与本机 origin 下的整合分支一致。先确认该分支已更新。

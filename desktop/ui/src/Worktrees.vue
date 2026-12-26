@@ -5,6 +5,7 @@ import StatusToast from "./StatusToast.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
+const emit = defineEmits<{ overview: [] }>();
 type Item = {
   cache?: boolean;
   origin?: { task: string; lease: number; ended: number };
@@ -795,8 +796,36 @@ function toggle(rows: Item[]) {
 const picked = computed(() =>
   pending.value.filter((r) => selected.value.includes(r.token)),
 );
+let initialRead: Promise<void> | undefined;
+const insights = ref<InstanceType<typeof ProjectInsights>>();
+async function reveal(target: string) {
+  await initialRead;
+  if (!target || busy.value || confirmation.value) return;
+  const normalize = (path: string) => path.replaceAll("/", "\\").toLowerCase();
+  const group = data.value.projects?.find(g => g.trees.some(t => normalize(t.path) === normalize(target)));
+  if (group) {
+    changeTab("项目与资源");
+    await nextTick();
+    insights.value?.selectProject(group.id);
+    await nextTick();
+    document.querySelector<HTMLElement>('.trees [aria-label="查看项目"]')?.focus();
+    return;
+  }
+  changeTab("全部目录");
+  await nextTick();
+  const row = Array.from(document.querySelectorAll<HTMLElement>(".trees [data-checkout]"))
+    .find(el => normalize(el.dataset.checkout || "") === normalize(target));
+  if (row) {
+    row.focus();
+    row.scrollIntoView?.({ block: "center" });
+  } else {
+    noticeTone.value = "info";
+    notice.value = "当前盘点没有这个目录，请核对上次扫描范围。";
+  }
+}
+defineExpose({ reveal, canLeave: () => !busy.value && !confirmation.value && !progress.value });
 onMounted(() => {
-  void run("read");
+  initialRead = run("read");
   timer = setInterval(tick, 1200);
 });
 </script>
@@ -817,6 +846,7 @@ onMounted(() => {
         </p>
       </div>
       <div class="head-actions">
+        <button type="button" class="outline" :disabled="!!busy || !!progress" @click="emit('overview')">工作总览</button>
         <span v-if="busy && busy !== 'scan'" role="status" class="busy-chip">
           {{ busy === "ask" ? "AI 参考生成中…" : "正在处理…" }}
         </span>
@@ -981,7 +1011,7 @@ onMounted(() => {
       :persistent="keepNotice" @dismiss="dismissNotice" />
 
     <fieldset class="panel-body" :disabled="!!busy">
-      <ProjectInsights v-if="tab === '项目与资源'"
+      <ProjectInsights ref="insights" v-if="tab === '项目与资源'"
         :projects="data.projects ?? []" :scheduled="data.scheduled && !data.paused"
         :format="format" @run="run" @history="changeTab('回收记录')" @processes="run('project_processes')" />
       <!-- 需要你确认：原因队列 + 单条决定区 -->
@@ -1731,7 +1761,7 @@ onMounted(() => {
             <div class="line reason">
               <strong>{{ key }} · {{ rows.length }} 项</strong>
             </div>
-            <article v-for="r in rows" :key="r.token" class="all-row">
+            <article v-for="r in rows" :key="r.token" class="all-row" :data-checkout="r.path" tabindex="-1">
               <div class="line">
                 <strong
                   >{{ r.branch
@@ -2000,6 +2030,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.all-row:focus { outline: 2px solid var(--wu-accent); outline-offset: -2px; }
 .trees {
   --ink: var(--wu-ink);
   --muted: #6f667f;

@@ -745,6 +745,20 @@ it("shows local trials and saves a report-only project budget by default", async
   w.unmount();
 });
 
+it("returns from the overview to the indexed checkout's project without sampling resources", async () => {
+  const project = (id: string) => ({
+    id, repo: "D:/" + id, time: 111, trees: [{ path: "D:/" + id, state: "主仓库", aliases: [] }],
+    types: {}, versions: 0, bytes: 1024, estimate: 0, sharedTotal: 0,
+  });
+  call.mockResolvedValueOnce({ ...data, items: [], projects: [project("first"), project("second")] });
+  const w = mount(Worktrees);
+  await w.vm.reveal("D:\\second");
+  await flushPromises();
+  expect((w.get('[aria-label="查看项目"]').element as HTMLSelectElement).value).toBe("second");
+  expect(call.mock.calls.map(([, args]: any) => args.action)).toEqual(["read"]);
+  w.unmount();
+});
+
 it("keeps project resource queries read-only and ignores a late sample from the previous project",async()=>{
   const project=(id:string)=>({id,repo:"D:/"+id,time:111,common:id+"/.git",trees:[],types:{},versions:0,bytes:1024,estimate:512,sharedTotal:0});
   call.mockResolvedValueOnce({...data,items:[],projects:[project("first"),project("second")]});

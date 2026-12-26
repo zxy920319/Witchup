@@ -821,20 +821,26 @@ pub async fn worktree_manager(
         if !visible() {
             return Err("窗口不可用".into());
         }
-        if action == "window" && window.label() == "main" {
+        if matches!(action.as_str(),"window"|"overview") && window.label() == "main" {
             let app = window.app_handle();
+            let overview = action == "overview";
             if let Some(w) = app.get_webview_window("worktrees") {
                 w.show()
                     .and_then(|_| w.unminimize())
                     .and_then(|_| w.set_focus())
                     .map_err(|_| "无法显示窗口")?;
+                w.eval(if overview {
+                    "window.dispatchEvent(new Event('wumode-overview'))"
+                } else {
+                    "window.dispatchEvent(new Event('wumode-manage'))"
+                }).map_err(|_| "无法切换工作区")?;
             } else {
                 tauri::WebviewWindowBuilder::new(
                     app,
                     "worktrees",
-                    tauri::WebviewUrl::App("index.html".into()),
+                    tauri::WebviewUrl::App(if overview { "index.html?overview" } else { "index.html" }.into()),
                 )
-                .title("Workspace 管理 · WuMode")
+                .title("Workspace · WuMode")
                 .inner_size(960., 700.)
                 .min_inner_size(720., 500.)
                 .build()
