@@ -57,6 +57,14 @@ pub(crate) fn send(
 
 #[derive(Debug)]
 pub(crate) struct AssistantDenied;
+#[derive(Debug)]
+pub(crate) struct AutomationRejected;
+impl std::fmt::Display for AutomationRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("automation step no longer accepted")
+    }
+}
+impl std::error::Error for AutomationRejected {}
 impl std::fmt::Display for AssistantDenied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Hub did not accept the device")
@@ -183,6 +191,9 @@ fn transfer(
         if status != 200 {
             #[cfg(test)]
             eprintln!("HTTP status {status}");
+            if url.path() == "/assistant/v1/automation" && matches!(status, 403 | 404 | 409 | 422) {
+                return Err(io::Error::other(AutomationRejected));
+            }
             if url.path() == "/assistant/v1/projects" && matches!(status, 401 | 403) {
                 return Err(io::Error::other(AssistantDenied));
             }
