@@ -490,7 +490,7 @@ fn batch(
     } else {
         "清理所选目录"
     };
-    let result = rfd::MessageDialog::new()
+    let result = rfd::MessageDialog::new().set_parent(w)
         .set_title(if pending {
             "确认永久删除所选目录？"
         } else {
@@ -906,7 +906,7 @@ pub async fn worktree_manager(
             }
             "pick" => {
                 return Ok(json!(
-                    rfd::FileDialog::new()
+                    rfd::FileDialog::new().set_parent(&window)
                         .set_title("选择要保护的文件夹")
                         .pick_folder()
                 ));
@@ -949,7 +949,7 @@ pub async fn worktree_manager(
                     only,
                     || visible() && d.local_task.idle() && !d.job.lock().unwrap().paused,
                     |preview| {
-                        let result = rfd::MessageDialog::new()
+                        let result = rfd::MessageDialog::new().set_parent(&window)
                             .set_title(if only {
                                 "仅清理构建产物"
                             } else {
@@ -1017,7 +1017,7 @@ pub async fn worktree_manager(
                 if model.as_deref().is_none_or(str::is_empty){return Err("请先选择分析模型".into())}
                 let _one = d.model_query.try_lock().map_err(|_| "模型正在使用中")?;
                 return review::explain_with_model(state, &values, model, visible, |preview| {
-                    rfd::MessageDialog::new()
+                    rfd::MessageDialog::new().set_parent(&window)
                         .set_title("这是什么？ · 确认发送给所选 AI")
                         .set_description(preview)
                         .set_buttons(rfd::MessageButtons::OkCancel)

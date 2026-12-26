@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
 import AskIcon from "./AskIcon.vue";
 
 import { ref, computed, watch, nextTick } from "vue";
@@ -319,11 +320,9 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
       </button>
     </p>
     <p v-if="loading" role="status">正在汇总本层空间…</p>
-    <p v-else-if="error" role="alert">
-      空间地图暂不可用，索引可能已失效。<button @click="retry++">
-        重新读取
-      </button>
-    </p>
+    <Feedback v-else-if="error" tone="error" urgent title="空间地图暂不可用，索引可能已失效。">
+      <button data-retry-map @click="retry++">重新读取</button>
+    </Feedback>
     <template v-else-if="data.length">
       <section class="measures">
         <div>

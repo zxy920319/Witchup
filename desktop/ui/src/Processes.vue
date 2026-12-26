@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
 import Docker from "./Docker.vue";
 import Resident from "./Resident.vue";
 import { computed, ref, onBeforeUnmount, watch } from "vue";
@@ -57,6 +58,7 @@ type View = {
   };
 };
 type Result = { pid: number; status: keyof typeof outcomes };
+const readFailed = ref(false);
 const view = ref<View>(),
   selected = ref<string[]>([]),
   busy = ref(false),
@@ -178,12 +180,14 @@ function reset(notify = true) {
   results.value = [];
   page.value = 0;
   info.value = "";
+  readFailed.value = false;
 }
 async function refresh() {
   if (busy.value) return;
   const prior = selected.value;
   const id = ++turn;
   info.value = "";
+  readFailed.value = false;
   busy.value = true;
   try {
     const next = await invoke<View | null>("read_processes");
@@ -205,10 +209,12 @@ async function refresh() {
         "已退出、身份或权限变化，已取消勾选 PID " +
         skipped.map((k) => k.split("/")[0]).join("、");
   } catch {
-    if (id === turn)
+    if (id === turn) {
+      readFailed.value = true;
       info.value = view.value
         ? "刷新失败，仍显示上次读取的结果。"
         : "无法读取进程，请重新核对本机权限。";
+    }
   } finally {
     busy.value = false;
   }
@@ -231,6 +237,7 @@ async function act(row?: Row) {
     : { kind: "stop", targets };
   busy.value = true;
   info.value = "";
+  readFailed.value = false;
   try {
     const response = await invoke<{
       changed: boolean;
@@ -271,6 +278,7 @@ async function act(row?: Row) {
         }));
         selected.value = [];
       }
+      readFailed.value = true;
       info.value = "无法确认操作结果，请刷新核对，不会自动重试。";
     }
   } finally {
@@ -303,7 +311,7 @@ onBeforeUnmount(() => {
       <div v-if="tab === 'process'" class="actions">
         <button v-if="view" :disabled="busy" @click="reset()">清空列表</button
         ><button
-          class="outline"
+          :class="view ? 'outline' : 'primary'"
           data-read-processes
           :disabled="busy"
           @click="refresh"
@@ -312,7 +320,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </header>
-    <div class="tabs">
+    <div class="tabs" role="group" aria-label="本机资源">
       <button
         v-for="(label, k) in tabs"
         :key="k"
@@ -323,12 +331,14 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <div v-show="tab === 'process'">
-      <p v-if="!view && !busy">
-        读取进程后，可按资源占用排序，查看监听端口与启动来源。停止前将重新核对身份。
-      </p>
-      <p role="status" v-if="busy || info">
-        {{ busy ? "等待本机确认或核对…" : info }}
-      </p>
+      <Feedback v-if="busy || info" class="process-feedback"
+        :tone="readFailed ? 'error' : 'info'" :urgent="readFailed"
+        :reveal="readFailed" :title="busy ? '等待本机确认或核对…' : info" />
+      <section v-if="!view && !busy && !readFailed" class="empty page-empty">
+        <AppWindow aria-hidden="true" />
+        <h2>尚未读取本机进程</h2>
+        <span>读取进程后，可按资源占用排序，查看监听端口与启动来源。停止前将重新核对身份。</span>
+      </section>
 
       <section v-if="results.length">
         <button class="outline" :disabled="busy" @click="refresh">
@@ -564,7 +574,10 @@ td button {
   align-items: center;
   gap: 10px;
 }
+.process-feedback { margin-block: 12px; }
+.actions { flex-shrink: 0; }
 .tabs {
+  gap: 20px;
   border-bottom: 1px solid #e6e1ef;
   margin-bottom: 16px;
 }

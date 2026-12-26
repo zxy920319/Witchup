@@ -8,7 +8,8 @@ const props = defineProps<{
   offline?: boolean;
   bindingFloor?: number;
 }>();
-import { X, PanelLeft, HardDrive, Activity, ShieldCheck } from "@lucide/vue";
+import Feedback from "./Feedback.vue";
+import { Plus, X, PanelLeft, HardDrive, Activity, ShieldCheck } from "@lucide/vue";
 import LoginEntry from "./LoginEntry.vue";
 import ServiceStatus from "./ServiceStatus.vue";
 import AiPage from "./AiPage.vue";
@@ -69,6 +70,7 @@ const masked = computed(
 const busy = ref(false);
 const unavailable = ref(false);
 const message = ref("");
+const messageTone = ref<"warning" | "info" | "success">("info");
 const checks = {
   checking: "正在核对启动绑定",
   expired: "原授权已到期，请向 Hub 核对授权。",
@@ -98,6 +100,7 @@ async function recheck() {
   clearTimeout(timer);
   busy.value = true;
   message.value = "";
+  messageTone.value = "warning";
   status.value = {
     ...status.value,
     can_recheck: false,
@@ -168,6 +171,7 @@ async function revoke(action: "cancel" | "revoke_monitor", generation: number) {
   try {
     const stopped = await bounded(invoke<boolean>(action, { generation }));
     if (token !== epoch) return;
+    messageTone.value = !stopped || action === "cancel" ? "info" : "success";
     message.value = stopped
       ? action === "cancel"
         ? "已请求取消扫描。"
@@ -175,7 +179,10 @@ async function revoke(action: "cancel" | "revoke_monitor", generation: number) {
       : "原授权已结束，未影响新任务。";
     emit("refresh");
   } catch {
-    if (token === epoch) message.value = "无法确认撤销，请从托盘核对并停止。";
+    if (token === epoch) {
+      messageTone.value = "warning";
+      message.value = "无法确认撤销，请从托盘核对并停止。";
+    }
   } finally {
     if (token === epoch) {
       busy.value = false;
@@ -208,7 +215,7 @@ onUnmounted(() => {
       <header>
         <h1 id="access-title">设置</h1>
         <button v-if="tab === 1" class="primary" @click="ai?.add()">
-          ＋ 添加 AI
+          <Plus aria-hidden="true" />添加 AI
         </button>
         <button
           v-if="tab === 2"
@@ -220,9 +227,9 @@ onUnmounted(() => {
         >
           重新检查
         </button>
-        <button aria-label="关闭设置" @click="emit('close')"><X /></button>
+        <button title="关闭设置 (Esc)" aria-label="关闭设置" @click="emit('close')"><X /></button>
       </header>
-      <div class="settings-tabs wu-tabs">
+      <div class="settings-tabs wu-tabs" role="group" aria-label="设置类别">
         <button
           v-for="(label, index) in tabs"
           :key="label"
@@ -307,7 +314,7 @@ onUnmounted(() => {
             </div>
           </div></template
         >
-        <p v-if="message" role="status">{{ message }}</p>
+        <Feedback v-if="message" :tone="messageTone" :title="message" reveal />
       </section>
       <AiPage v-if="tab === 1" ref="ai" />
       <section class="wu-flat" v-show="tab === 2">
@@ -321,14 +328,9 @@ onUnmounted(() => {
           @ai="tab = 1"
           @refresh="emit('refresh')"
         />
-        <p role="status" v-if="message">{{ message }}</p>
-        <p v-if="!status" role="status">
-          {{
-            unavailable
-              ? "暂时无法核对授权，仍可从托盘停止。"
-              : "正在读取本机授权…"
-          }}
-        </p>
+        <Feedback v-if="message" :tone="messageTone" :title="message" reveal />
+        <Feedback v-if="!status" :tone="unavailable ? 'warning' : 'info'"
+          :title="unavailable ? '暂时无法核对授权，仍可从托盘停止。' : '正在读取本机授权…'" />
       </section>
       <section class="wu-flat" v-show="tab === 3">
         <h2 class="wu-title">组件与外部调用</h2>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
 import {cacheError,cacheResult} from "./cacheFeedback";
 import CleanupResult, {
   fileReceipt,
@@ -427,6 +428,22 @@ const irreversible = computed(
 const amount = computed(() =>
   size(files.value.reduce((n, i) => n + (i.bytes ?? 0), 0)),
 );
+const resultDetails = ref<HTMLElement>();
+const previewFailed = computed(() => !pending.value && !review.value && issues.value.length > 0);
+const completed = ref(false);
+const resultSummary = computed(() => {
+  const r = receipt.value;
+  if (r && (r.skipped || r.failed))
+    return "跳过 " + r.skipped + " 项，失败或未确认 " + r.failed + " 项。请核对明细。";
+  return completed.value ? undefined : "请先查看明细，确认已执行和未完成的项目。";
+});
+function showDetails() {
+  const el = resultDetails.value;
+  const log = el?.parentElement?.querySelector<HTMLDetailsElement>(".result-log");
+  if (log) log.open = true;
+  el?.focus({ preventScroll: true });
+  el?.scrollIntoView?.({ block: "center" });
+}
 const step = ref("");
 const progress = ref("");
 let touchedFiles = false;
@@ -466,10 +483,17 @@ function clear() {
   permanent.value = false;
   issues.value = [];
 }
-defineExpose({ reset: clear });
+defineExpose({
+  reset: clear,
+  // Leaving the preview path should not discard a completed review or interrupt an active operation.
+  cancelScheduledPreview: () => clearTimeout(debounce),
+});
 function hide() {
   if (document.hidden && !running.value) {
+    const interrupted = pending.value || review.value;
+    const previous = issues.value;
     clear();
+    issues.value = interrupted ? ["已取消预览。返回窗口后请重新检查。"] : previous;
     pending.value = false;
     emit("lock", false);
   }
@@ -746,6 +770,7 @@ async function execute() {
   clearTimeout(debounce);
   const n = epoch;
   running.value = true;
+  completed.value = false;
   emit("lock", true);
   results.value = [];
   receipt.value = undefined;
@@ -948,18 +973,20 @@ async function execute() {
       log(kind+" · "+cacheResult(r));
       if (!r || r.code !== 0 || r.after == null) return;
     }
-    if (live())
+    if (live()) {
+      completed.value = true;
       log(
         receipt.value
           ? "已处理选中内容。"
           : "已处理选中内容。隔离文件可在清理记录中恢复。",
       );
+    }
   } catch {
     log("操作未确认。请先核对清理记录和本机状态。");
   } finally {
     progress.value = "";
     if (n === epoch) {
-      if (!results.value.at(-1)?.startsWith("已处理选中"))
+      if (!completed.value)
         log("已停止，后续操作未继续。");
       for (const i of chosen.value) draft.choices[i.key] = false;
       clear();
@@ -1316,14 +1343,18 @@ async function execute() {
         :disabled="running"
       />永久清除所选低风险临时文件，无法恢复</label
     >
-    <p v-for="s in issues" :key="s" role="status">{{ s }}</p>
+    <div v-if="!pending && (issues.length > 1 || results.length)" ref="resultDetails" tabindex="-1">
+      <p v-for="s in issues" :key="s">{{ s }}</p>
+      <b v-if="results.length">处理结果</b>
+    </div>
     <CleanupResult v-if="receipt" :value="receipt" />
     <component
       :is="receipt && !running ? 'details' : 'div'"
+      :class="{ 'result-log': receipt && !running }"
       v-if="results.length"
     >
       <summary v-if="receipt && !running">查看操作明细</summary>
-      <p v-for="(s, i) in results" :key="i" role="status">
+      <p v-for="(s, i) in results" :key="i">
         <CheckCircle v-if="s.startsWith('已处理选中')" />{{ s }}
       </p>
     </component>
@@ -1331,6 +1362,19 @@ async function execute() {
       已选整个目录，请取消其中重复勾选的零散文件。
     </p>
     <div class="actions">
+      <Feedback v-if="!pending && !running && results.length" class="plan-result"
+        :tone="completed ? 'success' : 'warning'"
+        :title="completed ? '已处理选中内容' : '操作已停止，请核对处理结果'"
+        :detail="resultSummary">
+        <button @click="showDetails">查看明细</button>
+      </Feedback>
+      <Feedback v-else-if="!pending && !running && issues.length" class="plan-result"
+        :tone="review ? 'warning' : issues[0].startsWith('已取消') ? 'info' : 'error'"
+        :urgent="previewFailed && !issues[0].startsWith('已取消')"
+        :title="review ? '部分内容未能检查' : issues[0].startsWith('已取消') ? '预览已取消' : '未能生成预览，尚未清理文件'"
+        :detail="issues[0]">
+        <button v-if="issues.length > 1" @click="showDetails">查看 {{ issues.length }} 条详情</button>
+      </Feedback>
       <div v-if="!review || pending">
         <b>{{
           pending
@@ -1377,7 +1421,7 @@ async function execute() {
         @click="preview()"
       >
         <RefreshCw v-if="expired" />{{
-          expired || review ? "重新检查" : "预览清理"
+          expired || review ? "重新检查" : previewFailed ? "重新预览" : "预览清理"
         }}
       </button>
       <button
@@ -1423,7 +1467,7 @@ label,
 .actions,
 .part,
 p {
-  padding: 16px 24px;
+  padding: 13px 20px;
   margin: 0;
   border-top: 1px solid #eeebf4;
 }
@@ -1491,9 +1535,14 @@ p {
   box-shadow: 0 -4px 14px #2c16500a;
   background: #fbfaff;
 }
-.actions div {
-  flex: 1 1 200px;
+.actions > div { flex: 1 1 200px; }
+.actions > .plan-result {
+  flex-basis: 100%;
+  max-height: 23vh;
+  overflow: auto;
 }
+.actions:has(.plan-result) { gap: 8px; padding-block: 10px; }
+.plan [tabindex="-1"] { scroll-margin-block-end: 220px; }
 .actions button {
   display: inline-flex;
   gap: 6px;
@@ -1541,9 +1590,20 @@ svg {
 }
 .plan small {
   display: block;
-  color: #716b80;
+  color: var(--wu-muted);
+  padding: 0;
+  margin-top: 2px;
 }
 .separate {
   font-weight: 600;
+}
+.part:has(> label:first-child input:enabled):hover { background: #f9f7fe; }
+.part:has(> label:first-child input:checked) { background: #f7f4ff; }
+.part:focus-within { scroll-margin-block-end: 155px; }
+.part input { scroll-margin-block-end: 185px; }
+.actions { border-radius: 0 0 10px 10px; }
+@media (max-height: 640px) {
+  .part, .actions { padding: 10px 16px; }
+  .part > label { gap: 12px; padding: 1px 0; }
 }
 </style>

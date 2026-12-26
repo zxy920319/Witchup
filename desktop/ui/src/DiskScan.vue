@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
 import { Search, HardDrive, Box, ScanLine, Plus, Lock } from "@lucide/vue";
 const emit = defineEmits<{ rules: [] }>();
 
@@ -34,6 +35,8 @@ function reconcileChoices(list: Choice[]) {
 defineExpose({
   reconcileChoices,
 });
+const scanMessage = ref("");
+const scanFailed = ref(false);
 const mft = ref(false);
 const key = "inventory.drives.v1";
 const locked = computed(() => store.busy || store.state.busy || starting.value);
@@ -142,6 +145,7 @@ watch(
   () => [mode.value, chosen.value.join(","), extra.value.length],
   () => {
     mft.value = false;
+    scanMessage.value = "";
   },
 );
 const hasScope = computed(
@@ -154,6 +158,8 @@ async function start() {
   const ids = extra.value.map((x) => x.split(",").map(Number));
   const selection = selected.value.map((d) => [d.letter, d.token]);
   starting.value = true;
+  scanMessage.value = "";
+  scanFailed.value = false;
   error.value = "";
   try {
     if (
@@ -186,9 +192,12 @@ async function start() {
       store.dockerPending = mode.value === "files" && store.withDocker;
       if (store.archived) await store.reopen(null);
       await store.refresh();
+    } else {
+      scanMessage.value = "本次扫描未启动，选择已保留。";
     }
   } catch (e) {
-    error.value = typeof e === "string" ? e : "磁盘扫描未能启动，请刷新重试。";
+    scanFailed.value = true;
+    scanMessage.value = typeof e === "string" ? e : "磁盘扫描未能启动，请刷新重试。";
   } finally {
     mft.value = false;
     starting.value = false;
@@ -208,7 +217,7 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <section class="disk-scan" aria-label="按磁盘扫描">
+  <section class="disk-scan" aria-label="按磁盘扫描" :aria-busy="loading && !disks.length">
     <div class="disk-actions">
       <h2 style="margin-right: auto">选择磁盘</h2>
       <button class="inv-link" @click="emit('rules')">
@@ -228,21 +237,23 @@ onBeforeUnmount(() => {
         }}
       </button>
     </div>
-    <div v-if="mode === 'files'" class="disk-grid">
+    <div v-if="loading && !disks.length && !error" class="disk-grid placeholders" aria-hidden="true">
+      <div v-for="i in 3" :key="i"></div>
+    </div>
+    <div v-else-if="mode === 'files'" class="disk-grid">
       <label
         v-for="disk in disks"
         :key="disk.token + disk.letter"
         :class="{ chosen: selected.includes(disk) }"
       >
         <div class="inv-bar">
-          <HardDrive /><input
+          <HardDrive aria-hidden="true" /><b>{{ disk.letter }} 盘</b><input
             type="checkbox"
             v-model="chosen"
             :disabled="locked"
             :value="disk.letter + disk.token"
           />
         </div>
-        <b>{{ disk.letter }} 盘</b>
         <progress
           :value="disk.total - disk.free"
           :max="disk.total"
@@ -327,8 +338,11 @@ onBeforeUnmount(() => {
         >
       </label>
     </details>
-    <div class="inv-foot">
-      <div>
+    <div
+      class="inv-foot scan-command"
+      :class="{ inactive: store.state.paused || !store.state.ready }"
+    >
+      <div class="scope-summary">
         <b v-if="hasScope">
           {{
             mode === "files"
@@ -356,6 +370,7 @@ onBeforeUnmount(() => {
       </div>
       <button
         data-start-disks
+        :aria-busy="starting"
         class="primary"
         :disabled="
           locked || !hasScope || store.state.paused || !store.state.ready
@@ -373,12 +388,18 @@ onBeforeUnmount(() => {
         }}
       </button>
     </div>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <Feedback v-if="scanMessage && !store.state.busy" :title="scanMessage" reveal
+      :tone="scanFailed ? 'error' : 'info'" :urgent="scanFailed">
+      <button v-if="scanFailed" :disabled="loading || starting" @click="scanMessage = ''; refresh()">刷新磁盘</button>
+    </Feedback>
+    <Feedback v-if="error" tone="error" urgent :title="error">
+      <button :disabled="loading || starting" @click="refresh">刷新磁盘</button>
+    </Feedback>
     <p v-else-if="mode !== 'files'">
       请设置本预设的目录，独立扫描，不含上方磁盘。已选
       {{ extra.length }} 个目录。
     </p>
-    <p v-else-if="!disks.length">
+    <p v-else-if="!disks.length" role="status">
       {{
         loading ? "正在读取磁盘…" : "未找到可用的本地固定盘，可选择文件夹扫描。"
       }}
@@ -391,7 +412,11 @@ onBeforeUnmount(() => {
 </template>
 <style scoped>
 .disk-scan {
-  margin: 18px 0;
+  overflow: visible;
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
 }
 .disk-actions {
   display: flex;
@@ -404,9 +429,9 @@ onBeforeUnmount(() => {
 }
 .disk-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
   gap: 10px;
-  margin-top: 12px;
+  margin-top: 8px;
 }
 .disk-grid label {
   display: grid;
@@ -419,10 +444,8 @@ onBeforeUnmount(() => {
   margin: 0;
   color: #332c42;
 }
-.disk-grid .chosen {
-  background: #f4efff;
-  border-color: #7854ca;
-}
+.disk-grid label:not(:has(:disabled)):hover { border-color: #926bdb; }
+.disk-grid label:has(:disabled) { cursor: default; }
 progress {
   width: 100%;
   height: 8px;
@@ -436,28 +459,13 @@ p {
   font-size: 13px;
   color: #625b70;
 }
-p[role="alert"] {
-  color: #a12727;
-}
 
-.disk-scan {
-  overflow: visible;
-  border: none;
-  background: none;
-  padding: 0;
-  margin: 0;
-}
-.disk-actions {
-  margin-top: 20px;
-}
-.disk-grid label {
-  padding: 16px;
-  gap: 12px;
-}
+.disk-actions { margin-top: 12px; }
 .disk-grid .chosen {
   background: #faf8ff;
   border-color: #8053ed;
-  box-shadow: 0 0 0 1px #8053ed;
+  outline: 1px solid #8053ed;
+  outline-offset: -2px;
 }
 .disk-grid svg {
   color: #7552cb;
@@ -466,9 +474,9 @@ p[role="alert"] {
   border-radius: 14px;
   border: 1px solid #e6e2ee;
   background: white;
-  padding: 18px 22px;
-  margin: 20px 0;
-  gap: 15px;
+  padding: 12px 16px;
+  margin: 14px 0;
+  gap: 12px;
 }
 .inv-docker span {
   margin-left: auto;
@@ -492,5 +500,28 @@ progress::-webkit-progress-bar {
 }
 progress::-webkit-progress-value {
   background: #7954ce;
+}
+.inv-bar b { margin-right: auto; }
+.inv-docker > div { flex: 1 1 230px; }
+.inv-docker .inv-buttons { gap: 5px; font-size: 13px; }
+.disk-grid small { padding: 0; margin: 0; font-variant-numeric: tabular-nums; }
+.placeholders > div { height: 102px; border-radius: 12px; background: #ece9f3; }
+.scan-command {
+  flex-wrap: nowrap;
+  gap: 12px;
+  margin: 14px 0;
+  bottom: 0;
+  padding: 12px 18px;
+  box-shadow: 0 -3px 16px #25144014;
+}
+.scan-command.inactive { position: static; }
+.scope-summary { max-height: 18vh; overflow-y: auto; }
+.disk-scan :is(input,summary,button):not([data-start-disks]) { scroll-margin-block-end: 120px; }
+@media (max-height: 640px) {
+  .disk-grid label { padding: 11px 12px; gap: 7px; }
+  .disk-actions { margin-top: 8px; }
+  .inv-docker + .disk-actions { margin-top: 18px; }
+  .inv-docker { padding: 10px 12px; margin: 10px 0; }
+  .scan-command { padding: 10px 14px; border-radius: 12px 12px 0 0; }
 }
 </style>

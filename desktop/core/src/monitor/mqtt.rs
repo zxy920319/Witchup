@@ -270,9 +270,15 @@ mod tests {
             let sub = packet(&mut stream, 0x82);
             assert_eq!(&sub[4..sub.len() - 1], b"rp4/hosts/rp4/state");
             stream.write_all(&[0x90, 3, sub[0], sub[1], 1]).unwrap();
-            let t = OffsetDateTime::now_utc().unix_timestamp();
-            let ts = OffsetDateTime::from_unix_timestamp(t).unwrap().to_string();
-            let iso = format!("{}T{}Z", &ts[..10], &ts[11..19]);
+            // Display may use a single-digit hour. RFC 3339 requires two digits.
+            let now = OffsetDateTime::now_utc();
+            let iso = format!(
+                "{}T{:02}:{:02}:{:02}Z",
+                now.date(),
+                now.hour(),
+                now.minute(),
+                now.second()
+            );
             for kind in [0x31, 0x30] {
                 let mut data = b"\x00\x13rp4/hosts/rp4/state".to_vec();
                 let val = if kind == 0x31 { 95 } else { 16 };

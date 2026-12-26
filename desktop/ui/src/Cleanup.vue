@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
 import CleanupResult,{fileReceipt,type Outcome,type Receipt} from "./CleanupResult.vue";
 const receipt=ref<Receipt>();
 import {
@@ -29,21 +30,40 @@ function prepareQuick() {
 const detail = ref<
   "files" | "images" | "cache" | "work" | "rules" | "history" | null
 >(props.mapPreview?"files":null);
+const cacheHint = ref(false);
+// A deferred inventory preview emits "prepare" and would close the newly opened panel.
+watch(detail, (panel) => {
+  if (panel) quick.value?.cancelScheduledPreview();
+});
+function toggleCacheHint() {
+  quick.value?.cancelScheduledPreview();
+  cacheHint.value = !cacheHint.value;
+}
+function revealDetail(which: "rules" | "work") {
+  nextTick(() => {
+    if (detail.value !== which) return;
+    const target = which === "rules" ? rulesPanel.value : workPanel.value;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "start" });
+  });
+}
 defineExpose({
   protection: () => {
     detail.value = "rules";
+    revealDetail("rules");
   },
 });
 function togglePanel(which: typeof detail.value) {
   detail.value = detail.value === which ? null : which;
+  if (detail.value === "rules" || detail.value === "work") revealDetail(detail.value);
 }
 
-import { ref, computed, onMounted, onUnmounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { preferences } from "./preferences";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
-defineEmits<{ prepare: []; tools: [] }>();
+defineEmits<{ prepare: []; tools: []; inventory: [] }>();
 const needsScan = computed(
   () =>
     !inventory.last ||
@@ -682,10 +702,15 @@ async function act(action: string, id = 0) {
         <h1>快速清理</h1>
         <span>只整理这次勾选的内容。扫描过的目录不会整体删除。</span>
       </div>
-      <button class="outline" @click="$emit('tools')">
+      <button class="outline" data-tool-cache :disabled="busy || locked"
+        @click="inventory.last ? $emit('tools') : toggleCacheHint()">
         <Package />工具缓存
       </button>
     </header>
+    <Feedback v-if="cacheHint && !inventory.last" class="cache-hint" tone="info"
+      title="查看工具缓存需要先完成文件盘点。" reveal>
+      <button :disabled="busy || locked" @click="$emit('inventory')">前往文件盘点</button>
+    </Feedback>
     <nav class="inv-tabs" aria-label="清理时间依据" :inert="locked">
       <button
         :disabled="busy"
@@ -1020,11 +1045,11 @@ async function act(action: string, id = 0) {
     </section>
     <section v-show="detail === 'rules'">
       <div class="tools">
-        <h2 ref="rulesPanel">清理规则</h2>
+        <h2 ref="rulesPanel" tabindex="-1" data-rules-title>清理规则</h2>
         <button
           v-for="(label, kind) in names"
           :key="kind"
-          :disabled="busy"
+          :disabled="busy || locked"
           @click="act(String(kind))"
         >
           添加{{ label }}
@@ -1055,10 +1080,10 @@ async function act(action: string, id = 0) {
       </div>
     </section>
     <section v-show="detail === 'work'" :inert="locked">
-      <h2>工作树与依赖</h2>
+      <h2 ref="workPanel" tabindex="-1">工作树与依赖</h2>
       <p>先检查本地修改，再决定是否暂存。暂存只移动目录，不会释放空间。</p>
       <div class="tools">
-        <h2 ref="workPanel">完工目录估算</h2>
+        <h2>完工目录估算</h2>
         <button
           data-tree-estimate
           :disabled="busy || inventory.busy"
@@ -1305,6 +1330,9 @@ async function act(action: string, id = 0) {
   </component>
 </template>
 <style scoped>
+.cache-hint { margin-bottom: 12px; }
+h2[tabindex] { scroll-margin-block-start: 28px; }
+h2[tabindex]:focus-visible { outline: 2px solid #7146c1; outline-offset: 3px; }
 .quick {
   padding: 20px;
 }
@@ -1372,8 +1400,9 @@ p {
   overflow: visible;
   margin: 0 0 20px;
 }
+.quick .time small { padding: 0; }
 .quick .time {
-  padding: 13px 24px;
+  padding: 12px 20px;
   background: #faf9fc;
 }
 .inv-bar.category,
@@ -1433,5 +1462,9 @@ p {
 }
 .advanced-clean[open] summary {
   margin-bottom: 14px;
+}
+@media (max-height: 640px) {
+  .quick .time { padding: 10px 16px; }
+  .inv-bar.category, .inv-bar.protect { padding: 10px 16px; gap: 12px; }
 }
 </style>

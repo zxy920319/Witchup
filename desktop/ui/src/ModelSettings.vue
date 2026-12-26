@@ -1734,4 +1734,9 @@ async function sync(action: "read" | "save" | "clear") {
     animation-iteration-count: 1 !important;
   }
 }
+@media (max-height: 620px) {
+  .model-settings.is-embedded .model-scroll { padding: 12px 22px; }
+  .model-settings.is-embedded .model-notice { margin-bottom: 12px; padding: 10px 12px; }
+  .model-settings.is-embedded .model-actions { padding: 10px 22px; }
+}
 </style>

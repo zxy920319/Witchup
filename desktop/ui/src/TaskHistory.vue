@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
+import Feedback from "./Feedback.vue";
 import DevelopmentRun from "./DevelopmentRun.vue";
 import { useDevelopment } from "./development";
 const dev = useDevelopment();
@@ -224,10 +225,10 @@ function locate(id: string) {
             refresh();
           "
         >
-          <RefreshCw />{{ dev.busy ? "核对中…" : "刷新" }}
+          <RefreshCw />{{ loading || dev.busy ? "核对中…" : "刷新" }}
         </button>
       </header>
-      <div class="wu-tabs">
+      <div class="wu-tabs" role="group" aria-label="任务状态">
         <button
           v-for="(label, i) in ['需处理', '进行中', '历史记录']"
           :key="i"
@@ -243,22 +244,17 @@ function locate(id: string) {
           }}
         </button>
       </div>
-      <div
-        v-if="view !== 2 && (!connected || inventory.state.paused)"
-        class="wu-lead warn"
-      >
-        <div class="wu-grow">
-          <b>{{
-            inventory.state.paused ? "已暂停接收新任务" : "尚未确认 Hub 连接"
-          }}</b>
-          <p>这里只显示本机任务。请在设备连接页核对接收状态。</p>
-        </div>
-        <button class="outline" @click="emit('settings')">检查设备连接</button>
-      </div>
-      <p v-if="dev.error" role="status">
-        开发任务暂时无法核对，显示上次记录。请检查设备连接后刷新。
-      </p>
-      <div v-if="view !== 2" class="wu-panel">
+      <Feedback v-if="view !== 2 && (!connected || inventory.state.paused)"
+        class="task-feedback" tone="warning"
+        :title="inventory.state.paused ? '已暂停接收新任务' : '尚未确认 Hub 连接'"
+        :detail="dev.error
+          ? '这里只显示本机任务。开发任务暂时无法核对，显示上次记录。请检查设备连接后刷新。'
+          : '这里只显示本机任务。请在设备连接页核对接收状态。'">
+        <button @click="emit('settings')">检查设备连接</button>
+      </Feedback>
+      <Feedback v-else-if="dev.error" class="task-feedback" tone="info"
+        title="开发任务暂时无法核对，显示上次记录。请检查设备连接后刷新。" />
+      <div v-if="view !== 2" class="wu-panel task-list">
         <DevelopmentRun v-for="r in mobile" :key="r.request" :run="r" />
         <div v-if="view === 0 && dev.active.length" class="wu-row">
           <button class="wu-link" @click="view = 1">
@@ -458,6 +454,8 @@ function locate(id: string) {
   </main>
 </template>
 <style scoped>
+.task-feedback { margin-bottom: 12px; }
+.task-list:not(:has(> *)) { display: none; }
 .checks {
   display: flex;
   flex-wrap: wrap;
