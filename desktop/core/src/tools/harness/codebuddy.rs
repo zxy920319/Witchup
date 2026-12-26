@@ -19,13 +19,13 @@ const MAX_PROMPT: usize = 131072;
 /// `--tools ""` value that a shell wrapper cannot pass through.
 fn launcher() -> Result<(PathBuf, PathBuf)> {
     let home = profile()?;
-    let script = home.join(
-        r"AppData\Roaming\npm\node_modules\@tencent-ai\codebuddy-code\bin\codebuddy",
-    );
+    let script =
+        home.join(r"AppData\Roaming\npm\node_modules\@tencent-ai\codebuddy-code\bin\codebuddy");
     if !script.is_file() {
         return Err("CodeBuddy CLI not found".into());
     }
-    let program_files = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let program_files =
+        std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
     for node in [
         home.join(r"AppData\Roaming\npm\node.exe"),
         PathBuf::from(program_files).join(r"nodejs\node.exe"),
@@ -37,7 +37,7 @@ fn launcher() -> Result<(PathBuf, PathBuf)> {
     Err("no Node runtime for CodeBuddy".into())
 }
 
-fn command_env(temp: &Path, session: &str) -> Result<BTreeMap<String, String>> {
+fn command_env(temp: &Path, session: &str, node: &Path) -> Result<BTreeMap<String, String>> {
     let home = profile()?;
     let mut env = environment(&home)?;
     let npm = home.join(r"AppData\Roaming\npm");
@@ -45,11 +45,11 @@ fn command_env(temp: &Path, session: &str) -> Result<BTreeMap<String, String>> {
     env.insert(
         "PATH".into(),
         format!(
-            r"{};{};{}\System32;{}\Program Files\nodejs;{}\Microsoft\WindowsApps",
+            r"{};{};{}\System32;{};{}\Microsoft\WindowsApps",
             env["PATH"],
             npm.display(),
             system,
-            system,
+            node.parent().ok_or("invalid node location")?.display(),
             env["LOCALAPPDATA"]
         ),
     );
@@ -100,11 +100,13 @@ fn session_id(seed: &str) -> String {
 /// the envelope check alone would report a parse failure instead of the cause.
 fn signed_out(bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
-    text.contains("authentication required") || text.contains("please use /login")
+    text.trim_start().starts_with("authentication required")
+        || text.trim_start().starts_with("please use /login")
 }
 
 /// The documented `--output-format json` envelope is one `result` object.
 fn answer(bytes: &[u8]) -> Result<(String, String)> {
+    crate::unique::check(bytes).map_err(|_| "ambiguous result")?;
     let text = std::str::from_utf8(bytes)?.trim();
     let v: serde_json::Value =
         serde_json::from_str(text).map_err(|_| "invalid CodeBuddy output")?;
@@ -130,8 +132,8 @@ fn answer(bytes: &[u8]) -> Result<(String, String)> {
     Ok((session, answer))
 }
 
-fn json_answer(bytes: &[u8]) -> Result<String> {
-    let (_, text) = answer(bytes)?;
+fn json_answer(bytes: &[u8], expected: &str) -> Result<String> {
+    let (_, text) = super::expected_session(answer(bytes)?, Some(expected))?;
     super::unique_json_object(&text).map_err(|_| "invalid CodeBuddy response".into())
 }
 
@@ -142,7 +144,7 @@ pub fn codebuddy_available() -> Result<bool> {
     let (node, script) = launcher()?;
     let temp = tempfile::tempdir()?;
     let session = session_id("codebuddy --help");
-    let env = command_env(temp.path(), &session)?;
+    let env = command_env(temp.path(), &session, &node)?;
     let owned = [script.to_str().ok_or("invalid script")?, "--help"];
     let out = Run {
         single_process: false,
@@ -156,7 +158,10 @@ pub fn codebuddy_available() -> Result<bool> {
     .observed(|_| Ok(()), || true, || Ok(()), None)?;
     Ok(out.code == 0
         && out.codebuddy_flags
-        && matches!(out.diagnostic, Diagnostic::None | Diagnostic::RuntimeWarning))
+        && matches!(
+            out.diagnostic,
+            Diagnostic::None | Diagnostic::RuntimeWarning
+        ))
 }
 
 /// One worktree turn on the PATH-detected CodeBuddy CLI route.
@@ -198,7 +203,7 @@ pub(crate) fn codebuddy_turn(
         selection[1],
     ];
     let temp = tempfile::tempdir()?;
-    let env = command_env(temp.path(), &id)?;
+    let env = command_env(temp.path(), &id, &node)?;
     let out = Run {
         single_process: false,
         image: &node,
@@ -226,12 +231,13 @@ pub(crate) fn codebuddy_turn(
 pub(crate) fn codebuddy_edit_checkout(
     root: &Path,
     task: &str,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     let prompt = format!(
         "Work only in this checkout. Do not commit or push. Return a short report of what changed and how you checked it.\n{task}\n"
     );
-    codebuddy_turn(root, None, &prompt, |_| Ok(()), live)
+    codebuddy_turn(root, None, &prompt, record, live)
 }
 
 /// One read-only JSON answer on the PATH-detected CodeBuddy CLI route.
@@ -256,7 +262,7 @@ pub(crate) fn codebuddy_json(prompt: &str, active: impl Fn() -> bool) -> Result<
         "--session-id",
         id.as_str(),
     ];
-    let env = command_env(&workspace.dir.path().join("temp"), &id)?;
+    let env = command_env(&workspace.dir.path().join("temp"), &id, &node)?;
     let out = Run {
         single_process: false,
         image: &node,
@@ -285,7 +291,7 @@ pub(crate) fn codebuddy_json(prompt: &str, active: impl Fn() -> bool) -> Result<
     if signed_out(&out.stdout) {
         return Err("CodeBuddy is not signed in".into());
     }
-    json_answer(&out.stdout)
+    json_answer(&out.stdout, &id)
 }
 
 #[cfg(test)]
@@ -301,19 +307,23 @@ mod tests {
 
     #[test]
     fn codebuddy_envelope_requires_a_successful_result() {
+        let expected = "11111111-1111-4111-8111-111111111111";
         let ok = br#"{"type":"result","subtype":"success","is_error":false,"session_id":"11111111-1111-4111-8111-111111111111","result":"{\"ok\":true}"}"#;
-        assert_eq!(json_answer(ok).unwrap(), "{\"ok\":true}");
+        assert!(json_answer(ok, "22222222-2222-4222-8222-222222222222").is_err());
+        assert!(!signed_out(br#"{"result":"Authentication required"}"#));
+        assert_eq!(json_answer(ok, expected).unwrap(), "{\"ok\":true}");
         let failed = br#"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"11111111-1111-4111-8111-111111111111","result":"x"}"#;
-        assert!(json_answer(failed).is_err());
+        assert!(json_answer(failed, expected).is_err());
         let missing = br#"{"type":"result","subtype":"success","is_error":false,"result":"x"}"#;
-        assert!(json_answer(missing).is_err());
+        assert!(json_answer(missing, expected).is_err());
         let short_session = br#"{"type":"result","subtype":"success","is_error":false,"session_id":"nope","result":"x"}"#;
-        assert!(json_answer(short_session).is_err());
+        assert!(json_answer(short_session, expected).is_err());
     }
 
     #[test]
     fn codebuddy_signed_out_output_is_recognised() {
-        let notice = b"Authentication required. Please use /login command to sign in to your account\n";
+        let notice =
+            b"Authentication required. Please use /login command to sign in to your account\n";
         assert!(signed_out(notice));
         assert!(answer(notice).is_err());
         assert!(!signed_out(

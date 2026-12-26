@@ -52,7 +52,12 @@ impl TaskTree {
             serde_json::json!([self.root, prompt]),
         )?;
         let initially_clean = git(&self.root, &["status", "--porcelain"])?.is_empty();
-        let (session, answer) = crate::tools::harness::edit_checkout(&self.root, prompt, valid)?;
+        let (session, answer) = crate::tools::harness::edit_checkout(
+            &self.root,
+            prompt,
+            |launch| record_launch(&record, launch),
+            valid,
+        )?;
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Draft {
@@ -140,8 +145,12 @@ impl TaskTree {
             "dsh_start",
             serde_json::json!([self.root, prompt]),
         )?;
-        let (session, answer) =
-            crate::tools::harness::dsh_edit_checkout(&self.root, prompt, valid)?;
+        let (session, answer) = crate::tools::harness::dsh_edit_checkout(
+            &self.root,
+            prompt,
+            |launch| record_launch(&record, launch),
+            valid,
+        )?;
         let changes = git(&self.root, &["status", "--short", "--untracked-files=all"])?;
         let summary = if changes.is_empty() {
             "未发现 Git 变更".to_string()
@@ -197,8 +206,12 @@ impl TaskTree {
             "agy_start",
             serde_json::json!([self.root, prompt]),
         )?;
-        let (session, answer) =
-            crate::tools::harness::agy_edit_checkout(&self.root, prompt, valid)?;
+        let (session, answer) = crate::tools::harness::agy_edit_checkout(
+            &self.root,
+            prompt,
+            |launch| record_launch(&record, launch),
+            valid,
+        )?;
         let changes = git(&self.root, &["status", "--short", "--untracked-files=all"])?;
         let summary = if changes.is_empty() {
             "未发现 Git 变更".to_string()
@@ -254,8 +267,12 @@ impl TaskTree {
             "grok_start",
             serde_json::json!([self.root, prompt]),
         )?;
-        let (session, answer) =
-            crate::tools::harness::grok_edit_checkout(&self.root, prompt, valid)?;
+        let (session, answer) = crate::tools::harness::grok_edit_checkout(
+            &self.root,
+            prompt,
+            |launch| record_launch(&record, launch),
+            valid,
+        )?;
         let changes = git(&self.root, &["status", "--short", "--untracked-files=all"])?;
         let summary = if changes.is_empty() {
             "未发现 Git 变更".to_string()
@@ -311,8 +328,12 @@ impl TaskTree {
             "codebuddy_start",
             serde_json::json!([self.root, prompt]),
         )?;
-        let (session, answer) =
-            crate::tools::harness::codebuddy_edit_checkout(&self.root, prompt, valid)?;
+        let (session, answer) = crate::tools::harness::codebuddy_edit_checkout(
+            &self.root,
+            prompt,
+            |launch| record_launch(&record, launch),
+            valid,
+        )?;
         let changes = git(&self.root, &["status", "--short", "--untracked-files=all"])?;
         let summary = if changes.is_empty() {
             "未发现 Git 变更".to_string()
@@ -420,7 +441,9 @@ impl TaskTree {
         if self.preview_removal(&live)? != snapshot || !live() || Instant::now() >= deadline {
             return Err("changed".into());
         }
-        let _guard = review::MUTATION.lock().map_err(|_| "protection unavailable")?;
+        let _guard = review::MUTATION
+            .lock()
+            .map_err(|_| "protection unavailable")?;
         review::guard(state, &self.root)?;
         self._pins.pop();
         let mut args = vec!["worktree", "remove"];
@@ -569,4 +592,41 @@ impl TaskTree {
         }
         Ok(format!("{label} · 退出码 {}", run(&args)?))
     }
+}
+
+// Tie the suspended process to the exact pending operation before releasing it.
+// A failed write aborts launch. A stale PID alone is never authority to cancel.
+fn record_launch((db, id): &(Connection, i64), launch: wumode_file_worker::Launch) -> Result<()> {
+    if launch.pid == 0 || launch.created == 0 {
+        return Err("invalid process receipt".into());
+    }
+    db.execute_batch("CREATE TABLE IF NOT EXISTS local_tree_launch(intent_id INTEGER PRIMARY KEY REFERENCES local_tree_log(id), pid INTEGER NOT NULL, created INTEGER NOT NULL)")?;
+    if db.execute(
+        "INSERT INTO local_tree_launch SELECT id,?,? FROM local_tree_log WHERE id=? AND verified=0",
+        params![launch.pid, launch.created, id],
+    )? != 1
+    {
+        return Err("missing launch intent".into());
+    }
+    Ok(())
+}
+#[test]
+fn launch_receipt_requires_pending_intent() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE local_tree_log(id INTEGER PRIMARY KEY,verified INTEGER); INSERT INTO local_tree_log VALUES(1,0),(2,1)")?;
+    let record = (db, 1);
+    let launch = wumode_file_worker::Launch {
+        pid: 42,
+        created: 12345,
+    };
+    record_launch(&record, launch)?;
+    assert!(record_launch(&record, launch).is_err());
+    let saved: (u32, u64) = record.0.query_row(
+        "SELECT pid,created FROM local_tree_launch WHERE intent_id=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(saved, (42, 12345));
+    assert!(record_launch(&(record.0, 2), launch).is_err());
+    Ok(())
 }

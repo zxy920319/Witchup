@@ -11,36 +11,40 @@ use std::time::Duration;
 /// A complete array or scalar is rejected. Nested objects and braces inside
 /// strings stay inside that one object. Two independent objects are rejected.
 pub(crate) fn unique_json_object(text: &str) -> crate::Result<String> {
-    let trimmed = text.trim();
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        return if value.is_object() {
-            Ok(trimmed.to_owned())
-        } else {
-            Err("invalid result".into())
-        };
+    // Accept one object with optional surrounding prose or a Markdown fence.
+    // Never scan past a malformed opening delimiter into a nested "done".
+    let start = text.find(['{', '[']).ok_or("missing object")?;
+    let rest = &text[start..];
+    if !rest.starts_with('{') {
+        return Err("invalid result".into());
     }
-    let mut found = None;
-    let mut index = 0;
-    while index < trimmed.len() {
-        let Some(rel) = trimmed[index..].find('{') else {
-            break;
-        };
-        let start = index + rel;
-        let mut stream =
-            serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<serde_json::Value>();
-        match stream.next() {
-            Some(Ok(value)) if value.is_object() => {
-                if found.is_some() {
-                    return Err("invalid result".into());
-                }
-                let end = start + stream.byte_offset();
-                found = Some(trimmed[start..end].to_owned());
-                index = end;
-            }
-            _ => index = start + 1,
-        }
+    let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>();
+    stream.next().ok_or("missing object")??;
+    let (body, tail) = rest.split_at(stream.byte_offset());
+    if tail.contains(['{', '[', '}', ']']) || crate::unique::check(body.as_bytes()).is_err() {
+        return Err("ambiguous result".into());
     }
-    found.ok_or_else(|| "invalid result".into())
+    Ok(body.to_owned())
+}
+
+fn expected_session(turn: (String, String), requested: Option<&str>) -> Result<(String, String)> {
+    if requested.is_some_and(|id| id != turn.0) {
+        return Err("session changed".into());
+    }
+    Ok(turn)
+}
+
+#[test]
+fn rejects_partial_or_ambiguous_results() {
+    for bad in [
+        r#"{"status":"U","status":"R"}"#,
+        r#"{"outer":{"state":"done"}"#,
+        r#"[{"state":"done"}"#,
+        r#"{"state":"done"} {"unfinished""#,
+    ] {
+        assert!(unique_json_object(bad).is_err(), "{bad}");
+    }
+    assert!(unique_json_object(r#"Answer: {"message":"Authentication required"}"#).is_ok());
 }
 pub mod codebuddy;
 pub mod codex;
@@ -340,6 +344,7 @@ const OFF: &[&str] = &[
 pub(crate) fn edit_checkout(
     root: &std::path::Path,
     task: &str,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     native::Task::new(Tool::Codex, task)?;
@@ -352,7 +357,7 @@ pub(crate) fn edit_checkout(
         &format!(
             "Work only in this checkout. Do not commit or push. If file tools are unavailable and the task asks for one new text file, propose it for separate human review. Return only JSON {{\"new_file\":\"relative/path\",\"text\":\"exact content\"}} in that case. Otherwise give a short report.\n{task}\n"
         ),
-        |_| Ok(()),
+        record,
         live,
     )?;
     Ok((session, answer))
@@ -465,17 +470,24 @@ fn checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
         if done {
             return Err("late output".into());
         }
+        crate::unique::check(line.as_bytes()).map_err(|_| "ambiguous event")?;
         let v: serde_json::Value = serde_json::from_str(line)?;
+        if let Some(id) = v.get("thread_id") {
+            if let Some(expected) = session.as_deref() {
+                if id.as_str() != Some(expected) {
+                    return Err("session changed".into());
+                }
+            }
+        }
         match v["type"].as_str() {
             Some("thread.started") if session.is_none() => {
-                session = v["thread_id"]
-                    .as_str()
-                    .filter(|s| {
-                        !s.is_empty()
-                            && s.len() <= 128
-                            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    })
-                    .map(str::to_owned)
+                session = Some(
+                    v["thread_id"]
+                        .as_str()
+                        .filter(|s| agy_uuid(s))
+                        .ok_or("invalid thread id")?
+                        .to_owned(),
+                );
             }
             Some("turn.started" | "item.started" | "item.updated") if session.is_some() => (),
             Some("item.completed") if session.is_some() => {
@@ -651,7 +663,7 @@ pub(super) fn dsh_turn(
     if result.code != 0 || !live() {
         return Err("DeepSeek Harness did not complete".into());
     }
-    dsh_checkout_answer(&result.stdout)
+    expected_session(dsh_checkout_answer(&result.stdout)?, session)
 }
 fn dsh_checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
     if bytes.last() != Some(&b'\n') {
@@ -667,13 +679,24 @@ fn dsh_checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
         if done {
             return Err("late output".into());
         }
+        crate::unique::check(line.as_bytes()).map_err(|_| "ambiguous event")?;
         let v: serde_json::Value = serde_json::from_str(line)?;
+        if let Some(id) = v.get("sessionId") {
+            if let Some(expected) = session.as_deref() {
+                if id.as_str() != Some(expected) {
+                    return Err("session changed".into());
+                }
+            }
+        }
         match v["type"].as_str() {
             Some("session") if session.is_none() => {
                 session = v["sessionId"]
                     .as_str()
                     .filter(|s| dsh_uuid(s))
-                    .map(str::to_owned)
+                    .map(str::to_owned);
+                if session.is_none() {
+                    return Err("invalid session".into());
+                }
             }
             Some("status" | "thinking" | "text" | "tool_call" | "tool_result")
                 if session.is_some() => {}
@@ -702,13 +725,14 @@ fn dsh_checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
 pub(crate) fn dsh_edit_checkout(
     root: &std::path::Path,
     task: &str,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     native::Task::new(Tool::Dsh, task)?;
     let prompt = format!(
         "Work only in this checkout. Do not commit or push. Return a short report of what changed and how you checked it.\n{task}\n"
     );
-    dsh_turn(root, None, &prompt, |_| Ok(()), live)
+    dsh_turn(root, None, &prompt, record, live)
 }
 /// True only for the reviewed installation and advertised headless switches.
 /// The saved DSH account is verified by the first turn: the CLI has no local
@@ -931,7 +955,7 @@ pub(super) fn agy_turn(
     if result.code != 0 || !live() {
         return Err("Antigravity did not complete".into());
     }
-    agy_checkout_answer(&result.stdout)
+    expected_session(agy_checkout_answer(&result.stdout)?, session)
 }
 fn agy_checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
     if bytes.last() != Some(&b'\n') {
@@ -947,13 +971,24 @@ fn agy_checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
         if done {
             return Err("late output".into());
         }
+        crate::unique::check(line.as_bytes()).map_err(|_| "ambiguous event")?;
         let v: serde_json::Value = serde_json::from_str(line)?;
+        if let Some(id) = v.get("conversation_id") {
+            if let Some(expected) = session.as_deref() {
+                if id.as_str() != Some(expected) {
+                    return Err("session changed".into());
+                }
+            }
+        }
         match v["event"].as_str() {
             Some("init") if session.is_none() => {
                 session = v["conversation_id"]
                     .as_str()
                     .filter(|s| agy_uuid(s))
-                    .map(str::to_owned)
+                    .map(str::to_owned);
+                if session.is_none() {
+                    return Err("invalid session".into());
+                }
             }
             Some("step_update") if session.is_some() => {
                 if v["step_update"]["conversation_id"].as_str() != session.as_deref() {
@@ -986,13 +1021,14 @@ fn agy_checkout_answer(bytes: &[u8]) -> Result<(String, String)> {
 pub(crate) fn agy_edit_checkout(
     root: &std::path::Path,
     task: &str,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     native::Task::new(Tool::Agy, task)?;
     let prompt = format!(
         "Work only in this checkout. Do not commit or push. Return a short report of what changed and how you checked it.\n{task}\n"
     );
-    agy_turn(root, None, &prompt, |_| Ok(()), live)
+    agy_turn(root, None, &prompt, record, live)
 }
 /// True only for the reviewed installation and advertised stream-json switches.
 /// The saved Antigravity account is verified by the first turn.
@@ -1019,6 +1055,7 @@ fn grok_object(text: &str) -> Result<String> {
     unique_json_object(text).map_err(|_| "invalid Grok response".into())
 }
 fn grok_json_answer(bytes: &[u8]) -> Result<String> {
+    crate::unique::check(bytes).map_err(|_| "ambiguous result")?;
     let v: serde_json::Value = serde_json::from_slice(bytes)?;
     if v.get("error").is_some()
         || v["is_error"] == true
@@ -1034,6 +1071,7 @@ fn grok_checkout_answer(bytes: &[u8], expect: Option<&str>) -> Result<(String, S
     }
     let mut answer = String::new();
     let mut session = None;
+    let mut seen = expect.map(str::to_owned);
     for line in std::str::from_utf8(bytes)?
         .lines()
         .filter(|s| !s.trim().is_empty())
@@ -1041,7 +1079,18 @@ fn grok_checkout_answer(bytes: &[u8], expect: Option<&str>) -> Result<(String, S
         if session.is_some() {
             return Err("late output".into());
         }
+        crate::unique::check(line.as_bytes()).map_err(|_| "ambiguous event")?;
         let v: serde_json::Value = serde_json::from_str(line)?;
+        if let Some(id) = v.get("sessionId") {
+            let id = id
+                .as_str()
+                .filter(|s| grok_uuid(s))
+                .ok_or("invalid session")?;
+            if seen.as_deref().is_some_and(|s| s != id) {
+                return Err("session changed".into());
+            }
+            seen = Some(id.to_owned());
+        }
         match v["type"].as_str() {
             Some("text") => {
                 if let Some(chunk) = v["data"].as_str() {
@@ -1151,12 +1200,13 @@ pub(super) fn grok_turn(
 pub(crate) fn grok_edit_checkout(
     root: &std::path::Path,
     task: &str,
+    record: impl FnOnce(wumode_file_worker::Launch) -> Result<()>,
     live: impl Fn() -> bool,
 ) -> Result<(String, String)> {
     let prompt = format!(
         "Work only in this checkout. Do not commit or push. Return a short report of what changed and how you checked it.\n{task}\n"
     );
-    grok_turn(root, None, &prompt, |_| Ok(()), live)
+    grok_turn(root, None, &prompt, record, live)
 }
 /// True only for the reviewed installation and advertised headless switches.
 /// The saved Grok account is verified by the first turn.
@@ -1382,7 +1432,7 @@ mod agy_tests {
         );
         assert!(agy_checkout_answer(stream.trim_end().as_bytes()).is_err());
         let bad_id = stream.replace(id, "223e4567-e89b-12d3-a456-426614174000");
-        assert!(agy_checkout_answer(bad_id.as_bytes()).is_ok());
+        assert!(expected_session(agy_checkout_answer(bad_id.as_bytes())?, Some(id)).is_err());
         let mismatch = format!(
             "{{\"event\":\"init\",\"conversation_id\":\"{id}\"}}\n\
              {{\"event\":\"result\",\"result\":{{\"conversation_id\":\"223e4567-e89b-12d3-a456-426614174000\",\"status\":\"SUCCESS\",\"num_turns\":1,\"response\":\"done\"}}}}\n"
@@ -1791,6 +1841,23 @@ mod dsh_stream {
                     .as_bytes()
             )
             .is_err()
+        );
+        assert!(
+            expected_session(
+                dsh_checkout_answer(good.as_bytes())?,
+                Some("session-22222222-2222-2222-2222-222222222222")
+            )
+            .is_err()
+        );
+        assert!(
+            dsh_checkout_answer(
+                good.replace("\"thinking\"", "\"thinking\",\"sessionId\":\"other\"")
+                    .as_bytes()
+            )
+            .is_err()
+        );
+        assert!(
+            dsh_checkout_answer(format!("{{\"type\":\"session\"}}\n{good}").as_bytes()).is_err()
         );
         assert!(dsh_checkout_answer(good.trim_end().as_bytes()).is_err());
         assert!(dsh_checkout_answer(format!("{good}{good}").as_bytes()).is_err());
