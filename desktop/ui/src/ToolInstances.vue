@@ -19,6 +19,8 @@ type Instance = {
   version: string | null;
   profileChanged: boolean;
   pendingReceipt: boolean;
+  hooksDisabled: boolean | null;
+  activity: { observed: number; receipt: number; pending: number } | null;
   hub: {
     received: string;
     expired: boolean;
@@ -202,6 +204,38 @@ function install(r: Instance) {
           <dd>{{ r.worktree || "未知" }}</dd>
           <dt>会话引用</dt>
           <dd>{{ r.session || "未知" }}</dd>
+          <dt>Hook 接入</dt>
+          <dd>
+            {{
+              r.hooksDisabled
+                ? "上次记录的启动已禁用 Hook，外部注册情况未知"
+                : "注册情况未知，请在工具中核对活动 Hook"
+            }}
+          </dd>
+          <dt>本机收件</dt>
+          <dd v-if="r.activity?.observed">
+            最近收到事件 · {{ when(r.activity.observed) }}
+          </dd>
+          <dd v-else-if="r.activity">
+            {{
+              r.hooksDisabled
+                ? "未收到事件，符合已记录的启动设置"
+                : "未收到事件，请核对项目和会话的 Hook 配置"
+            }}
+          </dd>
+          <dd v-else>未知，需核对原会话和 CLI 支持情况</dd>
+          <dt>Hook 回执</dt>
+          <dd>
+            <template v-if="r.activity?.pending"
+              >{{ r.activity.pending }} 条待确认，请核对网络与授权。</template
+            >
+            <template v-if="r.activity?.receipt"
+              >Hub 最近确认 · {{ when(r.activity.receipt) }}</template
+            >
+            <template v-else>{{
+              r.activity ? "未见确认回执" : "未知"
+            }}</template>
+          </dd>
           <dt>委托回执</dt>
           <dd>
             {{ r.pendingReceipt ? "待上报，请核对原委托" : "未见待补回执" }}
@@ -230,8 +264,8 @@ function install(r: Instance) {
         </dl>
       </article>
       <p>
-        Hook
-        注册与本机收件情况未知，请核对工具配置和本机事件。委托回执只说明任务上报情况。
+        核对 Hub 时，每个项目仅检查本次通过授权核验的 Codex 工具会话。Hook
+        回执来自本机活动队列，与委托回执和 Hub 观察分别显示。
       </p>
     </template>
   </details>

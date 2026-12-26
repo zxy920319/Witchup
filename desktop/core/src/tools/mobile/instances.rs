@@ -17,7 +17,48 @@ fn reference(request: &str, value: &Value) -> Option<String> {
     Some(format!("{digest:x}")[..16].to_owned())
 }
 
+// Project only the CLI's approved counters and timestamps. A missing field or
+// unsupported CLI is different from a valid but empty journal.
+fn activity_summary(value: &Value) -> Option<Value> {
+    let timestamp = |key: &str| {
+        let text = value[key].as_str()?;
+        if text == "0001-01-01T00:00:00Z" {
+            return Some(0);
+        }
+        let t = time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+            .ok()?
+            .unix_timestamp();
+        (t > 0).then_some(t)
+    };
+    let observed = timestamp("last_observed")?;
+    let receipt = timestamp("last_receipt")?;
+    let pending = value["pending"].as_u64()?;
+    let sequence = value["sequence"].as_u64()?;
+    if pending > 512
+        || (observed == 0) != (sequence == 0)
+        || (observed == 0 && (receipt != 0 || pending != 0))
+    {
+        return None;
+    }
+    Some(json!({"observed":observed,"receipt":receipt,"pending":pending}))
+}
+
 impl Binding {
+    fn activity_status(&self, native: &str) -> Result<Value> {
+        client(
+            native,
+            &[
+                "--device",
+                &self.device,
+                "--project",
+                &self.project,
+                "activity",
+                "status",
+            ],
+            Value::Null,
+        )
+    }
+
     fn observation(
         &self,
         snapshot: &Value,
@@ -84,7 +125,7 @@ impl Binding {
         pairing: &str,
         projects: Option<&[String]>,
     ) -> Result<Value> {
-        self.instances_with(db, pairing, projects, Self::snapshot)
+        self.instances_with(db, pairing, projects, Self::snapshot, Self::activity_status)
     }
 
     fn instances_with(
@@ -93,6 +134,7 @@ impl Binding {
         pairing: &str,
         projects: Option<&[String]>,
         fetch: impl Fn(&Binding, &str, &str) -> Result<Value>,
+        activity: impl Fn(&Binding, &str) -> Result<Value>,
     ) -> Result<Value> {
         let mut records = vec![];
         if db.table_exists(None, "mobile_runs")? {
@@ -163,7 +205,19 @@ impl Binding {
                                     uuid(s) && s != "00000000-0000-0000-0000-000000000000"
                                 }) =>
                     {
-                        Some((client.to_owned(), session.to_owned()))
+                        let native = info["session"].as_str().filter(|&s| {
+                            agent == "codex"
+                                && uuid(s)
+                                && s != client
+                                && s != session
+                                && s != "00000000-0000-0000-0000-000000000000"
+                                && !s.bytes().any(|b| b.is_ascii_uppercase())
+                        });
+                        Some((
+                            client.to_owned(),
+                            session.to_owned(),
+                            native.map(str::to_owned),
+                        ))
                     }
                     _ => None,
                 };
@@ -178,6 +232,7 @@ impl Binding {
                     "version": version, "profileChanged":version.is_some() && version!=profile_version(agent),
                     "session":reference(request,&info["session"]), "worktree":reference(request,&info["checkout"]),
                     "pendingReceipt":info["unsent"].is_object(),
+                    "hooksDisabled": info["hooks_disabled"].as_bool(), "activity":null,
                     "hub": null
                 });
                 records.push((owner, route, item));
@@ -188,9 +243,10 @@ impl Binding {
         let mut pages = std::collections::HashMap::new();
         let mut items = vec![];
         for (owner, route, mut item) in records {
-            if let Some((client, session)) = route {
+            if let Some((client, session, native)) = route {
                 let extra = pages.len() - usize::from(pages.contains_key(&self.project));
-                if !pages.contains_key(&owner.project) && (owner == *self || extra < 3) {
+                let checking = !pages.contains_key(&owner.project) && (owner == *self || extra < 3);
+                if checking {
                     let page = match fetch(&owner, &client, &session) {
                         Ok(page) => Some(page),
                         Err(e) if owner == *self => return Err(e),
@@ -200,15 +256,26 @@ impl Binding {
                 }
                 if let Some((reader, Some(page))) = pages.get(&owner.project)
                     && *reader == owner
-                    && let Some(hub) = owner.observation(
-                        page,
-                        &session,
-                        field(&item, "agent")?,
-                        field(&item, "ticket")?,
-                        field(&item, "execution")?,
-                    )
                 {
-                    item["hub"] = hub;
+                    item["hub"] = owner
+                        .observation(
+                            page,
+                            &session,
+                            field(&item, "agent")?,
+                            field(&item, "ticket")?,
+                            field(&item, "execution")?,
+                        )
+                        .unwrap_or(Value::Null);
+                    // Only the just-verified dispatch's own tool session. The
+                    // Client reader and the tool have different native IDs.
+                    if checking
+                        && (owner == *self || !item["hub"].is_null())
+                        && let Some(native) = native
+                        && let Ok(raw) = activity(&owner, &native)
+                        && let Some(summary) = activity_summary(&raw)
+                    {
+                        item["activity"] = summary;
+                    }
                 }
             }
             if owner == *self || !item["hub"].is_null() {
@@ -294,6 +361,28 @@ mod tests {
     }
 
     #[test]
+    fn instances_activity_empty_unavailable_pending_and_receipt() {
+        let zero = "0001-01-01T00:00:00Z";
+        let mut raw = json!({"sequence":0,"last_observed":zero,"last_receipt":zero,
+            "pending":0,"unexpected":"private"});
+        assert_eq!(
+            activity_summary(&raw),
+            Some(json!({"observed":0,"receipt":0,"pending":0}))
+        );
+        assert!(activity_summary(&json!({})).is_none());
+        raw["pending"] = json!(1);
+        assert!(activity_summary(&raw).is_none());
+        raw["sequence"] = json!(1);
+        raw["last_observed"] = json!("2026-01-01T00:00:00Z");
+        assert_eq!(activity_summary(&raw).unwrap()["pending"], 1);
+        raw["last_receipt"] = json!("2026-01-01T00:00:01Z");
+        raw["pending"] = json!(0);
+        assert_eq!(activity_summary(&raw).unwrap()["receipt"], 1767225601);
+        raw["last_receipt"] = json!("invalid");
+        assert!(activity_summary(&raw).is_none());
+    }
+
+    #[test]
     fn instances_only_query_original_pairing_and_authorized_projects() -> Result<()> {
         let db = rusqlite::Connection::open_in_memory()?;
         let a = binding()?;
@@ -304,6 +393,7 @@ mod tests {
         let pairing = id()?;
         let other_pair = id()?;
         let projects = [a.project.clone(), b.project.clone()];
+        let natives = [id()?, id()?];
         let mut readers = vec![];
         for (owner, pair) in [(&a, &pairing), (&b, &pairing), (&b, &other_pair)] {
             let client = id()?;
@@ -324,6 +414,7 @@ mod tests {
                 &offer.request,
                 &json!({
                     "pairing":pair,"binding":owner,"client":client,"hub_session":session,
+                    "session":natives[usize::from(owner==&b)],"hooks_disabled":true,
                     "execution":execution,"project":owner.project,"agent":"codex","ticket":offer.ticket,
                 }),
             )?;
@@ -347,30 +438,54 @@ mod tests {
                 .expect("must reuse the exact original reader");
             Ok(page.clone())
         };
-        let online = a.instances_with(&db, &pairing, Some(&projects), fetch)?;
+        let activity = |owner: &Binding, native: &str| {
+            assert_eq!(native, natives[usize::from(owner == &b)]);
+            Ok(json!({"sequence":1,"last_observed":"2026-01-01T00:00:00Z",
+                "last_receipt":"0001-01-01T00:00:00Z","pending":1,"ignored":native}))
+        };
+        let online = a.instances_with(&db, &pairing, Some(&projects), fetch, activity)?;
         assert_eq!(online["items"].as_array().unwrap().len(), 2);
         assert_eq!(online["items"][0]["project"], b.project);
+        assert_eq!(online["items"][0]["activity"]["pending"], 1);
+        assert_eq!(online["items"][1]["hooksDisabled"], true);
+        for id in &natives {
+            assert!(!online.to_string().contains(id));
+        }
         for (_, client, session, _) in &readers {
             assert!(!online.to_string().contains(client));
             assert!(!online.to_string().contains(session));
         }
-        let denied = a.instances_with(&db, &pairing, Some(&projects), |owner, c, s| {
-            if owner == &b {
-                return Err("revoked".into());
-            }
-            fetch(owner, c, s)
-        })?;
-        assert!(!denied.to_string().contains(&b.project));
-        let revoked = a.instances_with(&db, &pairing, Some(&projects[..1]), |owner, c, s| {
+        let authorized_only = |owner: &Binding, native: &str| {
             assert!(owner == &a);
-            fetch(owner, c, s)
-        })?;
+            activity(owner, native)
+        };
+        let denied = a.instances_with(
+            &db,
+            &pairing,
+            Some(&projects),
+            |owner, c, s| {
+                if owner == &b {
+                    return Err("revoked".into());
+                }
+                fetch(owner, c, s)
+            },
+            authorized_only,
+        )?;
+        assert!(!denied.to_string().contains(&b.project));
+        let revoked = a.instances_with(
+            &db,
+            &pairing,
+            Some(&projects[..1]),
+            |owner, c, s| {
+                assert!(owner == &a);
+                fetch(owner, c, s)
+            },
+            authorized_only,
+        )?;
         assert_eq!(denied, revoked);
-        assert!(
-            !a.instances(&db, &pairing, None)?
-                .to_string()
-                .contains(&b.project)
-        );
+        let local = a.instances(&db, &pairing, None)?;
+        assert!(local["items"][0]["activity"].is_null());
+        assert!(!local.to_string().contains(&b.project));
         Ok(())
     }
 
