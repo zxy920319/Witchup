@@ -778,7 +778,7 @@ onUnmounted(() => {
     :class="{ configuring: settings }"
     @click.capture="navigateRail"
   >
-    <div class="brand">WuMode</div>
+    <div class="brand"><span>WuMode <span>Deck</span></span></div>
     <p>本机存储</p>
     <button
       data-files

@@ -436,11 +436,34 @@ aside.wu-rail {
 .wu-rail.configuring ~ section[data-proposal-request] {
   display: none;
 }
+.wu-rail .brand {
+  margin-inline: 10px 0;
+  gap: 10px;
+  color: #fff;
+}
 .wu-rail .brand::before {
-  content: "";
-  background: url("./logo.svg") center/contain no-repeat;
-  width: 32px;
-  height: 32px;
+  flex: none;
+  width: 30px;
+  height: 30px;
+}
+.brand > span {
+  white-space: nowrap;
+  font: 700 22px/1 Corbel, "Segoe UI", system-ui, sans-serif;
+  letter-spacing: -.035em;
+  transform: translateY(2px);
+}
+.brand > span > span {
+  color: #c6b3ff;
+  font-weight: 400;
+  letter-spacing: -.025em;
+}
+@media (max-width: 1130px) {
+  .wu-rail .brand { gap: 7px; margin-left: 5px; }
+  .wu-rail .brand::before { width: 26px; height: 26px; }
+  .brand > span { font-size: 19px; }
+}
+@media (max-width: 740px) {
+  .brand > span { font-size: 17px; }
 }
 
 .rail-tools {
@@ -472,7 +495,6 @@ aside.wu-rail {
 @media (max-height: 640px) {
   aside.wu-rail { padding: 12px 12px 8px; gap: 2px; }
   .wu-rail > button { min-height: 34px; padding-block: 5px; gap: 10px; }
-  .wu-rail .brand { font-size: 21px; }
   .rail-tools { padding-top: 4px; }
   .wu-rail p { margin: 6px 12px 2px; }
   .wu-rail .device-foot { padding-top: 8px; }
