@@ -98,7 +98,8 @@ fn confirm_item(row: &Value) -> Value {
         "files": row["facts"]["selectedFiles"].as_u64().or_else(||row["facts"]["files"].as_u64()),
         "local": row["facts"]["local"].clone(),
         "localBytes": row["facts"]["localBytes"].clone(),
-        "outputs": row["outputs"].clone(),
+        "outputs": if row["artifact"] == true { &row["releaseFiles"] } else { &row["outputs"] },
+        "retention": if row["artifact"] == true { row["reason"].as_str() } else { None },
     })
 }
 
@@ -149,6 +150,7 @@ fn selection_message(rows: &[Value], pending: bool) -> Result<String, String> {
     let count = rows.len();
     let git = rows.iter().filter(|v| v["kind"].is_null()).count();
     let copies = rows.iter().filter(|v| v["kind"] == "临时项目副本").count();
+    let artifacts = rows.iter().filter(|v| v["artifact"] == true).count();
     let bytes = rows.iter().map(row_bytes).sum::<u64>();
     let warning = if pending {
         if rows.iter().any(|r| r["facts"].is_null()) {
@@ -175,8 +177,8 @@ fn selection_message(rows: &[Value], pending: bool) -> Result<String, String> {
         format!("{:.2} MiB", bytes as f64 / 1048576.)
     };
     let message = format!(
-        "清理 {count} 项，估算约 {amount}？\nGit 工作树 {git} 个，临时副本 {copies} 个，开发缓存 {} 个。\n{warning}\n操作无法撤销。",
-        count - git - copies
+        "清理 {count} 项，估算约 {amount}？\nGit 工作树 {git} 个，临时副本 {copies} 个，开发缓存 {} 个，历史产物 {artifacts} 组。\n{warning}\n操作无法撤销。",
+        count - git - copies - artifacts
     );
     if message.encode_utf16().count() > 1800 {
         return Err("请减少选择数量，以便完整核对路径".into());
@@ -676,6 +678,14 @@ fn batch_confirm_preview(d: &Desktop, tokens: &[String], pending: bool) -> Resul
             "所选目录，以及其中未提交、未跟踪或独有文件",
             vec!["本地 Git 分支", "远端仓库", "未选中的目录"],
         )
+    } else if rows.iter().any(|r| r["artifact"] == true) {
+        (
+            "clean",
+            format!("清理这 {} 项？", rows.len()),
+            "清理所选项",
+            "历史产物只删除清单内的文件。其他勾选项按各自的清理规则处理",
+            vec!["最新和回退安装包", "未核实的发布文件", "本地及远端分支"],
+        )
     } else if rows.iter().all(|r| r["cache"] == true) {
         (
             "clean",
@@ -854,7 +864,7 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, Str
             .as_array()
             .unwrap()
             .iter()
-            .filter(|r| selectable(r, false))
+            .filter(|r| selectable(r, false) && r["manualOnly"] != true)
             .collect::<Vec<_>>();
         out["tokens"] = json!(eligible.iter().map(|r| &r["token"]).collect::<Vec<_>>());
         out["bytes"] = json!(eligible.iter().map(|r| row_bytes(r)).sum::<u64>());
@@ -1197,6 +1207,17 @@ fn confirmation_intents_are_scoped_single_use_and_expire() {
     assert!(cancel_confirm(&cancelled));
     assert!(!cancel_confirm(&cancelled));
     assert!(take_confirm(&cancelled).is_err());
+}
+
+#[test]
+fn artifact_confirmation_lists_only_the_manifest_and_retention() {
+    let row = json!({"artifact":true,"releaseFiles":["Demo-1.0.9-x64.msi"],"reason":"保留最新及回退",
+        "kind":"历史安装包与发布产物","facts":{"selectedFiles":1,"estimate":4096}});
+    let item = confirm_item(&row);
+    assert_eq!(item["outputs"], row["releaseFiles"]);
+    assert_eq!(item["retention"], row["reason"]);
+    assert_eq!(item["files"], 1);
+    assert!(selection_message(&[row], false).unwrap().contains("历史产物 1 组"));
 }
 
 #[test]

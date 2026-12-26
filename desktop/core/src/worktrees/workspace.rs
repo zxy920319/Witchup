@@ -4,6 +4,8 @@ use super::*;
 use std::collections::{BTreeSet, HashSet};
 #[path = "budget.rs"]
 pub mod budget;
+#[path = "artifacts.rs"]
+mod artifacts;
 #[path = "projects.rs"]
 pub mod projects;
 #[path = "rust_cache.rs"]
@@ -480,6 +482,9 @@ pub fn selected_scoped(
     if row["eligible"] != true || row["pending"] == true || !row["kind"].is_string() {
         return Err("不符合清理规则".into());
     }
+    if row["artifact"] == true {
+        return artifacts::remove(state, row, scope, live);
+    }
     if row["cache"] == true {
         return rust_cache::remove(state, row, scope, live);
     }
@@ -626,6 +631,7 @@ fn scan_inner(
     let holds = load(&c, "h")?;
     let mut projects = projects::Index::default();
     let mut space = storage::Index::default();
+    let mut releases = BTreeSet::new();
     let mut found = Vec::new();
     let mut notes = Vec::new();
     let mut visited = BTreeSet::new();
@@ -862,7 +868,10 @@ fn scan_inner(
             let p = e.path();
             if !ty.is_dir() {
                 if ty.is_file() {
-                    space.standalone(&p)
+                    space.standalone(&p);
+                    if let Some(repo) = &project {
+                        artifacts::observe(&mut releases, repo, &p);
+                    }
                 }
                 continue;
             }
@@ -874,6 +883,13 @@ fn scan_inner(
     }
     if !live() {
         return Err("已暂停".into());
+    }
+    let mut retention = vec![];
+    for (repo, base) in releases {
+        match artifacts::preview(&repo, &base, roots, &mut retention, &live) {
+            Ok(rows) => found.extend(rows),
+            Err(_) => space.partial = true,
+        }
     }
     let ledger = crate::coordinator::Ledger::open(state)?;
     for item in &mut found {
@@ -914,7 +930,9 @@ fn scan_inner(
     let tx = c.unchecked_transaction()?;
     projects::commit(&tx, groups, roots)?;
     space.partial |= projects_partial;
-    save(&tx, "volumes", &space.snapshot(&found))?;
+    let mut snapshot = space.snapshot(&found);
+    snapshot["retention"] = json!(retention);
+    save(&tx, "volumes", &snapshot)?;
     tx.execute("DELETE FROM tree_review WHERE k LIKE 'workspace%'", [])?;
     for (i, chunk) in found.chunks(16).enumerate() {
         save(&tx, &format!("workspace{i}"), &json!(chunk))?;
