@@ -17,6 +17,7 @@ import {
 import OverviewPulls from "./OverviewPulls.vue";
 import OverviewSessions from "./OverviewSessions.vue";
 import OverviewTrees from "./OverviewTrees.vue";
+import DecisionPanel from "./DecisionPanel.vue";
 import {
   journal,
   maskFor,
@@ -204,6 +205,11 @@ function refresh() {
   void load("sessions", loadedHub.value);
   if (data.value.pulls) void load("pulls");
 }
+function refreshDecisions(source: Source | "hub" | "pulls_shared") {
+  if (source === "hub") void load("sessions", true);
+  else if (source === "pulls_shared") void load("pulls", false, true);
+  else void load(source);
+}
 function jump(target: Source | "journal", id = "") {
   if (target !== "journal" && !sources.includes(target)) return;
   if (view.value === "journal" && target !== "journal")
@@ -389,7 +395,7 @@ onUnmounted(() => {
         </button>
       </nav>
       <p v-if="message" role="alert" class="ws-error">{{ message }}</p>
-      <div v-if="view === 'journal'" class="ws-grid">
+      <div v-show="view === 'journal'" class="ws-grid">
         <div class="ws-feed ws-box">
           <div class="ws-row">
             <h2><CalendarDays :size="18" />工作记录</h2>
@@ -479,6 +485,8 @@ onUnmounted(() => {
           </button>
         </div>
         <div class="ws-side">
+          <DecisionPanel class="ws-box ws-preview" :data="data" :failures="errors" :loading="busy"
+            :project="project" @refresh="refreshDecisions" @manage="emit('manage')" />
           <div v-for="s of sources" :key="s" class="ws-box ws-preview">
             <div class="ws-row">
               <button class="ws-title" @click="jump(s)">
@@ -551,7 +559,7 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-      <div v-else class="ws-box ws-detail">
+      <div v-if="view !== 'journal'" class="ws-box ws-detail">
         <div class="ws-row">
           <button class="ws-link" @click="jump('journal')">
             <ArrowLeft :size="15" />返回工作记录

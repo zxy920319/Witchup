@@ -38,6 +38,18 @@ pub(super) fn listen(d: Arc<Desktop>) {
     });
 }
 fn local_frame(d: &Desktop, frame: &[u8]) -> Reply {
+    let update = d.job.lock().unwrap().service.decision_update(frame);
+    if let Some((action, token)) = update {
+        let result = overview::update_decision(d, &token, &action);
+        let mut reply = call(&mut d.job.lock().unwrap(), frame);
+        if reply.code == "ok" {
+            match result {
+                Ok(state) => reply.workspace = Some(state),
+                Err(_) => reply.code = "unavailable",
+            }
+        }
+        return reply;
+    }
     let source = d.job.lock().unwrap().service.workspace_query(frame);
     if let Some(source) = source {
         let result = overview::read(d, source);
@@ -68,6 +80,28 @@ fn local_frame(d: &Desktop, frame: &[u8]) -> Reply {
 }
 
 #[test]
+#[ignore = "queries the current GitHub CLI account only on explicit request"]
+fn workspace_protocol_current_pull_decisions() -> wumode_core::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let d = Desktop::local(tmp.path().to_owned());
+    let epoch = local_frame(&d, br#"{"action":"start"}"#).epoch;
+    let input = serde_json::json!({"action":"workspace_pulls","epoch":epoch}).to_string();
+    let mut out = Vec::new();
+    serve(input.as_bytes(), &mut out, |frame| local_frame(&d, frame))?;
+    let v:serde_json::Value=serde_json::from_slice(&out)?;
+    assert_eq!(v["code"],"ok");
+    let w=&v["workspace"];
+    let pr=w["items"].as_array().ok_or("missing items")?;
+    let decisions=w["decisions"].as_array().ok_or("missing decisions")?;
+    eprintln!("PRs={} decisions={} partial={}",pr.len(),decisions.len(),w["partial"]);
+    assert_eq!(w["partial"],false);
+    for row in decisions {
+        assert!(pr.iter().any(|r|r["url"]==row["targets"][0]["url"] &&
+            (r["mine"]==true || r["requested"]==true)));
+    }
+    Ok(())
+}
+#[test]
 fn workspace_protocol_rechecks_authorization_and_restarts() -> wumode_core::Result<()> {
     let tmp = tempfile::tempdir()?;
     let d = Desktop::local(tmp.path().to_owned());
@@ -81,11 +115,32 @@ fn workspace_protocol_rechecks_authorization_and_restarts() -> wumode_core::Resu
     let v = request("workspace_trees", epoch);
     assert_eq!(v["code"], "ok");
     assert_eq!(v["workspace"]["items"], serde_json::json!([]));
+    assert_eq!(v["workspace"]["decisions"], serde_json::json!([]));
+    let update = |epoch, action: &str| {
+        let frame =
+            serde_json::json!({"action":action,"epoch":epoch,"token":"a".repeat(64)}).to_string();
+        local_frame(&d, frame.as_bytes())
+    };
+    assert_eq!(
+        update(epoch, "decision_seen").workspace.unwrap()["seen"],
+        true
+    );
+    assert!(
+        update(epoch, "decision_later").workspace.unwrap()["later"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert!(request("workspace_sessions", epoch)["workspace"].is_null());
     d.job.lock().unwrap().paused = true;
+    assert!(update(epoch, "decision_restore").workspace.is_none());
     assert!(request("workspace_trees", epoch)["workspace"].is_null());
     d.job.lock().unwrap().paused = false;
     let fresh = request("restart", epoch)["epoch"].as_u64().unwrap();
+    assert!(update(epoch, "decision_restore").workspace.is_none());
+    let flags = update(fresh, "decision_restore").workspace.unwrap();
+    assert_eq!(flags["later"], 0);
+    assert_eq!(flags["seen"], true);
     assert_eq!(request("workspace_hub", epoch)["code"], "stale_endpoint");
     assert_eq!(request("workspace_trees", fresh)["code"], "ok");
     Ok(())

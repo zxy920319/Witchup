@@ -268,6 +268,7 @@ fn project(input: &Value, hub: bool) -> Value {
                 })
                 .collect();
             let row = json!({"ref":key,"agent":agent,"device":device,"project":name(source),"ticketLabels":labels,
+                "waitingFor":match text(item,"waiting_for") {"approval"=>"approval","user"=>"user",_=>""},
                 "board":source["keys"].is_object(),
                 "projectId":project,"session":session,"child":child,"tickets":tickets,
                 "time":activity,"contact":contact,"lastTool":timestamp(item,"last_tool"),"action":action(item),
@@ -341,6 +342,9 @@ fn project(input: &Value, hub: bool) -> Value {
         }
         row["usage"] = json!(usage(local));
         row["localState"] = json!(title);
+        row["localPhase"] = local["phase"].clone();
+        row["blocked"] = local["blocked"].clone();
+        row["quota"] = local["quota"].clone();
     }
     let mut items = rows.into_values().collect::<Vec<_>>();
     items.sort_by_key(|row| std::cmp::Reverse(row["contact"].as_i64().unwrap_or(0)));
