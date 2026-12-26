@@ -475,6 +475,7 @@ fn rubric_prompt(context: &Value) -> Result<String> {
     ))
 }
 fn rubric_result(text: &str) -> Result<Option<Value>> {
+    crate::unique::check(text.as_bytes()).map_err(|_| "ambiguous rubric response")?;
     let v: Value = serde_json::from_str(text)?;
     let reason = field(&v, "reason")?;
     match field(&v, "status")? {
