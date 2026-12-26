@@ -209,6 +209,41 @@ mod tests {
     }
 
     #[test]
+    fn reopen_ignores_receipts_from_another_version_or_account_model() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let d = dir.path();
+        select(d, Use::Default, 1)?;
+        let p = read(d, Use::Default)?.preference.unwrap();
+        let (version, model) = identity(&p).unwrap();
+        Attempt::begin(d, Use::TicketReview, |_, _| true)
+            .unwrap()
+            .finish("success");
+        // Simulate receipts written by earlier releases without changing either
+        // settings revision. Include today's exact identity as a positive control.
+        for (cli, account_model, visible) in [
+            ("old-version", model, false),
+            (version, Some("other-model"), false),
+            (version, model, true),
+        ] {
+            let raw = serde_json::to_vec(&(Use::TicketReview, (0, 1), &p, (cli, account_model)))?;
+            let db = open(d)?;
+            db.execute(
+                "UPDATE model_last_call SET binding=? WHERE purpose='ticket_review'",
+                [Sha256::digest(raw).as_slice()],
+            )?;
+            db.close().map_err(|(_, e)| e)?;
+            let reopened = view(d, Use::TicketReview)?;
+            assert_eq!(reopened.last_call.is_some(), visible);
+            assert!(reopened.saved.preference.is_none());
+            assert_eq!(
+                effective(d, Use::TicketReview)?.1.preference.unwrap().model,
+                p.model
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn failure_and_interruption_supersede_success_and_late_results_do_not_revive_it() -> Result<()>
     {
         let dir = tempfile::tempdir()?;

@@ -816,17 +816,12 @@ fn review(url: &url::Url, name: &str, task: &Value, active: impl Fn() -> bool) -
         Some(&serde_json::to_vec(&body)?),
         None,
     )?;
-    let response: Value = serde_json::from_slice(&data)?;
-    let answer = if ollama {
-        &response
+    let protocol = if ollama {
+        Protocol::Ollama
     } else {
-        &response["choices"][0]
+        Protocol::OpenAiCompatible
     };
-    parse_report(
-        answer["message"]["content"]
-            .as_str()
-            .ok_or("invalid report")?,
-    )
+    parse_report(&super::completion(protocol, &data).map_err(|_| "invalid report")?)
 }
 fn parse_report(text: &str) -> Result<Value> {
     crate::unique::check(text.as_bytes()).map_err(|_| "invalid report")?;
@@ -927,6 +922,63 @@ mod tests {
         assert!(settings(d.path(), None, Some(s["device"].as_str().unwrap().into()))?.is_null());
         Ok(())
     }
+    #[test]
+    fn loopback_review_requires_one_complete_answer_and_recovers() -> Result<()> {
+        let report =
+            json!({"evidence":["原文"],"issues":[],"impact":[],"suggestions":[],"unverified":[]});
+        let message = json!({"role":"assistant","content": report.to_string()});
+        let task = json!({"snapshot":{"Ticket":{"Title":"原文"}}});
+        let choice = json!({"finish_reason":"stop","message":message});
+        for (path, body, valid) in [
+            ("/api/chat", json!({"done":false,"message":message}), false),
+            (
+                "/api/chat",
+                json!({"done":true,"done_reason":"length","message":message}),
+                false,
+            ),
+            (
+                "/api/chat",
+                json!({"done":true,"done_reason":"stop","message":message}),
+                true,
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"choices":[{"finish_reason":"length","message":message}]}),
+                false,
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"choices":[choice,choice]}),
+                false,
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"choices":[{"message":{"refusal":"拒绝","content":report.to_string()}}]}),
+                false,
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"error":"failed","choices":[choice]}),
+                false,
+            ),
+            ("/v1/chat/completions", json!({"choices":[choice]}), true),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let url = url::Url::parse(&format!("http://{}{path}", listener.local_addr()?))?;
+            let server = super::super::tests::reply_once(listener, body.to_string());
+            let response = review(&url, "demo", &task, || true);
+            let request = server.join().unwrap();
+            assert!(request.starts_with(&format!("POST {path} ")));
+            assert!(!request.to_ascii_lowercase().contains("authorization:"));
+            if valid {
+                assert_eq!(response?, report);
+            } else {
+                assert_eq!(response.unwrap_err().to_string(), "invalid report");
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires a running local OpenAI-compatible server"]
     fn live_local_review() -> Result<()> {
