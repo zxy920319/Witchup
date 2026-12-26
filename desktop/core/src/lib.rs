@@ -14,6 +14,7 @@ mod model_http;
 pub mod model_settings;
 pub mod models;
 pub mod monitor;
+pub mod overview;
 pub mod processes;
 mod refresh;
 pub mod reports;

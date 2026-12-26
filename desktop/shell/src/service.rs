@@ -33,6 +33,18 @@ fn call(j: &mut Job, frame: &[u8]) -> Reply {
 pub(super) fn listen(d: Arc<Desktop>) {
     std::thread::spawn(move || {
         let _ = serve(std::io::stdin().lock(), std::io::stdout().lock(), |frame| {
+            let source = d.job.lock().unwrap().service.workspace_query(frame);
+            if let Some(source) = source {
+                let result = overview::read(&d, source);
+                let mut reply = call(&mut d.job.lock().unwrap(), frame);
+                if reply.code == "ok" {
+                    match result {
+                        Ok(data) => reply.workspace = Some(data),
+                        Err(_) => reply.code = "unavailable",
+                    }
+                }
+                return reply;
+            }
             let query = d.job.lock().unwrap().service.instance_query(frame);
             let Some(refresh) = query else {
                 return call(&mut d.job.lock().unwrap(), frame);
