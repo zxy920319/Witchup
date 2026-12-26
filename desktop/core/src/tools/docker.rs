@@ -445,6 +445,45 @@ fn overlaps(root:&Path,source:&str)->Result<bool>{
     let normalized=root.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase();
     Ok(path.starts_with(&normalized)||Path::new(&normalized).starts_with(path))
 }
+// Read mounts only through the pinned local CLI. Never expose mount sources
+// outside the requested set, or count container PIDs as host processes.
+pub(crate) fn project_bindings(
+    roots: &[std::path::PathBuf],
+    live: &dyn Fn() -> bool,
+) -> Result<Vec<(String, Vec<usize>)>> {
+    if !Path::new(CLI).try_exists()? {
+        return Ok(vec![]);
+    }
+    cli(live, |q| {
+        let ids = || q(&["ps", "--no-trunc", "--format", "{{.ID}}"]);
+        let before = ids()?;
+        let mut result = vec![];
+        for id in before.lines() {
+            if id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err("unknown container".into());
+            }
+            let raw = q(&["container", "inspect", "--format", "{{json .Mounts}}", id])?;
+            let mounts: Vec<serde_json::Value> = serde_json::from_str(raw.trim())?;
+            let mut owners = std::collections::BTreeSet::new();
+            for mount in mounts.iter().filter(|v| v["Type"] == "bind") {
+                let source = mount["Source"].as_str().ok_or("mount source")?;
+                for (i, p) in roots.iter().enumerate() {
+                    if overlaps(p, source)? {
+                        owners.insert(i);
+                    }
+                }
+            }
+            if !owners.is_empty() {
+                result.push((id.to_owned(), owners.into_iter().collect()));
+            }
+        }
+        if ids()? != before {
+            return Err("containers changed".into());
+        }
+        Ok(result)
+    })
+}
+
 pub(crate) fn checkout_mounted(root:&Path,live:&dyn Fn()->bool)->Result<bool>{
     if !Path::new(CLI).try_exists()? {return Ok(false);}
     cli(live,|q|{

@@ -4,6 +4,8 @@ use super::*;
 use std::collections::{BTreeSet, HashSet};
 #[path = "budget.rs"]
 pub mod budget;
+#[path = "projects.rs"]
+pub mod projects;
 #[path = "rust_cache.rs"]
 mod rust_cache;
 const DAY: u64 = 86400;
@@ -150,6 +152,7 @@ struct Inventory {
     bytes: u64,
     stamp: String,
     latest: SystemTime,
+    earliest_file: SystemTime,
 }
 fn inventory(root: &Path, live: &impl Fn() -> bool) -> R<Inventory> {
     inspect_tree(root, live, false)
@@ -161,6 +164,7 @@ fn inspect_tree(root: &Path, live: &impl Fn() -> bool, selective: bool) -> R<Inv
     let mut todo = vec![root.to_owned()];
     let mut bytes = 0;
     let mut latest = SystemTime::UNIX_EPOCH;
+    let mut earliest_file = SystemTime::now();
     let mut digest = Sha256::new();
     while let Some(p) = todo.pop() {
         if (files.len() + dirs.len()) % 512 == 0 && !live() {
@@ -199,6 +203,7 @@ fn inspect_tree(root: &Path, live: &impl Fn() -> bool, selective: bool) -> R<Inv
             todo.extend(children);
             dirs.push(p);
         } else {
+            earliest_file = earliest_file.min(meta.modified().map_err(|_| "时间未知")?);
             bytes += meta.len();
             files.push(p)
         }
@@ -209,6 +214,7 @@ fn inspect_tree(root: &Path, live: &impl Fn() -> bool, selective: bool) -> R<Inv
         dirs,
         bytes,
         latest,
+        earliest_file,
         stamp: format!("{:x}", digest.finalize()),
     })
 }
@@ -587,6 +593,7 @@ fn scan_inner(
     let c = db(state)?;
     let rules = load(&c, "p")?;
     let holds = load(&c, "h")?;
+    let mut projects = projects::Index::default();
     let mut found = Vec::new();
     let mut notes = Vec::new();
     let mut visited = BTreeSet::new();
@@ -610,11 +617,12 @@ fn scan_inner(
             continue;
         }
         let low = norm(&dir);
+        let has_git = !matches!(fs::symlink_metadata(dir.join(".git")),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+        projects.observe(&dir, project.as_deref(), roots, has_git);
         if keep.iter().any(|k| low.starts_with(k)) {
             continue;
         }
-        if !matches!(fs::symlink_metadata(dir.join(".git")),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-        {
+        if has_git {
             let registration = rust_cache::registration(&dir, roots);
             if registration.is_err()
                 || !git(&dir, &["rev-parse", "--show-toplevel"])
@@ -630,7 +638,14 @@ fn scan_inner(
                         if !rules.iter().any(|r| matches(r, &path))
                             && !roots.iter().any(|r| norm(r).starts_with(norm(&path)))
                             && visited.insert(path.clone())
-                            && let Some(row) = rust_cache::preview(&dir, &path, roots, true, &live)
+                            && let Some(row) = rust_cache::preview(
+                                &dir,
+                                &path,
+                                roots,
+                                true,
+                                &mut projects.shared,
+                                &live,
+                            )
                         {
                             found.push(row);
                         }
@@ -649,7 +664,8 @@ fn scan_inner(
         {
             if !rules.iter().any(|r| matches(r, &dir))
                 && !roots.iter().any(|r| norm(r).starts_with(&low))
-                && let Some(row) = rust_cache::preview(repo, &dir, roots, false, &live)
+                && let Some(row) =
+                    rust_cache::preview(repo, &dir, roots, false, &mut projects.shared, &live)
             {
                 // A new selective policy is opt-in. Existing background grants
                 // never silently expand to these plans.
@@ -667,7 +683,9 @@ fn scan_inner(
                 continue;
             }
             if matches!(k, GO | NODE | PYTHON) {
-                if let Some(row) = rust_cache::preview(repo, &dir, roots, false, &live) {
+                if let Some(row) =
+                    rust_cache::preview(repo, &dir, roots, false, &mut projects.shared, &live)
+                {
                     found.push(row);
                 }
                 continue;
@@ -759,6 +777,7 @@ fn scan_inner(
             continue;
         }
         let Ok(children) = fs::read_dir(&dir) else {
+            projects.partial = true;
             continue;
         };
         for e in children.flatten() {
@@ -799,8 +818,19 @@ fn scan_inner(
             }
         }
     }
+    for row in &mut found {
+        if holds.contains(&row["token"]) {
+            row["held"] = json!(true);
+        }
+    }
+    let mut groups = projects.build(roots, &data, &found, &live)?;
+    projects::enrich(state, &mut groups, &live)?;
+    if !live() {
+        return Err("已暂停".into());
+    }
     // One atomic snapshot, split below the per-record DPAPI limit.
     let tx = c.unchecked_transaction()?;
+    projects::commit(&tx, groups, roots)?;
     tx.execute("DELETE FROM tree_review WHERE k LIKE 'workspace%'", [])?;
     for (i, chunk) in found.chunks(16).enumerate() {
         save(&tx, &format!("workspace{i}"), &json!(chunk))?;

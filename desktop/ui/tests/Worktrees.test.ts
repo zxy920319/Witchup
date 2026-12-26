@@ -744,3 +744,26 @@ it("shows local trials and saves a report-only project budget by default", async
   });
   w.unmount();
 });
+
+it("keeps project resource queries read-only and ignores a late sample from the previous project",async()=>{
+  const project=(id:string)=>({id,repo:"D:/"+id,time:111,common:id+"/.git",trees:[],types:{},versions:0,bytes:1024,estimate:512,sharedTotal:0});
+  call.mockResolvedValueOnce({...data,items:[],projects:[project("first"),project("second")]});
+  const {w,click}=await screen();
+  await click("项目与资源");
+  expect(w.text()).toContain("未知");
+  let reply!:(v:any)=>void;
+  call.mockReturnValueOnce(new Promise(resolve=>{reply=resolve}));
+  await click("刷新资源");
+  await w.get('[aria-label="查看项目"]').setValue("second");
+  call.mockResolvedValueOnce({project:"second",scan:111,time:123,unknown:1,processes:[{pid:42,birth:"3",name:"active.exe",owners:["second"],memory:2048,gpu:null,vram:null,ports:[1234]}],portsComplete:true,containers:[]});
+  await click("刷新资源");
+  reply({project:"first",scan:111,time:222,unknown:1,processes:[]});
+  await flushPromises();
+  expect(w.text()).toContain("active.exe");
+  expect(w.text()).toContain("1234");
+  expect(w.text()).toContain("采样已过期");
+  expect(w.get(".insights section table tbody").text()).toContain("未知");
+  expect(call.mock.calls.map(([,v])=>(v as any).action)).toEqual(["read","sample_project","sample_project"]);
+  expect(w.get(".insights input[type=checkbox]").element).toHaveProperty("checked",false);
+  w.unmount();
+});
