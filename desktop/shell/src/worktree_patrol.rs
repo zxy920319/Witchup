@@ -351,7 +351,7 @@ pub(super) fn schedule(d: &Arc<Desktop>, notice: &mut Option<String>) -> bool {
         .count();
     if pending > 0 || removed > 0 || alerts > 0 {
         *notice = Some(format!(
-            "本次回收 {removed} 项，新增 {pending} 个待确认项，{alerts} 个项目触发缓存预算提醒。请在常用目录中打开 Workspace 管理。"
+            "本次回收 {removed} 项，新增 {pending} 个待确认项，{alerts} 个项目触发缓存预算提醒。请在「需处理」中查看工作区待确认项。"
         ));
     }
     true
@@ -807,6 +807,23 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, Str
     Ok(out)
 }
 
+fn pending_count(panel: &Value) -> Result<usize, String> {
+    let tokens = panel["items"].as_array().ok_or("缺少工作区记录")?.iter()
+        .filter(|item| item["pending"] == true)
+        .map(|item| item["token"].as_str().filter(|s| !s.is_empty()).ok_or("缺少工作区标识"))
+        .collect::<Result<std::collections::HashSet<_>, _>>()?;
+    Ok(tokens.len())
+}
+
+#[test]
+fn pending_summary_excludes_eligible_items_and_deduplicates_tokens() {
+    let panel = json!({"items":[{"token":"a","pending":true},{"token":"a","pending":true},
+        {"token":"b","eligible":true},{"token":"c","pending":true}]});
+    assert_eq!(pending_count(&panel).unwrap(), 2);
+    assert_eq!(pending_count(&json!({"items":[]})).unwrap(), 0);
+    assert!(pending_count(&json!({"items":[{"pending":true}]})).is_err());
+}
+
 #[tauri::command]
 pub async fn worktree_manager(
     state: State<'_, Arc<Desktop>>,
@@ -821,7 +838,12 @@ pub async fn worktree_manager(
         if !visible() {
             return Err("窗口不可用".into());
         }
+        if action == "summary" && window.label() == "main" {
+            let panel = review::panel(&d.dir).map_err(|_| "工作区尚未核对")?;
+            return Ok(json!({"pending": pending_count(&panel)?}));
+        }
         if matches!(action.as_str(),"window"|"overview") && window.label() == "main" {
+            let pending = action == "window" && values.first().is_some_and(|s| s == "pending");
             let app = window.app_handle();
             let overview = action == "overview";
             if let Some(w) = app.get_webview_window("worktrees") {
@@ -831,6 +853,8 @@ pub async fn worktree_manager(
                     .map_err(|_| "无法显示窗口")?;
                 w.eval(if overview {
                     "window.dispatchEvent(new Event('wumode-overview'))"
+                } else if pending {
+                    "window.dispatchEvent(new Event('wumode-pending'))"
                 } else {
                     "window.dispatchEvent(new Event('wumode-manage'))"
                 }).map_err(|_| "无法切换工作区")?;
@@ -838,7 +862,7 @@ pub async fn worktree_manager(
                 tauri::WebviewWindowBuilder::new(
                     app,
                     "worktrees",
-                    tauri::WebviewUrl::App(if overview { "index.html?overview" } else { "index.html" }.into()),
+                    tauri::WebviewUrl::App(if overview { "index.html?overview" } else if pending { "index.html?tab=pending" } else { "index.html" }.into()),
                 )
                 .title("Workspace · WuMode")
                 .inner_size(960., 700.)

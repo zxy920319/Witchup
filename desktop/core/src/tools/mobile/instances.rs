@@ -273,7 +273,9 @@ impl Binding {
                     "hooksDisabled": info["hooks_disabled"].as_bool(), "activity":null,
                     "hub": null
                 });
+                item["quota"] = quota(&info, agent, phase);
                 if overview {
+                    item["blocked"] = json!(info["blocked"] == true);
                     item["branch"] = json!(info["branch"].as_str());
                     item["head"] = json!(info["packet"]["head"].as_str());
                     item["prUrl"] = json!(info["packet"]["url"].as_str());
@@ -291,8 +293,6 @@ impl Binding {
                         item["meterKey"] =
                             json!(format!("{:x}", sha2::Sha256::digest(native.as_bytes())));
                     }
-                } else {
-                    item["quota"] = quota(&info, agent, phase);
                 }
                 records.push((owner, route, item));
             }
@@ -684,6 +684,22 @@ mod tests {
              SELECT ?,NULL,execution,phase,pid,result FROM mobile_runs LIMIT 1",
             [id()?],
         )?;
+        let report_path = dir.path().join("authorized.jsonl");
+        crate::meter::tests::fixture(&report_path, &natives[0])?;
+        let imported =
+            crate::meter::execute(dir.path(), &json!({"action":"import"}), Some(&report_path))?;
+        let private = a.session_sources(&db, &pairing, None)?;
+        assert_eq!(private["items"][0]["meterKey"], imported["session"]);
+        assert!(!private.to_string().contains(&natives[0]));
+        assert_eq!(
+            a.session_sources(&db, &other_pair, None)?["items"],
+            json!([])
+        );
+        assert!(
+            !a.instances(&db, &pairing, None)?
+                .to_string()
+                .contains("meterKey")
+        );
         let fetch = |binding: &Binding, client: &str, session: &str| {
             let (_, _, _, page) = readers
                 .iter()

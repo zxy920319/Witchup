@@ -151,6 +151,7 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
             let mut flow = false;
             let mut start = 0;
             let mut hit = None;
+            let mut github = false;
             for name in parent.split('\\') {
                 let end = start + name.len();
                 let lower = name.to_ascii_lowercase();
@@ -187,7 +188,7 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
                             "候选目录",
                         ))
                     }
-                    "workflows" | "workflow" => {
+                    "workflows" | "workflow" if !github => {
                         flow = file.to_ascii_lowercase().ends_with(".json");
                         Some(("models", &parent[..end], "工作流"))
                     }
@@ -257,6 +258,7 @@ pub fn catalog(dir: &Path, id: i64) -> Result<Catalog> {
                         break;
                     }
                 }
+                github = lower == ".github";
                 start = end + 1;
             }
             if model && !matches!(hit, Some(("models", _, _))) {
@@ -361,7 +363,7 @@ pub fn contents(
                 "GGUF"
             } else if lower.ends_with(".safetensors") || category.starts_with("model") {
                 "模型"
-            } else if lower.ends_with(".json") && lower.contains("workflow") {
+            } else if lower.ends_with(".json") && lower.contains("workflow") && !lower.contains(r"\.github\workflows\") {
                 "工作流候选"
             } else if category == "temporary" {
                 "临时文件候选"
@@ -431,6 +433,8 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
         "skills/review/SKILL.md",
         "skills/review/readme",
         "ComfyUI/workflows/test.json",
+        ".GitHub/Workflows/ci.yml",
+        ".GitHub/Workflows/test.json",
         "models/example.gguf",
         "pip/Cache/x.bin",
         "mcp.json",
@@ -442,7 +446,10 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
     std::fs::create_dir(base.join(".git"))?;
     std::fs::create_dir(base.join(".codex"))?;
     std::fs::write(base.join(".codex/private.txt"), "hidden")?;
-    let grant = Grant::local(root.path(), &[], false)?.quick()?;
+    let private = base.join("personal");
+    std::fs::create_dir(&private)?;
+    std::fs::write(private.join("skip.txt"), "not included")?;
+    let grant = Grant::inventory(root.path(), state.path(), &[private], false)?.quick()?;
     let summary = crate::scan(
         state.path(),
         &Image {
@@ -462,8 +469,8 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
             .sum::<u64>()
     };
     assert_eq!(count("skills"), 2);
-    assert_eq!(count("projects"), 9);
-    assert_eq!(count("folders"), 9);
+    assert_eq!(count("projects"), 11);
+    assert_eq!(count("folders"), 11);
     assert_eq!(count("mcp"), 1);
     assert_eq!(count("models"), 2);
     assert_eq!(count("cache"), 2);
@@ -476,6 +483,8 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
             .any(|(path, bytes, _)| path == "Cargo.toml" && *bytes == 3)
     );
     assert!(!list.iter().any(|(path, _, _)| path.contains("private.txt")));
+    assert!(!list.iter().any(|(path, _, _)| path.contains("skip.txt")));
+    assert!(list.iter().any(|(path, _, kind)| path.ends_with("Workflows\\test.json") && kind != "工作流候选"));
     assert_eq!(
         std::fs::canonicalize(&project.path)?,
         std::fs::canonicalize(&base)?

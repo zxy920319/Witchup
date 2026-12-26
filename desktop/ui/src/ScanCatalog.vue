@@ -446,7 +446,7 @@ async function use(indices: number[], save: boolean) {
         tab === "docker" ? "Docker 为本机实时数据，已保留目录" : "当前范围"
       }}
       · {{ focusPath }}</b
-    ><button class="inv-link" @click="store.mapDirs = []">返回全部范围</button>
+    ><button class="inv-link" @click="store.mapDirs = []">清除目录筛选</button>
   </div>
   <nav class="catalog" aria-label="扫描结果分类">
     <button

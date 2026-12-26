@@ -18,6 +18,7 @@ import OverviewPulls from "./OverviewPulls.vue";
 import OverviewSessions from "./OverviewSessions.vue";
 import TokenMeter from "./TokenMeter.vue";
 import OverviewTrees from "./OverviewTrees.vue";
+import DecisionPanel from "./DecisionPanel.vue";
 import {
   journal,
   maskFor,
@@ -211,6 +212,11 @@ function refresh() {
   void load("sessions", loadedHub.value);
   if (data.value.pulls) void load("pulls");
 }
+function refreshDecisions(source: Source | "hub" | "pulls_shared") {
+  if (source === "hub") void load("sessions", true);
+  else if (source === "pulls_shared") void load("pulls", false, true);
+  else void load(source);
+}
 function jump(target: Source | "journal", id = "") {
   meterSession.value = null;
   if (target !== "journal" && !sources.includes(target)) return;
@@ -354,9 +360,8 @@ onUnmounted(() => {
     <div class="ws-width">
       <div class="ws-header">
         <div>
-          <h1>Workspace</h1>
+          <h1>工作区总览</h1>
           <p>
-            工作总览 <span>·</span>
             {{
               now.toLocaleDateString("zh-CN", {
                 month: "long",
@@ -404,7 +409,7 @@ onUnmounted(() => {
         <button class="ws-link" @click="jump(view,focusRef)"><ArrowLeft :size="15" />返回{{view==='journal'?'工作记录':labels[view]}}</button>
         <TokenMeter :session="meterSession || undefined" @changed="load('sessions')" />
       </div>
-      <div v-else-if="view === 'journal'" class="ws-grid">
+      <div v-show="meterSession === null && view === 'journal'" class="ws-grid">
         <div class="ws-feed ws-box">
           <div class="ws-row">
             <h2><CalendarDays :size="18" />工作记录</h2>
@@ -494,6 +499,8 @@ onUnmounted(() => {
           </button>
         </div>
         <div class="ws-side">
+          <DecisionPanel class="ws-box ws-preview" :data="data" :failures="errors" :loading="busy"
+            :project="project" @refresh="refreshDecisions" @manage="emit('manage')" />
           <div v-for="s of sources" :key="s" class="ws-box ws-preview">
             <div class="ws-row">
               <button class="ws-title" @click="jump(s)">
@@ -566,7 +573,7 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-      <div v-else class="ws-box ws-detail">
+      <div v-if="meterSession === null && view !== 'journal'" class="ws-box ws-detail">
         <div class="ws-row">
           <button class="ws-link" @click="jump('journal')">
             <ArrowLeft :size="15" />返回工作记录

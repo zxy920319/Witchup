@@ -286,6 +286,64 @@ pub fn effective(dir: &Path, purpose: Use) -> Result<(u32, Saved)> {
     Ok((own.revision, read(dir, Use::Default)?))
 }
 
+// Coordinate registration and settings writes in this desktop process. Never
+// hold this mutex across a model request, user decision or network operation.
+static ACTIVITY: std::sync::Mutex<[usize; 2]> = std::sync::Mutex::new([0; 2]);
+
+struct Activity(usize);
+impl Activity {
+    fn begin(purpose: Use) -> Self {
+        let index = usize::from(matches!(purpose, Use::TicketReview));
+        ACTIVITY.lock().unwrap_or_else(|e| e.into_inner())[index] += 1;
+        Self(index)
+    }
+}
+impl Drop for Activity {
+    fn drop(&mut self) {
+        ACTIVITY.lock().unwrap_or_else(|e| e.into_inner())[self.0] -= 1;
+    }
+}
+
+fn affected(dir: &Path, purpose: Use, active: &[usize; 2]) -> Result<bool> {
+    Ok(match purpose {
+        Use::Default => active[0] > 0 || (active[1] > 0 && read(dir, Use::TicketReview)?.preference.is_none()),
+        Use::Explain => active[0] > 0,
+        // A space or workspace analysis can explicitly select the review profile.
+        Use::TicketReview => active[1] > 0 || active[0] > 0,
+    })
+}
+
+pub fn change_impact(dir: &Path, purpose: Use) -> Result<bool> {
+    let active = ACTIVITY.lock().map_err(|_| "activity unavailable")?;
+    affected(dir, purpose, &active)
+}
+
+pub fn update_reviewed(
+    dir: &Path,
+    purpose: Use,
+    expected: u32,
+    preference: Option<Preference>,
+    acknowledged: bool,
+) -> Result<Option<Saved>> {
+    let active = ACTIVITY.lock().map_err(|_| "activity unavailable")?;
+    if !acknowledged && affected(dir, purpose, &active)? {
+        return Ok(None);
+    }
+    update(dir, purpose, expected, preference).map(Some)
+}
+
+#[test]
+fn active_analysis_requires_consent_before_changing_a_revision() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let _job = Activity::begin(Use::Explain);
+    assert!(change_impact(dir.path(), Use::Default)?);
+    assert!(update_reviewed(dir.path(), Use::Default, 0, None, false)?.is_none());
+    assert_eq!(read(dir.path(), Use::Default)?.revision, 0);
+    assert_eq!(update_reviewed(dir.path(), Use::Default, 0, None, true)?.unwrap().revision, 1);
+    assert!(update_reviewed(dir.path(), Use::Default, 0, None, true).is_err());
+    Ok(())
+}
+
 pub fn update(
     dir: &Path,
     purpose: Use,

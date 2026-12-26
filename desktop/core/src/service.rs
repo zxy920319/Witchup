@@ -38,6 +38,9 @@ const ON: &[&str] = &[
     "workspace_hub",
     "workspace_pulls",
     "workspace_pulls_shared",
+    "decision_seen",
+    "decision_later",
+    "decision_restore",
     "token_meter",
 ];
 #[derive(Serialize, Debug)]
@@ -52,6 +55,28 @@ pub fn last(dir: &std::path::Path) -> crate::Result<Option<Snapshot>> {
     Ok(crate::store::control(dir)?.query_row("SELECT id,started,files,bytes FROM scans WHERE status='complete' AND errors=0 AND offline=0 ORDER BY id DESC LIMIT 1",[],|r|Ok(Snapshot{id:r.get(0)?,started:r.get(1)?,files:r.get(2)?,bytes:r.get(3)?})).optional()?)
 }
 impl Service {
+    // Keep preference writes separate from ordinary two-field read frames.
+    pub fn decision_update(&self, raw: &[u8]) -> Option<(String, String)> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Marker {
+            action: String,
+            epoch: u64,
+            token: String,
+        }
+        if !self.online || raw.len() > 4096 {
+            return None;
+        }
+        let m: Marker = serde_json::from_slice(raw).ok()?;
+        (m.epoch == self.epoch
+            && matches!(
+                m.action.as_str(),
+                "decision_seen" | "decision_later" | "decision_restore"
+            )
+            && m.token.len() == 64
+            && m.token.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some((m.action, m.token))
+    }
     /// Sensitive local operations use a separate strict envelope. Never extend
     /// the generic request shape to accept a path or model configuration.
     pub fn meter_query(&self, raw: &[u8]) -> Option<serde_json::Value> {
@@ -119,6 +144,8 @@ impl Service {
     pub fn call(&mut self, raw: &[u8], busy: bool) -> Reply {
         let code = if raw.len() > 4096 {
             "too_large"
+        } else if self.decision_update(raw).is_some() {
+            "ok"
         } else if let Ok(q) = serde_json::from_slice::<Request>(raw) {
             match q.action.as_str() {
                 "health" | "status" | "capabilities" if q.epoch.is_none() => "ok",

@@ -61,7 +61,7 @@ fn template(count: usize, save: bool, detail: &str) -> Vec<u32> {
         100,
         [10, 9, 306, 25],
         0,
-        &format!("{count} 个目录 · {detail}"),
+        &if count == 0 { detail.to_owned() } else { format!("{count} 个目录 · {detail}") },
     );
     item(
         0x80,
@@ -132,9 +132,25 @@ pub(super) fn confirm(
     save: bool,
     detail: &str,
 ) -> Result<bool, String> {
+    display(window, lines(names)?, template(names.len(), save, detail))
+}
+
+pub(super) fn confirm_once(
+    window: &tauri::WebviewWindow,
+    root: &std::path::Path,
+    excluded: &[std::path::PathBuf],
+) -> Result<bool, String> {
+    let path = |p: &std::path::Path| p.to_str().map(str::to_owned).ok_or("目录名称无法完整显示");
+    let mut names = vec![format!("扫描范围    {}", path(root)?)];
+    for p in excluded {
+        names.push(format!("不扫描        {}", path(p)?));
+    }
+    let detail = format!("仅扫描一次 · 1 个目录，排除 {} 个子目录。不会保存到常用目录。", excluded.len());
+    display(window, lines(&names)?, template(0, false, &detail))
+}
+
+fn display(window: &tauri::WebviewWindow, text: Vec<u16>, template: Vec<u32>) -> Result<bool, String> {
     let owner = window.hwnd().map_err(|_| "请重新打开主窗口")?;
-    let text = lines(names)?;
-    let template = template(names.len(), save, detail);
     let response = unsafe {
         DialogBoxIndirectParamW(
             std::ptr::null_mut(),

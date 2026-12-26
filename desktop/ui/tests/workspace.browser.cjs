@@ -4,7 +4,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const assert = require("node:assert/strict");
 (async () => {
-  const b = await chromium.launch({ channel: "msedge", headless: true });
+  const b = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: "msedge" }), headless: true });
   try {
     const p = await b.newPage({
       viewport: { width: 960, height: 700 },
@@ -54,6 +54,7 @@ const assert = require("node:assert/strict");
             head,
             branch,
             usage: {
+              meter: "a".repeat(64), start: time-60, end: time,
               total: 120,
               input: 100,
               cached: 80,
@@ -108,6 +109,18 @@ const assert = require("node:assert/strict");
         },
         invoke: async (op, args) => {
           window.ops.push([op, args]);
+          if (op === "token_meter") {
+            const session = "a".repeat(64), at = new Date(time * 1000).toISOString();
+            const totals = { input:100,cached:80,uncached:20,output:20,reasoning:5,net:40,total:120 };
+            const record = { session, at, model:"gpt-5", total:120 };
+            if (args.request.action === "list") return [record];
+            if (args.request.action !== "read") throw Error("unexpected write");
+            return {session,version:1,complete:true,totals,warnings:[],preview:[],
+              rows:[{...totals,at,model:"gpt-5",id:"one",turn:1,tools:["shell"],failures:0,
+                     issue:"回归验证",category:"测试",manual:true}]};
+          }
+          if (op === "decision_mark") return {seen: true, later:0};
+          if (op === "decision_open") return "pr";
           if (op === "worktree_manager")
             return { rules: [], items: [], history: [], notes: [] };
           if (op !== "workspace_read") return null;
@@ -118,6 +131,11 @@ const assert = require("node:assert/strict");
             login: "example",
             partial: false,
             repoCount: 1,
+            decisions: src === "pulls" ? [{
+              token:"a".repeat(64),expiry:time+3600,source:"pulls",rank:2,
+              reason:"请你评审",seen:false,later:0,
+              targets:[{label:"#42 · 按项目查看最近工作",project,id:"demo"}],
+            }] : [],
             items: items[src],
             events: items[src].map((r) => ({
               id: src,
@@ -154,6 +172,13 @@ const assert = require("node:assert/strict");
         ),
       );
     await click("读取 GitHub");
+    await p.getByText("请你评审").waitFor();
+    assert.equal(await p.locator("[data-decision-count]").innerText(), "1");
+    await click("标为已读");
+    await p.getByText("已读",{exact:true}).waitFor();
+    await p.locator(".decision-link").click();
+    assert.ok(await p.evaluate(()=>window.ops.some(([op])=>op==="decision_open")));
+    assert.equal(await p.locator("[data-decision-count]").innerText(), "1");
     await p.waitForFunction(() =>
       window.ops.some(([op]) => op === "workspace_viewed"),
     );
@@ -162,6 +187,14 @@ const assert = require("node:assert/strict");
     await p.locator(".ws-event").filter({ hasText: "等待答复" }).click();
     await p.getByText("构建验证", { exact: false }).first().waitFor();
     await shot("session");
+    await click("查看问题与轮次");
+    await p.locator(".tm-report").waitFor();
+    assert.ok(await p.evaluate(()=>window.ops.some(([op,q])=>op==="token_meter" && q.request.session==="a".repeat(64))));
+    await p.getByText("回归验证",{exact:false}).first().waitFor();
+    await check();
+    await shot("meter");
+    await click("返回AI 会话");
+    await p.locator(".measure button").waitFor();
     await click("返回工作记录");
     await p.locator(".ws-event").filter({ hasText: "按项目" }).click();
     await p.locator(".pr-title").first().waitFor();
@@ -178,13 +211,17 @@ const assert = require("node:assert/strict");
     await shot("tree");
     for (const width of [720, 960, 1350]) {
       await p.setViewportSize({ width, height: 700 });
-      for (const name of ["最近变化", "AI 会话", "开放 PR", "工作树"]) {
+      for (const name of ["最近变化", "AI 会话", "Token 用量", "开放 PR", "工作树"]) {
         await p.locator(".ws-tabs button").filter({ hasText: name }).click();
         await check();
       }
     }
     await click("空间管理");
-    await p.getByRole("heading", { name: "Workspace 管理" }).waitFor();
+    await p.getByRole("heading", { name: "工作区管理" }).waitFor();
+    await click("工作总览");
+    await p.locator(".ws-tabs").waitFor();
+    await p.evaluate(() => window.dispatchEvent(new Event("wumode-pending")));
+    await p.locator(".trees .tabs [aria-pressed=true]").filter({hasText:"需要你确认"}).waitFor();
     await click("工作总览");
     await p.locator(".ws-tabs").waitFor();
     assert.deepEqual(errors, []);
