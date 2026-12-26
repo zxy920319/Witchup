@@ -17,6 +17,10 @@ fn reference(request: &str, value: &Value) -> Option<String> {
     Some(format!("{digest:x}")[..16].to_owned())
 }
 
+fn bound_id(value: &str) -> bool {
+    uuid(value) && value != "00000000-0000-0000-0000-000000000000"
+}
+
 // Project only the CLI's approved counters and timestamps. A missing field or
 // unsupported CLI is different from a valid but empty journal.
 fn activity_summary(value: &Value) -> Option<Value> {
@@ -144,15 +148,22 @@ impl Binding {
             )?;
             let mut rows = query.query([])?;
             while let Some(row) = rows.next()? {
-                let request = row.get_ref(0)?.as_str()?;
-                let ticket = row.get_ref(1)?.as_str()?;
-                let execution = row.get_ref(2)?.as_str()?;
-                let phase = row.get_ref(3)?.as_str()?;
-                let turn: u32 = row.get(4)?;
-                if ![request, ticket, execution].into_iter().all(uuid) {
+                // Incomplete rows must neither take down other projects' views
+                // nor provide an identity for a Hub or local activity lookup.
+                let (Ok(request), Ok(ticket), Ok(execution), Ok(phase), Ok(turn), Ok(blob)) = (
+                    row.get_ref(0)?.as_str(),
+                    row.get_ref(1)?.as_str(),
+                    row.get_ref(2)?.as_str(),
+                    row.get_ref(3)?.as_str(),
+                    row.get::<_, u32>(4),
+                    row.get_ref(5)?.as_blob(),
+                ) else {
+                    continue;
+                };
+                if ![request, ticket, execution].into_iter().all(bound_id) {
                     continue;
                 }
-                let Ok(info) = history::read(request, row.get_ref(5)?.as_blob()?) else {
+                let Ok(info) = history::read(request, blob) else {
                     continue;
                 };
                 let Ok(owner) = serde_json::from_value::<Binding>(info["binding"].clone()) else {
@@ -201,16 +212,13 @@ impl Binding {
                             && projects.is_some_and(|p| p.contains(&owner.project))
                             && [client, session, &owner.device, &owner.project, &owner.grant]
                                 .into_iter()
-                                .all(|s| {
-                                    uuid(s) && s != "00000000-0000-0000-0000-000000000000"
-                                }) =>
+                                .all(bound_id) =>
                     {
                         let native = info["session"].as_str().filter(|&s| {
                             agent == "codex"
-                                && uuid(s)
+                                && bound_id(s)
                                 && s != client
                                 && s != session
-                                && s != "00000000-0000-0000-0000-000000000000"
                                 && !s.bytes().any(|b| b.is_ascii_uppercase())
                         });
                         Some((
@@ -282,8 +290,9 @@ impl Binding {
                 items.push(item);
             }
         }
+        // A successful secondary lookup cannot vouch for the active project's status.
         Ok(json!({"project":self.project,"items":items,
-            "refreshed":pages.values().any(|(_,page)|page.is_some())}))
+            "refreshed":pages.get(&self.project).is_some_and(|(_,page)|page.is_some())}))
     }
 }
 
@@ -383,8 +392,9 @@ mod tests {
     }
 
     #[test]
-    fn instances_only_query_original_pairing_and_authorized_projects() -> Result<()> {
-        let db = rusqlite::Connection::open_in_memory()?;
+    fn instances_isolate_paired_projects_after_reopen_and_revocation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::store::control(dir.path())?;
         let a = binding()?;
         let b = Binding {
             device: a.device.clone(),
@@ -395,10 +405,16 @@ mod tests {
         let projects = [a.project.clone(), b.project.clone()];
         let natives = [id()?, id()?];
         let mut readers = vec![];
-        for (owner, pair) in [(&a, &pairing), (&b, &pairing), (&b, &other_pair)] {
+        let mut active = vec![];
+        let nil = "00000000-0000-0000-0000-000000000000";
+        for (owner, pair, execution) in [
+            (&a, &pairing, id()?),
+            (&b, &pairing, id()?),
+            (&b, &other_pair, id()?),
+            (&b, &pairing, nil.to_owned()),
+        ] {
             let client = id()?;
             let session = id()?;
-            let execution = id()?;
             let offer = Offer {
                 request: id()?,
                 ticket: id()?,
@@ -415,14 +431,16 @@ mod tests {
                 &json!({
                     "pairing":pair,"binding":owner,"client":client,"hub_session":session,
                     "session":natives[usize::from(owner==&b)],"hooks_disabled":true,
+                    "checkout":"same-private-worktree",
                     "execution":execution,"project":owner.project,"agent":"codex","ticket":offer.ticket,
                 }),
             )?;
             db.execute(
-                "UPDATE mobile_runs SET execution=?,result=? WHERE request=?",
+                "UPDATE mobile_runs SET execution=?,result=?,pid=1,phase='running' WHERE request=?",
                 rusqlite::params![execution, sealed, offer.request],
             )?;
-            if pair == &pairing {
+            if pair == &pairing && execution != nil {
+                active.push(history::Active::new(&offer.request));
                 let page = json!({"items":[{"agent":"codex","device_id":owner.device,
                 "received_at":"2026-01-01T12:00:00Z","expired":false,
                 "bindings":[{"project_id":owner.project,"session_id":session,"tickets":[{
@@ -431,6 +449,11 @@ mod tests {
                 readers.push((owner, client, session, page));
             }
         }
+        db.execute(
+            "INSERT INTO mobile_runs(request,ticket,execution,phase,pid,result)
+             SELECT ?,NULL,execution,phase,pid,result FROM mobile_runs LIMIT 1",
+            [id()?],
+        )?;
         let fetch = |binding: &Binding, client: &str, session: &str| {
             let (_, _, _, page) = readers
                 .iter()
@@ -443,9 +466,34 @@ mod tests {
             Ok(json!({"sequence":1,"last_observed":"2026-01-01T00:00:00Z",
                 "last_receipt":"0001-01-01T00:00:00Z","pending":1,"ignored":native}))
         };
+        let mut before = a.instances_with(&db, &pairing, Some(&projects), fetch, activity)?;
+        for item in before["items"].as_array_mut().unwrap() {
+            assert_eq!(item["phase"], "running");
+            item["phase"] = json!("unknown");
+        }
+        drop(active);
+        drop(db);
+        let db = rusqlite::Connection::open_with_flags(
+            crate::names::db_path(dir.path()),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
         let online = a.instances_with(&db, &pairing, Some(&projects), fetch, activity)?;
+        assert_eq!(online, before);
         assert_eq!(online["items"].as_array().unwrap().len(), 2);
         assert_eq!(online["items"][0]["project"], b.project);
+        assert_eq!(online["items"][1]["project"], a.project);
+        for (row, (_, _, _, page)) in online["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(readers.iter().rev())
+        {
+            assert_eq!(row["phase"], "unknown");
+            let ticket = &page["items"][0]["bindings"][0]["tickets"][0];
+            assert_eq!(row["execution"], ticket["execution_id"]);
+            assert_eq!(row["ticket"], ticket["ticket_id"]);
+        }
+        assert!(!online.to_string().contains("same-private-worktree"));
         assert_eq!(online["items"][0]["activity"]["pending"], 1);
         assert_eq!(online["items"][1]["hooksDisabled"], true);
         for id in &natives {
@@ -471,6 +519,7 @@ mod tests {
             },
             authorized_only,
         )?;
+        assert_eq!(denied["items"], json!([online["items"][1]]));
         assert!(!denied.to_string().contains(&b.project));
         let revoked = a.instances_with(
             &db,
@@ -483,9 +532,23 @@ mod tests {
             authorized_only,
         )?;
         assert_eq!(denied, revoked);
+        let changed = Binding {
+            grant: id()?,
+            ..a.clone()
+        };
+        let replaced = changed.instances_with(&db, &pairing, Some(&projects), fetch, activity)?;
+        assert_eq!(replaced["items"], json!([online["items"][0]]));
+        assert_eq!(replaced["refreshed"], false);
         let local = a.instances(&db, &pairing, None)?;
         assert!(local["items"][0]["activity"].is_null());
         assert!(!local.to_string().contains(&b.project));
+        let switched = b.instances(&db, &pairing, None)?;
+        assert_eq!(switched["items"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            switched["items"][0]["execution"],
+            online["items"][0]["execution"]
+        );
+        assert!(!switched.to_string().contains(&a.project));
         Ok(())
     }
 
