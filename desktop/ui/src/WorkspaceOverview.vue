@@ -50,7 +50,8 @@ const generation = { pulls: 0, sessions: 0, trees: 0 };
 const last = ref<Partial<Record<Source, number>>>({});
 const view = ref<Source | "journal">("journal");
 const meterSession = ref<string | null>(null);
-function showMeter(id = "") {
+function showMeter(id = "", row = "") {
+  if (row) focusRef.value = row;
   meterSession.value = id;
   nextTick(() => { if (root.value) root.value.scrollTop = 0; });
 }
@@ -608,6 +609,7 @@ onUnmounted(() => {
           :focus-ref="focusRef"
           :related="data"
           @jump="jump"
+          @meter="showMeter"
           @board="openBoard"
           @manage="emit('manage', $event)"
           @open="go('workspace_open_pr', { url: $event })"

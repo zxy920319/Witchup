@@ -4,6 +4,14 @@ import { describe, it, expect, vi } from "vitest";
 import OverviewSessions from "../src/OverviewSessions.vue";
 
 const timestamp = 1_780_000_000;
+it("links a measured session to the selected local record only", async () => {
+  const item = {...create(1),usage:{meter:"b".repeat(64),start:timestamp-10,end:timestamp,groups:[{category:"修复",tokens:120}],input:100,output:20,total:120,cached:80,reasoning:5,model:"gpt-5",partial:false}};
+  const w = mount(OverviewSessions,{props:{...props,focusRef:item.ref,data:{scope:"local",items:[item]}}});
+  expect(w.text()).toContain("修复 120");
+  await w.get(".measure button").trigger("click");
+  expect(w.emitted("meter")).toEqual([[item.usage.meter,item.ref]]);
+  w.unmount();
+});
 const create = (i: number) => ({
   ref: "hub/" + i,
   project: i % 2 ? "example/app" : "example/cli",
