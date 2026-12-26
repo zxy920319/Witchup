@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StorageReview, { type StorageReport } from "./StorageReview.vue";
 import ProjectInsights, { type Project } from "./ProjectInsights.vue";
 import Feedback from "./Feedback.vue";
 import StatusToast from "./StatusToast.vue";
@@ -7,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
 const emit = defineEmits<{ overview: [] }>();
 type Item = {
+  external?: boolean;
   cache?: boolean;
   origin?: { task: string; lease: number; ended: number };
   kind?: string;
@@ -35,6 +37,8 @@ type Item = {
     shared?: number;
     retained?: number;
     selectedFiles?: number;
+    idleUnits?: number;
+    busyUnits?: number;
     local: number;
     localBytes: number;
     localTypes: Record<string, number>;
@@ -44,6 +48,14 @@ type Item = {
   };
 };
 type RecordRow = {
+  retried?: boolean;
+  drive?: string;
+  freeBefore?: number;
+  freeAfter?: number;
+  pathAfter?: boolean;
+  registeredBefore?: boolean;
+  registeredAfter?: boolean;
+  failed?: boolean;
   skipped?: boolean;
   reason?: string;
   task?: string;
@@ -73,6 +85,7 @@ type Budget = {
   limits?: { cap: number; reserve: number; hours: number; automatic: boolean };
 };
 type Panel = {
+  storage?: StorageReport;
   projects?: Project[];
   budgets?: Budget[];
   scheduled?: boolean;
@@ -81,6 +94,7 @@ type Panel = {
   outcome?: {
     removed: number;
     bytes: number;
+    failures?: { path: string; reason: string }[];
     skips: { path: string; reason: string }[];
   };
   summary?: {
@@ -104,6 +118,7 @@ type Answer = {
 };
 type ConfirmationAction = "remove" | "outputs" | "discard" | "clean";
 type ConfirmationItem = {
+  external?: boolean;
   path: string;
   branch?: string;
   target?: string;
@@ -246,6 +261,8 @@ function cacheInfo(r: Item) {
   const f = r.facts;
   if (f?.singleBytes == null) return "空间未核实，已保留";
   return [
+    f.idleUnits != null ? "闲置单元 " + f.idleUnits + " 个" : "",
+    f.busyUnits ? "占用中 " + f.busyUnits + " 个，已跳过" : "",
     "逻辑大小 " + format(f.bytes),
     "单链接占用 " + format(f.singleBytes),
     "共享链接 " + f.shared + " 项",
@@ -264,14 +281,14 @@ const folders = computed(() =>
   ),
 );
 const breakdown = computed(() =>
-  ["Git 工作树", "临时项目副本", "开发缓存"].map((label, i) => {
+  ["Git 工作树", "临时项目副本", "开发缓存", "外部检出"].map((label, i) => {
     const rows = eligible.value.filter(
       (r) =>
         r.eligible &&
         !r.protected &&
         (i === 0
-          ? !r.kind
-          : i === 1
+          ? !r.kind && !r.external
+          : i === 3 ? r.external : i === 1
             ? r.kind === "临时项目副本"
             : r.kind && r.kind !== "临时项目副本"),
     );
@@ -294,6 +311,33 @@ const eligible = computed(() =>
       !r.registration,
   ),
 );
+const localRows = computed(() => eligible.value.filter(r => !r.external));
+const stale = computed(() => data.value.items.filter(r => r.registration && r.reason === "失效登记"));
+const helpers = computed(() => (data.value.projects ?? []).flatMap(g =>
+  g.trees.filter(t => t.state === "未登记辅助目录").map(t => t.path)));
+function volumeEstimates(rows: ConfirmationItem[]) {
+  const values = new Map<string, number>();
+  for (const r of rows) {
+    const drive = r.path.slice(0, 2).toUpperCase();
+    values.set(drive, (values.get(drive) ?? 0) + (r.estimate ?? r.bytes ?? 0));
+  }
+  return [...values].map(([drive, n]) => drive + " " + format(n)).join(" · ");
+}
+function volumeResults(rows: RecordRow[]) {
+  // History is newest first. Show the outer observations per drive so that
+  // concurrent writes and skipped items are not added as reclaimed bytes.
+  const drives = new Map<string, { before?: number; after?: number }>();
+  for (const row of rows) {
+    if (!row.drive || row.skipped) continue;
+    if (!drives.has(row.drive)) drives.set(row.drive, { after: row.freeAfter });
+    drives.get(row.drive)!.before = row.freeBefore;
+  }
+  return [...drives].map(([drive, {before, after}]) => {
+    if (before == null || after == null) return drive + " · 未测量";
+    return drive + " 可用空间 " + format(before) + " → " + format(after) + " · 净变化 " +
+      (after < before ? "−" : "+") + format(Math.abs(after - before));
+  });
+}
 const gib = 1024 ** 3;
 const budgetId = ref("");
 const budget = computed(() => data.value.budgets?.find((b) => b.id === budgetId.value) || data.value.budgets?.[0]);
@@ -337,7 +381,7 @@ const total = (rows: RecordRow[]) =>
 const batches = computed(() => {
   const map = new Map<string, RecordRow[]>();
   data.value.history.forEach((r, i) => {
-    if (r.pending) return;
+    if (r.pending && !r.failed) return;
     const id = r.task || "legacy-" + i;
     const list = map.get(id) || [];
     list.push(r);
@@ -347,7 +391,9 @@ const batches = computed(() => {
     id,
     rows,
     first: rows[0],
-    ok: rows.filter((r) => !r.skipped),
+    ok: rows.filter((r) => !r.skipped && !r.pending),
+    errors: rows.filter(r => r.failed),
+    volumes: volumeResults(rows),
     fail: rows.filter((r) => r.skipped),
   }));
 });
@@ -375,7 +421,7 @@ const mode = computed(() =>
     : "已关闭",
 );
 const monthly = computed(() =>
-  ["Git 工作树", "临时项目副本", "开发缓存"].map((label, i) => {
+  ["Git 工作树", "临时项目副本", "开发缓存", "外部检出"].map((label, i) => {
     const rows = recent.value.filter((r) =>
       !r.kind ? i === 0 : r.kind === "临时项目副本" ? i === 1 : i === 2,
     );
@@ -569,7 +615,7 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
   if (action === "clean" || action === "discard") {
     progress.value = null;
     const o = result.outcome;
-    if (o?.skips.length) noticeTone.value = "warning";
+    if (o?.skips.length || o?.failures?.length) noticeTone.value = "warning";
     if (o) checked.value = checked.value.filter((id) => !values.includes(id));
     if (o)
       notice.value =
@@ -579,7 +625,7 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
         format(o.bytes) +
         "，跳过 " +
         o.skips.length +
-        " 个。";
+        " 个" + (o.failures?.length ? "，失败 " + o.failures.length + " 个，请核对回收记录" : "") + "。";
   }
   if (action === "remove")
     notice.value = "已永久删除所选目录；分支和远端仓库仍然保留。";
@@ -1023,6 +1069,10 @@ onMounted(() => {
         刷新列表
       </button>
     </Feedback>
+    <details v-if="data.outcome?.failures?.length" open class="log">
+      <summary>清理未完成，请核对回收记录</summary>
+      <p v-for="r in data.outcome.failures" :key="r.path">{{ r.path }} · {{ r.reason }}</p>
+    </details>
     <details v-if="data.outcome?.skips.length" class="log">
       <summary>查看跳过原因</summary>
       <p v-for="r in data.outcome.skips" :key="r.path">
@@ -1473,6 +1523,17 @@ onMounted(() => {
 
       <!-- 可以清理 -->
       <template v-else-if="tab === '可以清理'">
+        <details v-if="stale.length" class="cache-budget">
+          <summary>失效登记预览 · {{ stale.length }} 条</summary>
+          <p>原检出目录缺失，可能已迁移。下列登记不参与文件删除，不修剪分支。</p>
+          <p v-for="r in stale" :key="r.token">{{ r.repo }} · {{ r.branch }} → {{ r.path }}</p>
+        </details>
+        <details v-if="helpers.length" class="cache-budget">
+          <summary>未登记辅助目录 · {{ helpers.length }} 个</summary>
+          <p>没有 Git 检出登记。只单列能核实的缓存或临时副本，不整目录删除。</p>
+          <p v-for="path in helpers" :key="path">{{ path }}</p>
+        </details>
+        <StorageReview v-if="data.storage" :report="data.storage" :format="format" />
         <details v-if="budget" class="cache-budget">
           <summary>缓存预算与试算<span v-if="alerts"> · {{ alerts }} 个项目触发提醒</span></summary>
           <form @submit.prevent="saveBudget">
@@ -1506,21 +1567,22 @@ onMounted(() => {
           </form>
         </details>
         <p v-if="eligible.some((r) => r.cache)" class="section-hint">
-          勾选要清理的缓存。清理后首次构建可能更慢。
+          手动清理 Rust 闲置单元无需等满 24 小时。清理后首次构建可能更慢。
         </p>
         <div v-if="eligible.length" class="line cleanbar">
           <label
             ><input
               type="checkbox"
               aria-label="全选可清理目录"
-              :checked="chosen.length === eligible.length"
+              :disabled="!localRows.length"
+              :checked="localRows.length > 0 && localRows.every(r => checked.includes(r.token))"
               :indeterminate="
-                chosen.length > 0 && chosen.length < eligible.length
+                localRows.some(r => checked.includes(r.token)) && !localRows.every(r => checked.includes(r.token))
               "
               @change="
-                checkRows(eligible, ($event.target as HTMLInputElement).checked)
+                checkRows(localRows, ($event.target as HTMLInputElement).checked)
               "
-            />全选</label
+            />全选{{ localRows.length !== eligible.length ? "（不含外部检出）" : "" }}</label
           >
           <strong>已选 {{ chosen.length }} 项 · {{ sum(chosen) }}</strong>
           <button
@@ -1573,7 +1635,7 @@ onMounted(() => {
                 <strong
                   >{{ r.cache ? r.branch : short(r.path) }}<small>{{ r.path }}</small
                   ><small>{{
-                    r.kind
+                    r.kind || r.external
                       ? r.reason
                       : r.branch + " → " + r.target + " · 已确认合并满 24 小时"
                   }}</small><small v-if="r.cache">{{ cacheInfo(r) }}</small>
@@ -1724,8 +1786,11 @@ onMounted(() => {
                     : "历史清理"
               }}
               · {{ g.ok.length }} 个已清理 · {{ g.fail.length }} 个跳过
+              <template v-if="g.errors.length"> · {{ g.errors.length }} 个失败</template>
               <b class="amount">{{ total(g.ok) }}</b>
             </summary>
+            <p v-for="line in g.volumes" :key="line">{{ line }}</p>
+            <p v-for="r in g.errors" :key="r.path">{{ r.path }} · 失败 · {{ r.reason }} · {{ r.reconciliation }}</p>
             <p v-for="r in g.fail" :key="r.path">
               {{ r.path }} · 跳过 · {{ r.reason }}
             </p>
@@ -1734,6 +1799,11 @@ onMounted(() => {
               <p>
                 {{ new Date(r.time * 1000).toLocaleString() }} · {{ r.repo }}
                 <template v-if="r.target"> · 已合入 {{ r.target }}</template>
+                <template v-if="r.retried"> · 自动复核后清理</template>
+              </p>
+              <p v-if="r.pathAfter != null">
+                目录 {{ r.pathAfter ? "保留" : "已移除" }}
+                <template v-if="r.registeredBefore"> · Git 登记{{ r.registeredAfter === false ? "已移除" : "待核对" }}</template>
               </p>
               <p v-if="r.kind">{{ r.kind }} · {{ r.branchReason }}</p>
               <p v-else>
@@ -1949,6 +2019,7 @@ onMounted(() => {
             >
               <div class="confirm-item-head">
                 <strong>{{ short(item.path) }}</strong>
+                <span v-if="item.external" class="confirm-kind">外部检出 · 保留分支</span>
                 <span v-if="item.kind" class="confirm-kind">{{
                   item.kind
                 }}</span>
@@ -1990,6 +2061,9 @@ onMounted(() => {
             >
               · 合计 {{ format(confirmation.totalBytes) }}</template
             >
+          </p>
+          <p v-if="confirmation.action === 'clean'" class="confirm-total">
+            预计释放 · {{ volumeEstimates(confirmation.items) }}
           </p>
           <div class="confirm-outcomes">
             <div>

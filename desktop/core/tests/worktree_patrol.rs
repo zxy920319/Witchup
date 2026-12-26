@@ -1353,7 +1353,7 @@ fn workspace_rust_registration_conflict_and_busy_profile() {
 }
 
 #[test]
-fn workspace_rust_fresh_and_changed_files_never_selected() {
+fn workspace_rust_recent_requires_manual_selection_and_unknown_is_retained() {
     use patrol::review::*;
     let (_tmp, p, _, state) = fixture();
     let (session, unit) = rust_sample(&p.repo);
@@ -1365,15 +1365,73 @@ fn workspace_rust_fresh_and_changed_files_never_selected() {
     let snapshot = panel(&state).unwrap();
     let rows = snapshot["items"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter()
-            .all(|r| r["eligible"] == false && r["facts"]["estimate"] == 0)
-    );
-    assert!(
-        rows.iter()
-            .any(|r| r["reason"].as_str().unwrap().contains("24"))
-    );
+    let recent = rows
+        .iter()
+        .find(|r| r["branch"] == "Rust 增量缓存")
+        .unwrap();
+    let unknown = rows
+        .iter()
+        .find(|r| r["branch"] == "Rust 构建输出")
+        .unwrap();
+    assert!(recent["eligible"] == true && recent["manualOnly"] == true);
+    assert!(unknown["eligible"] == false && unknown["facts"]["estimate"] == 0);
+    assert!(patrol::cleanup_task(false, || workspace::selected(&state, recent, &|| true)).is_err());
     assert!(file.exists() && unit.join("out/other.exe").exists());
+    patrol::cleanup_task(true, || workspace::selected(&state, recent, &|| true)).unwrap();
+    assert!(!file.exists() && unit.join("out/other.exe").exists());
+}
+
+#[test]
+fn rust_manual_filters_busy_units_and_retries_only_index_refresh() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    let (session, _) = rust_sample(&p.repo);
+    let sibling = session.with_file_name("s-hpeuinmc5a-0oqubht-4czrsec0waezcbib13qjjwefy");
+    fs::create_dir(&sibling).unwrap();
+    for file in ["dep-graph.bin", "query-cache.bin", "work-products.bin"] {
+        fs::copy(session.join(file), sibling.join(file)).unwrap();
+    }
+    let busy = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(sibling.join("query-cache.bin"))
+        .unwrap();
+    let scan = || {
+        workspace::scan(&state, std::slice::from_ref(&p.repo), false, || true).unwrap();
+        panel(&state).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["branch"] == "Rust 增量缓存")
+            .unwrap()
+            .clone()
+    };
+    let row = scan();
+    assert_eq!(row["facts"]["busyUnits"], 1, "{row}");
+    assert_eq!(row["facts"]["idleUnits"], 1);
+    assert_eq!(row["facts"]["selectedFiles"], 3);
+    let apply = |row: &serde_json::Value| {
+        patrol::cleanup_task(true, || workspace::selected(&state, row, &|| true))
+    };
+    let index = p.repo.join(".git/index");
+    let copy = index.with_file_name("index-copy");
+    fs::copy(&index, &copy).unwrap();
+    fs::rename(copy, index).unwrap();
+    let mut stale = row.clone();
+    stale["token"] = serde_json::json!("unconfirmed");
+    assert!(apply(&stale).is_err());
+    apply(&row).unwrap();
+    assert!(apply(&row).is_err());
+    assert!(!session.join("query-cache.bin").exists());
+    assert!(sibling.join("query-cache.bin").exists());
+    let history = patrol::history(&state).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["retried"], true);
+    drop(busy);
+    let new = scan();
+    fs::write(sibling.join("query-cache.bin"), b"changed").unwrap();
+    assert!(apply(&new).is_err());
+    assert!(sibling.join("dep-graph.bin").exists());
 }
 
 #[test]
@@ -1403,7 +1461,7 @@ fn workspace_rust_real_build_roundtrip() {
         );
     };
     build();
-    old_workspace(&repo.join("target"));
+    // Exercise the just-built project without aging it artificially.
     workspace::scan(&state, std::slice::from_ref(repo), false, || true).unwrap();
     let snap = panel(&state).unwrap();
     let rows = snap["items"].as_array().unwrap();
@@ -1413,7 +1471,8 @@ fn workspace_rust_real_build_roundtrip() {
         "{snap}"
     );
     for row in rows.iter().filter(|r| r["eligible"] == true) {
-        workspace::selected(&state, row, &|| true).unwrap();
+        assert_eq!(row["manualOnly"], true);
+        patrol::cleanup_task(true, || workspace::selected(&state, row, &|| true)).unwrap();
     }
     let src = repo.join("src/lib.rs");
     let unchanged = fs::read(&src).unwrap();
@@ -1711,4 +1770,228 @@ fn workspace_project_sample_reports_process_without_control() {
     assert_eq!(row["shared"], false);
     assert_eq!(snapshot["project"], group["id"]);
     assert!(patrol::activity(&state).unwrap().is_empty());
+}
+
+#[test]
+fn workspace_volume_review_and_explicit_cache_selection() {
+    use patrol::review::*;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
+    let (_tmp, p, _, state) = fixture();
+    let repo = &p.repo;
+    let write = |rel: &str| {
+        let path = repo.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, [7u8; 8192]).unwrap();
+        path
+    };
+    let web = repo.join("ui/.next/cache/webpack");
+    let packed = write("ui/.next/cache/webpack/client/index.pack");
+    write("ui/package.json");
+    write("ui/package-lock.json");
+    write("game/ProjectSettings/ProjectVersion.txt");
+    write("game/Packages/packages-lock.json");
+    write("game/Library/ShaderCache/0123456789abcdef.bin");
+    write(".triton/cache/0123456789abcdef0123456789abcdef/__grp__kernel.json");
+    write(".triton/cache/0123456789abcdef0123456789abcdef/kernel.ptx");
+    for path in [
+        "game/Library/ShaderCache",
+        ".triton/cache",
+        "ui/.next/cache/webpack",
+    ] {
+        old_workspace(&repo.join(path))
+    }
+    for path in [
+        "src-tauri/target/release/bundle/setup.msi",
+        "win-unpacked/resources/app.asar",
+        "test-results/result.png",
+        "docker_data.vhdx",
+        "models/a.gguf",
+        "cache.zip",
+        ".pytest_cache/CACHEDIR.TAG",
+        ".pytest_cache/config.pem",
+        ".pytest_cache/fix.patch",
+        ".pytest_cache/data.sqlite",
+    ] {
+        write(path);
+    }
+    old_workspace(&repo.join(".pytest_cache"));
+    let sparse = repo.join("disk.vhdx");
+    let f = File::create(&sparse).unwrap();
+    let mut returned = 0;
+    assert_ne!(
+        unsafe {
+            DeviceIoControl(
+                f.as_raw_handle(),
+                FSCTL_SET_SPARSE,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        },
+        0
+    );
+    f.set_len(1 << 30).unwrap();
+    drop(f);
+    fs::hard_link(repo.join("cache.zip"), repo.join("copy.zip")).unwrap();
+    let roots = [repo.clone(), repo.join("ui"), repo.clone()];
+    let scan = |execute| workspace::scan(&state, &roots, execute, || true).unwrap();
+    scan(true);
+    assert!(packed.exists());
+    let v = panel(&state).unwrap();
+    let volume = &v["storage"]["volumes"][0];
+    let kinds = &volume["categories"];
+    assert_eq!(kinds["已有归档"]["files"], 2);
+    assert_eq!(kinds["已有归档"]["logical"], 16384);
+    assert_eq!(kinds["已有归档"]["allocated"], 8192);
+    assert_eq!(volume["shared"], 8192);
+    assert_eq!(kinds["虚拟磁盘 · 单独审查"]["logical"], 1 << 30);
+    assert!(kinds["虚拟磁盘 · 单独审查"]["allocated"].as_u64().unwrap() < 1 << 30);
+    for kind in [
+        "Webpack 构建缓存",
+        "Unity 着色器缓存",
+        "Triton 编译缓存",
+        "Tauri 安装包与发布产物",
+        "Electron 安装包与发布产物",
+        "测试证据与镜像",
+        "容器存储 · 单独审查",
+        "模型与运行时文件",
+        "补丁",
+        "数据库",
+        "密钥与凭据",
+    ] {
+        assert!(kinds[kind]["files"].is_number(), "{kind} {v}");
+    }
+    assert_eq!(volume["estimate"], 4 * 8192, "{v}");
+    assert!(workspace::scan(&state, &roots, false, || false).is_err());
+    assert_eq!(panel(&state).unwrap()["storage"], v["storage"]);
+    let row = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "Webpack 构建缓存")
+        .unwrap();
+    write("ui/.next/cache/webpack/local.patch");
+    assert!(workspace::selected(&state, row, &|| true).is_err());
+    assert!(packed.exists());
+    fs::remove_file(web.join("local.patch")).unwrap();
+    old_workspace(&web);
+    scan(false);
+    let list = panel(&state).unwrap();
+    let row = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "Webpack 构建缓存")
+        .unwrap();
+    workspace::selected(&state, row, &|| true).unwrap();
+    assert!(!web.exists() && sparse.exists() && repo.join(".pytest_cache/config.pem").exists());
+    assert!(repo.join("game/Library/ShaderCache").exists());
+}
+
+#[test]
+fn separate_checkout_requires_explicit_selection_and_preserves_branch() {
+    use patrol::review::*;
+    let (tmp, p, tree, state) = fixture();
+    let second = tmp.path().join("external");
+    fs::create_dir(&second).unwrap();
+    git(
+        &p.repo,
+        &["worktree", "move", "../work tree", "../external/tree"],
+    );
+    assert!(!tree.exists());
+    let path = second.join("tree");
+    let file = path.join("asset.blend");
+    let roots = [p.repo.clone(), second.canonicalize().unwrap()];
+    let scan = || {
+        age(&path);
+        age(&p.repo.join(".git/worktrees"));
+        patrol::run_scoped(&state, &p, &p.repo, true, None, &roots, true, || true).unwrap();
+        panel(&state).unwrap()["items"][0].clone()
+    };
+    let unmerged = scan();
+    assert!(unmerged["eligible"] != true && file.exists());
+    git(&p.repo, &["merge", "--ff-only", "models"]);
+    let first = scan();
+    assert_eq!(first["eligible"], true, "{first}");
+    assert!(path.exists());
+    let execute = |v: &serde_json::Value| {
+        patrol::cleanup_task(true, || {
+            patrol::selected_external(&state, &p, &p.repo, &second, v, || true)
+        })
+    };
+    fs::write(&file, "different").unwrap();
+    assert!(execute(&first).is_err());
+    assert_ne!(scan()["eligible"], true);
+    git(&path, &["add", "asset.blend"]);
+    assert_ne!(scan()["eligible"], true);
+    git(&path, &["restore", "--staged", "--worktree", "asset.blend"]);
+    fs::write(path.join("only.txt"), "unique").unwrap();
+    assert_ne!(scan()["eligible"], true);
+    fs::remove_file(path.join("only.txt")).unwrap();
+    fs::write(p.repo.join(".git/info/exclude"), "*.pem\n").unwrap();
+    fs::write(path.join("private.pem"), "fixture").unwrap();
+    assert_ne!(scan()["eligible"], true);
+    assert!(path.join("private.pem").exists());
+    fs::remove_file(path.join("private.pem")).unwrap();
+    let row = scan();
+    assert_eq!(row["eligible"], true, "{row}");
+    assert!(patrol::selected_external(&state, &p, &p.repo, &path, &row, || true).is_err());
+    assert!(patrol::selected_external(&state, &p, &p.repo, &second, &row, || false).is_err());
+    assert!(file.exists() && patrol::history(&state).unwrap().is_empty());
+    execute(&row).unwrap();
+    assert!(!path.exists());
+    assert_eq!(
+        git(&p.repo, &["rev-parse", "models"]),
+        git(&p.repo, &["rev-parse", "main"])
+    );
+    let history = patrol::history(&state).unwrap();
+    let audit = &history[0];
+    assert_eq!(audit["pathAfter"], false);
+    assert_eq!(audit["registeredAfter"], false);
+    assert_eq!(audit["branchDeleted"], false);
+    assert_eq!(
+        audit["freed"],
+        audit["freeAfter"].as_i64().unwrap() - audit["freeBefore"].as_i64().unwrap()
+    );
+    assert!(execute(&row).is_err());
+    assert_eq!(patrol::history(&state).unwrap().len(), 1);
+}
+
+#[test]
+fn partial_manual_batch_records_failure_instead_of_skip() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    let dir = p.repo.join(".pytest_cache");
+    fs::create_dir(&dir).unwrap();
+    for f in ["CACHEDIR.TAG", "data"] {
+        fs::write(dir.join(f), "synthetic").unwrap()
+    }
+    old_workspace(&dir);
+    workspace::scan(&state, std::slice::from_ref(&p.repo), false, || true).unwrap();
+    let row = &panel(&state).unwrap()["items"][0];
+    patrol::cleanup_task(true, || {
+        let error = workspace::selected(&state, row, &|| fs::read_dir(&dir).unwrap().count() == 2)
+            .unwrap_err();
+        assert!(
+            patrol::selection_error(&state, row["path"].as_str().unwrap(), &error.to_string())
+                .unwrap()
+        );
+        assert!(!patrol::selection_error(&state, "unselected", "未通过核验").unwrap());
+    });
+    let log = patrol::activity(&state).unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0]["skipped"], true);
+    assert_eq!(log[1]["failed"], true);
+    assert_eq!(log[1]["pending"], true);
+    assert!(
+        log[1]["reconciliation"]
+            .as_str()
+            .unwrap()
+            .contains("部分清理")
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 }

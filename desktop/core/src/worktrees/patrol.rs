@@ -302,6 +302,7 @@ fn inspect_idle(
     Ok(total)
 }
 
+const DOCKER_UNKNOWN: &str = "Docker 挂载状态未知";
 fn resources(state: &Path, dir: &Path, live: &impl Fn() -> bool) -> R<()> {
     if !live() {
         return Err("已暂停".into());
@@ -314,7 +315,7 @@ fn resources(state: &Path, dir: &Path, live: &impl Fn() -> bool) -> R<()> {
     {
         return Err(reason);
     }
-    if crate::tools::docker::checkout_mounted(dir, live).map_err(|_| "Docker 挂载状态未知")? {
+    if crate::tools::docker::checkout_mounted(dir, live).map_err(|_| DOCKER_UNKNOWN)? {
         return Err("Docker 容器仍在挂载工作树".into());
     }
     Ok(())
@@ -344,6 +345,9 @@ pub fn cleanup_task<T>(manual: bool, f: impl FnOnce() -> T) -> T {
     let _guard = Restore(TASK.replace(Some((id, manual))));
     journal::batch(f)
 }
+fn manual_task() -> bool {
+    TASK.with_borrow(|t| t.as_ref().is_some_and(|(_, manual)| *manual))
+}
 fn tag(entry: &mut Value) {
     TASK.with_borrow(|t| {
         if let Some((id, manual)) = t {
@@ -351,6 +355,13 @@ fn tag(entry: &mut Value) {
             entry["manual"] = json!(manual);
         }
     });
+}
+pub fn selection_error(state: &Path, path: &str, reason: &str) -> crate::Result<bool> {
+    if journal::record_failure(state, Path::new(path), reason)? {
+        return Ok(true);
+    }
+    skipped(state, path, reason)?;
+    Ok(false)
 }
 pub fn skipped(state: &Path, path: &str, reason: &str) -> crate::Result<()> {
     let mut entry = json!({"path":path,"skipped":true,"reason":reason,"time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs(),"bytes":0});
@@ -468,6 +479,8 @@ fn candidate(
     state: &Path,
     p: &Policy,
     scope: &Path,
+    repo_scope: &Path,
+    keep_branch: bool,
     prior: &Value,
     scan: &Value,
     row: &Value,
@@ -562,6 +575,9 @@ fn candidate(
         let local_files = git(&dir, &["ls-files", "--others", "-z"])?;
         for raw in local_files.split_terminator('\0') {
             let rel = Path::new(raw);
+            if let Some(kind) = review::workspace::storage::review_kind(rel) {
+                return Err(format!("忽略文件包含{kind}，需单独审查"));
+            }
             if row["outputs"].as_array().is_some_and(|a| {
                 a.iter()
                     .any(|v| v.as_str().is_some_and(|s| rel.starts_with(s)))
@@ -576,7 +592,7 @@ fn candidate(
             }
         }
     }
-    p.validate(scope)?;
+    p.validate(repo_scope)?;
     if !valid_target(p, row["branch"].as_str().ok_or("分支未知")?)? {
         return Err("集成分支已变化".into());
     }
@@ -637,6 +653,11 @@ fn candidate(
             .any(|r| field(r, "worktree ") == Some(raw))
     {
         return Err("操作后核验未通过，请检查 Git".into());
+    }
+    if keep_branch {
+        entry["branchReason"] = json!("按勾选清理，保留分支");
+        fence.finish(state, entry)?;
+        return Ok((size, "已保留本地分支".into()));
     }
     let outcome = match remove_local_branch(p, branch, head, tip, live, &fence, state) {
         Ok(()) => {
@@ -705,6 +726,104 @@ pub fn run_scoped(
     journal::batch(|| run_inner(state, p, scope, execute, pin, roots, assess, live, None))
 }
 
+// A linked checkout on a second saved root has two independent grants.
+// Keep the original root for the repository and restrict the second to
+// this exact checkout. No cross-root candidate is ever executed by patrol.
+fn external_candidate(
+    state: &Path,
+    p: &Policy,
+    repo_scope: &Path,
+    scope: &Path,
+    raw: &str,
+    selected: Option<&Value>,
+    live: &impl Fn() -> bool,
+) -> R<Value> {
+    p.validate(repo_scope)?;
+    let dir = checked_dir(Path::new(raw))?;
+    let root = checked_dir(scope)?;
+    if dir == root
+        || !dir.starts_with(&root)
+        || dir.starts_with(checked_dir(repo_scope)?)
+        || p.repo.starts_with(&dir)
+    {
+        return Err("外部检出不在独立授权范围内".into());
+    }
+    let scan = preview(&p.repo, &p.target, &root, Value::Null)?;
+    let row = scan["rows"]
+        .as_array()
+        .and_then(|a| a.iter().skip(1).find(|r| r["path"] == raw))
+        .ok_or("登记已变化")?;
+    if row["modified"].as_u64().unwrap_or_default() > 0 {
+        return Err("有本地修改、暂存区变化或未跟踪文件".into());
+    }
+    if row["ignored"].as_u64().unwrap_or_default() > 0 {
+        return Err("含忽略文件，需单独审查".into());
+    }
+    if row["reason"] != "git-candidate" || row["modified"] != 0 || row["ignored"] != 0 {
+        return Err(why(row["reason"].as_str().unwrap_or("")).into());
+    }
+    git(
+        &p.repo,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            row["head"].as_str().ok_or("提交未知")?,
+            scan["tip"].as_str().ok_or("目标未知")?,
+        ],
+    )?;
+    let mut item = review::describe(&p.repo, &p.target, row, "可回收").ok_or("无法核验检出")?;
+    item["external"] = json!(true);
+    item["reason"] = json!("外部检出，已核验两处常用目录，仅手动清理");
+    if item["eligible"] != true
+        || item["active"] == true
+        || selected.is_some_and(|s| {
+            s["token"] != item["token"] || s["key"] != item["key"] || s["external"] != true
+        })
+    {
+        return Err("外部检出已变化或正在使用".into());
+    }
+    candidate(
+        None,
+        state,
+        p,
+        &root,
+        repo_scope,
+        true,
+        &Value::Null,
+        &scan,
+        row,
+        Duration::from_secs(600),
+        selected.is_some(),
+        live,
+    )?;
+    Ok(item)
+}
+pub fn selected_external(
+    state: &Path,
+    p: &Policy,
+    repo_scope: &Path,
+    scope: &Path,
+    item: &Value,
+    live: impl Fn() -> bool,
+) -> crate::Result<()> {
+    if item["eligible"] != true || item["pending"] == true || item["external"] != true {
+        return Err("未选择外部检出".into());
+    }
+    let current = review::current(state, item["token"].as_str().ok_or("快照已变化")?)?;
+    if current["external"] != true || current["eligible"] != true {
+        return Err("外部检出已保留或保护".into());
+    }
+    external_candidate(
+        state,
+        p,
+        repo_scope,
+        scope,
+        item["path"].as_str().ok_or("缺少路径")?,
+        Some(item),
+        &live,
+    )?;
+    Ok(())
+}
 // One saved token only. Re-use the patrol's current policy, alternate bases,
 // delivery checks and branch safeguards without refreshing unrelated rows.
 pub fn selected_git(
@@ -780,12 +899,26 @@ fn run_inner(
         if !live() {
             return Err("已暂停".into());
         }
-        // A separate saved root permits inspection only. Never widen the
-        // removal boundary (in particular, never delete a saved root itself).
+        // Inspect both saved scopes, but leave execution to an explicit selection.
         if original["reason"] == "outside-scope"
             && let Some(raw) = original["path"].as_str()
-            && let Some(item) = review::separate(p, original, raw, roots)
+            && let Some(mut item) = review::separate(p, original, raw, roots)
         {
+            item["external"] = json!(true);
+            item["pending"] = json!(false);
+            if assess
+                && !roots
+                    .iter()
+                    .any(|r| review::norm(r).starts_with(review::norm(Path::new(raw))))
+                && let Some(other) = roots
+                    .iter()
+                    .find(|r| review::norm(Path::new(raw)).starts_with(review::norm(r)))
+            {
+                match external_candidate(state, p, scope, other, raw, None, &live) {
+                    Ok(verified) => item = verified,
+                    Err(why) => item["reason"] = json!(format!("另一个常用目录 · {why}")),
+                }
+            }
             notes.push(format!(
                 "{} · {}",
                 item["branch"].as_str().unwrap_or("?"),
@@ -847,6 +980,8 @@ fn run_inner(
                 state,
                 p,
                 scope,
+                scope,
+                true,
                 &prior,
                 scan,
                 row,
@@ -869,6 +1004,8 @@ fn run_inner(
                 state,
                 p,
                 scope,
+                scope,
+                false,
                 &prior,
                 scan,
                 row,

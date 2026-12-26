@@ -1,0 +1,134 @@
+<script setup lang="ts">
+type Category = {
+  files: number;
+  logical: number;
+  allocated: number;
+  shared: number;
+  example: string;
+};
+type Volume = {
+  drive: string;
+  logical: number;
+  allocated: number;
+  shared: number;
+  estimate: number;
+  categories: Record<string, Category>;
+};
+export type StorageReport = {
+  time: number;
+  partial: boolean;
+  volumes: Volume[];
+};
+defineProps<{ report: StorageReport; format: (n: number) => string }>();
+const sorted = (v: Volume) =>
+  Object.entries(v.categories).sort((a, b) => b[1].allocated - a[1].allocated);
+</script>
+
+<template>
+  <details v-if="report.volumes.length" class="storage-review">
+    <summary>
+      按卷查看占用与可释放空间 <span>{{ report.volumes.length }} 个卷</span>
+    </summary>
+    <p>
+      扫描于 {{ new Date(report.time * 1000).toLocaleString() }} ·
+      仅统计已识别的开发缓存、临时副本和审查项。硬链接的实际占用只计一次，虚拟磁盘和容器不计入可释放量。
+    </p>
+    <p v-if="report.partial" role="status">
+      部分文件无法读取，以下统计不完整。可在解除占用后重新扫描。
+    </p>
+    <section v-for="v in report.volumes" :key="v.drive">
+      <h3>
+        {{ v.drive }} <span>预计可释放 {{ format(v.estimate) }}</span>
+      </h3>
+      <p>
+        逻辑大小 {{ format(v.logical) }} · 实际占用 {{ format(v.allocated) }} ·
+        其中共享 {{ format(v.shared) }}
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>类别与路径示例</th>
+            <th>文件数</th>
+            <th>逻辑大小</th>
+            <th>实际占用</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="[k, c] in sorted(v)" :key="k">
+            <td>
+              <details>
+                <summary>{{ k }}</summary>
+                <small>{{ c.example }}</small>
+              </details>
+            </td>
+            <td>{{ c.files }}</td>
+            <td>{{ format(c.logical) }}</td>
+            <td>{{ format(c.allocated) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>
+        如另存一份全部文件，按未压缩内容估算还需
+        {{ format(v.logical) }}。清理不会自动归档。
+      </p>
+    </section>
+  </details>
+</template>
+<style scoped>
+.storage-review {
+  margin: 12px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+summary {
+  cursor: pointer;
+}
+.storage-review > summary,
+h3 {
+  font-weight: 600;
+}
+span {
+  float: right;
+  color: var(--purple);
+}
+p,
+small,
+th {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+small {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: text;
+  margin-top: 6px;
+}
+h3 {
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+section {
+  border-top: 1px solid var(--line);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+td,
+th {
+  padding: 7px 4px;
+  text-align: right;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+td:first-child,
+th:first-child {
+  text-align: left;
+  width: 42%;
+}
+</style>
