@@ -67,7 +67,7 @@ pub fn configure(
     REVISION.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
-fn pressure(l: &Limits, bytes: u64, repo: &Path) -> bool {
+pub(super) fn pressure(l: &Limits, bytes: u64, repo: &Path) -> bool {
     (l.cap != 0 && bytes > l.cap)
         || (l.reserve != 0 && available(repo).is_some_and(|v| v >= 0 && (v as u64) < l.reserve))
 }
@@ -138,7 +138,8 @@ fn patrol_inner(
     let revision = REVISION.load(Ordering::SeqCst);
     let active = || revision == REVISION.load(Ordering::SeqCst) && live();
     let data = panel(state)?;
-    let mut notes = Vec::new();
+    let mut notes = appdata::tool_alerts(state,&active)
+        .unwrap_or_else(|e| vec![format!("工具缓存预算检查失败 · {e}")]);
     let c=db(state)?;
     for g in summary(state, &data)? {
         if !active(){break}

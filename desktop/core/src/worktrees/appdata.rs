@@ -2,6 +2,17 @@
 use super::*;
 #[path = "appdata_db.rs"]
 mod compact;
+#[path = "appdata_tools.rs"]
+mod tools;
+pub(super) fn tool_alerts(state: &Path, live: &impl Fn() -> bool) -> crate::Result<Vec<String>> {
+    tools::alerts(state, live)
+}
+#[path = "appdata_updates.rs"]
+mod updates;
+pub fn configure_tool(state: &Path, values: &[String]) -> crate::Result<()> {
+    root(state)?;
+    tools::configure(state, values)
+}
 
 use crate::names;
 use std::io::{Read, Seek};
@@ -12,6 +23,8 @@ enum Type {
     Version,
     Model,
     Database,
+    Tool(usize),
+    Update,
 }
 struct Target {
     kind: Type,
@@ -24,6 +37,8 @@ impl Target {
             Type::Version => "历史应用版本",
             Type::Model => "临时浏览器重复模型",
             Type::Database => "盘点库空闲页",
+            Type::Tool(i) => tools::TOOLS[i].0,
+            Type::Update => "已完成的升级包",
         }
     }
     fn id(&self) -> String {
@@ -91,6 +106,14 @@ fn targets(local: &Path) -> Vec<Target> {
             add(Type::Version, dir);
         }
     }
+    for dir in children(local) {
+        if name(&dir).ends_with("-updater") && dir.join("pending/update-info.json").is_file() {
+            add(Type::Update, dir.join("pending"));
+        }
+    }
+    for (i, (_, dir, _)) in tools::TOOLS.iter().enumerate() {
+        add(Type::Tool(i), local.join(dir));
+    }
     out
 }
 
@@ -103,6 +126,7 @@ struct Plan {
     bytes: u64,
     detail: String,
     evidence: Value,
+    budget: Value,
     digest: Sha256,
 }
 fn checksum(mut f: &File) -> crate::Result<String> {
@@ -134,9 +158,20 @@ impl Plan {
         Ok(self.pins.last().unwrap())
     }
     fn bind(&mut self, p: &Path, commit: bool, package: bool) -> crate::Result<[u32; 3]> {
+        self.bind_file(p, commit, package, false)
+    }
+    fn bind_file(
+        &mut self,
+        p: &Path,
+        commit: bool,
+        package: bool,
+        exclusive: bool,
+    ) -> crate::Result<[u32; 3]> {
         let f = File::options()
             .access_mode(FILE_GENERIC_READ | if commit { DELETE } else { 0 })
-            .share_mode(if commit {
+            .share_mode(if exclusive {
+                0
+            } else if commit {
                 FILE_SHARE_DELETE | FILE_SHARE_READ
             } else {
                 FILE_SHARE_READ
@@ -451,7 +486,18 @@ fn cargo_plan(
     Ok(())
 }
 
+#[cfg(test)]
 fn prepare(
+    local: &Path,
+    t: &Target,
+    commit: bool,
+    live: &impl Fn() -> bool,
+) -> crate::Result<Plan> {
+    prepare_in(local, local, t, commit, live)
+}
+
+fn prepare_in(
+    state: &Path,
     local: &Path,
     t: &Target,
     commit: bool,
@@ -465,6 +511,8 @@ fn prepare(
     };
     plan.pin(dir)?;
     match t.kind {
+        Type::Update => updates::collect(&mut plan, local, &t.path, commit)?,
+        Type::Tool(i) => tools::collect(&mut plan, t, i, tools::policy(state, i)?, commit, live)?,
         Type::Database => {
             (plan.bytes, plan.evidence) = compact::estimate(&t.path)?;
             plan.detail = "只整理空闲页，核对历史快照与文件定位。整理期间暂时锁定此库".into();
@@ -496,17 +544,25 @@ pub fn scan(state: &Path, live: &impl Fn() -> bool) -> crate::Result<Value> {
     let local = root(state)?;
     let mut rows = vec![];
     let mut skipped = vec![];
+    let mut budgets = vec![];
     for t in targets(&local) {
         if !live() {
             return Err("已暂停".into());
         }
-        match prepare(&local, &t, false, live) {
-            Ok(p) if p.bytes > 0 => rows.push(p.row(&t)),
-            Ok(_) => {}
+        match prepare_in(state, &local, &t, false, live) {
+            Ok(mut p) => {
+                if !p.budget.is_null() {
+                    p.budget["estimate"] = json!(p.bytes);
+                    budgets.push(p.budget.take());
+                }
+                if p.bytes > 0 {
+                    rows.push(p.row(&t));
+                }
+            }
             Err(e) => skipped.push(json!({"path":display(&t.path),"reason":e.to_string()})),
         }
     }
-    Ok(json!({"rows":rows,"skipped":skipped}))
+    Ok(json!({"rows":rows,"skipped":skipped,"budgets":budgets}))
 }
 
 fn apply(t: &Target, mut plan: Plan, live: &impl Fn() -> bool) -> crate::Result<u64> {
@@ -525,6 +581,9 @@ fn apply(t: &Target, mut plan: Plan, live: &impl Fn() -> bool) -> crate::Result<
         if p.try_exists()? {
             return Err("未核实删除结果".into());
         }
+    }
+    if t.kind == Type::Update {
+        updates::verify(&plan.evidence, &t.path)?;
     }
     if t.kind == Type::Model {
         let path = Path::new(plan.evidence[0].as_str().ok_or("正式模型未知")?);
@@ -573,14 +632,16 @@ fn one(
 ) -> crate::Result<Value> {
     if t.kind != Type::Database {
         guard(state, &t.path)?;
-        let busy = if t.kind == Type::Model {
+        let busy = if t.kind == Type::Update {
+            t.path.parent().ok_or("目录失效")?
+        } else if t.kind == Type::Model {
             t.path.ancestors().nth(3).ok_or("临时目录未知")?
         } else {
             &t.path
         };
         resources(state, busy, live)?;
     }
-    let plan = prepare(local, t, true, live)?;
+    let plan = prepare_in(state, local, t, true, live)?;
     let row = plan.row(t);
     if plan.bytes == 0 || row["token"] != token || !live() {
         return Err("确认清单已变化或操作暂停，请复扫".into());

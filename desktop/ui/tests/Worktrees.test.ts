@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { it, expect, vi, beforeEach } from "vitest";
-import { mount, flushPromises } from "@vue/test-utils";
+import { it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mount, flushPromises, enableAutoUnmount } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
 import Worktrees from "../src/Worktrees.vue";
 import Report from "../src/Report.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// Each mounted workspace owns a progress poller. Do not leak it into the next test.
+enableAutoUnmount(afterEach);
 const call = vi.mocked(invoke);
 if (typeof HTMLDialogElement !== "undefined") {
   HTMLDialogElement.prototype.showModal = function () {
