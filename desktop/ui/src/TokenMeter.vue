@@ -20,7 +20,26 @@ type Row = Metrics & {
   basis?: string;
   confidence?: number;
 };
+type Tracking = {
+  active: boolean;
+  disconnected?: boolean;
+  session: string;
+  version: number;
+  grant: number;
+  started: number;
+  checked: number;
+  updated: number;
+  event?: string;
+  from: number;
+  pending: boolean;
+  responses: number;
+  added: number | null;
+  tests: number;
+  testTokens: number | null;
+  failedTurns: number[];
+};
 type Report = {
+  tracking?: Tracking;
   session: string;
   version: number;
   rows: Row[];
@@ -80,6 +99,20 @@ const stamp = (time?: string) =>
       ? time
       : new Date(time).toLocaleString("zh-CN");
 const rows = computed(() => data.value?.rows ?? []);
+const tracking = ref<Tracking>();
+const live = computed(() =>
+  tracking.value?.active && tracking.value.session === data.value?.session
+    ? tracking.value
+    : undefined,
+);
+const recent = ref<"new" | "failed" | "">("");
+const detail = ref<HTMLElement>();
+const clock = (ms: number) => new Date(ms).toLocaleTimeString("zh-CN");
+function drill(which: "new" | "failed") {
+  clear();
+  recent.value = which;
+  detail.value?.scrollIntoView?.({ block: "start" });
+}
 function groups(key: "issue" | "category") {
   const map = new Map<
     string,
@@ -120,7 +153,11 @@ const balanced = computed(
 );
 const visible = computed(() =>
   rows.value.filter(
-    (r) =>
+    (r, index) =>
+      (!recent.value ||
+        !live.value ||
+        (index >= live.value.from &&
+          (recent.value === "new" || r.failures > 0))) &&
       (!filter.value ||
         (r[filter.value.kind] || "未归类") === filter.value.name) &&
       (!turn.value || String(r.turn) === turn.value),
@@ -133,6 +170,7 @@ const endpoint = computed(() => {
 });
 watch([route, model], () => (consent.value = false));
 function clear() {
+  recent.value = "";
   expanded.value = turn.value = "";
   filter.value = undefined;
   limit.value = 20;
@@ -155,6 +193,81 @@ const request = <T,>(action: string, fields: object = {}) =>
   invoke<T>("token_meter", { request: { action, ...fields } });
 let generation = 0,
   disposed = false;
+let polling = false;
+const timer = setInterval(async () => {
+  if (
+    disposed ||
+    polling ||
+    busy.value ||
+    !tracking.value?.active ||
+    document.hidden
+  )
+    return;
+  polling = true;
+  const seq = generation;
+  try {
+    const state = await request<Tracking>("track_status");
+    if (disposed || generation !== seq) return;
+    if (
+      state.active &&
+      state.session === data.value?.session &&
+      state.version !== data.value.version
+    ) {
+      const report = await request<Report | null>("read", {
+        session: state.session,
+      });
+      if (disposed || generation !== seq) return;
+      data.value = report;
+      tracking.value = report?.tracking;
+      consent.value = confirmForget.value = false;
+      previewIndex.value = 0;
+    } else {
+      tracking.value = state;
+      if (!state.active) recent.value = "";
+    }
+  } catch {
+    if (generation === seq && !disposed)
+      error.value = "未能确认跟踪状态，请重读本机统计。";
+  } finally {
+    polling = false;
+  }
+}, 2000);
+async function stopTracking() {
+  if (!tracking.value?.active || busy.value) return;
+  const seq = ++generation;
+  busy.value = "track_stop";
+  try {
+    const current = live.value?.session;
+    const result = await request<Tracking>("track_stop", {
+      grant: tracking.value.grant,
+    });
+    if (disposed || seq !== generation) return;
+    tracking.value = result;
+    recent.value = "";
+    message.value = "已停止跟踪，已保存的用量仍可查看。";
+    error.value = "";
+    // The worker may have committed between the last UI poll and stop.
+    if (current) {
+      try {
+        const saved = await request<Report | null>("read", {
+          session: current,
+        });
+        if (!disposed && generation === seq) {
+          data.value = saved;
+          clear();
+        }
+      } catch {
+        if (!disposed && generation === seq)
+          error.value = "已停止跟踪，未能刷新最后一份统计。";
+      }
+    }
+  } catch {
+    if (!disposed && seq === generation)
+      error.value = "未能确认停止，请重读本机统计。";
+  } finally {
+    if (seq === generation) busy.value = "";
+  }
+}
 async function cancel() {
   if (busy.value !== "analyze" || !data.value) return;
   const snapshot = data.value.session;
@@ -188,11 +301,13 @@ async function load(action: string, params: object = {}) {
     });
     if (disposed || generation !== seq) return;
     if (action === "forget") {
+      if (live.value) tracking.value = undefined;
       data.value = null;
       message.value = "已移除这份本机统计。";
       clear();
     } else if (result) {
       data.value = result;
+      tracking.value = result.tracking;
       clear();
       if (action === "correct") message.value = "已保存修正。";
       if (action === "analyze")
@@ -228,6 +343,7 @@ watch(
   { immediate: true },
 );
 onBeforeUnmount(() => {
+  clearInterval(timer);
   disposed = true;
   generation++;
   if (busy.value === "analyze") void cancel();
@@ -266,12 +382,39 @@ const analyze = () => {
             {{ fmt(s.total) }} · {{ s.session.slice(0, 8) }}
           </option>
         </select>
-        <button class="primary" :disabled="!!busy" @click="load('import')">
+        <button
+          v-if="!tracking?.active"
+          :disabled="!!busy"
+          @click="load('import')"
+        >
           <FilePlus2 />选择或更新文件
+        </button>
+        <button
+          v-if="!tracking?.active"
+          class="primary"
+          :disabled="!!busy"
+          @click="load('track_start')"
+        >
+          开始跟踪
+        </button>
+        <button v-else :disabled="!!busy" @click="stopTracking">
+          停止跟踪
         </button>
       </div>
     </div>
     <p v-if="error" class="tm-error" role="alert">{{ error }}</p>
+    <p v-if="tracking?.disconnected" class="tm-warning">
+      跟踪已中断，仅显示上次保存的记录。请核对来源并重新选择文件。
+    </p>
+    <div v-if="tracking?.active && !live" class="tm-line tm-warning">
+      正在跟踪另一会话 · {{ tracking.session.slice(0, 8) }}
+      <button
+        :disabled="!!busy"
+        @click="load('read', { session: tracking.session })"
+      >
+        查看跟踪
+      </button>
+    </div>
     <p v-if="busy || message" role="status">
       {{
         busy === "analyze"
@@ -287,6 +430,44 @@ const analyze = () => {
       选择一份会话文件，查看分项统计、问题分布和每轮明细。无需启动模型。
     </p>
     <template v-if="data">
+      <section v-if="live" class="tm-live" aria-label="本次跟踪">
+        <div class="tm-line">
+          <strong>跟踪中 · 自 {{ clock(live.started) }} 起</strong>
+          <small
+            >上次检查 {{ clock(live.checked) }} · 数据更新
+            {{ clock(live.updated) }}</small
+          >
+        </div>
+        <div class="tm-actions">
+          <button
+            :disabled="!live.responses"
+            :aria-pressed="recent === 'new'"
+            @click="drill('new')"
+          >
+            新增 {{ live.responses ? fmt(live.added) + " Token" : "待计量" }} ·
+            {{ live.responses }} 个响应
+          </button>
+          <button
+            :disabled="!live.failedTurns.length"
+            :aria-pressed="recent === 'failed'"
+            @click="drill('failed')"
+          >
+            明确失败 · {{ live.failedTurns.length }} 轮
+          </button>
+          <span
+            >已标测试相关 ·
+            {{
+              live.tests ? fmt(live.testTokens) + " Token" : "尚未识别"
+            }}</span
+          >
+        </div>
+        <p>
+          最后事件 {{ stamp(live.event) }} ·
+          {{
+            live.pending ? "有新活动或未完整记录，等待计量。" : ""
+          }}关窗后继续，退出应用后结束。
+        </p>
+      </section>
       <div class="tm-report">
         <div class="tm-amount">
           <p>总量 · 含缓存</p>
@@ -345,7 +526,7 @@ const analyze = () => {
           <p v-if="!chart.items.length">暂时没有可归类的响应。</p>
         </div>
       </div>
-      <details class="tm-model">
+      <details v-if="!tracking?.active" class="tm-model">
         <summary>
           <MonitorCog />本地模型分析 <small>可选 · 只发送脱敏摘要</small>
         </summary>
@@ -408,7 +589,9 @@ const analyze = () => {
             <button
               v-else
               class="primary"
-              :disabled="!!busy || !consent || !model.trim()"
+              :disabled="
+                !!busy || !!tracking?.active || !consent || !model.trim()
+              "
               @click="analyze"
             >
               <ShieldCheck />开始本机分析
@@ -418,7 +601,7 @@ const analyze = () => {
         <p v-else>没有可供分析的响应。</p>
       </details>
       <div class="tm-line">
-        <h3>响应明细 · {{ visible.length }}</h3>
+        <h3 ref="detail">响应明细 · {{ visible.length }}</h3>
         <div class="tm-actions">
           <button v-if="unclassified" @click="pick('issue', '未归类')">
             未归类 {{ unclassified.count }}
@@ -436,8 +619,15 @@ const analyze = () => {
               第 {{ t }} 轮
             </option>
           </select>
-          <button v-if="filter || turn" @click="clear">
+          <button v-if="filter || turn || recent" @click="clear">
             清除筛选{{ filter ? " · " + filter.name : "" }}
+            {{
+              recent === "failed"
+                ? " · 新增失败响应"
+                : recent
+                  ? " · 本次新增"
+                  : ""
+            }}
           </button>
         </div>
       </div>
@@ -453,6 +643,8 @@ const analyze = () => {
               >{{ stamp(r.at) }} · {{ r.model || "模型未知" }} ·
               {{ r.category || "未归类"
               }}{{ r.manual ? " · 已修正" : "" }}</small
+            ><small v-if="r.failures" class="tm-error"
+              >失败 {{ fmt(r.failures) }} 次</small
             ></span
           ><b>{{ fmt(r.total) }} Token</b>
         </button>
@@ -520,7 +712,10 @@ const analyze = () => {
         >
           重读本机统计
         </button>
-        <button :disabled="!!busy" @click="load('rebuild')">
+        <button
+          :disabled="!!busy || !!tracking?.active"
+          @click="load('rebuild')"
+        >
           重新选文件并重建
         </button>
         <button
@@ -603,6 +798,23 @@ const analyze = () => {
 }
 .tm-line {
   justify-content: space-between;
+}
+.tm-live {
+  margin: 0 0 12px;
+  padding: 14px 18px;
+  border: 1px solid #b5d7cf;
+  border-radius: 12px;
+  background: #f4faf8;
+  font-variant-numeric: tabular-nums;
+}
+.tm-live strong {
+  color: #18584e;
+}
+.tm-live .tm-actions {
+  margin: 8px 0;
+}
+.tm-live button[aria-pressed="true"] {
+  background: #d6eee7;
 }
 .tm-report {
   display: flex;

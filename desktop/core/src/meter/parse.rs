@@ -121,6 +121,10 @@ struct Progress {
     // A valid final JSON object without a newline must be reparsed if extended.
     unterminated: bool,
     foreign: bool,
+    #[serde(default)]
+    mixed: bool,
+    #[serde(default)]
+    last_event: Option<String>,
     turns: HashMap<String, u64>,
     turn: u64,
     highest: u64,
@@ -228,15 +232,23 @@ impl Snapshot {
         let p = &event["payload"];
         let kind = event["type"].as_str().unwrap_or("");
         let ty = p["type"].as_str().unwrap_or("");
+        if let Some(at) = event["timestamp"]
+            .as_str()
+            .filter(|v| v.len() <= 40 && OffsetDateTime::parse(v, &Rfc3339).is_ok())
+        {
+            self.state.last_event = Some(at.to_owned());
+        }
         if kind == "session_meta" {
             let Some(id) = identifier(&p["id"]).or_else(|| identifier(&p["session_id"])) else {
                 self.warn("会话标识缺失");
                 self.state.foreign = true;
+                self.state.mixed = true;
                 return;
             };
             let key = hash(id);
             self.state.foreign = self.session.get_or_insert_with(|| key.clone()) != &key;
             if self.state.foreign {
+                self.state.mixed = true;
                 self.warn("文件混入其他会话，已跳过");
             }
             return;
@@ -438,7 +450,7 @@ impl Snapshot {
 fn resume(file: &mut File, prior: Option<&Value>, len: u64) -> Option<(Snapshot, Sha256)> {
     let mut snap: Snapshot = serde_json::from_value(prior?.clone()).ok()?;
     let s = &snap.state;
-    if s.version != VERSION || s.offset > len || s.unterminated {
+    if s.version != VERSION || s.offset > len {
         return None;
     }
     let mut prefix = Sha256::new();
@@ -453,12 +465,24 @@ fn resume(file: &mut File, prior: Option<&Value>, len: u64) -> Option<(Snapshot,
 
 pub fn read(mut file: File, prior: Option<&Value>) -> Result<Value, String> {
     let len = file.metadata().map_err(|_| IO_ERROR)?.len();
+    read_to(&mut file, prior, len, false)
+}
+
+pub(super) fn read_to(
+    file: &mut File,
+    prior: Option<&Value>,
+    len: u64,
+    tracking: bool,
+) -> Result<Value, String> {
     file.seek(SeekFrom::Start(0)).map_err(|_| IO_ERROR)?;
-    let (mut snap, mut prefix) = if let Some(pair) = resume(&mut file, prior, len) {
-        pair
-    } else {
-        file.seek(SeekFrom::Start(0)).map_err(|_| IO_ERROR)?;
-        (Snapshot::default(), Sha256::new())
+    let (mut snap, mut prefix) = match resume(file, prior, len) {
+        Some(pair) if !pair.0.state.unterminated => pair,
+        // A live grant covers appends, not replacement of committed bytes.
+        None if tracking && prior.is_some() => return Err(IO_ERROR.into()),
+        _ => {
+            file.seek(SeekFrom::Start(0)).map_err(|_| IO_ERROR)?;
+            (Snapshot::default(), Sha256::new())
+        }
     };
     snap.state.version = VERSION;
     let mut seen: HashMap<_, _> = snap

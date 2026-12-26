@@ -1,6 +1,8 @@
 mod analysis;
 mod parse;
 mod store;
+mod tracking;
+pub use tracking::Tracking;
 #[cfg(test)]
 pub(crate) mod tests;
 use serde_json::{Value, json};
@@ -152,19 +154,9 @@ pub fn execute(dir: &Path, q: &Value, selection: Option<&Path>) -> Result<Value,
         return store::list(&c).map_err(|_| DB.into());
     }
     if matches!(action, "import" | "rebuild") {
-        const DENIED: &str = "请选择本机普通的 Codex JSONL 文件，不能使用链接或远程目录。";
         let path = selection.ok_or(DENIED)?;
-        let _pins =
-            crate::scan::local_directory(path.parent().ok_or(DENIED)?).map_err(|_| DENIED)?;
-        if !path
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("jsonl"))
-            || path.file_name().unwrap().to_string_lossy().contains(':')
-        {
-            return Err(DENIED.into());
-        }
-        let file = open(path).map_err(|_| DENIED)?;
-        let loc = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
+        let file = selected(path)?;
+        let loc = locator(path);
         let old = store::previous(&c, &loc).map_err(|_| DB)?;
         let mut s = reader(file, old.as_ref().filter(|_| action == "import"))?;
         let session = s["session"]
@@ -259,6 +251,21 @@ pub fn execute(dir: &Path, q: &Value, selection: Option<&Path>) -> Result<Value,
     Ok(view(&s))
 }
 
+const DENIED: &str = "请选择本机普通的 Codex JSONL 文件，不能使用链接或远程目录。";
+fn locator(path: &Path) -> String {
+    format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
+}
+fn selected(path: &Path) -> Result<File, String> {
+    let _pins = crate::scan::local_directory(path.parent().ok_or(DENIED)?).map_err(|_| DENIED)?;
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("jsonl"))
+        || path.file_name().unwrap().to_string_lossy().contains(':')
+    {
+        return Err(DENIED.into());
+    }
+    open(path).map_err(|_| DENIED.into())
+}
 fn open(path: &Path) -> crate::Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::*;
