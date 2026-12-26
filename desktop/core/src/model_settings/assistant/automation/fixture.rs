@@ -42,6 +42,9 @@ pub(crate) fn send(url: &url::Url, data: &Value, token: &str) -> Result<Value> {
     let mut response = String::new();
     conn.take(2 << 20).read_to_string(&mut response)?;
     let (headers, body) = response.split_once("\r\n\r\n").ok_or("connection lost")?;
+    if headers.starts_with("HTTP/1.1 403") {
+        return Err(std::io::Error::other(crate::model_http::AssistantDenied).into());
+    }
     if !headers.starts_with("HTTP/1.1 200") {
         return Err("request rejected".into());
     }
@@ -96,5 +99,30 @@ fn live_prompt() -> Result<()> {
         std::thread::sleep(Duration::from_secs(2));
     }
     assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[test]
+#[ignore="explicit disposable loopback Hub project summary and synthetic pairing only"]
+fn linked_browser() -> Result<()> {
+    use super::super::{entropy,projects};
+    let (link,project,expected):(Link,String,String)=serde_json::from_reader(std::io::stdin().lock())?;
+    assert!(link.origin.starts_with("https://127.0.0.1:"));
+    assert!(link.development.is_none());
+    ORIGIN.set(link.origin.clone()).unwrap();
+    let tmp=tempfile::tempdir()?;
+    let dir=tmp.path();
+    let sealed=local_data(entropy(),&serde_json::to_vec(&link)?,true)?;
+    db(dir)?.execute("INSERT INTO assistant_link VALUES(1,?)",[sealed])?;
+    let out=projects::read(dir,projects::Query{project:Some(project),..Default::default()},None,None)?;
+    assert_eq!(out["state"],expected,"{out}");
+    if expected=="ready"{
+        assert_eq!(out["match"],"no_repository");
+        assert_eq!(out["summary"]["name"],"Next");
+    }else{
+        assert!(out["summary"].is_null());
+    }
+    assert!(super::super::load(dir)?.unwrap().development.is_none());
+    assert_eq!(CALLS.load(Ordering::Relaxed),0);
     Ok(())
 }

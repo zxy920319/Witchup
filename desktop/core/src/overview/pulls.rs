@@ -41,12 +41,22 @@ const REVIEWS: &str = r#"query($after:String){viewer{id login}
  totalCount:issueCount pageInfo{hasNextPage endCursor} nodes{...Item}}}"#;
 const VERIFY: &str = "query{viewer{id login}}";
 
+const REPOSITORY_ID: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){databaseId nameWithOwner}}";
+
+pub(crate) fn repository_id(name: &str, pin:Option<[u8;32]>) -> Option<u64> {
+    let _pins = verified_cli(pin).ok()?;
+    let (owner,repo) = name.split_once('/')?;
+    let result=call(REPOSITORY_ID,json!({"owner":owner,"name":repo}),Instant::now()+Duration::from_secs(8))?;
+    let r=&result["repository"];
+    r["nameWithOwner"].as_str()?.eq_ignore_ascii_case(name).then(||r["databaseId"].as_u64()).flatten()
+}
+
 fn call(query: &str, vars: Value, deadline: Instant) -> Option<Value> {
     if Instant::now() >= deadline {
         return None;
     }
     let body = serde_json::to_vec(&json!({
-        "query": if query == VERIFY {query.to_owned()} else {format!("{query} {FIELDS}")},
+        "query": if query == VERIFY || query == REPOSITORY_ID {query.to_owned()} else {format!("{query} {FIELDS}")},
         "variables": vars
     }))
     .ok()?;
@@ -120,7 +130,7 @@ pub fn query_shared(_dir: &Path, pin: Option<[u8; 32]>) -> Result<Value, String>
     load(pin, true)
 }
 
-fn load(pin: Option<[u8; 32]>, shared: bool) -> Result<Value, String> {
+fn verified_cli(pin: Option<[u8;32]>) -> Result<(Vec<std::fs::File>,std::fs::File),String> {
     let path = Path::new(GH);
     let pin = pin.ok_or(UNAVAILABLE)?;
     let _parent = local_directory(path.parent().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
@@ -135,6 +145,11 @@ fn load(pin: Option<[u8; 32]>, shared: bool) -> Result<Value, String> {
     if hash.finalize()[..] != pin {
         return Err(UNAVAILABLE.into());
     }
+    Ok((_parent,file))
+}
+
+fn load(pin: Option<[u8; 32]>, shared: bool) -> Result<Value, String> {
+    let _pins=verified_cli(pin)?;
     let start = Instant::now();
     let mut snapshot = collect(|q, v| {
         let limit = if q == VERIFY { 50 } else { 40 };

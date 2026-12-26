@@ -32,6 +32,7 @@ mod folder_confirm;
 mod cleanup;
 mod diagnostics;
 mod overview;
+mod project_browser;
 mod meter;
 mod docker;
 mod edits;
@@ -1706,6 +1707,9 @@ fn main() {
         Some(pins) if worker_image().is_ok() => pins,
         _ => std::process::exit(86),
     };
+    if product_enabled() && std::env::args_os().skip(1).eq(["--project-status"]) {
+        std::process::exit(project_browser::cli());
+    }
     if product_enabled() && std::env::args_os().skip(1).eq(["--agy-usage"]) {
         match wumode_core::tools::harness::usage::antigravity(|| true) {
             Ok(data) => {println!("{data}");std::process::exit(0)},
@@ -2119,6 +2123,7 @@ fn main() {
             optional_versions,
             access_status,
             local_models,
+            project_browser::project_browser,
             assistant_boards, assistant_pause, assistant_connection, mobile_development, development_history,
             project_link::link_project_choose, project_link::link_project_apply,
             show_tray_menu, codex_available, dsh_available, agy_available, grok_available, codebuddy_available, ai_catalog, model_settings_read,

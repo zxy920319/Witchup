@@ -1,0 +1,178 @@
+<script setup lang="ts">
+import { invoke } from "@tauri-apps/api/core";
+import { ref, onBeforeUnmount } from "vue";
+const props = defineProps<{ device: string; origin: string; check?: string }>();
+type Snapshot = {
+  state: string;
+  projects?: string[];
+  summary?: {
+    name: string;
+    project_id: string;
+    repository?: { full_name: string; target: string };
+  };
+  match?: string;
+  board?: string;
+  partial?: boolean;
+  directory?: string;
+  candidates?: { id: string; path: string; branch: string }[];
+};
+const ids = ref<string[]>([]),
+  selected = ref(""),
+  data = ref<Snapshot>(),
+  busy = ref(false);
+const errors: Record<string, string> = {
+  denied: "没有项目摘要读取权限，或授权已收回。请在 Hub 的电脑设置中核对。",
+  changed: "项目或设备已变化，请刷新项目。",
+  unpaired: "本机连接已断开。",
+  unsupported: "当前 Hub 暂不支持项目摘要，仍可使用项目列表和看板。",
+  offline: "暂时无法连接 Hub，项目状态未知。",
+  unavailable: "查询暂不可用，请核对本机目录和连接。",
+};
+let seq = 0,
+  expiry: ReturnType<typeof setTimeout>;
+function clear() {
+  ++seq;
+  clearTimeout(expiry);
+  busy.value = false;
+  data.value = undefined;
+}
+function forget() {
+  clear();
+  ids.value = [];
+  selected.value = "";
+}
+function hide() {
+  if (document.hidden) forget();
+}
+document.addEventListener("visibilitychange", hide);
+onBeforeUnmount(() => {
+  forget();
+  document.removeEventListener("visibilitychange", hide);
+});
+async function read(mode = "list", choice?: string) {
+  const previous = data.value;
+  clear();
+  const id = seq;
+  if (mode === "list") selected.value = "";
+  busy.value = true;
+  const project = selected.value || null;
+  try {
+    const result = await invoke<Snapshot | null>("project_browser", {
+      query: {
+        device: props.device,
+        project,
+        locate: mode === "locate",
+        choice: choice ?? null,
+      },
+      pick: mode === "pick",
+    });
+    if (id !== seq) return;
+    const value = result ?? previous;
+    if (!value) return;
+    ids.value = value.projects ?? [];
+    if (!ids.value.includes(selected.value)) selected.value = "";
+    data.value = value;
+  } catch {
+    if (id === seq) {
+      ids.value = [];
+      selected.value = "";
+      data.value = { state: "unavailable" };
+    }
+  } finally {
+    if (id === seq) {
+      busy.value = false;
+      expiry = setTimeout(forget, 60000);
+    }
+  }
+}
+</script>
+<template>
+  <section class="wu-panel project-browser" aria-label="Hub 项目">
+    <div class="wu-actions">
+      <strong>Hub 项目</strong>
+      <button class="outline" :disabled="busy" @click="read()">
+        {{ ids.length ? "刷新列表" : "查看项目" }}
+      </button>
+    </div>
+    <p>按当前电脑授权浏览。选择目录仅记录在本机，不改变手机派发权限。</p>
+    <select
+      v-if="ids.length"
+      v-model="selected"
+      aria-label="浏览项目"
+      @change="read('summary')"
+    >
+      <option value="">选择项目查看摘要</option>
+      <option v-for="p in ids" :key="p" :value="p">
+        {{ data?.summary?.project_id === p ? data.summary.name : p }}
+      </option>
+    </select>
+    <p v-if="busy" role="status">正在核对项目…</p>
+    <p v-else-if="data && errors[data.state]" role="status">
+      {{ errors[data.state] }}
+    </p>
+    <p v-else-if="data?.state === 'listed' && !ids.length">没有可见项目。</p>
+    <template v-if="data?.summary">
+      <h3>{{ data.summary.name }}</h3>
+      <p v-if="!data.summary.repository">此项目没有绑定仓库，无需选择目录。</p>
+      <template v-else>
+        <p>
+          {{ data.summary.repository.full_name }} ·
+          {{ data.summary.repository.target }}
+        </p>
+        <p v-if="data.directory">已核实本机目录 · {{ data.directory }}</p>
+        <p v-if="data.match === 'unverified'" role="status">
+          未能核实 GitHub 仓库编号，请检查所选目录和 GitHub CLI
+          登录。原记录未变。
+        </p>
+        <div class="wu-actions">
+          <button class="outline" @click="read('locate')">
+            从已授权目录匹配
+          </button>
+          <button class="outline" @click="read('pick')">选择本机仓库</button>
+        </div>
+        <p v-if="data.partial">本机盘点不完整，也可以手动选择。</p>
+        <p v-if="data.candidates?.length === 0">已盘点的目录中没有匹配项。</p>
+        <p v-if="(data.candidates?.length ?? 0) > 1">
+          有多个工作树，请选择一个。
+        </p>
+        <button
+          v-for="c in data.candidates"
+          :key="c.id"
+          class="wu-link"
+          @click="read('choose', c.id)"
+        >
+          核对 {{ c.branch }} · {{ c.path }}
+        </button>
+      </template>
+    </template>
+    <label v-if="selected && ids.includes(selected)"
+      >Hub 看板地址
+      <input
+        readonly
+        :value="origin + '/app/#board?project=' + selected"
+        @focus="($event.target as HTMLInputElement).select()"
+      />
+    </label>
+  </section>
+</template>
+<style scoped>
+.project-browser {
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.project-browser p,
+.project-browser h3 {
+  margin: 0;
+}
+.project-browser select,
+.project-browser input {
+  width: 100%;
+  min-width: 0;
+}
+.project-browser button {
+  white-space: normal;
+  text-align: left;
+}
+</style>
