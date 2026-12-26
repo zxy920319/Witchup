@@ -394,6 +394,29 @@ pub fn snapshot(dir: &Path, live: impl Fn() -> bool) -> Result<Snapshot> {
     })
 }
 
+// A report does not carry any process control capabilities or command lines.
+pub(crate) fn project_sample(
+    dir: &Path,
+    live: &impl Fn() -> bool,
+) -> Result<(Vec<(PathBuf, serde_json::Value)>, bool, usize)> {
+    let snap = snapshot(dir, live)?;
+    let total = snap.rows.len();
+    let mut rows = Vec::new();
+    for row in snap.rows {
+        if row.birth.is_empty()
+            || handle(row.pid, false)
+                .and_then(|h| birth(h.0))
+                .is_none_or(|b| b.to_string() != row.birth)
+        {
+            continue;
+        }
+        let mut v = serde_json::to_value(&row)?;
+        v.as_object_mut().unwrap().remove("icon");
+        rows.push((PathBuf::from(row.path.unwrap_or_default()), v));
+    }
+    Ok((rows, snap.ports_complete, total))
+}
+
 fn reconcile_parents(rows: &mut [Row], births: &BTreeMap<u32, u64>) {
     for row in rows {
         row.parent = row.parent.filter(|parent| {
