@@ -18,6 +18,13 @@ const snapshot = {
       key: "A-1",
       phase: "paused",
       profileChanged: true,
+      quota: {
+        status: "later_success",
+        source: "codex_turn",
+        limitedAt: 100,
+        successAt: 200,
+        windows: [],
+      },
     },
     {
       request: "second",
@@ -26,6 +33,13 @@ const snapshot = {
       key: "B-2",
       phase: "unknown",
       pendingReceipt: true,
+      quota: {
+        status: "unsupported",
+        source: null,
+        limitedAt: null,
+        successAt: null,
+        windows: [],
+      },
     },
   ],
 };
@@ -39,8 +53,15 @@ it("reads only on demand, filters locally and clears details on denial", async (
   expect(call).toHaveBeenCalledWith("tool_instances", { refresh: false });
   expect(v.text()).toContain("版本已变");
   expect(v.text()).toContain("未知，未探测账号");
+  expect(v.text()).toContain("Codex 本次委托曾受限");
+  expect(v.text()).toContain("剩余未知");
+  expect(v.text()).toContain("后续调用成功");
+  expect(v.text()).toContain("额度恢复待确认");
+  expect(v.text()).not.toContain("已恢复");
   await v.find("select").setValue("dsh");
   expect(v.text()).not.toContain("A-1");
+  expect(v.text()).not.toContain("后续调用成功");
+  expect(v.text()).toContain("此工具尚未接入额度来源");
   expect(v.text()).toContain("B-2");
   expect(v.text()).toContain("待上报");
   expect(call).toHaveBeenCalledTimes(1);
@@ -49,6 +70,7 @@ it("reads only on demand, filters locally and clears details on denial", async (
   expect(call).toHaveBeenLastCalledWith("tool_instances", { refresh: true });
   expect(v.text()).not.toContain("B-2");
   expect(v.text()).not.toContain("project-x");
+  expect(v.text()).not.toContain("剩余未知");
   expect(v.text()).toContain("没有有效的开发授权");
   v.unmount();
 });
@@ -108,6 +130,104 @@ it("keeps local Hook events, prior receipts and dispatch observations separate",
   expect(pending.text()).toContain("Hub 最近确认");
   expect(pending.text()).toContain("未见待补回执");
   expect(pending.text()).toContain("无唯一匹配");
+  v.unmount();
+});
+
+it("discards a late quota reply after switching tools and clears data on read failure", async () => {
+  const v = mount(ToolInstances, { props });
+  let finish!: (r: typeof snapshot) => void;
+  call
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce(snapshot)
+    .mockRejectedValueOnce(new Error("private diagnostic"));
+  await v.find("button").trigger("click");
+  await v.find("select").setValue("dsh");
+  await v.find("button").trigger("click");
+  await flushPromises();
+  finish({ ...snapshot, items: [snapshot.items[0]] });
+  await flushPromises();
+  expect(v.text()).toContain("B-2");
+  expect(v.text()).not.toContain("后续调用成功");
+  await v.find("button").trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain("读取失败");
+  expect(v.text()).not.toContain("B-2");
+  expect(v.text()).not.toContain("private diagnostic");
+  v.unmount();
+});
+
+it("replays redacted Codex rate windows without implying a live account source", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const recordedAt = now - 120;
+  // Test-only account/rateLimits/read replay. No account data enters the product.
+  const result = {
+    rateLimitsByLimitId: {
+      codex: {
+        limitId: "codex",
+        primary: {
+          usedPercent: 100,
+          windowDurationMins: 300,
+          resetsAt: now + 60,
+        },
+        secondary: {
+          usedPercent: null,
+          windowDurationMins: 10080,
+          resetsAt: now + 120,
+        },
+      },
+    },
+  };
+  const windows = Object.values(result.rateLimitsByLimitId).flatMap((limit) =>
+    (["primary", "secondary"] as const).map((name) => {
+      const w = limit[name];
+      return {
+        limitId: limit.limitId,
+        name,
+        durationMins: w.windowDurationMins,
+        remainingPercent: w.usedPercent == null ? null : 100 - w.usedPercent,
+        resetsAt: w.resetsAt,
+        recordedAt,
+        expiresAt: now + 30,
+        refreshFailed: false,
+        limitedAt: null,
+      };
+    }),
+  );
+  const v = mount(ToolInstances, { props });
+  async function show(rows: unknown[]) {
+    call.mockResolvedValueOnce({
+      ...snapshot,
+      items: [{ ...snapshot.items[0], quota: { windows: rows } }],
+    });
+    await v.find("button").trigger("click");
+    await flushPromises();
+    return v.find("article").text();
+  }
+  const current = await show(windows);
+  expect(current).toContain("300 分钟");
+  expect(current).toContain("10080 分钟");
+  expect(current).toContain("剩余 0%");
+  expect(current).toContain("剩余未知");
+  expect(current).toContain("该窗口已用尽");
+  const primary = windows[0];
+  expect(await show([{ ...primary, expiresAt: now - 1 }])).toContain(
+    "缓存已过期",
+  );
+  const failed = await show([{ ...primary, refreshFailed: true }]);
+  expect(failed).toContain("刷新失败");
+  expect(failed).toContain(new Date(recordedAt * 1000).toLocaleString());
+  expect(await show([{ ...primary, resetsAt: now - 1 }])).toContain(
+    "恢复待确认",
+  );
+  const update = { ...primary, limitedAt: recordedAt, remainingPercent: 65 };
+  expect(await show([update])).not.toContain("已确认该窗口恢复");
+  expect(await show([{ ...update, recordedAt: now }])).toContain(
+    "已确认该窗口恢复",
+  );
   v.unmount();
 });
 
