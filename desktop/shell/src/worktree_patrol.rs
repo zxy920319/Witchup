@@ -1,4 +1,6 @@
 use super::*;
+#[path = "workspace_cleanup.rs"]
+pub(crate) mod headless;
 use wumode_core::worktrees::patrol::review::{self, workspace::projects};
 include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
 use serde_json::{Value, json};
