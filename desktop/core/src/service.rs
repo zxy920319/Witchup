@@ -21,6 +21,8 @@ pub struct Reply {
     pub actions: &'static [&'static str],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instances: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<serde_json::Value>,
 }
 const OFF: &[&str] = &["health", "status", "capabilities", "start"];
 const ON: &[&str] = &[
@@ -31,6 +33,11 @@ const ON: &[&str] = &[
     "stop",
     "instances",
     "instances_refresh",
+    "workspace_trees",
+    "workspace_sessions",
+    "workspace_hub",
+    "workspace_pulls",
+    "workspace_pulls_shared",
 ];
 #[derive(Serialize, Debug)]
 pub struct Snapshot {
@@ -63,6 +70,23 @@ impl Service {
             && serde_json::from_slice::<Request>(raw)
                 .is_ok_and(|r| r.action == "status" && r.epoch == Some(self.epoch))
     }
+    pub fn workspace_query(&self, raw: &[u8]) -> Option<&'static str> {
+        if !self.online || raw.len() > 4096 {
+            return None;
+        }
+        let q = serde_json::from_slice::<Request>(raw).ok()?;
+        if q.epoch != Some(self.epoch) {
+            return None;
+        }
+        match q.action.as_str() {
+            "workspace_trees" => Some("trees"),
+            "workspace_sessions" => Some("sessions"),
+            "workspace_hub" => Some("hub"),
+            "workspace_pulls" => Some("pulls"),
+            "workspace_pulls_shared" => Some("pulls_shared"),
+            _ => None,
+        }
+    }
     pub fn instance_query(&self, raw: &[u8]) -> Option<bool> {
         let q = serde_json::from_slice::<Request>(raw).ok()?;
         if !self.online || q.epoch != Some(self.epoch) || raw.len() > 4096 {
@@ -88,7 +112,8 @@ impl Service {
                     }
                 }
                 "health" | "status" | "capabilities" | "stop" | "restart" | "instances"
-                | "instances_refresh" => {
+                | "instances_refresh" | "workspace_trees" | "workspace_sessions"
+                | "workspace_hub" | "workspace_pulls" | "workspace_pulls_shared" => {
                     if !self.online || q.epoch != Some(self.epoch) {
                         "stale_endpoint"
                     } else if q.action == "stop" || q.action == "restart" {
@@ -109,6 +134,7 @@ impl Service {
         };
         Reply {
             instances: None,
+            workspace: None,
             code,
             epoch: self.epoch,
             state: if !self.online {
@@ -153,6 +179,31 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_reads_require_fresh_epoch_and_accept_no_paths() {
+        let mut service = Service::default();
+        let epoch = service.call(br#"{"action":"start"}"#, false).epoch;
+        for source in ["trees", "sessions", "hub", "pulls", "pulls_shared"] {
+            let mut query =
+                serde_json::json!({"action":format!("workspace_{source}"),"epoch":epoch});
+            let bytes = serde_json::to_vec(&query).unwrap();
+            assert_eq!(service.workspace_query(&bytes), Some(source));
+            assert_eq!(service.call(&bytes, false).code, "ok");
+            query["path"] = "foreign".into();
+            assert!(
+                service
+                    .workspace_query(query.to_string().as_bytes())
+                    .is_none()
+            );
+        }
+        service.call(
+            format!(r#"{{"action":"restart","epoch":{epoch}}}"#).as_bytes(),
+            false,
+        );
+        let stale = format!(r#"{{"action":"workspace_pulls","epoch":{epoch}}}"#);
+        assert!(service.workspace_query(stale.as_bytes()).is_none());
+        assert_eq!(service.call(stale.as_bytes(), false).code, "stale_endpoint");
+    }
     #[test]
     fn failed_runs_do_not_hide_last_success() -> crate::Result<()> {
         let d = tempfile::tempdir()?;

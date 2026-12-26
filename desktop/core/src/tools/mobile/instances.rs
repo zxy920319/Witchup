@@ -2,6 +2,8 @@
 //! checkout, a recent native conversation or a tool name.
 use super::*;
 
+type Reader = (String, String, Option<String>);
+
 pub(super) fn profile_version(agent: &str) -> Option<&'static str> {
     super::super::ALL
         .into_iter()
@@ -132,21 +134,22 @@ impl Binding {
         self.instances_with(db, pairing, projects, Self::snapshot, Self::activity_status)
     }
 
-    fn instances_with(
+    // Keep the existing identity and sealed execution checks common to both
+    // views. The overview also needs the verified delivery pointer and branch.
+    fn records(
         &self,
         db: &rusqlite::Connection,
         pairing: &str,
         projects: Option<&[String]>,
-        fetch: impl Fn(&Binding, &str, &str) -> Result<Value>,
-        activity: impl Fn(&Binding, &str) -> Result<Value>,
-    ) -> Result<Value> {
+        overview: bool,
+    ) -> Result<Vec<(Binding, Option<Reader>, Value)>> {
         let mut records = vec![];
         if db.table_exists(None, "mobile_runs")? {
             let mut query = db.prepare(
                 "SELECT request,ticket,execution,phase,turn,result FROM mobile_runs
-                 WHERE execution IS NOT NULL AND result IS NOT NULL ORDER BY rowid DESC LIMIT 100",
+                 WHERE execution IS NOT NULL AND result IS NOT NULL ORDER BY rowid DESC LIMIT ?",
             )?;
-            let mut rows = query.query([])?;
+            let mut rows = query.query([if overview { -1 } else { 100 }])?;
             while let Some(row) = rows.next()? {
                 // Incomplete rows must neither take down other projects' views
                 // nor provide an identity for a Hub or local activity lookup.
@@ -232,7 +235,7 @@ impl Binding {
                 if route.is_none() && owner != *self {
                     continue;
                 }
-                let item = json!({
+                let mut item = json!({
                     "project": owner.project,
                     "request": request, "execution": execution, "ticket": ticket, "key": key,
                     "phase":phase, "turn":turn,"agent":agent,
@@ -243,9 +246,120 @@ impl Binding {
                     "hooksDisabled": info["hooks_disabled"].as_bool(), "activity":null,
                     "hub": null
                 });
+                if overview {
+                    item["branch"] = json!(info["branch"].as_str());
+                    item["head"] = json!(info["packet"]["head"].as_str());
+                    item["prUrl"] = json!(info["packet"]["url"].as_str());
+                    item["hubSession"] = json!(route.as_ref().map(|r| &r.1));
+                    item["localUsage"] = info["local_usage"].clone();
+                }
                 records.push((owner, route, item));
             }
         }
+        Ok(records)
+    }
+
+    pub(crate) fn session_sources(
+        &self,
+        db: &rusqlite::Connection,
+        pairing: &str,
+        projects: Option<&[String]>,
+    ) -> Result<Value> {
+        let records = self.records(db, pairing, projects, true)?;
+        let mut readers = std::collections::BTreeMap::new();
+        let mut items = vec![];
+        for (owner, route, item) in records {
+            if owner == *self {
+                items.push(item);
+            }
+            if let Some((client, session, _)) = route {
+                readers
+                    .entry(owner.project.clone())
+                    .or_insert((owner, client, session));
+            }
+        }
+        let mut sources = vec![];
+        let mut partial = projects.is_some_and(|p| p.iter().any(|id| !readers.contains_key(id)));
+        let begun = std::time::Instant::now();
+        for (_, (owner, client, session)) in readers {
+            if begun.elapsed() > Duration::from_secs(30) {
+                partial = true;
+                break;
+            }
+            // Use one existing reader per project. Never register another
+            // session, switch profiles or query an Owner browser endpoint.
+            if owner.status_for(&client, Some(&session)).ok().as_ref() != Some(&owner.grant) {
+                partial = true;
+                continue;
+            }
+            let mut rows = vec![];
+            loop {
+                let page = owner.query(
+                    &client,
+                    "manage",
+                    json!({
+                        "kind":"activity_snapshot","task":{"limit":100,"offset":rows.len()}
+                    }),
+                );
+                let Some(response) = page.ok().filter(|v| v["session_id"] == session) else {
+                    partial = true;
+                    break;
+                };
+                let context = &response["context"];
+                let (Some(items), Some(total)) =
+                    (context["items"].as_array(), context["total"].as_u64())
+                else {
+                    partial = true;
+                    break;
+                };
+                rows.extend(items.iter().cloned());
+                if rows.len() as u64 >= total {
+                    let mut source =
+                        json!({"project":owner.project,"repo":owner.name(),"items":rows});
+                    // Project-scoped metadata from the same overview used by bind().
+                    // Only the validated event projection reaches the webview.
+                    if begun.elapsed() < Duration::from_secs(30)
+                        && let Ok(v) = owner.query(&client, "overview", json!({}))
+                        && v["session_id"] == session
+                        && v["context"]["ID"] == owner.project
+                        && v["context"]["Repository"]["id"] == owner.github
+                    {
+                        source["keys"] = v["context"]["TicketKeys"].clone();
+                        source["changes"] = v["context"]["Recent"].clone();
+                        source["github"] = json!(owner.github);
+                    } else {
+                        partial = true;
+                    }
+                    if owner.status_for(&client, Some(&session)).ok().as_ref() == Some(&owner.grant)
+                    {
+                        sources.push(source);
+                    } else {
+                        partial = true;
+                    }
+                    break;
+                }
+                if items.is_empty() || begun.elapsed() > Duration::from_secs(30) {
+                    partial = true;
+                    break;
+                }
+            }
+        }
+        Ok(
+            json!({"project":self.project,"device":self.device,"repo":self.name(),
+            "scope":reference(pairing,&json!(self.grant)), "items":items, "sources":sources,
+            "partial":partial}),
+        )
+    }
+
+    fn instances_with(
+        &self,
+        db: &rusqlite::Connection,
+        pairing: &str,
+        projects: Option<&[String]>,
+        fetch: impl Fn(&Binding, &str, &str) -> Result<Value>,
+        activity: impl Fn(&Binding, &str) -> Result<Value>,
+    ) -> Result<Value> {
+        let records = self.records(db, pairing, projects, false)?;
         // Release the SQLite read before network I/O. Use the newest eligible
         // reader once per project. Never retry under an older grant or thread.
         let mut pages = std::collections::HashMap::new();

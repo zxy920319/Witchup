@@ -112,6 +112,14 @@ pub type Status = Value;
 /// Read only the currently authorized development binding, including on an
 /// offline desktop. A new pairing or a change during the read invalidates it.
 pub fn tool_instances(dir: &Path, refresh: bool) -> Result<Value> {
+    read_instances(dir, refresh, false)
+}
+
+pub(crate) fn session_sources(dir: &Path, hub: bool) -> Result<Value> {
+    read_instances(dir, hub, true)
+}
+
+fn read_instances(dir: &Path, refresh: bool, overview: bool) -> Result<Value> {
     use rusqlite::{Connection, OpenFlags, OptionalExtension};
     let path = crate::names::db_path(dir);
     if !path.try_exists()? {
@@ -165,8 +173,24 @@ pub fn tool_instances(dir: &Path, refresh: bool) -> Result<Value> {
     } else {
         None
     };
-    let mut result = binding.instances(&db, &link.device, projects.as_deref())?;
+    let mut result = if overview {
+        binding.session_sources(&db, &link.device, projects.as_deref())?
+    } else {
+        binding.instances(&db, &link.device, projects.as_deref())?
+    };
+    if overview && refresh {
+        // A no-ticket stream may have no corresponding local row at all.
+        // Recheck the entire selected project set before returning any counts.
+        let visible = discover()?;
+        if projects
+            .as_ref()
+            .is_none_or(|ps| ps.iter().any(|id| !visible.contains(id)))
+        {
+            return Ok(Value::Null);
+        }
+    }
     if refresh
+        && !overview
         && let Some(items) = result["items"].as_array_mut()
         && items.iter().any(|r| r["project"] != binding.project)
     {
@@ -200,8 +224,16 @@ fn instances_hide_everything_after_local_revocation() -> Result<()> {
     let snapshot = tool_instances(path, false)?;
     assert_eq!(snapshot["project"], project);
     assert_eq!(snapshot["items"], json!([]));
+    let view = crate::overview::sessions::query(path, false)?;
+    assert_eq!(view["items"], json!([]));
+    assert!(!view.to_string().contains("private"));
+    assert_eq!(
+        view["scope"],
+        crate::overview::sessions::query(path, false)?["scope"]
+    );
     development(path, &device, None, |_| false)?;
     assert!(tool_instances(path, false)?.is_null());
+    assert!(crate::overview::sessions::query(path, false).is_err());
     Ok(())
 }
 
