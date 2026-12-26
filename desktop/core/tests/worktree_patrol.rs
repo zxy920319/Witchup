@@ -1353,7 +1353,7 @@ fn workspace_rust_registration_conflict_and_busy_profile() {
 }
 
 #[test]
-fn workspace_rust_fresh_and_changed_files_never_selected() {
+fn workspace_rust_recent_requires_manual_selection_and_unknown_is_retained() {
     use patrol::review::*;
     let (_tmp, p, _, state) = fixture();
     let (session, unit) = rust_sample(&p.repo);
@@ -1365,15 +1365,73 @@ fn workspace_rust_fresh_and_changed_files_never_selected() {
     let snapshot = panel(&state).unwrap();
     let rows = snapshot["items"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter()
-            .all(|r| r["eligible"] == false && r["facts"]["estimate"] == 0)
-    );
-    assert!(
-        rows.iter()
-            .any(|r| r["reason"].as_str().unwrap().contains("24"))
-    );
+    let recent = rows
+        .iter()
+        .find(|r| r["branch"] == "Rust 增量缓存")
+        .unwrap();
+    let unknown = rows
+        .iter()
+        .find(|r| r["branch"] == "Rust 构建输出")
+        .unwrap();
+    assert!(recent["eligible"] == true && recent["manualOnly"] == true);
+    assert!(unknown["eligible"] == false && unknown["facts"]["estimate"] == 0);
+    assert!(patrol::cleanup_task(false, || workspace::selected(&state, recent, &|| true)).is_err());
     assert!(file.exists() && unit.join("out/other.exe").exists());
+    patrol::cleanup_task(true, || workspace::selected(&state, recent, &|| true)).unwrap();
+    assert!(!file.exists() && unit.join("out/other.exe").exists());
+}
+
+#[test]
+fn rust_manual_filters_busy_units_and_retries_only_index_refresh() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    let (session, _) = rust_sample(&p.repo);
+    let sibling = session.with_file_name("s-hpeuinmc5a-0oqubht-4czrsec0waezcbib13qjjwefy");
+    fs::create_dir(&sibling).unwrap();
+    for file in ["dep-graph.bin", "query-cache.bin", "work-products.bin"] {
+        fs::copy(session.join(file), sibling.join(file)).unwrap();
+    }
+    let busy = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(sibling.join("query-cache.bin"))
+        .unwrap();
+    let scan = || {
+        workspace::scan(&state, std::slice::from_ref(&p.repo), false, || true).unwrap();
+        panel(&state).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["branch"] == "Rust 增量缓存")
+            .unwrap()
+            .clone()
+    };
+    let row = scan();
+    assert_eq!(row["facts"]["busyUnits"], 1, "{row}");
+    assert_eq!(row["facts"]["idleUnits"], 1);
+    assert_eq!(row["facts"]["selectedFiles"], 3);
+    let apply = |row: &serde_json::Value| {
+        patrol::cleanup_task(true, || workspace::selected(&state, row, &|| true))
+    };
+    let index = p.repo.join(".git/index");
+    let copy = index.with_file_name("index-copy");
+    fs::copy(&index, &copy).unwrap();
+    fs::rename(copy, index).unwrap();
+    let mut stale = row.clone();
+    stale["token"] = serde_json::json!("unconfirmed");
+    assert!(apply(&stale).is_err());
+    apply(&row).unwrap();
+    assert!(apply(&row).is_err());
+    assert!(!session.join("query-cache.bin").exists());
+    assert!(sibling.join("query-cache.bin").exists());
+    let history = patrol::history(&state).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["retried"], true);
+    drop(busy);
+    let new = scan();
+    fs::write(sibling.join("query-cache.bin"), b"changed").unwrap();
+    assert!(apply(&new).is_err());
+    assert!(sibling.join("dep-graph.bin").exists());
 }
 
 #[test]
@@ -1403,7 +1461,7 @@ fn workspace_rust_real_build_roundtrip() {
         );
     };
     build();
-    old_workspace(&repo.join("target"));
+    // Exercise the just-built project without aging it artificially.
     workspace::scan(&state, std::slice::from_ref(repo), false, || true).unwrap();
     let snap = panel(&state).unwrap();
     let rows = snap["items"].as_array().unwrap();
@@ -1413,7 +1471,8 @@ fn workspace_rust_real_build_roundtrip() {
         "{snap}"
     );
     for row in rows.iter().filter(|r| r["eligible"] == true) {
-        workspace::selected(&state, row, &|| true).unwrap();
+        assert_eq!(row["manualOnly"], true);
+        patrol::cleanup_task(true, || workspace::selected(&state, row, &|| true)).unwrap();
     }
     let src = repo.join("src/lib.rs");
     let unchanged = fs::read(&src).unwrap();

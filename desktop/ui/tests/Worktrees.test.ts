@@ -693,7 +693,7 @@ it("selects verified moved caches directly and hides unavailable rows", async ()
     branch: "Rust 增量缓存", moved: true, reason: "已核对迁移前的 Git 索引", eligible: true,
     token: "rust", path: "D:/example/target/debug/incremental",
     facts: { files: 9, bytes: 10485760, singleBytes: 5242880, estimate: 3145728,
-      retained: 4, shared: 2, types: [] },
+      retained: 4, shared: 2, idleUnits: 3, busyUnits: 1, types: [] },
   };
   const broken = { ...cache, token: "broken", eligible: false,
     path: "D:/old/target/debug/build", reason: "Git 工作树仍指向旧路径，仅盘点缓存" };
@@ -704,6 +704,9 @@ it("selects verified moved caches directly and hides unavailable rows", async ()
   expect(w.text()).toContain("已核对迁移前的 Git 索引");
   expect(w.text()).toContain("逻辑大小 10.0 MiB");
   expect(w.text()).toContain("单链接占用 5.0 MiB");
+  expect(w.text()).toContain("闲置单元 3 个");
+  expect(w.text()).toContain("占用中 1 个，已跳过");
+  expect(w.text()).toContain("无需等满 24 小时");
   expect(w.text()).toContain("共享链接 2 项");
   expect(w.text()).toContain("预计释放 3.0 MiB");
   expect(w.find('[aria-label="D:/old/target/debug/build"]').exists()).toBe(false);

@@ -37,6 +37,8 @@ type Item = {
     shared?: number;
     retained?: number;
     selectedFiles?: number;
+    idleUnits?: number;
+    busyUnits?: number;
     local: number;
     localBytes: number;
     localTypes: Record<string, number>;
@@ -46,6 +48,7 @@ type Item = {
   };
 };
 type RecordRow = {
+  retried?: boolean;
   drive?: string;
   freeBefore?: number;
   freeAfter?: number;
@@ -258,6 +261,8 @@ function cacheInfo(r: Item) {
   const f = r.facts;
   if (f?.singleBytes == null) return "空间未核实，已保留";
   return [
+    f.idleUnits != null ? "闲置单元 " + f.idleUnits + " 个" : "",
+    f.busyUnits ? "占用中 " + f.busyUnits + " 个，已跳过" : "",
     "逻辑大小 " + format(f.bytes),
     "单链接占用 " + format(f.singleBytes),
     "共享链接 " + f.shared + " 项",
@@ -1562,7 +1567,7 @@ onMounted(() => {
           </form>
         </details>
         <p v-if="eligible.some((r) => r.cache)" class="section-hint">
-          勾选要清理的缓存。清理后首次构建可能更慢。
+          手动清理 Rust 闲置单元无需等满 24 小时。清理后首次构建可能更慢。
         </p>
         <div v-if="eligible.length" class="line cleanbar">
           <label
@@ -1794,6 +1799,7 @@ onMounted(() => {
               <p>
                 {{ new Date(r.time * 1000).toLocaleString() }} · {{ r.repo }}
                 <template v-if="r.target"> · 已合入 {{ r.target }}</template>
+                <template v-if="r.retried"> · 自动复核后清理</template>
               </p>
               <p v-if="r.pathAfter != null">
                 目录 {{ r.pathAfter ? "保留" : "已移除" }}

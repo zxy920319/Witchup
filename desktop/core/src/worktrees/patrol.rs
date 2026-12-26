@@ -302,6 +302,7 @@ fn inspect_idle(
     Ok(total)
 }
 
+const DOCKER_UNKNOWN: &str = "Docker 挂载状态未知";
 fn resources(state: &Path, dir: &Path, live: &impl Fn() -> bool) -> R<()> {
     if !live() {
         return Err("已暂停".into());
@@ -314,7 +315,7 @@ fn resources(state: &Path, dir: &Path, live: &impl Fn() -> bool) -> R<()> {
     {
         return Err(reason);
     }
-    if crate::tools::docker::checkout_mounted(dir, live).map_err(|_| "Docker 挂载状态未知")? {
+    if crate::tools::docker::checkout_mounted(dir, live).map_err(|_| DOCKER_UNKNOWN)? {
         return Err("Docker 容器仍在挂载工作树".into());
     }
     Ok(())
@@ -343,6 +344,9 @@ pub fn cleanup_task<T>(manual: bool, f: impl FnOnce() -> T) -> T {
         .to_string();
     let _guard = Restore(TASK.replace(Some((id, manual))));
     journal::batch(f)
+}
+fn manual_task() -> bool {
+    TASK.with_borrow(|t| t.as_ref().is_some_and(|(_, manual)| *manual))
 }
 fn tag(entry: &mut Value) {
     TASK.with_borrow(|t| {

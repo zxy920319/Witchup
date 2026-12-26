@@ -238,6 +238,8 @@ struct Plan {
     logical: u64,
     selected: Vec<(usize, [u32; 3])>,
     retained: usize,
+    idle_units: usize,
+    busy_units: usize,
 }
 fn plan(dir: &Path, live: &impl Fn() -> bool, mut space: Option<&mut storage::Index>) -> R<Plan> {
     let (project, profile) = layout(dir).ok_or("缺少 Cargo 标记")?;
@@ -314,7 +316,7 @@ fn plan(dir: &Path, live: &impl Fn() -> bool, mut space: Option<&mut storage::In
         }
     }
     let base_stamp = inv.stamp.clone();
-    inv.stamp = format!("{:x}", seal.finalize());
+    let (mut idle_units, mut busy_units) = (0, 0);
     let mut selected = vec![];
     let (mut estimate, mut logical) = (0, 0);
     if family(dir) != NODE
@@ -345,6 +347,25 @@ fn plan(dir: &Path, live: &impl Fn() -> bool, mut space: Option<&mut storage::In
         if !valid {
             continue;
         }
+        // A running compiler or test may hold just one unit in this profile.
+        // Probe with the same sharing mode used at deletion, without unlinking.
+        let available = files.iter().all(|(i, _)| {
+            !measured[*i].3
+                || file(&inv.files[*i], true).is_ok_and(|handle| {
+                    handle
+                        .metadata()
+                        .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_READONLY == 0)
+                })
+        });
+        if !available {
+            busy_units += 1;
+            // Bind the omission to the preview. Unlocking a file after
+            // confirmation must never enlarge the user's selection.
+            seal.update(b"busy-unit");
+            seal.update((files[0].0 as u64).to_le_bytes());
+            continue;
+        }
+        idle_units += 1;
         for (i, _) in files {
             let (id, allocation, len, unique) = measured[i];
             if !unique {
@@ -355,6 +376,7 @@ fn plan(dir: &Path, live: &impl Fn() -> bool, mut space: Option<&mut storage::In
             logical += len;
         }
     }
+    inv.stamp = format!("{:x}", seal.finalize());
     let retained = inv.files.len() - selected.len();
     Ok(Plan {
         inv,
@@ -366,6 +388,8 @@ fn plan(dir: &Path, live: &impl Fn() -> bool, mut space: Option<&mut storage::In
         logical,
         selected,
         retained,
+        idle_units,
+        busy_units,
     })
 }
 
@@ -430,7 +454,13 @@ fn relocated(repo: &Path, roots: &[PathBuf]) -> R<PathBuf> {
     matched.pop_first().ok_or_else(|| bad.into())
 }
 
-fn git_clean(repo: &Path, dir: &Path, roots: &[PathBuf], moved: bool) -> R<String> {
+#[derive(PartialEq)]
+struct GitBinding {
+    checkout: String,
+    snapshot: String,
+}
+
+fn git_clean(repo: &Path, dir: &Path, roots: &[PathBuf], moved: bool) -> R<GitBinding> {
     let dot = repo.join(".git");
     let admin = if moved {
         relocated(repo, roots)?
@@ -482,14 +512,22 @@ fn git_clean(repo: &Path, dir: &Path, roots: &[PathBuf], moved: bool) -> R<Strin
         return Err("Git 已跟踪该目录中的文件".into());
     }
     let index = crate::scan::open(&admin.join("index"), false).map_err(|_| "索引不可读")?;
-    Ok(hash(&json!([
-        admin,
-        key(&admin)?,
-        identity(&index)?,
-        line(&admin.join("gitdir")),
-        line(&repo.join(".git")),
-        moved
-    ])))
+    // Git replaces its index even on an unrelated refresh. Only the index
+    // identity may change on retry, not either half of the registration.
+    let admin_id = key(&admin)?;
+    let back = line(&admin.join("gitdir"));
+    let forward = line(&repo.join(".git"));
+    Ok(GitBinding {
+        checkout: hash(&json!([admin, admin_id, back, forward, moved])),
+        snapshot: hash(&json!([
+            admin,
+            admin_id,
+            identity(&index)?,
+            back,
+            forward,
+            moved
+        ])),
+    })
 }
 
 pub(super) fn preview(
@@ -531,12 +569,15 @@ pub(super) fn preview(
     let age = p.inv.latest.elapsed().unwrap_or_default().as_secs() / 3600;
     let recent = age < 24;
 
-    let allowed = why.is_none() && !recent && !p.selected.is_empty();
+    let manual_rust = kind == RUST && recent;
+    let allowed = why.is_none() && (!recent || manual_rust) && !p.selected.is_empty();
     let reason = why.unwrap_or_else(|| {
-        if recent {
+        if recent && !manual_rust {
             "最近 24 小时有写入，已保留"
         } else if p.selected.is_empty() {
             "没有符合规则的独占文件"
+        } else if manual_rust {
+            "最近 24 小时有写入，仅可手动清理闲置单元。下次构建会重新生成"
         } else if kind == NODE {
             "需联网运行 npm ci 恢复，包内本地改动将丢失。仅手动清理"
         } else if kind == GO {
@@ -550,20 +591,37 @@ pub(super) fn preview(
         }
         .to_owned()
     });
+    row["manualOnly"] = json!(manual_rust);
     row["reason"] = json!(reason);
     row["eligible"] = json!(allowed);
     row["token"] = json!(hash(&json!([
         dir,
         id,
         repo,
-        key(repo).ok(),
-        binding.ok(),
+        row["repoKey"],
+        binding.as_ref().ok().map(|b| &b.snapshot),
         p.inv.stamp,
         allowed
     ])));
+    if let Ok(b) = &binding {
+        row["retryProof"] = json!(hash(&json!([
+            dir,
+            id,
+            repo,
+            row["repoKey"],
+            b.checkout,
+            p.inv.stamp,
+            allowed,
+            row["token"]
+        ])));
+    }
     row["facts"] = json!({"bytes":p.inv.bytes,"files":p.inv.files.len(),"types":[],"stamp":p.inv.stamp,
         "firstWrite":p.inv.earliest_file.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs(),"written":p.inv.latest.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs(),"ageHours":age,"singleBytes":p.single,"shared":p.shared,"retained":p.retained,
         "estimate":if allowed {p.estimate}else{0},"selectedBytes":p.logical,"selectedFiles":p.selected.len()});
+    if kind == RUST {
+        row["facts"]["idleUnits"] = json!(p.idle_units);
+        row["facts"]["busyUnits"] = json!(p.busy_units);
+    }
     Some(row)
 }
 
@@ -574,6 +632,24 @@ pub(super) fn remove(
     row: &Value,
     scope: &Path,
     live: &impl Fn() -> bool,
+) -> crate::Result<()> {
+    let mut retryable = false;
+    let first = remove_once(state, row, scope, live, false, &mut retryable);
+    if first.is_err() && retryable && manual_task() && live() {
+        // Only preflight can request a retry. Never replay a journalled or
+        // partially applied deletion, even when its error looks transient.
+        return remove_once(state, row, scope, live, true, &mut retryable);
+    }
+    first
+}
+
+fn remove_once(
+    state: &Path,
+    row: &Value,
+    scope: &Path,
+    live: &impl Fn() -> bool,
+    retry: bool,
+    retryable: &mut bool,
 ) -> crate::Result<()> {
     let raw = Path::new(row["path"].as_str().ok_or("目录失效")?);
     let pins = crate::scan::local_directory(raw)?;
@@ -609,7 +685,10 @@ pub(super) fn remove(
             return Err("出现嵌套仓库".into());
         }
     }
-    resources(state, root, live)?;
+    if let Err(reason) = resources(state, root, live) {
+        *retryable = reason == DOCKER_UNKNOWN;
+        return Err(reason.into());
+    }
     let mut locks = Vec::new();
     if kind == RUST {
         for lock in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
@@ -635,13 +714,35 @@ pub(super) fn remove(
         key(&dir)?,
         repo,
         key(&repo)?,
-        binding,
+        binding.snapshot,
         planned.inv.stamp,
         true
     ]));
-    if row["token"] != token
-        || planned.selected.is_empty()
-        || planned.inv.latest.elapsed().unwrap_or_default() < Duration::from_secs(DAY)
+    if row["token"] != token {
+        let proof = hash(&json!([
+            dir,
+            key(&dir)?,
+            repo,
+            key(&repo)?,
+            binding.checkout,
+            planned.inv.stamp,
+            true,
+            row["token"]
+        ]));
+        if row["retryProof"] != proof {
+            return Err("缓存已变化，请重新扫描".into());
+        }
+        if !retry {
+            *retryable = true;
+            return Err("Git 索引已更新，请重新核对".into());
+        }
+        if load(&db(state)?, "h")?.contains(&json!(token)) {
+            return Err("已暂时保留".into());
+        }
+    }
+    if planned.selected.is_empty()
+        || (planned.inv.latest.elapsed().unwrap_or_default() < Duration::from_secs(DAY)
+            && !(kind == RUST && manual_task()))
     {
         return Err("缓存已变化，请重新扫描".into());
     }
@@ -698,7 +799,9 @@ pub(super) fn remove(
     }
     // Exclusive handles deny writes to the approved set. Re-enumeration
     // catches newly added entries without opening those handles a second time.
-    if git_clean(&repo, &dir, roots, moved)? != binding {
+    let current = git_clean(&repo, &dir, roots, moved)?;
+    if current != binding {
+        *retryable = current.checkout == binding.checkout;
         return Err("Git 登记已变化".into());
     }
     if !live() || inspect_tree(&dir, live, true)?.stamp != planned.base_stamp {
@@ -708,6 +811,7 @@ pub(super) fn remove(
     let mut record = json!({"kind":kind,"origin":row["origin"],"path":row["path"],"repo":row["repo"],"branch":"","branchDeleted":false,
         "branchReason":"已核验的开发缓存","pending":true,"bytes":planned.logical,"estimate":planned.estimate,
         "time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs()});
+    record["retried"] = json!(retry);
     // A moved checkout's .git still names the former location. Use only
     // the reciprocal local registration already checked by git_clean.
     let primary = if moved {
@@ -769,7 +873,7 @@ pub(super) fn remove(
         group
             .as_array_mut()
             .ok_or("快照格式未知")?
-            .retain(|v| v["token"] != row["token"]);
+            .retain(|v| v["token"] != row["token"] && v["token"] != token);
         save(&tx, &format!("workspace{i}"), &group)?;
     }
     tx.commit()?;
