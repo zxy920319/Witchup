@@ -1,5 +1,5 @@
 use super::*;
-use wumode_core::worktrees::patrol::review;
+use wumode_core::worktrees::patrol::review::{self, workspace::projects};
 include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
 use serde_json::{Value, json};
 use std::path::Path;
@@ -289,6 +289,12 @@ fn inspect_mode(d: &Desktop, config: &Config, execute: bool, scheduled: bool) ->
                         Ok(notes) => lines.extend(notes),
                         Err(e) => lines.push(format!("缓存预算检查失败 · {e}")),
                     }
+                    if skipped_roots == 0 && live() {
+                        match projects::policy::patrol(&d.dir, &roots, &live, &lines) {
+                            Ok(more) => lines.extend(more),
+                            Err(e) => lines.push(format!("项目巡检失败 · {e}")),
+                        }
+                    }
                 }
             }
             Err(e) => lines.push(format!("未完成 Workspace 检查 · {e}")),
@@ -490,7 +496,8 @@ fn batch(
     } else {
         "清理所选目录"
     };
-    let result = rfd::MessageDialog::new().set_parent(w)
+    let result = rfd::MessageDialog::new()
+        .set_parent(w)
         .set_title(if pending {
             "确认永久删除所选目录？"
         } else {
@@ -853,6 +860,32 @@ pub async fn worktree_manager(
         let mut notes = vec![];
         let mut outcome=Value::Null;
         match action.as_str() {
+            "project_processes"=>{
+                let app=window.app_handle();
+                super::show(app);
+                app.get_webview_window("main").ok_or("请稍后打开本机进程")?
+                    .eval("window.dispatchEvent(new Event('wumode-project-processes'))").map_err(|_|"无法打开本机进程")?;
+                return Ok(Value::Null)
+            }
+            "sample_project"=>{
+                let mut roots=vec![];
+                let mut pins=vec![];
+                for choice in saved::list(state).map_err(err)? {
+                    let mut path=PathBuf::new();
+                    if let Ok(pin)=saved::authorize(state,choice.id,false,|root|{path=root.into();true}){
+                        if let Ok(dir)=path.canonicalize(){roots.push(dir);pins.push(pin);}
+                    }
+                }
+                return projects::sample(state,first()?,&roots,visible).map_err(err);
+            }
+            "project_settings"|"project_revoke"=>{
+                let limits=if action=="project_settings"{
+                    Some(serde_json::from_str::<projects::policy::Settings>(values.get(1).ok_or("缺少策略")?).map_err(|_|"项目策略无效")?)
+                }else{None};
+                projects::policy::configure(state,first()?,limits,|message|{
+                    visible() && cleanup::confirm_action(&window,message,windows_sys::w!("授权完工回收？")) && visible()
+                }).map_err(err)?;
+            }
             "budget" | "budget_remove"=>{
                 let limits=if action=="budget" {
                     Some(serde_json::from_str::<review::workspace::budget::Limits>(values.get(1).ok_or("缺少预算设置")?).map_err(|_|"预算设置无效")?)
@@ -1034,6 +1067,7 @@ pub async fn worktree_manager(
             _ => return Err("未知操作".into()),
         }
         let mut panel = review::panel(state).map_err(err)?;
+        panel["projects"]=json!(projects::list(state).map_err(err)?);
         panel["budgets"]=json!(review::workspace::budget::summary(state,&panel).map_err(err)?);
         panel["scheduled"]=json!(!d.job.lock().unwrap().patrol.config.roots.is_empty());
         panel["folders"] = json!(
@@ -1146,7 +1180,7 @@ fn checkout_case(
 ) -> wumode_core::Result<()> {
     use std::{
         fs,
-        os::windows::fs::OpenOptionsExt,
+        os::windows::{fs::OpenOptionsExt, process::CommandExt},
         time::{Duration, SystemTime},
     };
     fn age(p: &Path) -> std::io::Result<()> {
@@ -1170,6 +1204,7 @@ fn checkout_case(
     let tree = scope.join("task");
     let git = |dir: &Path, args: &[&str]| {
         let r = std::process::Command::new("git")
+            .creation_flags(0x08000000)
             .current_dir(dir)
             .env("GIT_COMMITTER_DATE", "1700000000 +0000")
             .env("GIT_AUTHOR_DATE", "1700000000 +0000")
@@ -1186,7 +1221,8 @@ fn checkout_case(
             .unwrap();
         assert!(
             r.status.success(),
-            "{args:?} {:?}",
+            "{args:?} {} {:?}",
+            r.status,
             String::from_utf8_lossy(&r.stderr)
         );
     };

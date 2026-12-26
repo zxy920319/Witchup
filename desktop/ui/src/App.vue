@@ -687,6 +687,11 @@ const startupText = computed(() => {
 const blockingText = computed(() => store.error ||
   (store.state.failure ? "扫描中断，请检查目录权限和文件组件。上次完成的结果已保留。"
     : !store.state.ready && store.state.sequence >= 0 ? "文件组件未验证，扫描暂不可用。请使用原安装包修复后重新启动。" : ""));
+function openProjectProcesses() {
+  if (document.querySelector("dialog[open]")) return;
+  settings.value=false;
+  section.value="processes";
+}
 function openPatrol() {
   settings.value=false;
   section.value="report";
@@ -704,6 +709,7 @@ onMounted(() => {
   document.addEventListener("visibilitychange", visibilityChanged);
   window.addEventListener("wumode-tray-scan", trayScan);
   window.addEventListener("wumode-patrol", openPatrol);
+  window.addEventListener("wumode-project-processes", openProjectProcesses);
   void tick();
   window.addEventListener("keydown", keys);
 });
@@ -718,6 +724,7 @@ onUnmounted(() => {
   window.removeEventListener("keydown", keys);
   window.removeEventListener("wumode-tray-scan", trayScan);
   window.removeEventListener("wumode-patrol", openPatrol);
+  window.removeEventListener("wumode-project-processes", openProjectProcesses);
 });
 </script>
 <template>

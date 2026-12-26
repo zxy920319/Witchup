@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProjectInsights, { type Project } from "./ProjectInsights.vue";
 import Feedback from "./Feedback.vue";
 import StatusToast from "./StatusToast.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted } from "vue";
@@ -72,6 +73,7 @@ type Budget = {
   limits?: { cap: number; reserve: number; hours: number; automatic: boolean };
 };
 type Panel = {
+  projects?: Project[];
   budgets?: Budget[];
   scheduled?: boolean;
   paused?: boolean;
@@ -216,6 +218,7 @@ const counts = computed<Record<string, number>>(() => ({
   需要你确认: pending.value.length,
   可以清理: eligible.value.length,
   受保护: data.value.rules.length,
+  项目与资源: data.value.projects?.length ?? 0,
   回收记录: data.value.history.filter((r) => !r.pending && !r.skipped).length,
 }));
 const query = ref(""),
@@ -536,6 +539,8 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
   keepNotice.value = ["clean", "discard", "remove", "outputs"].includes(action);
   if (action === "budget" || action === "budget_remove" || budgetId.value !== budget.value?.id)
     chooseBudget(budget.value);
+  if (action === "project_settings") notice.value = "已保存项目提醒与完工回收设置。";
+  if (action === "project_revoke") notice.value = "已撤销项目提醒和完工回收授权。";
   if (action === "budget") notice.value = "已保存项目缓存预算。";
   if (action === "budget_remove") notice.value = "已撤销此项目的预算和清理授权。";
   if (first) {
@@ -754,7 +759,7 @@ async function run(action: string, values: string[] = [], answerKey = "") {
         answerKey || (values.length > 1 ? "group:" + values[0] : values[0]);
       answers.value[key] = answer;
       if (key === "batch") answers.value.batch = answer;
-    } else if (action === "open") await call();
+    } else if (action === "open" || action === "project_processes") await call();
     else {
       const result = await call<Panel | null>();
       if (!result) {
@@ -943,7 +948,7 @@ onMounted(() => {
     <nav class="tabs" aria-label="Workspace 视图">
       <div class="tablist">
         <button
-          v-for="name in ['需要你确认', '可以清理', '受保护', '回收记录']"
+          v-for="name in ['需要你确认', '可以清理', '项目与资源', '受保护', '回收记录']"
           :key="name"
           type="button"
           class="tab-btn"
@@ -995,8 +1000,11 @@ onMounted(() => {
       :persistent="keepNotice" @dismiss="dismissNotice" />
 
     <fieldset class="panel-body" :disabled="!!busy">
+      <ProjectInsights v-if="tab === '项目与资源'"
+        :projects="data.projects ?? []" :scheduled="data.scheduled && !data.paused"
+        :format="format" @run="run" @history="changeTab('回收记录')" @processes="run('project_processes')" />
       <!-- 需要你确认：原因队列 + 单条决定区 -->
-      <template v-if="tab === '需要你确认'">
+      <template v-else-if="tab === '需要你确认'">
         <details v-if="pending.length" class="model-picker" :open="!selectedModel">
           <summary>
             <span>AI 分析模型</span>
