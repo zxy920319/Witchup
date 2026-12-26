@@ -129,6 +129,9 @@ fn legacy_agent() -> String {
     "codex".into()
 }
 impl Binding {
+    pub(crate) fn matches_repository(&self, id: u64, directory: &Path) -> bool {
+        self.github == id && directory.canonicalize().is_ok_and(|p| self.repo.canonicalize().ok() == Some(p))
+    }
     pub(crate) fn approved(&self) -> &str {
         self.authorization
             .as_ref()
@@ -228,6 +231,15 @@ fn client(thread: &str, args: &[&str], body: Value) -> Result<Value> {
     crate::unique::check(&out.stdout)?;
     Ok(serde_json::from_slice(&out.stdout)?)
 }
+/// Only preview the CLI's known migration. Do not execute user-supplied scripts.
+pub(crate) fn cursor_preview() -> Option<(String, bool)> {
+    let v = client(&id().ok()?, &["hook", "repair-cursor", "--plan"], Value::Null).ok()?;
+    let plan = v["plan"].as_str()?;
+    (v["mode"] == "--plan" && v["target"] == "hooks.sessionStart" &&
+        plan.len() == 64 && plan.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then_some((plan.to_owned(), v["changed"].as_bool()?))
+}
+
 fn access(thread: &str, origin: &str) -> Result<Vec<Value>> {
     let a = client(thread, &["projects", "--access"], Value::Null)?;
     Ok(a.as_array()

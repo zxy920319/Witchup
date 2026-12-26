@@ -2,7 +2,37 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ref, onBeforeUnmount } from "vue";
 const props = defineProps<{ device: string; origin: string; check?: string }>();
+type Check = {
+  code: string;
+  state: string;
+  source: string;
+  observed_at: number;
+  reason: string;
+  next_action: string;
+};
+const states: Record<string, string> = {
+  ready: "可用",
+  attention: "需处理",
+  blocked: "不可用",
+  unknown: "待验证",
+  not_applicable: "不适用",
+};
+const labels: Record<string, string> = {
+  PROJECT_MATCH: "项目目录",
+  TOOL_APPROVED: "开发授权",
+  HOOK_WORKING: "Hook 事件",
+  CLIENT_COMPATIBLE: "任务组件",
+};
+const operation = ref("manual"),
+  tool = ref("codex");
 type Snapshot = {
+  readiness?: {
+    state: string;
+    next: string;
+    checks: Check[];
+    instances: { instance: string; state: string }[];
+    cursorPlan?: string;
+  };
   state: string;
   projects?: string[];
   summary?: {
@@ -49,6 +79,9 @@ onBeforeUnmount(() => {
   forget();
   document.removeEventListener("visibilitychange", hide);
 });
+function resetCheck() {
+  if (data.value) data.value = { ...data.value, readiness: undefined };
+}
 async function read(mode = "list", choice?: string) {
   const previous = data.value;
   clear();
@@ -63,6 +96,10 @@ async function read(mode = "list", choice?: string) {
         project,
         locate: mode === "locate",
         choice: choice ?? null,
+        check:
+          mode === "check"
+            ? { operation: operation.value, tool: tool.value }
+            : null,
       },
       pick: mode === "pick",
     });
@@ -145,6 +182,80 @@ async function read(mode = "list", choice?: string) {
         </button>
       </template>
     </template>
+    <div
+      v-if="
+        selected &&
+        ids.includes(selected) &&
+        (data?.summary || data?.state === 'unsupported')
+      "
+      class="checks"
+    >
+      <strong>本机就绪检查</strong>
+      <div class="wu-actions">
+        <select
+          aria-label="要检查的操作"
+          v-model="operation"
+          @change="resetCheck"
+        >
+          <option value="manual">手动接入</option>
+          <option value="development">受管开发</option>
+          <option value="hook">Hook 接入</option>
+        </select>
+        <select aria-label="检查工具" v-model="tool" @change="resetCheck">
+          <option
+            v-for="(label, id) in {
+              codex: 'Codex',
+              dsh: 'DSH',
+              agy: 'Antigravity',
+              grok: 'Grok',
+              codebuddy: 'CodeBuddy',
+              cursor: 'Cursor',
+              other: '其他工具',
+            }"
+            :key="id"
+            :value="id"
+          >
+            {{ label }}
+          </option>
+        </select>
+        <button class="outline" :disabled="busy" @click="read('check')">
+          {{ data.readiness ? "重新检查" : "检查本机" }}
+        </button>
+      </div>
+      <template v-if="data.readiness">
+        <p role="status">
+          {{ states[data.readiness.state] }} · {{ data.readiness.next }}
+        </p>
+        <details>
+          <summary>查看各项依据</summary>
+          <p v-for="c in data.readiness.checks" :key="c.code">
+            <b>{{ labels[c.code] }} · {{ states[c.state] }}</b> ·
+            {{ c.reason }} · {{ c.next_action }}
+            <small
+              >{{ c.source }} ·
+              {{ new Date(c.observed_at * 1000).toLocaleString() }}</small
+            >
+          </p>
+          <p v-for="r in data.readiness.instances" :key="r.instance">
+            实例 {{ r.instance }} · {{ states[r.state] }}
+          </p>
+        </details>
+        <div v-if="data.readiness.cursorPlan">
+          <p>
+            预览 · 将 Cursor 会话启动的旧脚本替换为本机 CLI，保留其余
+            Hook。核对后在终端应用，再点击「重新检查」。
+          </p>
+          <input
+            readonly
+            aria-label="Cursor 修复命令"
+            :value="
+              'wumode hook repair-cursor --apply ' + data.readiness.cursorPlan
+            "
+            @focus="($event.target as HTMLInputElement).select()"
+          />
+        </div>
+      </template>
+    </div>
     <label v-if="selected && ids.includes(selected)"
       >Hub 看板地址
       <input
@@ -170,6 +281,24 @@ async function read(mode = "list", choice?: string) {
 .project-browser input {
   width: 100%;
   min-width: 0;
+}
+.checks {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.checks select {
+  width: auto;
+  flex: 1;
+  min-width: 106px;
+}
+.checks small {
+  display: block;
+  color: inherit;
+  opacity: 0.8;
+}
+.checks details p {
+  margin-block: 10px;
 }
 .project-browser button {
   white-space: normal;

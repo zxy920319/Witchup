@@ -11,6 +11,7 @@ pub struct Query {
     pub device: Option<String>,
     pub locate: bool,
     pub choice: Option<String>,
+    pub check: Option<super::readiness::Check>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -134,6 +135,12 @@ fn list(v: &Value, name: &str) -> Vec<Value> {
 }
 
 pub fn read(dir: &Path, q: Query, pin: Option<[u8; 32]>, picked: Option<PathBuf>) -> Result<Value> {
+    let check = q.check.clone();
+    if check.is_some()
+        && (q.choice.is_some() || picked.is_some() || q.locate || q.project.is_none())
+    {
+        return Err("diagnosis is read only".into());
+    }
     let Some(l) = load(dir)? else {
         return Ok(json!({"state":"unpaired"}));
     };
@@ -162,7 +169,15 @@ pub fn read(dir: &Path, q: Query, pin: Option<[u8; 32]>, picked: Option<PathBuf>
     let fetch = || l.call(&instance, p, "project-summary", json!({}));
     let s = match fetch() {
         Err(e) => {
+            if !same_link(dir, &l) {
+                return Ok(json!({"state":"changed"}));
+            }
             out["state"] = error(e)["state"].clone();
+            if out["state"] == "unsupported"
+                && let Some(check) = &check
+            {
+                out["readiness"] = super::readiness::inspect(dir, &l, p, &out, check)?;
+            }
             return Ok(out);
         }
         Ok(v) => match safe_summary(v, p) {
@@ -178,6 +193,12 @@ pub fn read(dir: &Path, q: Query, pin: Option<[u8; 32]>, picked: Option<PathBuf>
     out["board"] = json!(format!("{}/app/#board?project={p}", l.origin));
     let Some(repo) = &s.repository else {
         out["match"] = json!("no_repository");
+        if let Some(check) = &check {
+            out["readiness"] = super::readiness::inspect(dir, &l, p, &out, check)?;
+            if !same_link(dir, &l) {
+                return Ok(json!({"state":"changed"}));
+            }
+        }
         return Ok(out);
     };
     let k = key(&l, p, repo);
@@ -214,7 +235,15 @@ pub fn read(dir: &Path, q: Query, pin: Option<[u8; 32]>, picked: Option<PathBuf>
             out["directory"] = json!(path)
         }
     }
-    if q.locate || explicit || out["match"] == "verified" || out["match"] == "unverified" {
+    if let Some(check) = &check {
+        out["readiness"] = super::readiness::inspect(dir, &l, p, &out, check)?;
+    }
+    if check.is_some()
+        || q.locate
+        || explicit
+        || out["match"] == "verified"
+        || out["match"] == "unverified"
+    {
         let latest = match fetch() {
             Ok(v) => v,
             Err(e) => return Ok(error(e)),
