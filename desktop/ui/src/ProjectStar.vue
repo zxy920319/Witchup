@@ -21,7 +21,7 @@ async function openProject() {
     title="在浏览器打开 WuMode 项目，点星需在 GitHub 上操作"
     @click="openProject"
   >
-    <Star aria-hidden="true" />GitHub Star
+    <Star aria-hidden="true" /><span>GitHub<span class="rail-long"> Star</span></span>
   </button>
   <small v-if="failed" role="alert">无法打开浏览器，请重试。</small>
 </template>

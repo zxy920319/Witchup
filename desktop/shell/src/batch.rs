@@ -58,7 +58,7 @@ pub async fn quick_sources(
         let mut partial = false;
         if projects || trees {
             if pick {
-                let Some(root) = rfd::FileDialog::new()
+                let Some(root) = rfd::FileDialog::new().set_parent(&window)
                     .set_title("选择项目或 Git 主仓库")
                     .pick_folder()
                 else {

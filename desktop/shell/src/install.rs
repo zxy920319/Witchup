@@ -18,11 +18,11 @@ pub async fn install_update(
     if VERIFIED.get() != Some(&true) || window.label() != "main" || !window.is_visible().unwrap_or(false) {
         return Err("请从已签名的安装版打开更新。");
     }
-    let Some(release) = rfd::AsyncFileDialog::new()
+    let Some(release) = rfd::AsyncFileDialog::new().set_parent(&window)
         .set_title("选择已批准的 MSI 发布清单 .release.json")
         .add_filter("发布清单", &["json"]).pick_file().await else { return Ok("已取消") };
     let package = if offline {
-        let Some(file) = rfd::AsyncFileDialog::new().add_filter("Windows Installer", &["msi"])
+        let Some(file) = rfd::AsyncFileDialog::new().set_parent(&window).add_filter("Windows Installer", &["msi"])
             .pick_file().await else { return Ok("已取消") };
         Some(file)
     } else { None };

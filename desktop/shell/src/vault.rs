@@ -61,14 +61,14 @@ pub async fn locate(
     if !visible(&window) {
         return Err("窗口不可用".into());
     }
-    let Some(root) = rfd::AsyncFileDialog::new()
+    let Some(root) = rfd::AsyncFileDialog::new().set_parent(&window)
         .set_title("选择原扫描根目录以核对并定位文件")
         .pick_folder()
         .await
     else {
         return Ok(false);
     };
-    let Some(private) = private_roots(root.path(), exclude_private.unwrap_or(false)).await else {
+    let Some(private) = private_roots(&window, root.path(), exclude_private.unwrap_or(false)).await else {
         return Ok(false);
     };
     let d = state.inner().clone();

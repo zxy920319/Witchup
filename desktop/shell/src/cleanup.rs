@@ -148,8 +148,8 @@ pub(super) fn confirm_action(
         ) == IDYES
     }
 }
-fn confirm(message: String) -> bool {
-    rfd::MessageDialog::new()
+fn confirm(window: &tauri::WebviewWindow, message: String) -> bool {
+    rfd::MessageDialog::new().set_parent(window)
         .set_title("核对本机文件操作")
         .set_description(message)
         .set_buttons(rfd::MessageButtons::OkCancel)
@@ -187,7 +187,7 @@ pub async fn cleanup_probe(
     if !check(&window, &d) {
         return Err("busy".into());
     }
-    let Some(f) = rfd::AsyncFileDialog::new()
+    let Some(f) = rfd::AsyncFileDialog::new().set_parent(&window)
         .set_title("选择原扫描根目录核对隔离位置")
         .pick_folder()
         .await
@@ -229,7 +229,7 @@ pub async fn cleanup_pick(
     let path = if title.is_empty() {
         PathBuf::new()
     } else {
-        let Some(f) = rfd::AsyncFileDialog::new()
+        let Some(f) = rfd::AsyncFileDialog::new().set_parent(&window)
             .set_title(title)
             .pick_folder()
             .await
@@ -293,7 +293,7 @@ pub async fn cleanup_pick(
             ),
             _ => format!("{}，将更新该目录原有规则。\n{}", title, path.display()),
         };
-        if !confirm(prompt) || !check(&window, &d) {
+        if !confirm(&window, prompt) || !check(&window, &d) {
             if action == "restore" {
                 api::cancel_restore(&d.dir, id).map_err(|_| "audit")?;
             }
@@ -325,7 +325,7 @@ pub async fn file_preference(
     if !check(&window, &d) {
         return Err(());
     }
-    let Some(folder) = rfd::AsyncFileDialog::new()
+    let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
         .set_title("选择原扫描根目录以核对文件身份")
         .pick_folder()
         .await
@@ -398,7 +398,7 @@ pub async fn cleanup_hold(
         let summary=file_summary(&preview,&rows);
         let confirmed=if permanent {
             confirm_deletion(&window,&format!("{summary}\n\n永久清除所选低风险文件，不进入回收站。请确认所选内容可以安全删除，删除后将无法恢复。"))
-        }else{confirm(format!("{summary}\n\n核对后将所选文件移至同卷隔离区，可恢复，不释放空间。"))};
+        }else{confirm(&window, format!("{summary}\n\n核对后将所选文件移至同卷隔离区，可恢复，不释放空间。"))};
         if !confirmed {
             for r in rows {
                 preview.cancel(&d.dir, r).map_err(|_| "audit")?;
@@ -451,7 +451,7 @@ pub async fn completed_estimate(
     if !check(&window, &d) {
         return Err("busy".into());
     }
-    let Some(root) = rfd::AsyncFileDialog::new()
+    let Some(root) = rfd::AsyncFileDialog::new().set_parent(&window)
         .set_title("选择已完工的单个 Git 工作树根目录")
         .pick_folder()
         .await
@@ -462,7 +462,7 @@ pub async fn completed_estimate(
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         if !check(&window,&d) {return Err("busy".to_owned())}
         let selected=root.path();
-        if !confirm(format!("确认此工作已结束，检查该目录中的共享占用、文件大小、依赖和缓存，以及当前账户默认安装位置的 pnpm 和 uv 文件是否存在（不运行工具），并在本机显示最多 50 个满 7 天且有对应源码的字节码相对路径？\n{}\n不会读取会话记录或清理文件。",selected.display())) {return Ok(None)}
+        if !confirm(&window, format!("确认此工作已结束，检查该目录中的共享占用、文件大小、依赖和缓存，以及当前账户默认安装位置的 pnpm 和 uv 文件是否存在（不运行工具），并在本机显示最多 50 个满 7 天且有对应源码的字节码相对路径？\n{}\n不会读取会话记录或清理文件。",selected.display())) {return Ok(None)}
         let scope=wumode_core::review::Selection::finished(selected,true).map_err(|_|"invalid selection")?;
         let mut result=scope.estimate(&d.dir,||check(&window,&d)).map_err(|_|"unavailable".to_owned())?;
         result.check_default_tools().map_err(|_|"unavailable".to_owned())?;
@@ -490,7 +490,7 @@ fn inspect_checkout(
     if !live() {
         return Err("busy".to_owned());
     }
-    let Some(root) = rfd::FileDialog::new()
+    let Some(root) = rfd::FileDialog::new().set_parent(window)
         .set_title("选择已完工的工作树")
         .pick_folder()
     else {
@@ -499,7 +499,7 @@ fn inspect_checkout(
     if !live() {
         return Ok(None);
     }
-    let Some(main) = rfd::FileDialog::new()
+    let Some(main) = rfd::FileDialog::new().set_parent(window)
         .set_title("选择对应主仓库，检查主仓库时请重复选择")
         .pick_folder()
     else {
@@ -546,10 +546,10 @@ pub async fn local_delivery(
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         let live=||check(&window,&d);
         if !live(){return Err("busy".to_owned())}
-        let Some(root)=rfd::FileDialog::new().set_title("选择已完工的附加工作树").pick_folder() else{return Ok(None)};
-        let Some(main)=rfd::FileDialog::new().set_title("选择主仓库，以当前检出的分支为目标").pick_folder() else{return Ok(None)};
+        let Some(root)=rfd::FileDialog::new().set_parent(&window).set_title("选择已完工的附加工作树").pick_folder() else{return Ok(None)};
+        let Some(main)=rfd::FileDialog::new().set_parent(&window).set_title("选择主仓库，以当前检出的分支为目标").pick_folder() else{return Ok(None)};
         let question=format!("只读检查本地 Git 登记、分支及提交对象？\n完工工作树 {}\n目标仓库 {}\n不联网，不执行 Git 或仓库脚本。",root.display(),main.display());
-        if !live() || !confirm(question){return Ok(None)}
+        if !live() || !confirm(&window, question){return Ok(None)}
         let scope=Selection::finished(&root,true).map_err(|_|"scope")?;
         let repo=Selection::finished(&main,true).map_err(|_|"repository")?;
         let result=scope.local_delivery(&repo,&d.dir,live).map_err(|_|"unknown")?;
@@ -594,23 +594,23 @@ pub async fn completed_dependencies(
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         let live=||check(&window,&d);
         if !live(){return Err("busy".to_owned())}
-        let Some(root)=rfd::FileDialog::new().set_title("选择已完工的工作树根目录").pick_folder() else{return Ok(None)};
+        let Some(root)=rfd::FileDialog::new().set_parent(&window).set_title("选择已完工的工作树根目录").pick_folder() else{return Ok(None)};
         let action=match compress{
             Some(true)=>"压缩", Some(false)=>"解压",None if preview=>"本地提交关系与依赖可恢复条件（仅限附加工作树，不作任何修改）",None if restore=>"恢复",None=>"暂存"
         };
         let held=format!(".wumode-held-{tool}/payload");
         let (src,dst)=if restore{(held.as_str(),folder)}else{(folder,held.as_str())};
         let intro=format!("确认该工作已结束，允许检查文件占用、Git 标记、跟踪状态和锁，并用隔离进程校验依赖、清单、HEAD 和索引？\n{}\n预览{action} {src}，暂不移动。",root.display());
-        if !live() || !confirm(intro) {return Ok(None)}
+        if !live() || !confirm(&window, intro) {return Ok(None)}
         let mut scope=Selection::finished(&root,true).map_err(|_|"scope")?;
         let repo=if std::fs::symlink_metadata(root.join(".git")).is_ok_and(|m|m.is_file()){
-            let Some(main)=rfd::FileDialog::new().set_title("选择对应主仓库，核对 Git 登记、分支与锁").pick_folder() else{return Ok(None)};
+            let Some(main)=rfd::FileDialog::new().set_parent(&window).set_title("选择对应主仓库，核对 Git 登记、分支与锁").pick_folder() else{return Ok(None)};
             Selection::finished(&main,true).map_err(|_|"repository")?
         }else{Selection::finished(&root,true).map_err(|_|"repository")?};
         if shared==Some(true){
-            let Some(cache)=rfd::FileDialog::new().set_title("仅选择对应的包缓存目录").pick_folder() else{return Ok(None)};
+            let Some(cache)=rfd::FileDialog::new().set_parent(&window).set_title("仅选择对应的包缓存目录").pick_folder() else{return Ok(None)};
             let question=format!("允许枚举此目录内的文件标识，核对只有两处链接的共享依赖？\n{}\n不会修改缓存。",cache.display());
-            if !live() || !confirm(question){return Ok(None)}
+            if !live() || !confirm(&window, question){return Ok(None)}
             scope=scope.with_dependency_store(&cache).map_err(|_|"store")?;
         }
         let image=image()?;
@@ -624,14 +624,14 @@ pub async fn completed_dependencies(
             let (key,bytes)=plan.compression_candidate(mode).ok_or("no_candidate")?;
             let file=root.join(&held).join(key.strip_prefix(folder).map_err(|_|"path")?);
             let question=format!("确认对以下单个独立暂存文件执行 NTFS {action}？\n{}\n逻辑大小 {bytes} 字节。解压需要可用空间。不会删除文件或修改共享缓存。",file.display());
-            if !live() || !confirm(question){return Ok(None)}
+            if !live() || !confirm(&window, question){return Ok(None)}
             let result=plan.change_compression(mode,&live).map_err(|_|"recheck")?;
             return Ok(Some(DependencyResult::Space(result)))
         }
         let (files,bytes)=plan.totals();
         let count=plan.shared();
         let question=format!("确认{action}以下依赖目录？\n{}\n{src} → {dst}\n{files} 个文件，共 {bytes} 字节，其中 {count} 个共享文件。在原目录下使用带 .gitignore 的暂存目录，释放空间为 0。不会安装依赖或覆盖文件。",root.display());
-        if !live() || !confirm(question){return Ok(None)}
+        if !live() || !confirm(&window, question){return Ok(None)}
         plan.apply(&live).map_err(|_|"recheck")?;
         Ok(Some(DependencyResult::Bytes(bytes)))
     }).await.map_err(|_|"interrupted")?
@@ -712,7 +712,7 @@ pub async fn remote_delivery(
         let url=if url.is_empty(){
             let key=ticket.as_deref().ok_or("invalid")?;
             let project=wumode_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
-            let Some(found)=confirmed_read(live,||confirm(format!("只读查询项目 {project} 的工单 {key}，查找当前交付对应的唯一 PR？访问 GitHub 前将再次确认。")),
+            let Some(found)=confirmed_read(live,||confirm(&window, format!("只读查询项目 {project} 的工单 {key}，查找当前交付对应的唯一 PR？访问 GitHub 前将再次确认。")),
                 || PullRequest::current_pull(key,live).map_err(|_|"no_unique_pull".to_owned()))? else{return Ok(None)};
             found.ok_or("historical_delivery")?
         }else{url};
@@ -722,7 +722,7 @@ pub async fn remote_delivery(
             let project=wumode_core::tools::proposal::evidence_project(key).map_err(|_|"unconfigured")?;
             format!("允许使用本机 WuMode Client 只读查询项目 {project} 的工单 {key} 交付记录，并联网核对 GitHub PR {url}、检查结果和目标分支？只显示匹配状态，不上传文件或提交完成。")
         }else{prompt};
-        confirmed_read(live,||confirm(prompt),||match ticket{
+        confirmed_read(live,||confirm(&window, prompt),||match ticket{
             Some(key)=>request.hub_delivery(pin,&key,live),
             None=>request.delivery(pin,&d.dir,live)
         }.map_err(|_|"unknown".to_string()))
@@ -769,7 +769,7 @@ fn tree_action(
     let (root, main) = if let Some(paths) = pair {
         paths
     } else {
-        let Some(root) = rfd::FileDialog::new()
+        let Some(root) = rfd::FileDialog::new().set_parent(&window)
             .set_title(if restore {
                 "选择暂存目录，若中断后仍在原位则选择原目录"
             } else {
@@ -782,7 +782,7 @@ fn tree_action(
         if !live() {
             return Ok(None);
         }
-        let Some(main) = rfd::FileDialog::new().set_title("选择主仓库").pick_folder() else {
+        let Some(main) = rfd::FileDialog::new().set_parent(&window).set_title("选择主仓库").pick_folder() else {
             return Ok(None);
         };
         (root, main)
@@ -867,7 +867,7 @@ pub async fn weight_action(
     if !check(&window, &d) {
         return Err(());
     }
-    let Some(folder) = rfd::AsyncFileDialog::new()
+    let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
         .set_title("选择原内容扫描的独立模型目录")
         .pick_folder()
         .await
@@ -913,7 +913,7 @@ pub async fn space_preview(
 ) -> Result<Option<List>, &'static str> {
     let d = state.inner().clone();
     if !check(&window, &d) || path.is_empty() { return Err("busy"); }
-    let Some(root) = rfd::AsyncFileDialog::new()
+    let Some(root) = rfd::AsyncFileDialog::new().set_parent(&window)
         .set_title("选择原内容扫描的根目录，核对所选项目")
         .pick_folder().await else { return Ok(None); };
     tauri::async_runtime::spawn_blocking(move || {

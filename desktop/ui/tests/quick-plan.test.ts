@@ -399,5 +399,24 @@ it("counts confirmed files separately from skips, failures and free space", asyn
   expect(text).toContain("已删除 1 个文件");
   expect(text).toContain("跳过 1 · 失败或未确认 1");
   expect(text).toContain("可用空间减少 1 KiB");
+  const summary = v.get(".actions .plan-result");
+  expect(summary.attributes("data-tone")).toBe("warning");
+  expect(summary.text()).toContain("跳过 1 项，失败或未确认 1 项");
+  await summary.get("button").trigger("click");
+  expect(v.get(".result-log").attributes("open")).toBeDefined();
+  v.unmount();
+});
+
+it("keeps a failed preview beside the retry action without applying anything", async () => {
+  const v = mount(Quick, { props });
+  mock.mockRejectedValueOnce("读取失败");
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  expect(v.get(".actions [role=alert]").text()).toBeTruthy();
+  expect(v.get("[data-quick-preview]").text()).toContain("重新预览");
+  await v.get("[data-quick-preview]").trigger("click");
+  await flushPromises();
+  expect(mock.mock.calls.map(([op]) => op)).toEqual(["quick_inventory", "quick_inventory"]);
+  expect(v.find(".actions [role=alert]").exists()).toBe(false);
   v.unmount();
 });

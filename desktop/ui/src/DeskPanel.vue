@@ -157,7 +157,7 @@ defineExpose({ open });
         开发任务按本机记录统计，其他任务按最近的任务卡片统计。未同步的任务不计入。远端待办尚未核对。
       </p>
       <VolumeSnapshot v-if="showing && page === 'inbox'" />
-      <button class="outline" @click="tasks()">打开任务中心</button>
+      <button class="primary" @click="tasks()">打开任务中心</button>
     </template>
   </dialog>
 </template>
@@ -166,7 +166,8 @@ dialog {
   width: min(490px, 90vw);
   border: 0;
   border-radius: 16px;
-  padding: 24px;
+  padding: 0 24px 22px;
+  scroll-padding-top: 78px;
   color: inherit;
 }
 dialog::backdrop {
@@ -179,9 +180,28 @@ h2 {
 dl {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 12px;
+  gap: 10px 18px;
+  align-items: center;
+  margin-bottom: 0;
 }
+header {
+  background: white;
+  border-bottom: 1px solid var(--wu-divider);
+  padding: 14px 0;
+  margin-bottom: 14px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+dialog > p { font-size: 14px; line-height: 1.65; color: var(--wu-muted); }
+dialog > button { display: inline-flex; margin: 6px 10px 0 0; vertical-align: middle; }
 dt {
+  font-size: 14px;
+  border: 1px solid #dfd7f0;
+  border-radius: 6px;
+  padding: 3px 9px;
+  background: #f7f4fd;
+  width: fit-content;
   font-weight: 600;
   color: #543794;
 }

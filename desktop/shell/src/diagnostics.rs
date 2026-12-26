@@ -140,7 +140,7 @@ fn inspect(
         describe(tool, package.as_ref())
     } else {
         if matches!(action, Action::Select) {
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = rfd::FileDialog::new().set_parent(&window)
                 .set_title(format!("选择 {name} 候选程序"))
                 .add_filter("本地程序", &["exe", "cmd", "bat"])
                 .pick_file()
@@ -254,7 +254,7 @@ pub async fn selected_capacity(
         if !visible() {
             return Err(());
         }
-        let Some(paths) = rfd::FileDialog::new()
+        let Some(paths) = rfd::FileDialog::new().set_parent(&window)
             .set_title("选择本机目录，仅查询所在盘容量，不扫描内容")
             .pick_folders()
         else {

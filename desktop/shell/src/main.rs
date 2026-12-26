@@ -293,7 +293,7 @@ async fn explain_cpu(
             .history(generation)
             .ok_or("changed")?;
         model_settings::cpu::explain(&worker.dir, generation, &rows, active, |preview| {
-            rfd::MessageDialog::new()
+            rfd::MessageDialog::new().set_parent(&window)
                 .set_title("核对本次 CPU 分析与数据去向")
                 .set_description(preview)
                 .set_buttons(rfd::MessageButtons::OkCancel)
@@ -320,7 +320,7 @@ async fn local_residents(
         let _one=desktop.model_query.try_lock().map_err(|_|"busy")?;
         let active=||window.label()=="main" && window.is_visible().unwrap_or(false)
             && desktop.monitor.lock().ok().and_then(|m|m.active())==Some(generation);
-        if !active() || rfd::MessageDialog::new().set_title("本机模型状态")
+        if !active() || rfd::MessageDialog::new().set_parent(&window).set_title("本机模型状态")
             .set_description("仅本次读取 http://127.0.0.1:11434/api/ps，显示驻留模型名称。不会发送文件、问题或凭据。")
             .set_buttons(rfd::MessageButtons::OkCancel).show()!=rfd::MessageDialogResult::Ok{return Err("denied")}
         wumode_core::monitor::ollama::read(active).ok_or("offline")
@@ -528,7 +528,7 @@ async fn preview_update(
         return Err(());
     }
     let pin = PIN.ok_or(())?;
-    let Some(folder) = rfd::AsyncFileDialog::new()
+    let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
         .set_title("选择包含 components.json 的本地版本目录")
         .pick_folder()
         .await
@@ -670,7 +670,7 @@ async fn mobile_development(
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let repo = if enable {
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = rfd::FileDialog::new().set_parent(&window)
                 .set_title("选择已绑定的本地 Git 仓库")
                 .pick_folder()
             else {
@@ -681,7 +681,7 @@ async fn mobile_development(
             None
         };
         wumode_core::model_settings::assistant::development(&dir, &device, repo, |remote| {
-            rfd::MessageDialog::new()
+            rfd::MessageDialog::new().set_parent(&window)
                 .set_title("允许手机派发 Codex 任务？")
                 .set_description(format!(
                     "{remote}\n允许已配对 Hub 的该项目使用本机 Codex 登录。任务与代码上下文会发给 Codex，在独立工作树中自动修改、执行命令并继续，结果摘要和待决问题回到工单。派发时勾选交付可推送新分支、创建草稿 PR，并在人工合并后核验关票。不会自动合并或发布。每次派发无需电脑确认。"
@@ -1127,6 +1127,7 @@ async fn folders(
 }
 #[tauri::command]
 async fn pick_scan(
+    window: tauri::WebviewWindow,
     regular: Option<bool>,
     minimum: Option<u64>,
     state: State<'_, Arc<Desktop>>,
@@ -1138,14 +1139,14 @@ async fn pick_scan(
         return Err("文件组件未验证，请使用原安装包修复后重新启动。".into());
     }
     let image = worker_image().map_err(|_| "文件组件缺失、版本不匹配或签名未受信任")?;
-    let Some(folder) = rfd::AsyncFileDialog::new()
+    let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
         .set_title("选择本次允许扫描的本地目录")
         .pick_folder()
         .await
     else {
         return Ok(false);
     };
-    let Some(private) = private_roots(folder.path(), exclude_private).await else {
+    let Some(private) = private_roots(&window, folder.path(), exclude_private).await else {
         return Ok(false);
     };
     if hash || reconcile || minimum.unwrap_or_default()!=0{return Err("扫描仅支持文件元数据".into())}
@@ -1158,11 +1159,11 @@ async fn pick_scan(
     };
     begin_scan(state.inner().clone(), image, grant, reconcile, None)
 }
-async fn private_roots(root: &std::path::Path, enabled: bool) -> Option<Vec<PathBuf>> {
+async fn private_roots(window: &tauri::WebviewWindow, root: &std::path::Path, enabled: bool) -> Option<Vec<PathBuf>> {
     if !enabled {
         return Some(Vec::new());
     }
-    let items = rfd::AsyncFileDialog::new()
+    let items = rfd::AsyncFileDialog::new().set_parent(window)
         .set_directory(root)
         .set_title("选择扫描时排除的私密子目录，可多选。取消将放弃本次操作")
         .pick_folders()
@@ -1453,6 +1454,14 @@ fn tray_action(app: &AppHandle, action: &str) {
             j.sequence += 1;
         }
         "exit" => {
+            // Tray exit can also run without a visible webview.
+            let exit_dialog = |app: &AppHandle| {
+                let dialog = rfd::MessageDialog::new();
+                match app.get_webview_window("main") {
+                    Some(w) if w.is_visible().unwrap_or(false) => dialog.set_parent(&w),
+                    _ => dialog,
+                }
+            };
             let notice = {
                 let j = d.job.lock().unwrap();
                 if j.quitting {
@@ -1461,7 +1470,7 @@ fn tray_action(app: &AppHandle, action: &str) {
                 j.exit_notice()
             };
             if let Some(message) = notice
-                && rfd::MessageDialog::new()
+                && exit_dialog(app)
                     .set_title("退出 WuMode")
                     .set_description(message)
                     .set_buttons(rfd::MessageButtons::OkCancel)
@@ -1494,7 +1503,7 @@ fn tray_action(app: &AppHandle, action: &str) {
                 if let Some(message) = outcome
                     && outcome != notice
                 {
-                    rfd::MessageDialog::new()
+                    exit_dialog(&app)
                         .set_title("WuMode 退出前的任务状态")
                         .set_description(message)
                         .show();

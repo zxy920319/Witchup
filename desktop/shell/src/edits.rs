@@ -85,7 +85,7 @@ fn run(
     match a {
         Action::Inspect => {
             *slot = None;
-            let paths = rfd::FileDialog::new()
+            let paths = rfd::FileDialog::new().set_parent(w)
                 .set_title("选择同一目录下的文本文件，最多 12 个")
                 .pick_files()
                 .ok_or("cancelled")?;

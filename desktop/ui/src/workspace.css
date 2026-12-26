@@ -2,12 +2,16 @@ aside.wu-rail {
   width: 210px;
   padding: 24px 14px 14px;
   gap: 4px;
-  z-index: 3;
+  z-index: 4;
+  scrollbar-width: thin;
+  scrollbar-color: #71628c transparent;
+  overscroll-behavior: contain;
 }
 .wu-rail ~ main {
   margin-left: 210px;
 }
-.wu-rail > button {
+.wu-rail > button,
+.rail-tools button {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -62,15 +66,15 @@ aside.wu-rail {
   display: none;
 }
 .wu-page {
-  --purple: #6142b8;
-  --line: #e6e2ed;
-  --muted: #69627a;
+  --purple: var(--wu-accent);
+  --line: var(--wu-divider);
+  --muted: var(--wu-muted);
   max-width: none;
   padding: 0;
   background: #f7f6fa;
   color: #211a30;
   font:
-    16px/1.5 Aptos,
+    15px/1.5 Aptos,
     "Segoe UI",
     "Microsoft YaHei",
     sans-serif;
@@ -78,7 +82,7 @@ aside.wu-rail {
 .wu-wrap {
   max-width: 1190px;
   margin: auto;
-  padding: 32px clamp(22px, 3.8vw, 64px) 48px;
+  padding: var(--wu-top) var(--wu-gutter) 44px;
 }
 .wu-wrap > header {
   margin: 0;
@@ -92,8 +96,8 @@ aside.wu-rail {
   font-size: 14px;
 }
 .wu-page button {
-  min-height: 34px;
-  padding: 6px 12px;
+  min-height: var(--wu-row);
+  padding: 7px 12px;
   border-radius: 8px;
   white-space: nowrap;
   gap: 8px;
@@ -102,7 +106,7 @@ aside.wu-rail {
   color: white;
   background: var(--purple);
 }
-.wu-page .primary:hover {
+.wu-page .primary:enabled:hover {
   background: #493290;
 }
 .wu-page .outline {
@@ -112,7 +116,7 @@ aside.wu-rail {
 .wu-tabs {
   display: flex;
   gap: 26px;
-  margin: 17px 0 24px;
+  margin: 12px 0 20px;
   overflow: auto;
   border-bottom: 1px solid #dedbe7;
 }
@@ -152,9 +156,9 @@ aside.wu-rail {
   gap: 12px;
 }
 .wu-lead {
-  padding: 26px 28px;
-  gap: 24px;
-  margin-bottom: 28px;
+  padding: 20px 22px;
+  gap: 18px;
+  margin-bottom: 20px;
 }
 .wu-lead.warn {
   background: #fffbf3;
@@ -169,11 +173,6 @@ aside.wu-rail {
   font-size: 23px;
   margin: 3px 0;
   overflow-wrap: anywhere;
-}
-.wu-kicker {
-  color: #645874;
-  font-size: 13px;
-  font-weight: 600;
 }
 .wu-lead p,
 .wu-row p,
@@ -444,8 +443,44 @@ aside.wu-rail {
   height: 32px;
 }
 
-.wu-rail .panel-link {
-  margin-top: 0;
+.rail-tools {
+  display: grid;
+  gap: 3px;
+  flex: none;
+  border-top: 1px solid #493c61;
+  padding-top: 6px;
+}
+.rail-tools span { color: inherit; font-size: 14px; }
+.rail-tools button { margin: 0; min-height: 34px; padding-block: 5px; }
+.rail-tools > small { grid-column: 1 / -1; color: #ffd2be; }
+.wu-rail button:focus-visible { outline: 2px solid #d7c3ff; outline-offset: -2px; }
+.wu-rail button:enabled:hover { background: #453260; color: white; }
+.wu-rail button.selected:hover { background: #553d77; }
+.wu-rail .selected svg { color: #dacaff; }
+@media (max-height: 855px) {
+  .rail-tools { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .rail-tools button {
+    justify-content: center;
+    flex-direction: column;
+    padding: 5px 0;
+    gap: 4px;
+    min-height: 48px;
+  }
+  .rail-tools span { font-size: 12px; line-height: 1.3; white-space: nowrap; }
+  .rail-tools .rail-long { display: none; }
+}
+@media (max-height: 640px) {
+  aside.wu-rail { padding: 12px 12px 8px; gap: 2px; }
+  .wu-rail > button { min-height: 34px; padding-block: 5px; gap: 10px; }
+  .wu-rail .brand { font-size: 21px; }
+  .rail-tools { padding-top: 4px; }
+  .wu-rail p { margin: 6px 12px 2px; }
+  .wu-rail .device-foot { padding-top: 8px; }
+  .wu-page .wu-tabs { margin: 8px 0 14px; }
+  .wu-page .wu-tabs button { padding: 8px 2px; }
+  .wu-page .wu-lead { padding: 16px; gap: 12px; margin-bottom: 14px; }
+  .wu-page .wu-title { margin: 20px 0 10px; }
+  .wu-page .wu-row { padding-block: 12px; }
 }
 .wu-rail .device-foot span {
   color: white;
@@ -565,4 +600,51 @@ aside.wu-rail {
 }
 .wu-settings .wu-sheet > p + div.wu-row {
   padding: 16px 0 0;
+}
+
+.wu-rail .patrol-badge {
+  flex: none;
+  padding: 2px 6px;
+  margin-left: auto;
+  border-radius: 6px;
+  background: #584075;
+  color: #fff;
+  font-size: 12px;
+}
+.wu-rail > [data-report]:has(.patrol-badge) {
+  gap: 6px;
+  padding-inline: 8px;
+  font-size: 14px;
+}
+.inventory-feedback, .inventory-reminders { margin-bottom: 12px; }
+.inventory-reminders {
+  font-size: 14px;
+  color: #534866;
+}
+.reminder-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 34px;
+  padding-inline: 6px;
+  overflow-wrap: anywhere;
+}
+.reminder-row .inv-link { margin-left: auto; flex: none; }
+
+.wu-page .login-feedback { margin: 0 14px 14px; }
+.wu-settings .wu-flat > .wu-feedback { margin-top: 12px; }
+.wu-settings :is(.wu-dialog-close,[aria-label="关闭设置"]) {
+  width: 36px;
+  height: 36px;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+}
+.wu-settings .wu-sheet > summary { cursor: pointer; }
+.wu-page .wu-panel > .wu-row > .wu-grow { min-width: min(185px,100%); }
+.wu-settings .wu-panel > .wu-row > .wu-grow > p { color: var(--wu-muted); line-height: 1.55; }
+.wu-tabs button:focus-visible { outline-offset: -3px; }
+@media (max-height: 620px) {
+  .wu-dialog--model > header { padding: 12px 22px; }
+  .wu-dialog.wu-dialog--model header h2 { font-size: 20px; }
 }
