@@ -8,7 +8,7 @@ import ScanChanges from "./ScanChanges.vue";
 import PatrolGrowth from "./PatrolGrowth.vue";
 import FolderButton from "./FolderButton.vue";
 
-import { Brush, Package, FileText, ScanLine } from "@lucide/vue";
+import { Brush, Package, FileText, ScanLine, PanelsTopLeft } from "@lucide/vue";
 import "./inventory-view.css";
 import "./inventory-results.css";
 import { Info, ListFilter, X } from "@lucide/vue";
@@ -28,7 +28,7 @@ const development=useDevelopment();
 import DeskPanel from "./DeskPanel.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from "vue";
 import {
-  GitBranch, ExternalLink, Settings, Inbox, Keyboard, Power,
+  ExternalLink, Settings, Inbox, Keyboard, Power,
   Activity,
   Cpu,
   CopyCheck,
@@ -234,11 +234,11 @@ function backToHistory() {
     window.scrollTo(0, saved.top);
   });
 }
-let returnPoint: { top: number; focus: HTMLElement | null } | null = null;
+const returnPoint = ref<{ top: number; focus: HTMLElement | null } | null>(null);
 function openInventory(history: boolean, modelsOnly = false) {
   ranking.value = false;
   historyPoint.value = undefined;
-  returnPoint = {
+  returnPoint.value = {
     top: window.scrollY,
     focus: document.activeElement as HTMLElement | null,
   };
@@ -253,8 +253,8 @@ function openInventory(history: boolean, modelsOnly = false) {
 function openMonitor() {
   historyPoint.value = undefined;
   section.value = "monitor";
-  const saved = returnPoint;
-  returnPoint = null;
+  const saved = returnPoint.value;
+  returnPoint.value = null;
   if (saved)
     nextTick(() => {
       saved.focus?.focus({ preventScroll: true });
@@ -415,10 +415,11 @@ const visibleRanges = computed(() =>
     ),
 );
 const rangeDialog = ref<HTMLDialogElement>();
+const cleanupPanel = ref<InstanceType<typeof Cleanup>>();
 const cleanupOrigin = ref<{ top: number; focus: HTMLElement | null }>();
 function clearOrigins() {
   historyPoint.value = undefined;
-  returnPoint = null;
+  returnPoint.value = null;
   cleanupOrigin.value = undefined;
 }
 function leaveCleanup(target: "protection" | "tools" | "disk") {
@@ -427,7 +428,7 @@ function leaveCleanup(target: "protection" | "tools" | "disk") {
   if (target === "tools") return toolsPage();
   if (target === "disk") pane.value = "disk";
   section.value = target === "disk" ? "files" : "protection";
-  nextTick(() => document.querySelector<HTMLElement>("[data-back-cleanup]")?.focus());
+  if (target === "disk") nextTick(() => document.querySelector<HTMLElement>("[data-back-cleanup]")?.focus());
 }
 function backToCleanup() {
   const saved = cleanupOrigin.value;
@@ -441,7 +442,7 @@ function backToCleanup() {
 watch(section, dest => {
   if (dest !== "files" && dest !== "protection") cleanupOrigin.value = undefined;
   if (dest !== "files" && dest !== "history") {
-    returnPoint = null;
+    returnPoint.value = null;
     historyPoint.value = undefined;
   }
 });
@@ -595,6 +596,22 @@ watch(
     void store.load();
   },
 );
+const workspaceError = ref("");
+async function openWorkspace() {
+  workspaceError.value = "";
+  try {
+    await invoke("worktree_manager", { action: "overview", values: [] });
+  } catch {
+    workspaceError.value = "工作区打开失败，请重试";
+  }
+}
+const historyPanel = ref<InstanceType<typeof TaskHistory>>();
+async function workspaceTask(event: Event) {
+  const request = (event as CustomEvent).detail;
+  if (typeof request !== "string") return;
+  await showTasks();
+  if (request) historyPanel.value?.locate(request);
+}
 async function showTasks(request?: string) {
   settings.value = false;
   section.value = "tasks";
@@ -712,6 +729,11 @@ const startupText = computed(() => {
 const blockingText = computed(() => store.error ||
   (store.state.failure ? "扫描中断，请检查目录权限和文件组件。上次完成的结果已保留。"
     : !store.state.ready && store.state.sequence >= 0 ? "文件组件未验证，扫描暂不可用。请使用原安装包修复后重新启动。" : ""));
+function openProjectProcesses() {
+  if (document.querySelector("dialog[open]")) return;
+  settings.value=false;
+  section.value="processes";
+}
 function openPatrol() {
   clearOrigins();
   settings.value=false;
@@ -723,16 +745,19 @@ function trayScan() {
   if (!document.querySelector("dialog[open]")) void store.start(false, false);
 }
 onMounted(() => {
+  window.addEventListener("wumode-show-task", workspaceTask);
   window.addEventListener("offline", connectionChanged);
   window.addEventListener("online", connectionChanged);
   if (offline.value) void connectionChanged();
   document.addEventListener("visibilitychange", visibilityChanged);
   window.addEventListener("wumode-tray-scan", trayScan);
   window.addEventListener("wumode-patrol", openPatrol);
+  window.addEventListener("wumode-project-processes", openProjectProcesses);
   void tick();
   window.addEventListener("keydown", keys);
 });
 onUnmounted(() => {
+  window.removeEventListener("wumode-show-task", workspaceTask);
   document.removeEventListener("visibilitychange", visibilityChanged);
   active = false;
   window.removeEventListener("offline", connectionChanged);
@@ -742,6 +767,7 @@ onUnmounted(() => {
   window.removeEventListener("keydown", keys);
   window.removeEventListener("wumode-tray-scan", trayScan);
   window.removeEventListener("wumode-patrol", openPatrol);
+  window.removeEventListener("wumode-project-processes", openProjectProcesses);
 });
 </script>
 <template>
@@ -821,10 +847,11 @@ onUnmounted(() => {
     >
       <Clock3 />巡检与报告<span v-if="patrolAlert" class="patrol-badge">空间提醒</span>
     </button>
-    <button class="workspace-link" title="在独立窗口打开工作区管理" @click="panel?.workspace()">
-      <GitBranch />工作区管理<ExternalLink aria-hidden="true" />
-    </button>
     <p>任务与设置</p>
+    <button data-workspace class="workspace-link" title="在独立窗口打开工作区总览" @click="openWorkspace">
+      <PanelsTopLeft />工作区总览<ExternalLink aria-hidden="true" />
+    </button>
+    <small v-if="workspaceError" role="alert">{{ workspaceError }}</small>
     <button
       data-tasks
       :aria-current="!settings && section === 'tasks' ? 'page' : undefined"
@@ -916,12 +943,12 @@ onUnmounted(() => {
     :native="store.state.proposal?.native"
     :last="store.last"
   />
-  <Cleanup v-if="section === 'cleanup' || cleanupOrigin"
+  <Cleanup ref="cleanupPanel" v-if="section === 'cleanup' || cleanupOrigin"
     v-show="section === 'cleanup'"
     @tools="leaveCleanup('tools')" @inventory="leaveCleanup('disk')"
     @protection="leaveCleanup('protection')" @prepare="prepareCleanup" />
   <Cleanup v-if="section === 'protection'" protection-only
-    :from-cleanup="!!cleanupOrigin" @back="backToCleanup" />
+    :from-cleanup="!!cleanupOrigin" @changed="cleanupPanel?.rulesChanged()" @back="backToCleanup" />
   <LocalEdits v-if="section === 'edits'" />
   <Report
     v-else-if="section === 'report'"
@@ -939,6 +966,7 @@ onUnmounted(() => {
   </Report>
   <Processes v-else-if="section === 'processes'" :size="size" />
   <TaskHistory
+    ref="historyPanel"
     :connected="connected"
     @settings="configure(2)"
     v-else-if="section === 'tasks'"
@@ -989,11 +1017,16 @@ onUnmounted(() => {
         </button>
       </div>
     </header>
-    <label v-if="historyView || activePane === 'scope'" class="once-option">
+    <div v-if="historyView || activePane === 'scope'" class="once-scope">
+    <label class="once-option">
       <input type="checkbox" v-model="excludePrivate" :disabled="store.busy" data-exclude-private />
       单次扫描时排除子目录
-      <span>{{ excludePrivate ? "先选扫描目录，再选要跳过的子目录，核对后开始。" : "不额外排除子目录。仅影响单次扫描。" }}</span>
+      <span>{{ excludePrivate ? "先选扫描目录，再选要跳过的子目录，核对后开始。" : "不影响常用目录或磁盘扫描。" }}</span>
     </label>
+    <button v-if="!historyView" class="outline" :disabled="store.busy || store.stale || !store.state.ready || store.state.paused" @click="store.start(hash, hash && reconcile, excludePrivate)">
+      <FolderOpen />选目录并扫描一次
+    </button>
+    </div>
     <Feedback v-if="blockingText" tone="error" urgent class="inventory-feedback"
       :title="blockingText" />
     <Feedback v-if="store.state.paused" tone="warning" class="inventory-feedback"
@@ -1043,7 +1076,7 @@ onUnmounted(() => {
         :aria-pressed="activePane === 'disk'"
         @click="pane = 'disk'"
       >
-        全盘扫描
+        磁盘扫描
       </button>
     </nav>
     <div

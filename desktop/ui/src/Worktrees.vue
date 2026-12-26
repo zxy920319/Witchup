@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import ProjectInsights, { type Project } from "./ProjectInsights.vue";
 import Feedback from "./Feedback.vue";
 import StatusToast from "./StatusToast.vue";
 import { computed, nextTick, ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, FolderOpen, ShieldCheck, RefreshCw } from "@lucide/vue";
+const emit = defineEmits<{ overview: [] }>();
 type Item = {
   cache?: boolean;
   origin?: { task: string; lease: number; ended: number };
@@ -71,7 +73,7 @@ type Budget = {
   limits?: { cap: number; reserve: number; hours: number; automatic: boolean };
 };
 type Panel = {
-  openPending?: boolean;
+  projects?: Project[];
   budgets?: Budget[];
   scheduled?: boolean;
   paused?: boolean;
@@ -216,6 +218,7 @@ const counts = computed<Record<string, number>>(() => ({
   需要你确认: pending.value.length,
   可以清理: eligible.value.length,
   受保护: data.value.rules.length,
+  项目与资源: data.value.projects?.length ?? 0,
   回收记录: data.value.history.filter((r) => !r.pending && !r.skipped).length,
 }));
 const query = ref(""),
@@ -483,7 +486,6 @@ const groups = computed(() => {
   }));
 });
 type Progress = {
-  openPending?: boolean;
   cleaning?: boolean;
   enabled?: boolean;
   paused?: boolean;
@@ -496,7 +498,7 @@ type Progress = {
 const progress = ref<Progress | null>(null);
 let timer: ReturnType<typeof setInterval> | undefined,
   polling = false;
-let pendingRequested = false;
+let pendingRequested = new URLSearchParams(location.search).get("tab") === "pending";
 function showPending() {
   pendingRequested = false;
   changeTab("需要你确认");
@@ -514,7 +516,6 @@ async function tick() {
       action: "progress",
       values: [],
     });
-    if (result?.openPending) pendingRequested = true;
     if (pendingRequested && !busy.value && !confirmation.value && !document.querySelector("dialog[open]")) {
       showPending();
       await run("read");
@@ -552,9 +553,11 @@ function applyPanelResult(action: string, values: string[], result: Panel) {
   keepNotice.value = ["clean", "discard", "remove", "outputs"].includes(action);
   if (action === "budget" || action === "budget_remove" || budgetId.value !== budget.value?.id)
     chooseBudget(budget.value);
+  if (action === "project_settings") notice.value = "已保存项目提醒与完工回收设置。";
+  if (action === "project_revoke") notice.value = "已撤销项目提醒和完工回收授权。";
   if (action === "budget") notice.value = "已保存项目缓存预算。";
   if (action === "budget_remove") notice.value = "已撤销此项目的预算和清理授权。";
-  if (result.openPending) showPending();
+  if (pendingRequested && !confirmation.value) showPending();
   else if (first) {
     if (eligible.value.some((r) => r.cache)) tab.value = "可以清理";
     else if (pending.value.length) {
@@ -771,7 +774,7 @@ async function run(action: string, values: string[] = [], answerKey = "") {
         answerKey || (values.length > 1 ? "group:" + values[0] : values[0]);
       answers.value[key] = answer;
       if (key === "batch") answers.value.batch = answer;
-    } else if (action === "open") await call();
+    } else if (action === "open" || action === "project_processes") await call();
     else {
       const result = await call<Panel | null>();
       if (!result) {
@@ -808,8 +811,43 @@ function toggle(rows: Item[]) {
 const picked = computed(() =>
   pending.value.filter((r) => selected.value.includes(r.token)),
 );
+let initialRead: Promise<void> | undefined;
+const insights = ref<InstanceType<typeof ProjectInsights>>();
+async function reveal(target: string) {
+  await initialRead;
+  if (!target || busy.value || confirmation.value) return;
+  const normalize = (path: string) => path.replaceAll("/", "\\").toLowerCase();
+  const group = data.value.projects?.find(g => g.trees.some(t => normalize(t.path) === normalize(target)));
+  if (group) {
+    changeTab("项目与资源");
+    await nextTick();
+    insights.value?.selectProject(group.id);
+    await nextTick();
+    document.querySelector<HTMLElement>('.trees [aria-label="查看项目"]')?.focus();
+    return;
+  }
+  changeTab("全部目录");
+  await nextTick();
+  const row = Array.from(document.querySelectorAll<HTMLElement>(".trees [data-checkout]"))
+    .find(el => normalize(el.dataset.checkout || "") === normalize(target));
+  if (row) {
+    row.focus();
+    row.scrollIntoView?.({ block: "center" });
+  } else {
+    noticeTone.value = "info";
+    notice.value = "当前盘点没有这个目录，请核对上次扫描范围。";
+  }
+}
+async function revealPending() {
+  pendingRequested = true;
+  await initialRead;
+  if (!pendingRequested || busy.value || confirmation.value || document.querySelector("dialog[open]")) return;
+  showPending();
+  await run("read");
+}
+defineExpose({ reveal, revealPending, canLeave: () => !busy.value && !confirmation.value && !progress.value });
 onMounted(() => {
-  void run("read");
+  initialRead = run("read");
   timer = setInterval(tick, 1200);
 });
 </script>
@@ -830,6 +868,7 @@ onMounted(() => {
         </p>
       </div>
       <div class="head-actions">
+        <button type="button" class="outline" :disabled="!!busy || !!progress" @click="emit('overview')">工作总览</button>
         <span v-if="busy && busy !== 'scan'" role="status" class="busy-chip">
           {{ busy === "ask" ? "AI 参考生成中…" : "正在处理…" }}
         </span>
@@ -942,7 +981,7 @@ onMounted(() => {
     <nav class="tabs" aria-label="Workspace 视图">
       <div class="tablist">
         <button
-          v-for="name in ['需要你确认', '可以清理', '受保护', '回收记录']"
+          v-for="name in ['需要你确认', '可以清理', '项目与资源', '受保护', '回收记录']"
           :key="name"
           type="button"
           class="tab-btn"
@@ -994,8 +1033,11 @@ onMounted(() => {
       :persistent="keepNotice" @dismiss="dismissNotice" />
 
     <fieldset class="panel-body" :disabled="!!busy">
+      <ProjectInsights ref="insights" v-if="tab === '项目与资源'"
+        :projects="data.projects ?? []" :scheduled="data.scheduled && !data.paused"
+        :format="format" @run="run" @history="changeTab('回收记录')" @processes="run('project_processes')" />
       <!-- 需要你确认：原因队列 + 单条决定区 -->
-      <template v-if="tab === '需要你确认'">
+      <template v-else-if="tab === '需要你确认'">
         <details v-if="pending.length" class="model-picker" :open="!selectedModel">
           <summary>
             <span>AI 分析模型</span>
@@ -1741,7 +1783,7 @@ onMounted(() => {
             <div class="line reason">
               <strong>{{ key }} · {{ rows.length }} 项</strong>
             </div>
-            <article v-for="r in rows" :key="r.token" class="all-row">
+            <article v-for="r in rows" :key="r.token" class="all-row" :data-checkout="r.path" tabindex="-1">
               <div class="line">
                 <strong
                   >{{ r.branch
@@ -2010,6 +2052,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.all-row:focus { outline: 2px solid var(--wu-accent); outline-offset: -2px; }
 .trees {
   --ink: var(--wu-ink);
   --muted: #6f667f;
@@ -3083,8 +3126,9 @@ button.overview-card.attention:not(.quiet):enabled:hover { background: #ffeed4; 
   min-height: 36px;
   padding: 6px 15px;
 }
+.cleanbar + .section-hint { padding-inline: 12px; }
 .section-hint {
-  margin: 0 0 12px 2px;
+  margin: 0 0 12px;
   color: #625972;
   font-size: 12.5px;
   line-height: 1.65;

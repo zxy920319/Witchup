@@ -1583,3 +1583,132 @@ fn workspace_cache_budget_trial_permission_pause_revoke_and_failures() {
     assert!(log.iter().any(|r| r["skipped"] == true));
     assert!(log.iter().any(|r| r["freed"].is_i64()));
 }
+
+#[test]
+fn workspace_project_index_links_roots_and_keeps_last_snapshot() {
+    use patrol::review::workspace::{self, projects};
+    let (tmp, p, tree, state) = fixture();
+    git(&p.repo, &["worktree", "lock", "../work tree"]);
+    git(&p.repo, &["worktree", "add", "--detach", "../gone"]);
+    fs::rename(tmp.path().join("gone"), tmp.path().join("renamed")).unwrap();
+    fs::create_dir_all(p.repo.join(".claude/worktrees/helper")).unwrap();
+    let roots = [tmp.path().to_owned(), p.repo.clone(), tree.clone()];
+    workspace::scan(&state, &roots, false, || true).unwrap();
+    let list = projects::list(&state).unwrap();
+    let project = list.iter().find(|v| v["common"].is_string()).unwrap();
+    let members = project["trees"].as_array().unwrap();
+    assert_eq!(
+        members.iter().filter(|v| v["source"] == "主仓库").count(),
+        1,
+        "{project}"
+    );
+    assert!(members.iter().any(|v| v["state"] == "已锁定"), "{project}");
+    assert!(members.iter().any(|v| v["state"] == "失效登记"));
+    assert!(members.iter().any(|v| v["state"] == "未登记辅助目录"));
+    assert!(workspace::scan(&state, &roots, false, || false).is_err());
+    assert_eq!(list, projects::list(&state).unwrap());
+    assert!(projects::sample(&state, project["id"].as_str().unwrap(), &[], || true).is_err());
+    assert!(tree.join("asset.blend").exists());
+    workspace::scan(&state, &roots, false, || true).unwrap();
+    assert_eq!(projects::list(&state).unwrap().len(), list.len());
+}
+#[test]
+fn workspace_project_retention_is_separate_and_revocable() {
+    use patrol::review::workspace::{
+        self,
+        projects::{self, policy::*},
+    };
+    let (_tmp, p, _, state) = fixture();
+    let roots = [p.repo.clone()];
+    let (session, _) = rust_sample(&p.repo);
+    let sample = || workspace::scan(&state, &roots, false, || true).unwrap();
+    sample();
+    let project = projects::list(&state).unwrap().remove(0);
+    let id = project["id"].as_str().unwrap();
+    let settings = |automatic| {
+        Some(Settings {
+            capacity: 1,
+            hours: 24,
+            types: vec!["Rust 构建缓存".into()],
+            automatic,
+            ..Default::default()
+        })
+    };
+    assert!(configure(&state, id, settings(true), |_| false).is_err());
+    configure(&state, id, settings(false), |_| panic!()).unwrap();
+    let run = || patrol(&state, &roots, &|| true, &[]).unwrap();
+    assert_eq!(run().len(), 1);
+    assert!(run().is_empty());
+    configure(&state, id, settings(true), |_| true).unwrap();
+    assert!(patrol(&state, &roots, &|| false, &[]).unwrap().is_empty());
+    sample();
+    assert!(run().iter().all(|s| !s.contains("已移除")));
+    configure(&state, id, None, |_| panic!()).unwrap();
+    assert!(run().is_empty());
+    assert!(session.join("query-cache.bin").exists());
+}
+
+#[test]
+fn workspace_project_sample_process() {
+    if std::env::var_os("DECK_SAMPLE_FIXTURE").is_none() {
+        return;
+    }
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    println!("PORT={}", server.local_addr().unwrap().port());
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+}
+#[test]
+fn workspace_project_sample_reports_process_without_control() {
+    use patrol::review::workspace::{self, projects};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::windows::process::CommandExt,
+        process::Stdio,
+    };
+    let (tmp, p, _, state) = fixture();
+    let roots = [tmp.path().to_owned()];
+    let binary = p.repo.join("local-fixture.exe");
+    fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
+    workspace::scan(&state, &roots, false, || true).unwrap();
+    let group = projects::list(&state).unwrap().remove(0);
+    let id = group["id"].as_str().unwrap();
+    let mut child = Command::new(binary)
+        .creation_flags(0x08000000)
+        .env("DECK_SAMPLE_FIXTURE", "1")
+        .args(["--exact", "workspace_project_sample_process", "--nocapture"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let reader = BufReader::new(child.stdout.take().unwrap());
+    let mut lines = reader.lines();
+    let port = lines
+        .by_ref()
+        .map(Result::unwrap)
+        .find_map(|s| {
+            s.split_once("PORT=")
+                .map(|(_, n)| n.parse::<u16>().unwrap())
+        })
+        .unwrap();
+    let snapshot = projects::sample(&state, id, &roots, || true).unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    writeln!(child.stdin.take().unwrap(), "exit").unwrap();
+    assert!(child.wait().unwrap().success());
+    let row = snapshot["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["pid"] == child.id())
+        .unwrap();
+    assert!(row["memory"].is_number() && row["cpu"].is_number());
+    assert!(
+        row["ports"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(port))
+    );
+    assert_eq!(row["shared"], false);
+    assert_eq!(snapshot["project"], group["id"]);
+    assert!(patrol::activity(&state).unwrap().is_empty());
+}

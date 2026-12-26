@@ -197,6 +197,15 @@ function effective(p: Use) {
   const own = saved.value[p];
   return own?.invalid || own?.preference ? own : saved.value.default;
 }
+const connection = computed(() => {
+  const profile = saved.value.default;
+  if (!profile?.preference) return "";
+  const cli = native.get(profile.preference.protocol);
+  if (cli?.ready.value === false) return "命令行不可用，请检查安装和登录";
+  const recent = rows.filter(r => effective(r.id) === profile && callHistory(r.id))
+    .map(r => saved.value[r.id]!.last_call!).sort((a,b) => b.recorded_at - a.recorded_at)[0];
+  return recent ? callResults[recent.outcome] || callResults.unconfirmed : "连接未验证";
+});
 const callResults: Record<string, string> = {
   success: "上次调用成功",
   login: "上次登录验证失败，请重新登录",
@@ -423,6 +432,10 @@ async function choose(p: Use, source: string) {
     )
       return;
     ++generation;
+    const target = source === "-1" ? "跟随默认" : preference.model;
+    const scope = useNames[p] + "将改为「" + target + "」。" + (p === "default" ? followers.value : "");
+    const decision = await change.value?.review(p,scope);
+    if (!decision || decision === "cancelled" || !change.value) return;
     changes.value[p] = "pending";
     if (mode.value === "tool") toolUse.value = p;
     const update = (acknowledged = false) => bounded(invoke<Profile | null>("model_settings_update", {
@@ -432,10 +445,9 @@ async function choose(p: Use, source: string) {
       edit:
         source !== "-1" ? { action: "save", preference } : { action: "clear" },
     }));
-    let updated = await update();
+    let updated = await update(decision === "confirmed");
     if (updated === null) {
-      const target = source === "-1" ? "跟随默认" : preference.model;
-      if (!(await change.value?.confirm(useNames[p] + "将改为「" + target + "」。" + (p === "default" ? followers.value : "")))) {
+      if (!(await change.value?.confirm(scope))) {
         delete changes.value[p];
         return;
       }
@@ -464,7 +476,7 @@ async function choose(p: Use, source: string) {
             : "选择用于分析和审核的模型"
         }}
       </p>
-      <p v-if="saved.default?.preference && !saved.default.invalid && changes.default !== 'unknown'">已保存 · 连接未验证</p>
+      <p v-if="saved.default?.preference && !saved.default.invalid && changes.default !== 'unknown'">已保存 · {{ connection }}</p>
       <p>{{ followers }}。更改配置可能使未完成的结果失效。
       </p>
     </div>

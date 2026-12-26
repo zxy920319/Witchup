@@ -446,7 +446,10 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
     std::fs::create_dir(base.join(".git"))?;
     std::fs::create_dir(base.join(".codex"))?;
     std::fs::write(base.join(".codex/private.txt"), "hidden")?;
-    let grant = Grant::local(root.path(), &[], false)?.quick()?;
+    let private = base.join("personal");
+    std::fs::create_dir(&private)?;
+    std::fs::write(private.join("skip.txt"), "not included")?;
+    let grant = Grant::inventory(root.path(), state.path(), &[private], false)?.quick()?;
     let summary = crate::scan(
         state.path(),
         &Image {
@@ -480,6 +483,8 @@ fn classification_uses_real_scan_and_ignores_nested_dependencies() -> Result<()>
             .any(|(path, bytes, _)| path == "Cargo.toml" && *bytes == 3)
     );
     assert!(!list.iter().any(|(path, _, _)| path.contains("private.txt")));
+    assert!(!list.iter().any(|(path, _, _)| path.contains("skip.txt")));
+    assert!(list.iter().any(|(path, _, kind)| path.ends_with("Workflows\\test.json") && kind != "工作流候选"));
     assert_eq!(
         std::fs::canonicalize(&project.path)?,
         std::fs::canonicalize(&base)?

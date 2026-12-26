@@ -31,6 +31,7 @@ mod choices;
 mod folder_confirm;
 mod cleanup;
 mod diagnostics;
+mod overview;
 mod docker;
 mod edits;
 mod explain;
@@ -848,6 +849,21 @@ async fn model_settings_read(
 enum SettingsEdit {
     Save { preference: Preference },
     Clear,
+}
+
+#[tauri::command]
+async fn model_settings_impact(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    purpose: Use,
+) -> Result<bool, ()> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err(());
+    }
+    let dir = state.dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        model_settings::change_impact(&dir, purpose).map_err(|_| ())
+    }).await.map_err(|_| ())?
 }
 
 #[tauri::command]
@@ -2029,6 +2045,7 @@ fn main() {
             assistant_boards, assistant_pause, assistant_connection, mobile_development, development_history,
             project_link::link_project_choose, project_link::link_project_apply,
             show_tray_menu, codex_available, dsh_available, agy_available, grok_available, codebuddy_available, ai_catalog, model_settings_read,
+            model_settings_impact,
             model_settings_update,
             invalidate_binding,
             recheck_binding,
@@ -2122,6 +2139,11 @@ fn main() {
             cancel,
             diagnostics::inspect_install,
             diagnostics::tool_instances,
+            overview::workspace_read,
+            overview::workspace_viewed,
+            overview::workspace_open_pr,
+            overview::workspace_board,
+            overview::workspace_task,
             diagnostics::selected_capacity,
             cleanup::quick_inventory,
             cleanup::batch::quick_sources,

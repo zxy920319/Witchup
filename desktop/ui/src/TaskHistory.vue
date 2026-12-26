@@ -162,6 +162,13 @@ watch(
 onMounted(refresh);
 onMounted(() => void dev.refresh());
 const view = ref(0);
+defineExpose({
+  locate(request: string) {
+    view.value = 2;
+    tool.value = filter.value = "";
+    query.value = request;
+  },
+});
 watch(
   () => dev.active.length,
   (count, old) => {

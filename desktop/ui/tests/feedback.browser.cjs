@@ -67,6 +67,7 @@ const { pathToFileURL } = require("node:url");
               scan: null,
               check: null,
             };
+          if (c == "model_settings_impact") return false;
           if (c == "model_settings_read")
             return { revision: 1, preference: null, invalid: false };
           if (c == "ai_catalog")
@@ -223,8 +224,8 @@ const { pathToFileURL } = require("node:url");
         };
       }, n);
       // The shortest Workspace must expose selection without scrolling past the overview.
-      await visible(".head-actions button", ".cleanbar input", ".cleanbar button", ".category summary");
-      await click(".head-actions button");
+      await visible(".head-actions button:has-text('重新扫描')", ".cleanbar input", ".cleanbar button", ".category summary");
+      await click(".head-actions button:has-text('重新扫描')");
       await visible(".notice-toast", ".notice-toast button");
       assert.equal(await p.locator(".cleanbar input").isChecked(), false);
       await click(".cleanbar input");
@@ -363,7 +364,7 @@ const { pathToFileURL } = require("node:url");
     await p.clock.install();
     await resize(720, 500);
     await load("tree");
-    await click(".head-actions button");
+    await click(".head-actions button:has-text('重新扫描')");
     const toast = p.locator(".notice-toast");
     await toast.waitFor();
     assert.equal(
@@ -383,7 +384,7 @@ const { pathToFileURL } = require("node:url");
     await p.mouse.move(70, 50);
     await p.clock.fastForward(6500);
     assert(await toast.isVisible());
-    await p.locator(".head-actions button").first().focus();
+    await p.locator(".head-actions button:has-text('重新扫描')").first().focus();
     await p.clock.fastForward(6500);
     assert(!(await toast.isVisible()));
     console.log("Reduced motion, blur/focus, hover and keyboard timeout OK");

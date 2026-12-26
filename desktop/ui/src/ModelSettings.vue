@@ -410,6 +410,10 @@ async function sync(action: "read" | "save" | "clear") {
   let deadline = 0;
   let focusAfterSync = "";
   try {
+    const scope = purpose.value === "default" ? props.followers : purposeMeta.value.label;
+    const impact = (action === "clear" ? "清除配置" : "保存 " + preference.model) + " · " + (scope || "默认 AI");
+    const decision = action === "read" ? "idle" : await change.value?.review(purpose.value, impact);
+    if (!decision || decision === "cancelled" || token !== attempt) return;
     const request = (acknowledged = false) =>
       action === "read"
         ? invoke<Saved>("model_settings_read", { purpose: purpose.value })
@@ -425,12 +429,11 @@ async function sync(action: "read" | "save" | "clear") {
         deadline = window.setTimeout(reject, 6000);
       }),
     ]);
-    let result = await update();
+    let result = await update(decision === "confirmed");
     if (token !== attempt) return;
     if (result === null && action !== "read") {
       clearTimeout(deadline);
-      const scope = purpose.value === "default" ? props.followers : purposeMeta.value.label;
-      if (!(await change.value?.confirm((action === "clear" ? "清除配置" : "保存 " + preference.model) + " · " + (scope || "默认 AI")))) return;
+      if (!(await change.value?.confirm(impact))) return;
       if (token !== attempt) return;
       result = await update(true);
     }

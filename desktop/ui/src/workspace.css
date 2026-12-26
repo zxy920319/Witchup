@@ -664,3 +664,5 @@ aside.wu-rail {
   .wu-rail .brand { margin-bottom:2px; }
   .wu-rail p { margin-block:3px 1px; }
 }
+
+.once-scope { display:flex; flex-wrap:wrap; gap:4px 16px; align-items:center; justify-content:space-between; margin-block:8px; }

@@ -175,7 +175,7 @@ it("keeps sidebar navigation flat without the removed tool pages or the last res
       "扫描历史",
       "本机进程",
       "巡检与报告",
-      "工作区管理",
+      "工作区总览",
     ]);
     expect(rail.get("button[data-tasks]").text()).toContain("任务中心");
     expect(rail.get("button[data-access]").text()).toBe("设置");
@@ -1850,6 +1850,7 @@ it("refreshes the inbox between groups without duplicate requests or stale quota
       }));
       return { ...init, sequence: seq + 1, batch: [...cards, cards[0]] };
     }
+    if (op === "patrol") return { rows: [], choices: [], plan: { alerts: false, roots: [] } };
     if (op === "selected_capacity") {
       const n = free[seq];
       if (n === null) throw new Error("offline");
@@ -2025,7 +2026,7 @@ it("keeps multi-folder results compact and the disk illustration reachable", asy
     await view.get(".range-detail input").setValue("dir31");
     expect(view.findAll(".range-detail li")).toHaveLength(1);
     expect(view.find(".disk-entry").exists()).toBe(false);
-    await view.findAll(".inv-tabs button").find(b=>b.text()==="全盘扫描")!.trigger("click");
+    await view.findAll(".inv-tabs button").find(b=>b.text()==="磁盘扫描")!.trigger("click");
     expect(view.get(".inv-hero img").exists()).toBe(true);
   } finally { view.unmount(); }
 });

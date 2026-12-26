@@ -289,10 +289,10 @@ onBeforeUnmount(() => {
     <div class="disk-actions">
       <h2 style="margin-right: auto">{{ mode === "files" ? "额外文件夹" : "为" + preset + "添加目录" }}</h2>
       <button :disabled="locked || readingFolders" data-settings @click="directories('list')">
-        设置目录（{{ extra.length }}）
+        加入扫描预设（{{ extra.length }}）
       </button>
       <button :disabled="locked || readingFolders" @click="directories('add')" class="outline">
-        <Plus />添加并选择目录
+        <Plus />保存到常用目录
       </button>
     </div>
     <Feedback v-if="folderError" tone="error" urgent :title="folderError">

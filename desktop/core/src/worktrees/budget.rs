@@ -63,6 +63,7 @@ pub fn configure(
         REVISION.fetch_add(1, Ordering::SeqCst);
         c.execute("DELETE FROM tree_review WHERE k=?", [k])?;
     }
+    c.execute("DELETE FROM tree_review WHERE k=?",[format!("notified:{project}")])?;
     REVISION.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
@@ -138,8 +139,12 @@ fn patrol_inner(
     let active = || revision == REVISION.load(Ordering::SeqCst) && live();
     let data = panel(state)?;
     let mut notes = Vec::new();
+    let c=db(state)?;
     for g in summary(state, &data)? {
-        if g["alert"] != true || !active() {
+        if !active(){break}
+        let marker=format!("notified:{}",g["id"].as_str().ok_or("预算编号缺失")?);
+        if g["alert"] != true {
+            c.execute("DELETE FROM tree_review WHERE k=?",[marker])?;
             continue;
         }
         let l: Limits = serde_json::from_value(g["limits"].clone())?;
@@ -151,7 +156,10 @@ fn patrol_inner(
         else {
             continue;
         };
-        notes.push(format!("缓存预算提醒 · {}", display(repo)));
+        if load(&c,&marker)?.first()!=Some(&g["limits"]){
+            notes.push(format!("缓存预算提醒 · {}", display(repo)));
+            save(&c,&marker,&g["limits"])?;
+        }
         if !l.automatic {
             continue;
         }

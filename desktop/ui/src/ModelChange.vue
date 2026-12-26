@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { invoke } from "@tauri-apps/api/core";
 import { onBeforeUnmount, ref, useId } from "vue";
 const dialog = ref<HTMLDialogElement>();
 const label = ref("");
@@ -17,7 +18,19 @@ function confirm(scope: string) {
   return new Promise<boolean>(done => { resolve = done; });
 }
 onBeforeUnmount(() => settle(false));
-defineExpose({confirm});
+async function review(purpose: string, scope: string) {
+  let timer = 0;
+  try {
+    const active = await Promise.race([
+      invoke<boolean>("model_settings_impact", {purpose}),
+      new Promise<never>((_, reject) => {timer = window.setTimeout(reject, 5000);}),
+    ]);
+    if (active === false) return "idle";
+    if (active !== true) throw new Error();
+    return (await confirm(scope)) ? "confirmed" : "cancelled";
+  } finally { clearTimeout(timer); }
+}
+defineExpose({confirm, review});
 </script>
 <template>
   <dialog ref="dialog" class="model-change" :aria-labelledby="title" @cancel.prevent="settle(false)">

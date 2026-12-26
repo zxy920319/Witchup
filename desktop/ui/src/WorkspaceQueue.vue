@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
 import { ref, onMounted, onUnmounted } from "vue";
-const emit = defineEmits<{ opened: [] }>();
+
 const count = ref<number>();
 const checked = ref("");
 const reading = ref(false);
@@ -26,7 +26,7 @@ async function open() {
   opening.value = true;
   try {
     await invoke("worktree_manager", { action: "window", values: ["pending"] });
-    emit("opened");
+
   } catch { error.value = "无法打开工作区，请重试。"; }
   finally { opening.value = false; }
 }

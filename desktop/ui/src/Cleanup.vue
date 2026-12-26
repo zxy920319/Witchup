@@ -52,7 +52,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { preferences } from "./preferences";
 import { useInventory } from "./inventory";
 const inventory = useInventory();
-defineEmits<{ protection: []; back: []; prepare: []; tools: []; inventory: [] }>();
+const emit = defineEmits<{ changed: []; protection: []; back: []; prepare: []; tools: []; inventory: [] }>();
 const needsScan = computed(
   () =>
     !inventory.last ||
@@ -620,6 +620,14 @@ async function load() {
     message.value = "无法读取本机规则和隔离记录。";
   }
 }
+defineExpose({
+  rulesChanged() {
+    discard();
+    resetPlan();
+    message.value = "保护规则已变化，请重新预览。";
+    void load();
+  },
+});
 const loaded = ref(false);
 onMounted(() => {
   if (props.protectionOnly) rulesPanel.value?.focus();
@@ -662,6 +670,7 @@ async function act(action: string, id = 0) {
         action,
         id,
       });
+      if (props.protectionOnly) emit("changed");
       if (result && action === "preview") {
         if (!active || inventory.last?.id !== id) discard(result);
         else preview.value = result;
@@ -698,7 +707,7 @@ async function act(action: string, id = 0) {
         <span>只整理这次勾选的内容。扫描过的目录不会整体删除。</span>
       </div>
       <button class="outline" data-tool-cache :disabled="busy || locked"
-        @click="inventory.last ? $emit('tools') : toggleCacheHint()">
+        @click="quick?.cancelScheduledPreview(); inventory.last ? $emit('tools') : toggleCacheHint()">
         <Package />{{ inventory.last ? "去文件盘点查看工具缓存" : "工具缓存" }}
       </button>
     </header>
@@ -864,7 +873,7 @@ async function act(action: string, id = 0) {
           项个人目录保护</small
         >
       </div>
-      <button class="inv-link" @click="$emit('protection')">查看保护清单</button>
+      <button class="inv-link" :disabled="busy || locked" @click="quick?.cancelScheduledPreview(); $emit('protection')">查看保护清单</button>
     </div>
     </template>
     <CleanupResult v-if="receipt" :value="receipt"/>
@@ -967,6 +976,7 @@ async function act(action: string, id = 0) {
       </button>
     </div>
     <template v-if="!mapPreview">
+    <template v-if="!protectionOnly">
     <section v-show="detail === 'history'">
       <p>隔离文件可核对后恢复。永久清除无法撤销，操作记录仅供核对。</p>
       <button class="inv-link" :disabled="busy || locked" @click="togglePanel('work')">恢复暂存的工作树与依赖 →</button>
@@ -1040,6 +1050,7 @@ async function act(action: string, id = 0) {
         </button>
       </div>
     </section>
+    </template>
     <section v-if="protectionOnly" class="rule-list">
       <button v-if="fromCleanup" data-back-cleanup @click="$emit('back')">返回清理与恢复</button>
       <header>
@@ -1056,7 +1067,7 @@ async function act(action: string, id = 0) {
         <button class="outline" :disabled="busy" @click="act('remove', r.id)">移除保护</button>
       </div>
       <div class="tools">
-        <h2>排除、白名单与文件偏好</h2>
+        <h2>其他清理规则</h2>
         <button
           v-for="(label, kind) in {exclude:names.exclude,allow:names.allow}" class="outline"
           :key="kind"
@@ -1066,12 +1077,11 @@ async function act(action: string, id = 0) {
           添加{{ label }}
         </button>
       </div>
-      <p>
-        仅限本机 Temp 或白名单内的候选。近 14 天修改过的临时文件、日志和 Python
-        字节码仅可人工核对后隔离，其余候选至少 14
-        天未修改。保护和排除优先，同一目录需要先移除保护或排除规则才能加入白名单。满
-        30 天的 .tmp 标为低风险。
-      </p>
+      <p>排除目录会跳过清理。白名单只允许目录进入候选范围，保护和排除优先。</p>
+      <details>
+        <summary>哪些文件可以清理？</summary>
+        <p>仅检查本机 Temp 或白名单中的候选。近 14 天修改过的临时文件、日志和 Python 字节码只能人工核对后隔离，其余候选至少 14 天未修改。满 30 天的 .tmp 标为低风险。</p>
+      </details>
       <div class="line" v-for="r in records.rules.filter(r=>r.kind!=='protect')" :key="r.id">
         <div>
           {{ names[r.kind] || preferences[r.kind] }} · {{ r.path }}
@@ -1346,7 +1356,8 @@ async function act(action: string, id = 0) {
 .rule-list { overflow-wrap: anywhere; }
 .rule-list h1 { outline-offset: 4px; }
 .rule-list h2 { margin: 24px 0 8px; }
-.rule-list .tools { margin-top: 24px; border-top: 1px solid var(--wu-divider); padding-top: 18px; flex-wrap: wrap; }
+.rule-list summary { color:#6245ac; cursor:pointer; font-weight:500; }
+.rule-list .tools { padding-inline:0; margin-top: 24px; border-top: 1px solid var(--wu-divider); padding-top: 18px; flex-wrap: wrap; }
 .rule-list .tools h2 { margin: 0 auto 0 0; }
 .rule-list p { max-width: 62ch; line-height: 1.7; color: #635875; }
 .rule-list button { flex-shrink: 0; }

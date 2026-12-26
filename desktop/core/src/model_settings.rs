@@ -304,6 +304,20 @@ impl Drop for Activity {
     }
 }
 
+fn affected(dir: &Path, purpose: Use, active: &[usize; 2]) -> Result<bool> {
+    Ok(match purpose {
+        Use::Default => active[0] > 0 || (active[1] > 0 && read(dir, Use::TicketReview)?.preference.is_none()),
+        Use::Explain => active[0] > 0,
+        // A space or workspace analysis can explicitly select the review profile.
+        Use::TicketReview => active[1] > 0 || active[0] > 0,
+    })
+}
+
+pub fn change_impact(dir: &Path, purpose: Use) -> Result<bool> {
+    let active = ACTIVITY.lock().map_err(|_| "activity unavailable")?;
+    affected(dir, purpose, &active)
+}
+
 pub fn update_reviewed(
     dir: &Path,
     purpose: Use,
@@ -312,13 +326,7 @@ pub fn update_reviewed(
     acknowledged: bool,
 ) -> Result<Option<Saved>> {
     let active = ACTIVITY.lock().map_err(|_| "activity unavailable")?;
-    let affected = match purpose {
-        Use::Default => active[0] > 0 || (active[1] > 0 && read(dir, Use::TicketReview)?.preference.is_none()),
-        Use::Explain => active[0] > 0,
-        // A space or workspace analysis can also explicitly select the review profile.
-        Use::TicketReview => active[1] > 0 || active[0] > 0,
-    };
-    if affected && !acknowledged {
+    if !acknowledged && affected(dir, purpose, &active)? {
         return Ok(None);
     }
     update(dir, purpose, expected, preference).map(Some)
@@ -328,6 +336,7 @@ pub fn update_reviewed(
 fn active_analysis_requires_consent_before_changing_a_revision() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let _job = Activity::begin(Use::Explain);
+    assert!(change_impact(dir.path(), Use::Default)?);
     assert!(update_reviewed(dir.path(), Use::Default, 0, None, false)?.is_none());
     assert_eq!(read(dir.path(), Use::Default)?.revision, 0);
     assert_eq!(update_reviewed(dir.path(), Use::Default, 0, None, true)?.unwrap().revision, 1);

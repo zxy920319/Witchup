@@ -1,5 +1,5 @@
 use super::*;
-use wumode_core::worktrees::patrol::review;
+use wumode_core::worktrees::patrol::review::{self, workspace::projects};
 include!(concat!(env!("OUT_DIR"), "/github_cli.rs"));
 use serde_json::{Value, json};
 use std::path::Path;
@@ -289,6 +289,12 @@ fn inspect_mode(d: &Desktop, config: &Config, execute: bool, scheduled: bool) ->
                         Ok(notes) => lines.extend(notes),
                         Err(e) => lines.push(format!("缓存预算检查失败 · {e}")),
                     }
+                    if skipped_roots == 0 && live() {
+                        match projects::policy::patrol(&d.dir, &roots, &live, &lines) {
+                            Ok(more) => lines.extend(more),
+                            Err(e) => lines.push(format!("项目巡检失败 · {e}")),
+                        }
+                    }
                 }
             }
             Err(e) => lines.push(format!("未完成 Workspace 检查 · {e}")),
@@ -490,7 +496,8 @@ fn batch(
     } else {
         "清理所选目录"
     };
-    let result = rfd::MessageDialog::new().set_parent(w)
+    let result = rfd::MessageDialog::new()
+        .set_parent(w)
         .set_title(if pending {
             "确认永久删除所选目录？"
         } else {
@@ -800,8 +807,22 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, Str
     Ok(out)
 }
 
-// One management window. Consume the destination on its next read or progress poll.
-static OPEN_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn pending_count(panel: &Value) -> Result<usize, String> {
+    let tokens = panel["items"].as_array().ok_or("缺少工作区记录")?.iter()
+        .filter(|item| item["pending"] == true)
+        .map(|item| item["token"].as_str().filter(|s| !s.is_empty()).ok_or("缺少工作区标识"))
+        .collect::<Result<std::collections::HashSet<_>, _>>()?;
+    Ok(tokens.len())
+}
+
+#[test]
+fn pending_summary_excludes_eligible_items_and_deduplicates_tokens() {
+    let panel = json!({"items":[{"token":"a","pending":true},{"token":"a","pending":true},
+        {"token":"b","eligible":true},{"token":"c","pending":true}]});
+    assert_eq!(pending_count(&panel).unwrap(), 2);
+    assert_eq!(pending_count(&json!({"items":[]})).unwrap(), 0);
+    assert!(pending_count(&json!({"items":[{"pending":true}]})).is_err());
+}
 
 #[tauri::command]
 pub async fn worktree_manager(
@@ -819,27 +840,31 @@ pub async fn worktree_manager(
         }
         if action == "summary" && window.label() == "main" {
             let panel = review::panel(&d.dir).map_err(|_| "工作区尚未核对")?;
-            let tokens = panel["items"].as_array().ok_or("缺少工作区记录")?.iter()
-                .filter(|item| item["pending"] == true)
-                .map(|item| item["token"].as_str().ok_or("缺少工作区标识"))
-                .collect::<Result<std::collections::HashSet<_>, _>>()?;
-            return Ok(json!({"pending": tokens.len()}));
+            return Ok(json!({"pending": pending_count(&panel)?}));
         }
-        if action == "window" && window.label() == "main" {
-            OPEN_PENDING.store(values.first().is_some_and(|s| s == "pending"), std::sync::atomic::Ordering::Release);
+        if matches!(action.as_str(),"window"|"overview") && window.label() == "main" {
+            let pending = action == "window" && values.first().is_some_and(|s| s == "pending");
             let app = window.app_handle();
+            let overview = action == "overview";
             if let Some(w) = app.get_webview_window("worktrees") {
                 w.show()
                     .and_then(|_| w.unminimize())
                     .and_then(|_| w.set_focus())
                     .map_err(|_| "无法显示窗口")?;
+                w.eval(if overview {
+                    "window.dispatchEvent(new Event('wumode-overview'))"
+                } else if pending {
+                    "window.dispatchEvent(new Event('wumode-pending'))"
+                } else {
+                    "window.dispatchEvent(new Event('wumode-manage'))"
+                }).map_err(|_| "无法切换工作区")?;
             } else {
                 tauri::WebviewWindowBuilder::new(
                     app,
                     "worktrees",
-                    tauri::WebviewUrl::App("index.html".into()),
+                    tauri::WebviewUrl::App(if overview { "index.html?overview" } else if pending { "index.html?tab=pending" } else { "index.html" }.into()),
                 )
-                .title("工作区管理 · WuMode")
+                .title("Workspace · WuMode")
                 .inner_size(960., 700.)
                 .min_inner_size(720., 500.)
                 .build()
@@ -859,6 +884,32 @@ pub async fn worktree_manager(
         let mut notes = vec![];
         let mut outcome=Value::Null;
         match action.as_str() {
+            "project_processes"=>{
+                let app=window.app_handle();
+                super::show(app);
+                app.get_webview_window("main").ok_or("请稍后打开本机进程")?
+                    .eval("window.dispatchEvent(new Event('wumode-project-processes'))").map_err(|_|"无法打开本机进程")?;
+                return Ok(Value::Null)
+            }
+            "sample_project"=>{
+                let mut roots=vec![];
+                let mut pins=vec![];
+                for choice in saved::list(state).map_err(err)? {
+                    let mut path=PathBuf::new();
+                    if let Ok(pin)=saved::authorize(state,choice.id,false,|root|{path=root.into();true}){
+                        if let Ok(dir)=path.canonicalize(){roots.push(dir);pins.push(pin);}
+                    }
+                }
+                return projects::sample(state,first()?,&roots,visible).map_err(err);
+            }
+            "project_settings"|"project_revoke"=>{
+                let limits=if action=="project_settings"{
+                    Some(serde_json::from_str::<projects::policy::Settings>(values.get(1).ok_or("缺少策略")?).map_err(|_|"项目策略无效")?)
+                }else{None};
+                projects::policy::configure(state,first()?,limits,|message|{
+                    visible() && cleanup::confirm_action(&window,message,windows_sys::w!("授权完工回收？")) && visible()
+                }).map_err(err)?;
+            }
             "budget" | "budget_remove"=>{
                 let limits=if action=="budget" {
                     Some(serde_json::from_str::<review::workspace::budget::Limits>(values.get(1).ok_or("缺少预算设置")?).map_err(|_|"预算设置无效")?)
@@ -895,13 +946,7 @@ pub async fn worktree_manager(
                 outcome = result;
                 notes = fresh_notes;
             }
-            "progress" => {
-                let mut progress = PROGRESS.lock().unwrap().clone().unwrap_or_else(||{let j=d.job.lock().unwrap();json!({"enabled":j.patrol.config.recycle,"paused":j.paused,"next":NEXT.load(std::sync::atomic::Ordering::Relaxed)})});
-                if OPEN_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                    progress["openPending"] = json!(true);
-                }
-                return Ok(progress);
-            }
+            "progress" => return Ok(PROGRESS.lock().unwrap().clone().unwrap_or_else(||{let j=d.job.lock().unwrap();json!({"enabled":j.patrol.config.recycle,"paused":j.paused,"next":NEXT.load(std::sync::atomic::Ordering::Relaxed)})})),
             "clean"|"discard"=>{
                 outcome=batch(&d,&window,&values,action=="discard")?;
                 if outcome.is_null(){return Ok(Value::Null)}
@@ -1046,6 +1091,7 @@ pub async fn worktree_manager(
             _ => return Err("未知操作".into()),
         }
         let mut panel = review::panel(state).map_err(err)?;
+        panel["projects"]=json!(projects::list(state).map_err(err)?);
         panel["budgets"]=json!(review::workspace::budget::summary(state,&panel).map_err(err)?);
         panel["scheduled"]=json!(!d.job.lock().unwrap().patrol.config.roots.is_empty());
         panel["folders"] = json!(
@@ -1057,9 +1103,6 @@ pub async fn worktree_manager(
         );
         panel["enabled"] = json!(d.job.lock().unwrap().patrol.config.recycle);
         panel["history"] = json!(patrol::activity(state).map_err(err)?);
-        if action == "read" && OPEN_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel) {
-            panel["openPending"] = json!(true);
-        }
         panel["outcome"]=outcome;
         panel["paused"]=json!(d.job.lock().unwrap().paused);
         panel["next"]=json!(NEXT.load(std::sync::atomic::Ordering::Relaxed));
@@ -1161,7 +1204,7 @@ fn checkout_case(
 ) -> wumode_core::Result<()> {
     use std::{
         fs,
-        os::windows::fs::OpenOptionsExt,
+        os::windows::{fs::OpenOptionsExt, process::CommandExt},
         time::{Duration, SystemTime},
     };
     fn age(p: &Path) -> std::io::Result<()> {
@@ -1185,6 +1228,7 @@ fn checkout_case(
     let tree = scope.join("task");
     let git = |dir: &Path, args: &[&str]| {
         let r = std::process::Command::new("git")
+            .creation_flags(0x08000000)
             .current_dir(dir)
             .env("GIT_COMMITTER_DATE", "1700000000 +0000")
             .env("GIT_AUTHOR_DATE", "1700000000 +0000")
@@ -1201,7 +1245,8 @@ fn checkout_case(
             .unwrap();
         assert!(
             r.status.success(),
-            "{args:?} {:?}",
+            "{args:?} {} {:?}",
+            r.status,
             String::from_utf8_lossy(&r.stderr)
         );
     };
