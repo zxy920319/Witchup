@@ -379,3 +379,20 @@ Run `python -I validation/portable.py --retired-staging` with the debug smoke bu
 ### Reviewing build inputs
 
 Build the UI, then from the repository root run `python -I validation/notices.py` or add `--release`. Keep the same configured Cargo and Rust toolchain as the desktop build. The check builds the worker first, builds the shell separately and rejects a different embedded worker digest. It compares all frontend assets with a fresh in-memory build and records compiler features, upstream references, archive checksums and notice texts under `target/attribution`. Review the limitations in [THIRD_PARTY.md](core/THIRD_PARTY.md). These files are local review material. The command does not sign, publish, package or deploy the application.
+
+### Assistant automation
+
+The headless Receiver negotiates automationVersion 1 only when the Hub
+advertises it and the selected local model is available on loopback Ollama.
+Ticket review and development permissions cannot authorize a prompt job.
+The Hub owner must grant a specific revision, project, device, model, input
+fields, actions and deadline. Turn off that grant before rollback. The
+Receiver renews the step while waiting for inference. It stores a pending
+submission using Windows data protection in the control database and
+checks the receipt before it resends. Unlinking the device clears pending
+submissions. No cloud fallback or other agent session is involved.
+
+The opt-in test model_settings::assistant::automation::fixture::live_prompt
+is driven by the Hub TestAutomationAssistantLive integration. It requires a
+real local Ollama model. Only the test executable accepts the disposable
+loopback server certificate. The system certificate store is unchanged.

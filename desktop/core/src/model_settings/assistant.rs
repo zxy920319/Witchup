@@ -1,3 +1,4 @@
+mod automation;
 use super::{Credential, Protocol, Use, effective};
 use crate::{Result, coordinator::local_data, model_http, store, tools::proposal::uuid};
 use serde::{Deserialize, Serialize};
@@ -297,6 +298,9 @@ pub fn settings(dir: &Path, start: Option<String>, forget: Option<String>) -> Re
             return Err("changed".into());
         }
         tx.execute("DELETE FROM assistant_link WHERE id=1 AND sealed=?", [raw])?;
+        if tx.table_exists(None, "automation_pending")? {
+            tx.execute("DELETE FROM automation_pending", [])?;
+        }
         tx.commit()?;
         *STATUS.lock().unwrap() = None;
     }
@@ -348,8 +352,14 @@ impl Link {
         data["instanceId"] = json!(instance);
         data["projectId"] = json!(project);
         data["deviceId"] = json!(self.device);
-        data["requestId"] = json!(id()?);
+        if op != "automation" || data["requestId"].is_null() {
+            data["requestId"] = json!(id()?);
+        }
         let url = url::Url::parse(&format!("{}/assistant/v1/{op}", self.origin))?;
+        #[cfg(test)]
+        if url.host_str() == Some("127.0.0.1") && automation::fixture::enabled(&self.origin) {
+            return automation::fixture::send(&url, &data, &self.token);
+        }
         Ok(serde_json::from_slice(&model_http::assistant(
             &url,
             &serde_json::to_vec(&data)?,
@@ -464,7 +474,7 @@ impl Receiver {
                 };
                 (
                     "register",
-                    json!({"generation":v["generation"],"version":if v["developmentVersion"]==2 {2}else{1}}),
+                    json!({"generation":v["generation"],"automationVersion":v["automationVersion"],"version":if v["developmentVersion"]==2 {2}else{1}}),
                 )
             };
             data["provider"] = json!(provider);
@@ -489,7 +499,16 @@ impl Receiver {
             data["version"] = json!(version);
             data["ready"] = json!(model.is_some());
             data["model"] = json!(name);
+            let supports = data["automationVersion"] == 1;
+            let automated = supports && model.as_ref().is_some_and(automation::supported);
+            data.as_object_mut()
+                .ok_or("lease")?
+                .remove("automationVersion");
             data["capabilities"] = json!(["ticket.review"]);
+            if automated {
+                data["automationVersion"] = json!(1);
+                data["capabilities"] = json!(["ticket.review", "automation.prompt"]);
+            }
             if let Ok(v) = call(op, data) {
                 if self.monitor.is_none() {
                     self.monitor = mqtt::from_lease(&l.origin, &v);
@@ -498,6 +517,9 @@ impl Receiver {
                 let lease = json!({"leaseId":v["leaseId"],"generation":v["generation"]});
                 let mut renewal = lease.clone();
                 renewal["version"] = json!(version);
+                if supports {
+                    renewal["automationVersion"] = json!(1);
+                }
                 self.leases.insert(p.clone(), renewal);
                 if let Some(b) = binding {
                     development_project = Some(b.project.clone());
@@ -580,7 +602,15 @@ impl Receiver {
                     let Ok(task) = call("take", lease.clone()) else {
                         continue;
                     };
-                    if task["reviewId"].is_string() {
+                    if automated && task["idle"] == true {
+                        // An idle review queue does not authorize work. The separate Hub grant
+                        // must name this project, device, model, input fields and revision.
+                        if let Ok(Some(worker)) =
+                            automation::poll(dir, l, &self.instance, &p, &lease, selected)
+                        {
+                            self.job = Some(worker);
+                        }
+                    } else if task["reviewId"].is_string() {
                         let (dir, device, instance) =
                             (dir.to_owned(), l.device.clone(), self.instance.clone());
                         let selected = selected.clone();
