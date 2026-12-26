@@ -270,7 +270,6 @@ impl Binding {
                     "version": version, "profileChanged":version.is_some() && version!=profile_version(agent),
                     "session":reference(request,&info["session"]), "worktree":reference(request,&info["checkout"]),
                     "pendingReceipt":info["unsent"].is_object(),
-                    "quota":quota(&info,agent,phase),
                     "hooksDisabled": info["hooks_disabled"].as_bool(), "activity":null,
                     "hub": null
                 });
@@ -280,6 +279,8 @@ impl Binding {
                     item["prUrl"] = json!(info["packet"]["url"].as_str());
                     item["hubSession"] = json!(route.as_ref().map(|r| &r.1));
                     item["localUsage"] = info["local_usage"].clone();
+                } else {
+                    item["quota"] = quota(&info, agent, phase);
                 }
                 records.push((owner, route, item));
             }
