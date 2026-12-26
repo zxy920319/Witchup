@@ -1859,7 +1859,10 @@ fn main() {
         }
         std::process::exit(2)
     }
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    if product_enabled() && std::env::args_os().skip(1).eq(["--workspace-cleanup"]) {
+        context.config_mut().app.windows.clear();
+    }
     #[cfg(feature = "smoke")]
     let context = {
         // A disposable test must never restore a user's interactive preview
@@ -1909,6 +1912,15 @@ fn main() {
             app.manage(Arc::new(choices::Index::default()));
             app.manage(Arc::new(choices::DetailIndex::default()));
             app.manage(Arc::new(Desktop::local(dir)));
+            if product_enabled() && std::env::args_os().skip(1).eq(["--workspace-cleanup"]) {
+                let desktop = app.state::<Arc<Desktop>>().inner().clone();
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let result = worktree_patrol::headless::serve(desktop);
+                    handle.exit(if result.is_ok() { 0 } else { 1 });
+                });
+                return Ok(());
+            }
             app.state::<Arc<Desktop>>().inner().maintain_inventory(cleanup);
             if crate::product_enabled() && (std::env::args_os().len() == 1 || std::env::args_os().skip(1).eq(["--settings"])) {
                 let weak=Arc::downgrade(app.state::<Arc<Desktop>>().inner());

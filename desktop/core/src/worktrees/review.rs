@@ -927,3 +927,15 @@ pub fn manual(
 
 #[path = "workspace.rs"]
 pub mod workspace;
+
+// One local, encrypted checkpoint. Like the desktop selection, a new preview
+// supersedes the prior one. Never interpret a checkpoint as a fresh grant.
+pub fn cleanup_checkpoint(state: &Path, update: Option<&Value>) -> crate::Result<Option<Value>> {
+    let c = db(state)?;
+    if let Some(v) = update {
+        save(&c, "cli-batch", v)?;
+        Ok(None)
+    } else {
+        Ok(load(&c, "cli-batch")?.into_iter().next())
+    }
+}
