@@ -1,3 +1,20 @@
+:root {
+  --wu-accent: #6142b8;
+  --wu-ink: #211a30;
+  --wu-muted: #615971;
+  --wu-divider: #e4dfed;
+  --wu-gutter: clamp(20px, 3.2vw, 52px);
+  --wu-top: clamp(22px, 3.5vh, 36px);
+  --wu-row: 38px;
+  --wu-control: 9px;
+  scrollbar-color: #a59ab9 #f4f1f8;
+  caret-color: var(--wu-accent);
+  text-underline-offset: 3px;
+}
+::selection { color: #281745; background: #e0d2ff; }
+@media (max-width: 900px) {
+  :root { --wu-gutter: 20px; --wu-top: 18px; }
+}
 * {
   box-sizing: border-box;
 }
@@ -32,13 +49,13 @@ footer {
 button {
   border: 0;
   cursor: pointer;
-  border-radius: 9px;
-  padding: 10px 15px;
+  border-radius: var(--wu-control);
+  padding: 8px 14px;
   background: transparent;
   color: inherit;
   font-weight: 600;
 }
-button:hover {
+button:where(:enabled):hover {
   background: #eee7fb;
 }
 button:disabled {
@@ -104,7 +121,7 @@ small {
 }
 main {
   margin-left: 200px;
-  padding: 36px clamp(22px, 4vw, 62px);
+  padding: var(--wu-top) var(--wu-gutter) 40px;
   max-width: 1550px;
 }
 header,
@@ -115,8 +132,9 @@ header,
   margin-bottom: 24px;
 }
 h1 {
-  font-size: 30px;
-  letter-spacing: -0.03em;
+  font-size: 28px;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
   margin: 0 0 4px;
 }
 h2 {
@@ -133,7 +151,7 @@ footer {
   background: #6142b8;
   color: white;
 }
-.primary:hover {
+.primary:enabled:hover {
   background: #4a2d96;
 }
 .outline {
@@ -311,14 +329,12 @@ footer {
   }
   main {
     margin-left: 165px;
-    padding: 26px 18px;
+    padding: var(--wu-top) var(--wu-gutter) 32px;
   }
   .name {
     max-width: 200px;
   }
-  label span {
-    width: 100%;
-  }
+  label span { min-width: 0; }
 }
 aside {
   overflow-y: auto;
@@ -337,4 +353,77 @@ nav {
 nav button[aria-pressed="true"] {
   background: #eee7fb;
   color: #4a2d96;
+}
+
+/* Native modal focus stays inside the top layer. Keep its long content scrollable. */
+:where(dialog[open]) {
+  max-block-size: calc(100dvh - 32px);
+  overscroll-behavior: contain;
+}
+:where(dialog :is(button, input, select, summary), summary):focus-visible {
+  outline: 3px solid #855bdb;
+  outline-offset: 3px;
+}
+:where(main, dialog) p[role="alert"]:not(.model-alert) {
+  padding: 10px 14px;
+  background: #fff2ee;
+  color: #862d26;
+  border-radius: 9px;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+:where(main, dialog) p[role="alert"] :where(span, small) { color: inherit; }
+
+/* Shared Desktop controls. Component-specific destructive actions retain their labels and colors. */
+main > header, .wu-wrap > header { gap: 12px; }
+main > header { margin-bottom: 16px; }
+main > header > div:first-child { min-width: 0; }
+main > header > button { flex-shrink: 0; }
+main > header > div:first-child > span { line-height: 1.55; }
+:where(main, dialog) :is(button.primary, button.outline) {
+  min-height: var(--wu-row);
+  justify-content: center;
+  font-size: 14px;
+  gap: 8px;
+}
+:where(main, dialog) button.outline {
+  background: #fff;
+  border-color: #d7d0e6;
+}
+:where(main, dialog) button.outline:enabled:hover { background: #f3effc; border-color: #b7a4da; }
+:where(main, dialog) button:enabled:active { filter: brightness(.94); }
+:where(main, dialog) button:disabled { cursor: not-allowed; }
+:where(main, dialog) summary { cursor: pointer; }
+:where(main, dialog) summary:hover { color: #462592; }
+:where(main, dialog) :is(input,textarea)::placeholder { color: #716880; opacity: 1; }
+:where(main, dialog) :is(input,select,textarea):not(:disabled):hover { border-color: #9682be; }
+:where(main, dialog) :is(input[type="checkbox"],input[type="radio"],select):enabled { cursor: pointer; }
+:where(main, dialog) :is(input,textarea,select):disabled { cursor: not-allowed; }
+:where(main, dialog) :is(input,textarea,select,button,summary,a):focus-visible {
+  outline: 2px solid #7146c1;
+  outline-offset: 2px;
+}
+:where(.wu-tabs,.inv-tabs,.tabs) button:focus-visible { outline-offset: -3px; }
+:where(main,dialog) :is(td,progress,time,output) { font-variant-numeric: tabular-nums; }
+:where(dialog[open]) { color: var(--wu-ink); }
+:where(dialog)::backdrop { background: rgb(33 24 52 / 42%); }
+.page-empty {
+  min-height: clamp(220px, 39vh, 320px);
+  padding: 26px;
+  gap: 8px;
+}
+.page-empty > svg {
+  background: #f1ecfc;
+  padding: 12px;
+  width: 60px;
+  height: 60px;
+  stroke-width: 1.65;
+  border-radius: 18px;
+  margin-bottom: 6px;
+}
+.page-empty > span { max-width: 48ch; line-height: 1.65; }
+@media (max-height: 620px) {
+  main > header { margin-bottom: 12px; }
+  main > header h1, .wu-wrap > header h1 { font-size: 25px; }
 }

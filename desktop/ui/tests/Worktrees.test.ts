@@ -393,10 +393,13 @@ it("cleans only selected eligible tokens while automatic cleanup is off", async 
   const { w, click, cancel } = await screen();
   expect(w.text()).toContain("预计可释放");
   await click("可以清理");
+  expect(w.text()).toContain("已选 0 项");
+  expect(w.get(".cleanbar button").attributes("disabled")).toBeDefined();
+  await w.get('[aria-label="全选可清理目录"]').setValue(true);
   expect(w.text()).toContain("已选 2 项");
   expect(w.text()).not.toContain("AI 参考");
   await w.get('[aria-label="选择全部开发缓存"]').setValue(false);
-  await click("立即清理");
+  await click("核对清理范围");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
     action: "confirm_preview",
     values: ["clean", "a"],
@@ -642,10 +645,51 @@ it("keeps batch deletion feedback local and never asks for a repository Star", a
   w.unmount();
 });
 
-it("keeps broken registrations read-only and selects only local Rust plans", async () => {
+it("renews only the expired preview and never repeats a destructive command", async () => {
+  const { w, click, confirm } = await screen();
+  await click("永久删除…");
+  call.mockRejectedValueOnce("确认已过期，请关闭后重新核对。");
+  await confirm();
+  expect(w.find(".confirm-body .confirm-error").exists()).toBe(false);
+  expect(w.get(".confirm-footer [role=alert]").text()).toContain("未执行");
+  await click("重新核对");
+  const actions = call.mock.calls.map(([, a]) => (a as any)?.action);
+  expect(actions.filter(a => a === "confirm_preview")).toHaveLength(2);
+  expect(actions.filter(a => a === "confirm_commit")).toHaveLength(1);
+  expect(w.find(".confirm-actions .danger-solid").exists()).toBe(true);
+  w.unmount();
+});
+
+it("offers read-only history when the outcome is uncertain", async () => {
+  const { w, click, confirm } = await screen();
+  await click("永久删除…");
+  call.mockRejectedValueOnce("请求超时");
+  await confirm();
+  await click("核对记录");
+  expect(w.find(".confirm-dialog").exists()).toBe(false);
+  expect(call.mock.calls.filter(([,a]) => (a as any)?.action === "confirm_commit")).toHaveLength(1);
+  w.unmount();
+});
+
+it("retains only deliberate selections that are still eligible after a scan", async () => {
+  const [a, b] = data.items.map(item => ({ ...item, pending: false, eligible: true }));
+  call.mockResolvedValueOnce({ ...data, items: [a] });
+  const { w, click } = await screen();
+  await w.get(".cleanbar input").setValue(true);
+  call.mockResolvedValueOnce({ ...data, items: [a, b] });
+  await click("重新扫描");
+  expect(w.get(".cleanbar").text()).toContain("已选 1 项");
+  call.mockResolvedValueOnce({ ...data, items: [b] });
+  await click("重新扫描");
+  expect(w.get(".cleanbar").text()).toContain("已选 0 项");
+  expect(w.get(".cleanbar button").attributes("disabled")).toBeDefined();
+  w.unmount();
+});
+
+it("selects verified moved caches directly and hides unavailable rows", async () => {
   const cache = {
     ...item, cache: true, pending: false, kind: "Rust 构建缓存",
-    branch: "Rust 增量缓存", reason: "已核验", eligible: true,
+    branch: "Rust 增量缓存", moved: true, reason: "已核对迁移前的 Git 索引", eligible: true,
     token: "rust", path: "D:/example/target/debug/incremental",
     facts: { files: 9, bytes: 10485760, singleBytes: 5242880, estimate: 3145728,
       retained: 4, shared: 2, types: [] },
@@ -655,7 +699,8 @@ it("keeps broken registrations read-only and selects only local Rust plans", asy
   call.mockResolvedValueOnce({ ...data, items: [cache, broken] });
   const { w, click } = await screen();
   expect(w.text()).toContain("已选 0 项");
-  expect(w.text()).toContain("Git 工作树仍指向旧路径");
+  expect(w.text()).not.toContain("Git 工作树仍指向旧路径");
+  expect(w.text()).toContain("已核对迁移前的 Git 索引");
   expect(w.text()).toContain("逻辑大小 10.0 MiB");
   expect(w.text()).toContain("单链接占用 5.0 MiB");
   expect(w.text()).toContain("共享链接 2 项");
@@ -663,7 +708,7 @@ it("keeps broken registrations read-only and selects only local Rust plans", asy
   expect(w.find('[aria-label="D:/old/target/debug/build"]').exists()).toBe(false);
   await w.get('[aria-label="全选可清理目录"]').setValue(true);
   expect(w.text()).toContain("已选 1 项 · 3.0 MiB");
-  await click("立即清理");
+  await click("核对清理范围");
   expect(call).toHaveBeenLastCalledWith("worktree_manager", {
     action: "confirm_preview", values: ["clean", "rust"],
   });
@@ -682,5 +727,19 @@ it("keeps estimates separate from measured free-space changes", async () => {
   expect(w.text()).toContain("预计释放 2.0 MiB");
   expect(w.text()).toContain("−1.0 KiB");
   expect(w.text()).toContain("未测量");
+  w.unmount();
+});
+
+it("shows local trials and saves a report-only project budget by default", async () => {
+  const b = { id: "repo", repo: "D:/repo", present: true, bytes: 8192, free: 12345, trial: [8192, 4096, 0] };
+  call.mockResolvedValueOnce({ ...data, items: [], budgets: [b] });
+  const { w } = await screen();
+  expect(w.text()).toContain("72 小时 · 4.0 KiB");
+  expect(w.get(".cache-budget input[type=checkbox]").element).toHaveProperty("checked", false);
+  call.mockResolvedValueOnce({ ...data, items: [], budgets: [b] });
+  await w.get(".cache-budget form").trigger("submit");
+  expect(call).toHaveBeenLastCalledWith("worktree_manager", {
+    action: "budget", values: ["repo", JSON.stringify({ hours: 72, cap: 10737418240, reserve: 0, automatic: false })],
+  });
   w.unmount();
 });

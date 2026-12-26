@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Feedback from "./Feedback.vue";
 import { ref, onMounted, computed, nextTick } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal, Monitor, ListChecks, Layers, X } from "@lucide/vue";
@@ -268,34 +269,95 @@ function active(m: Model) {
 function selected(p: Use) {
   return models.value.findIndex((m) => same(m, saved.value[p]?.preference));
 }
+const removing = ref<Model>();
+const removalFailed = ref<Model>();
 async function remove(m: Model) {
-  if (active(m)) return;
+  if (active(m) || removing.value || busy.value || removalFailed.value) return;
+  removing.value = m;
+  busy.value = true;
+  ++generation;
   try {
-    await invoke("ai_catalog", { remove: m });
-    await read();
+    const updated = await bounded(invoke<Model[]>("ai_catalog", { remove: m }));
+    if (!Array.isArray(updated) || updated.some(item => same(item, m)))
+      throw new Error("unconfirmed");
+    library.value = updated;
   } catch {
-    message.value = "无法移除模型。";
+    removalFailed.value = m;
+  } finally {
+    removing.value = undefined;
+    busy.value = false;
   }
+  if (!removalFailed.value) await read();
 }
 const dialog = ref<HTMLDialogElement>(),
   mode = ref(""),
   purpose = ref<Use>("default"),
   message = ref(""),
   busy = ref(false);
+const useNames = { default: "默认 AI", explain: "本机分析", ticket_review: "工单审核" };
+type SaveState = "pending" | "saved" | "unknown" | "checked" | "reading";
+const changes = ref<Partial<Record<Use, SaveState>>>({});
+const toolUse = ref<Use>();
+function feedback(p: Use) {
+  const state = changes.value[p];
+  const label = useNames[p];
+  const current = p !== "default" && !saved.value[p]?.preference && !saved.value[p]?.invalid
+    ? "跟随默认 · " + name("default") : name(p);
+  switch (state) {
+    case "pending": return { tone: "info", title: "正在保存" + label + "设置…" } as const;
+    case "reading": return { tone: "info", title: "正在读取" + label + "设置…" } as const;
+    case "saved": return { tone: "success", title: label + "已保存在本机 · " + current, detail: "配置变更前未完成的分析或审核结果将丢弃。尚未验证连接。" } as const;
+    case "checked": return { tone: "info", title: label + "当前设置 · " + current, detail: "已重新读取本机配置，尚未验证连接。" } as const;
+    default: return { tone: "warning", title: label + "的模型更改尚未确认", detail: "请重新读取本机配置，核对当前生效的选项。" } as const;
+  }
+}
+async function bounded<T>(request: Promise<T>) {
+  let timer = 0;
+  try {
+    return await Promise.race([request, new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error("timeout")), 6000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function checkUse(p: Use) {
+  if (busy.value) return;
+  busy.value = true;
+  ++generation;
+  changes.value[p] = "reading";
+  try {
+    const profile = await bounded(invoke<Profile>("model_settings_read", { purpose: p }));
+    if (!profile || !Number.isInteger(profile.revision)) throw new Error("unconfirmed");
+    saved.value[p] = profile;
+    changes.value[p] = "checked";
+  } catch {
+    changes.value[p] = "unknown";
+  } finally {
+    busy.value = false;
+  }
+}
 let generation = 0;
 async function read() {
+  if (busy.value) return;
   const id = ++generation;
   try {
-    const profiles = await Promise.all(
+    const profiles = await bounded(Promise.all(
       uses.map((purpose) =>
         invoke<Profile>("model_settings_read", { purpose }),
       ),
-    );
-    const catalog = await invoke<Model[]>("ai_catalog", { remove: null });
-    if (id === generation)
-      library.value = Array.isArray(catalog) ? catalog : [];
-    if (id === generation)
+    ));
+    const catalog = await bounded(invoke<Model[]>("ai_catalog", { remove: null }));
+    if (!Array.isArray(catalog)) throw new Error("unconfirmed");
+    if (id === generation) {
+      library.value = catalog;
+      removalFailed.value = undefined;
       saved.value = Object.fromEntries(uses.map((p, i) => [p, profiles[i]]));
+      if (message.value === "无法读取 AI 设置，请重新检查。") message.value = "";
+      for (const p of uses) {
+        if (changes.value[p] === "saved" || changes.value[p] === "checked") delete changes.value[p];
+      }
+    }
   } catch {
     if (id === generation) message.value = "无法读取 AI 设置，请重新检查。";
   }
@@ -315,10 +377,15 @@ function name(p: Use) {
     : s?.preference?.model || (p === "default" ? "尚未选择 AI" : "跟随默认");
 }
 async function open(view: string, p: Use = "default") {
+  if (view === "tool") toolUse.value = uses.find((k) => changes.value[k] === "unknown");
   mode.value = view;
   purpose.value = p;
   await nextTick();
   if (!dialog.value?.open) dialog.value?.showModal();
+  else {
+    dialog.value.scrollTop = 0;
+    dialog.value.querySelector<HTMLButtonElement>(".wu-dialog-close")?.focus({ preventScroll: true });
+  }
 }
 function add() {
   open("add");
@@ -336,7 +403,7 @@ async function assign(p: Use, event: Event) {
 }
 async function choose(p: Use, source: string) {
   const profile = saved.value[p];
-  if (!profile || busy.value) return;
+  if (!profile || busy.value || changes.value[p] === "unknown") return;
   busy.value = true;
   try {
     const preference =
@@ -348,28 +415,31 @@ async function choose(p: Use, source: string) {
         (p === "ticket_review" && !supportsReview(preference)))
     )
       return;
-    await invoke("model_settings_update", {
+    ++generation;
+    changes.value[p] = "pending";
+    if (mode.value === "tool") toolUse.value = p;
+    const updated = await bounded(invoke<Profile>("model_settings_update", {
       purpose: p,
       expected: profile.revision,
       edit:
         source !== "-1" ? { action: "save", preference } : { action: "clear" },
-    });
-    message.value = "已保存。配置变更前未完成的分析或审核结果将丢弃。";
+    }));
+    if (!updated || updated.invalid || updated.revision !== profile.revision + 1) throw new Error("unconfirmed");
+    saved.value[p] = updated;
+    changes.value[p] = "saved";
     if (mode.value === "tool") dialog.value?.close();
   } catch {
-    message.value = "未确认更改，请重新核对。";
+    changes.value[p] = "unknown";
   } finally {
-    await read();
     busy.value = false;
   }
 }
 </script>
 <template>
-  <div class="wu-lead">
+  <div class="wu-lead model-lead">
     <DeviceArt :ok="!!saved.default?.preference" />
     <div class="wu-grow">
-      <span class="wu-kicker">默认 AI</span>
-      <h2>{{ name("default") }}</h2>
+      <h2>默认 AI · {{ name("default") }}</h2>
       <p>
         {{
           saved.default?.preference
@@ -379,11 +449,11 @@ async function choose(p: Use, source: string) {
         · 更改会影响跟随默认的用途。
       </p>
     </div>
-    <div>
+    <div class="default-controls">
       <select
         v-if="models.length"
         aria-label="默认 AI"
-        :disabled="busy"
+        :disabled="busy || !saved.default || changes.default === 'unknown'"
         :value="selected('default')"
         @change="assign('default', $event)"
       >
@@ -407,7 +477,12 @@ async function choose(p: Use, source: string) {
       </button>
     </div>
   </div>
-  <p role="status" v-if="message">{{ message }}</p>
+  <Feedback v-if="changes.default && mode !== 'tool'" v-bind="feedback('default')" reveal class="use-feedback">
+    <button v-if="changes.default === 'unknown'" :disabled="busy" @click="checkUse('default')">重新读取</button>
+  </Feedback>
+  <Feedback v-if="message && !mode" class="use-feedback" tone="warning" :title="message" reveal>
+    <button :disabled="busy" @click="read()">重新读取</button>
+  </Feedback>
   <h2 class="wu-title">按用途选择</h2>
   <div class="wu-panel">
     <div class="wu-row">
@@ -421,7 +496,8 @@ async function choose(p: Use, source: string) {
       </div>
       <button class="wu-link" @click="open('tool')">管理本机工具</button>
     </div>
-    <div class="wu-row" v-for="r in rows" :key="r.id">
+    <template v-for="r in rows" :key="r.id">
+    <div class="wu-row">
       <component :is="r.icon" />
       <div class="wu-grow">
         <b>{{ r.label }}</b>
@@ -433,7 +509,7 @@ async function choose(p: Use, source: string) {
       </div>
       <select
         :aria-label="r.label"
-        :disabled="busy"
+        :disabled="busy || !saved[r.id] || changes[r.id] === 'unknown'"
         :value="selected(r.id)"
         @change="assign(r.id, $event)"
       >
@@ -452,6 +528,11 @@ async function choose(p: Use, source: string) {
         <option value="edit">单独配置…</option>
       </select>
     </div>
+    <Feedback v-if="changes[r.id] && mode !== 'tool'" :data-purpose-feedback="r.id"
+      v-bind="feedback(r.id)" reveal class="use-feedback">
+      <button v-if="changes[r.id] === 'unknown'" :disabled="busy" @click="checkUse(r.id)">重新读取</button>
+    </Feedback>
+    </template>
   </div>
   <h2 class="wu-title">
     我的 AI<button
@@ -499,7 +580,7 @@ async function choose(p: Use, source: string) {
           type="checkbox"
           aria-label="将本机 Codex 设为默认 AI"
           :checked="chosen.includes('default')"
-          :disabled="busy || !saved.default || chosen.includes('default')"
+          :disabled="busy || !saved.default || changes.default === 'unknown' || chosen.includes('default')"
           @change="choose('default', 'codex')"
         />设为默认</label
       >
@@ -534,7 +615,7 @@ async function choose(p: Use, source: string) {
           type="checkbox"
           aria-label="将本机 DeepSeek Harness 设为默认 AI"
           :checked="chosenDsh.includes('default')"
-          :disabled="busy || !saved.default || chosenDsh.includes('default')"
+          :disabled="busy || !saved.default || changes.default === 'unknown' || chosenDsh.includes('default')"
           @change="choose('default', 'dsh')"
         />设为默认</label
       >
@@ -569,7 +650,7 @@ async function choose(p: Use, source: string) {
           type="checkbox"
           aria-label="将本机 Antigravity 设为默认 AI"
           :checked="chosenAgy.includes('default')"
-          :disabled="busy || !saved.default || chosenAgy.includes('default')"
+          :disabled="busy || !saved.default || changes.default === 'unknown' || chosenAgy.includes('default')"
           @change="choose('default', 'agy')"
         />设为默认</label
       >
@@ -604,7 +685,7 @@ async function choose(p: Use, source: string) {
           type="checkbox"
           aria-label="将本机 Grok 设为默认 AI"
           :checked="chosenGrok.includes('default')"
-          :disabled="busy || !saved.default || chosenGrok.includes('default')"
+          :disabled="busy || !saved.default || changes.default === 'unknown' || chosenGrok.includes('default')"
           @change="choose('default', 'grok')"
         />设为默认</label
       >
@@ -639,9 +720,7 @@ async function choose(p: Use, source: string) {
           type="checkbox"
           aria-label="将本机 CodeBuddy 设为默认 AI"
           :checked="chosenCodebuddy.includes('default')"
-          :disabled="
-            busy || !saved.default || chosenCodebuddy.includes('default')
-          "
+          :disabled="busy || !saved.default || changes.default === 'unknown' || chosenCodebuddy.includes('default')"
           @change="choose('default', 'codebuddy')"
         />设为默认</label
       >
@@ -667,7 +746,13 @@ async function choose(p: Use, source: string) {
       >
         管理
       </button>
-      <button v-else class="wu-link" @click="remove(m)">移除</button>
+      <button v-else class="wu-link" :disabled="busy || !!removing || !!removalFailed" @click="remove(m)">
+        {{ removing && same(removing, m) ? "正在移除…" : "移除" }}
+      </button>
+      <Feedback v-if="removalFailed && same(removalFailed, m)" class="removal-error"
+        tone="warning" title="移除结果尚未确认，请重新读取模型列表。" reveal>
+        <button :disabled="busy" @click="read()">重新读取</button>
+      </Feedback>
     </div>
     <div class="wu-row">
       <Terminal />
@@ -762,7 +847,7 @@ async function choose(p: Use, source: string) {
           :checked="chosen.includes(k)"
           :disabled="
             busy ||
-            !saved[k] ||
+            !saved[k] || changes[k] === 'unknown' ||
             (!codexReady && !chosen.includes(k)) ||
             (k === 'default' && chosen.includes(k))
           "
@@ -812,7 +897,7 @@ async function choose(p: Use, source: string) {
           :checked="chosenDsh.includes(k)"
           :disabled="
             busy ||
-            !saved[k] ||
+            !saved[k] || changes[k] === 'unknown' ||
             (!dshReady && !chosenDsh.includes(k)) ||
             (k === 'default' && chosenDsh.includes(k))
           "
@@ -862,7 +947,7 @@ async function choose(p: Use, source: string) {
           :checked="chosenAgy.includes(k)"
           :disabled="
             busy ||
-            !saved[k] ||
+            !saved[k] || changes[k] === 'unknown' ||
             (!agyReady && !chosenAgy.includes(k)) ||
             (k === 'default' && chosenAgy.includes(k))
           "
@@ -912,7 +997,7 @@ async function choose(p: Use, source: string) {
           :checked="chosenGrok.includes(k)"
           :disabled="
             busy ||
-            !saved[k] ||
+            !saved[k] || changes[k] === 'unknown' ||
             (!grokReady && !chosenGrok.includes(k)) ||
             (k === 'default' && chosenGrok.includes(k))
           "
@@ -966,7 +1051,7 @@ async function choose(p: Use, source: string) {
           :checked="chosenCodebuddy.includes(k)"
           :disabled="
             busy ||
-            !saved[k] ||
+            !saved[k] || changes[k] === 'unknown' ||
             (!codebuddyReady && !chosenCodebuddy.includes(k)) ||
             (k === 'default' && chosenCodebuddy.includes(k))
           "
@@ -981,6 +1066,9 @@ async function choose(p: Use, source: string) {
         }}</span><small>{{ name(k) }}</small>
       </label>
       <p v-if="message" role="status">{{ message }}</p>
+      <Feedback v-if="toolUse && changes[toolUse]" v-bind="feedback(toolUse)" class="tool-feedback" reveal>
+        <button v-if="changes[toolUse] === 'unknown'" :disabled="busy" @click="checkUse(toolUse)">重新读取</button>
+      </Feedback>
       <InstallCheck
     /></template>
     <ModelSettings
@@ -991,3 +1079,39 @@ async function choose(p: Use, source: string) {
     />
   </dialog>
 </template>
+
+<style scoped>
+.use-feedback { margin-block: 10px; }
+.removal-error { flex-basis: 100%; }
+.wu-panel .use-feedback { margin: 0 14px 14px; }
+.tool-feedback { position: sticky; bottom: 0; z-index: 1; }
+.model-lead .default-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.model-lead .default-controls select { margin: 0; text-overflow: ellipsis; }
+.model-lead h2 { font-size: 20px; }
+@media (max-width: 980px) {
+  .wu-lead.model-lead > .default-controls { flex-basis: 100%; max-width: 100%; padding-left: 88px; }
+}
+.wu-dialog:not(.wu-dialog--model) {
+  padding: 0 22px 18px;
+  scroll-padding: 80px 0 100px;
+}
+.wu-dialog:not(.wu-dialog--model) > header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: white;
+  padding: 14px 0;
+  margin: 0;
+  border-bottom: 1px solid var(--wu-divider);
+}
+.wu-dialog > label.wu-row { margin: 0; padding: 10px 14px; }
+.wu-dialog > label:has(input:enabled):hover { background: #faf8fe; }
+.wu-dialog > label > small { padding: 0; margin: 0; color: var(--wu-muted); }
+.wu-dialog > p { font-size: 14px; line-height: 1.65; color: var(--wu-muted); margin: 6px 12px 12px; }
+.wu-dialog > div.wu-row { padding: 16px 12px 10px; }
+</style>

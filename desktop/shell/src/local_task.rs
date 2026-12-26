@@ -181,7 +181,7 @@ fn evaluate(
             if slot.is_some() {
                 return Err("请先结束上一次任务".into());
             }
-            let repo = rfd::FileDialog::new()
+            let repo = rfd::FileDialog::new().set_parent(&window)
                 .set_title("选择可信的 Git 主仓库核对失效登记")
                 .pick_folder()
                 .ok_or("已取消")?;
@@ -207,11 +207,11 @@ fn evaluate(
                 return Err("请先结束上一次任务".into());
             }
             *slot = None;
-            let repo = rfd::FileDialog::new()
+            let repo = rfd::FileDialog::new().set_parent(&window)
                 .set_title("选择可信的 Git 主仓库")
                 .pick_folder()
                 .ok_or("已取消")?;
-            let parent = rfd::FileDialog::new()
+            let parent = rfd::FileDialog::new().set_parent(&window)
                 .set_title("选择存放目录。仓内仅支持 .wumode/worktrees，专用于委托建树")
                 .pick_folder()
                 .ok_or("已取消")?;

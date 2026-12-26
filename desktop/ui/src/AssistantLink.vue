@@ -297,8 +297,7 @@ onUnmounted(() => {
   <div class="wu-lead" :class="{ warn: !ready }">
     <DeviceArt :ok="ready" :paused="paused" />
     <div class="wu-grow">
-      <div class="wu-kicker">这台电脑</div>
-      <h2>{{ title }}</h2>
+      <h2>这台电脑 · {{ title }}</h2>
       <p v-if="receiverMessage(check)">
         {{ receiverMessage(check) }} 无需重复配对。
       </p>

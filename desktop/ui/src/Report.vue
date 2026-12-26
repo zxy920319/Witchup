@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted } from "vue";
-import { HardDrive, GitBranch } from "@lucide/vue";
+import Feedback from "./Feedback.vue";
+import { HardDrive, GitBranch, RefreshCw, ChartColumn } from "@lucide/vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{
   size: (n: number) => string;
@@ -167,7 +168,9 @@ watch(
         <h1 data-patrol-title>自动巡检与空间异常提醒</h1>
         <span>空间巡检只读。Workspace 自动删除需单独授权。</span>
       </div>
-      <button :disabled="busy" @click="load()">刷新</button>
+      <button class="outline" :disabled="busy" @click="load()">
+        <RefreshCw aria-hidden="true" />{{ busy ? "核对中…" : "刷新" }}
+      </button>
     </header>
     <div v-if="compact" class="patrol-row">
       <div class="disk-icon"><HardDrive :size="21" aria-hidden="true" /></div>
@@ -214,7 +217,7 @@ watch(
     >
       关闭旧版巡检与提醒
     </button>
-    <button v-else-if="data && !error" @click="emit('manage')">
+    <button v-else-if="data && !error" class="patrol-manage" @click="emit('manage')">
       在常用目录中管理自动巡检
     </button>
     <p v-if="!compact && data && !hasFolders && !running && !error">
@@ -305,18 +308,15 @@ watch(
     <p v-if="snoozed">提醒已暂缓一小时</p>
     <p v-if="message">{{ message }}</p>
     <p v-if="notice && !snoozed" role="alert">{{ notice }}</p>
-    <p
-      v-if="
-        error ||
-        (!compact && (data?.result || (!message && data?.plan.message)))
-      "
-      role="status"
-    >
-      {{ error || data?.result || data?.plan.message }}
+    <Feedback v-if="error" tone="error" urgent :title="error"
+      :detail="data ? '仍显示上次读取的巡检记录。' : undefined" />
+    <Feedback v-else-if="busy && !compact && !data" tone="info" title="正在读取巡检记录…" />
+    <p v-else-if="!compact && (data?.result || (!message && data?.plan.message))" role="status">
+      {{ data?.result || data?.plan.message }}
     </p>
     <template v-if="data && !compact">
       <nav>
-        <select v-model="period" :disabled="busy" data-period @change="load()">
+        <select aria-label="报告周期" v-model="period" :disabled="busy" data-period @change="load()">
           <option value="day">日报</option>
           <option value="week">周报</option>
           <option value="month">月报</option>
@@ -329,7 +329,10 @@ watch(
           导出 Markdown 并定位
         </button>
       </nav>
-      <p v-if="!data.rows.length">暂无完整扫描记录。</p>
+      <section v-if="!data.rows.length" class="empty page-empty">
+        <ChartColumn aria-hidden="true" />
+        <h2>暂无完整扫描记录。</h2>
+      </section>
       <template v-else>
         <p>最新完整范围 · 每期最后一次样本 · 差量相对上次有效基线</p>
         <div class="periods">
@@ -375,6 +378,8 @@ watch(
   </component>
 </template>
 <style scoped>
+.patrol-manage { color: var(--wu-accent); padding-inline: 0; }
+.page-empty { margin-top: 16px; }
 .enable-preview {
   padding: 16px;
   background: #f6f3fc;
