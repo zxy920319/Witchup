@@ -21,6 +21,33 @@ fn bound_id(value: &str) -> bool {
     uuid(value) && value != "00000000-0000-0000-0000-000000000000"
 }
 
+// This evidence belongs to a single sealed dispatch. Neither used tokens nor
+// a successful later turn establish a provider balance or quota reset.
+fn quota(info: &Value, agent: &str, phase: &str) -> Value {
+    let codex = agent == "codex";
+    let limited_at = info["quota_limited_at"]
+        .as_u64()
+        .filter(|&t| codex && t > 0);
+    // Older versions saved the fixed failure message without its timestamp.
+    // Do not match arbitrary model answers, network failures or task titles.
+    let legacy = codex && matches!(phase, "retryable" | "failed") && info["summary"] == CODEX_LIMIT;
+    let success_at =
+        limited_at.and_then(|limit| info["last_answer"].as_u64().filter(|&t| t > limit));
+    let status = if !codex {
+        "unsupported"
+    } else if success_at.is_some() {
+        "later_success"
+    } else if limited_at.is_some() || legacy {
+        "limited"
+    } else {
+        "unknown"
+    };
+    json!({
+        "status":status, "source":(limited_at.is_some() || legacy).then_some("codex_turn"),
+        "limitedAt":limited_at, "successAt":success_at, "windows":[]
+    })
+}
+
 // Project only the CLI's approved counters and timestamps. A missing field or
 // unsupported CLI is different from a valid but empty journal.
 fn activity_summary(value: &Value) -> Option<Value> {
@@ -240,6 +267,7 @@ impl Binding {
                     "version": version, "profileChanged":version.is_some() && version!=profile_version(agent),
                     "session":reference(request,&info["session"]), "worktree":reference(request,&info["checkout"]),
                     "pendingReceipt":info["unsent"].is_object(),
+                    "quota":quota(&info,agent,phase),
                     "hooksDisabled": info["hooks_disabled"].as_bool(), "activity":null,
                     "hub": null
                 });
@@ -311,6 +339,32 @@ mod tests {
             github: 1,
             allow_delivery: false,
         })
+    }
+
+    #[test]
+    fn quota_only_reports_scoped_codex_failure_evidence() {
+        let mut info = json!({"summary":CODEX_LIMIT,"last_answer":100,"used_tokens":1000,
+            "answer":"private","account":"private","reset":101});
+        assert_eq!(quota(&info, "codex", "review")["status"], "unknown");
+        let legacy = quota(&info, "codex", "retryable");
+        assert_eq!(
+            legacy,
+            json!({"status":"limited","source":"codex_turn","limitedAt":null,"successAt":null,"windows":[]})
+        );
+        info["summary"] = json!("connection unavailable");
+        assert_eq!(quota(&info, "codex", "failed")["status"], "unknown");
+        info["quota_limited_at"] = json!(110);
+        assert_eq!(quota(&info, "codex", "retryable")["status"], "limited");
+        info["last_answer"] = json!(120);
+        let later = quota(&info, "codex", "review");
+        assert_eq!(
+            later,
+            json!({"status":"later_success","source":"codex_turn","limitedAt":110,"successAt":120,"windows":[]})
+        );
+        assert_eq!(
+            quota(&info, "dsh", "failed"),
+            json!({"status":"unsupported","source":null,"limitedAt":null,"successAt":null,"windows":[]})
+        );
     }
 
     #[test]
@@ -431,6 +485,7 @@ mod tests {
                 &json!({
                     "pairing":pair,"binding":owner,"client":client,"hub_session":session,
                     "session":natives[usize::from(owner==&b)],"hooks_disabled":true,
+                    "quota_limited_at":(owner==&b).then_some(123456789),
                     "checkout":"same-private-worktree",
                     "execution":execution,"project":owner.project,"agent":"codex","ticket":offer.ticket,
                 }),
@@ -482,6 +537,8 @@ mod tests {
         assert_eq!(online["items"].as_array().unwrap().len(), 2);
         assert_eq!(online["items"][0]["project"], b.project);
         assert_eq!(online["items"][1]["project"], a.project);
+        assert_eq!(online["items"][0]["quota"]["limitedAt"], 123456789);
+        assert_eq!(online["items"][1]["quota"]["status"], "unknown");
         for (row, (_, _, _, page)) in online["items"]
             .as_array()
             .unwrap()
@@ -520,6 +577,7 @@ mod tests {
             authorized_only,
         )?;
         assert_eq!(denied["items"], json!([online["items"][1]]));
+        assert!(denied["items"][0]["quota"]["limitedAt"].is_null());
         assert!(!denied.to_string().contains(&b.project));
         let revoked = a.instances_with(
             &db,

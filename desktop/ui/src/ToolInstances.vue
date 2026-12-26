@@ -3,6 +3,17 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { stage } from "./development";
 
+type QuotaWindow = {
+  limitId: string;
+  name: "primary" | "secondary";
+  durationMins: number | null;
+  remainingPercent: number | null;
+  recordedAt: number;
+  expiresAt: number;
+  resetsAt: number | null;
+  limitedAt: number | null;
+  refreshFailed: boolean;
+};
 type Instance = {
   project: string;
   request: string;
@@ -19,6 +30,13 @@ type Instance = {
   version: string | null;
   profileChanged: boolean;
   pendingReceipt: boolean;
+  quota?: {
+    status: "limited" | "later_success" | "unknown" | "unsupported";
+    source: "codex_turn" | null;
+    limitedAt: number | null;
+    successAt: number | null;
+    windows: QuotaWindow[];
+  };
   hooksDisabled: boolean | null;
   activity: { observed: number; receipt: number; pending: number } | null;
   hub: {
@@ -96,6 +114,22 @@ async function load(refresh: boolean) {
 function when(s: number | null) {
   return s ? new Date(s * 1000).toLocaleString() : "未知";
 }
+function windowStatus(w: QuotaWindow) {
+  const now = Date.now() / 1000;
+  if (w.refreshFailed) return "刷新失败，保留上次记录";
+  if (w.resetsAt != null && now >= w.resetsAt)
+    return "已到预计重置时间，恢复待确认";
+  if (now >= w.expiresAt) return "缓存已过期";
+  if (w.remainingPercent === 0) return "该窗口已用尽";
+  if (
+    w.remainingPercent != null &&
+    w.remainingPercent > 0 &&
+    w.limitedAt != null &&
+    w.recordedAt > w.limitedAt
+  )
+    return "新记录已确认该窗口恢复";
+  return "本机缓存";
+}
 function install(r: Instance) {
   const f = props.finding;
   if (
@@ -115,13 +149,17 @@ function install(r: Instance) {
     class="instances"
     @toggle="($event.target as HTMLDetailsElement).open || clear()"
   >
-    <summary>受托工具实例与接入诊断</summary>
+    <summary>受托工具实例、额度与接入诊断</summary>
     <p>
       只读本机显示当前开发项目的委托。核对 Hub
       后，还可查看同一配对下其他已授权项目中能确认归属的当前委托。不会查找其他聊天或调用模型。
     </p>
     <div class="actions">
-      <select aria-label="按工具筛选实例" v-model="filter">
+      <select
+        aria-label="按工具筛选实例"
+        v-model="filter"
+        @change="busy && clear()"
+      >
         <option value="">全部工具</option>
         <option v-for="(label, id) in tools" :key="id" :value="id">
           {{ label }}
@@ -152,6 +190,10 @@ function install(r: Instance) {
         核对 Hub
       </button>
     </div>
+    <p>
+      额度按委托单独显示。刷新仅重读本机证据，不查询账号。核对 Hub
+      仅用于确认授权和委托活动。
+    </p>
     <p role="status" v-if="busy || message">
       {{ busy ? "正在核对…" : message }}
     </p>
@@ -190,6 +232,40 @@ function install(r: Instance) {
           <dd>{{ install(r) }}</dd>
           <dt>登录</dt>
           <dd>未知，未探测账号。请在工具中核对登录。</dd>
+          <dt>剩余额度</dt>
+          <dd>
+            <template v-if="r.quota?.windows.length">
+              <div v-for="w in r.quota.windows" :key="w.limitId + '/' + w.name">
+                {{ w.limitId }} ·
+                {{ w.name === "primary" ? "主窗口" : "次窗口" }}
+                {{ w.durationMins == null ? "" : w.durationMins + " 分钟" }} ·
+                {{
+                  w.remainingPercent == null
+                    ? "剩余未知"
+                    : "剩余 " + w.remainingPercent + "%"
+                }}
+                · {{ windowStatus(w) }} · {{ when(w.recordedAt) }}
+                <span v-if="w.resetsAt">
+                  · 预计重置 {{ when(w.resetsAt) }}</span
+                >
+              </div>
+            </template>
+            <template v-else-if="r.quota?.source === 'codex_turn'">
+              剩余未知。Codex 本次委托曾受限 · 本机记录时间
+              {{ when(r.quota.limitedAt) }}。
+              <span v-if="r.quota.status === 'later_success'"
+                >后续调用成功 · {{ when(r.quota.successAt) }}。</span
+              >
+              额度恢复待确认，请在 Codex 中核对。
+            </template>
+            <template v-else>
+              剩余未知。{{
+                r.quota?.status === "unsupported"
+                  ? "此工具尚未接入额度来源。"
+                  : "本机委托没有可核实的额度记录。"
+              }}
+            </template>
+          </dd>
           <dt>能力实测</dt>
           <dd>
             {{
