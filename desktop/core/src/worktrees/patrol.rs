@@ -4,6 +4,7 @@ pub mod review;
 use super::*;
 use crate::{coordinator::local_data, reports::plan::Id, store::control};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     os::windows::{
@@ -37,12 +38,30 @@ fn file(path: &Path, exclusive: bool) -> R<File> {
     Ok(f)
 }
 fn key(p: &Path) -> R<[u32; 3]> {
-    let f = file(p, false)?;
+    identity(&file(p, false)?)
+}
+fn identity(f: &File) -> R<[u32; 3]> {
     let mut i = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut i) } == 0 {
         return Err("身份未知".into());
     }
     Ok([i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow])
+}
+
+// Inspect the original spelling before resolving it. Canonicalizing first
+// would hide a junction to another checkout or to the main repository.
+fn checked_dir(path: &Path) -> R<PathBuf> {
+    let _pins = crate::scan::local_directory(path).map_err(|_| "目录含链接、挂载点或不可访问")?;
+    real(path)
+}
+
+fn unique_id(f: &File) -> R<[u32; 3]> {
+    if !f.metadata().map_err(|_| "无法读取文件身份")?.is_dir()
+        && crate::scan::links(f).map_err(|_| "无法核实链接数")? != 1
+    {
+        return Err("共享硬链接，已保留".into());
+    }
+    identity(f)
 }
 
 fn target(repo: &Path) -> R<String> {
@@ -193,8 +212,8 @@ impl Policy {
         Self::register(root, folder, repo, target(repo)?).map_err(|_| "集成分支在本地不可用".into())
     }
     pub fn register(root: Id, folder: &Path, repo: &Path, target: String) -> R<Self> {
-        let repo = real(repo)?;
-        if !repo.starts_with(real(folder)?)
+        let repo = checked_dir(repo)?;
+        if !repo.starts_with(checked_dir(folder)?)
             || !repo.join(".git").is_dir()
             || target.is_empty()
             || target.len() > 220
@@ -232,9 +251,23 @@ fn recent(p: &Path, grace: Duration) -> R<bool> {
         .unwrap_or_default()
         < grace)
 }
-fn idle(dir: &Path, root: &Path, grace: Duration, budget: &mut usize) -> R<u64> {
+fn idle(root: &Path, grace: Duration, mut budget: usize) -> R<(u64, [u8; 32])> {
+    let mut stamp = Sha256::new();
+    let size = inspect_idle(root, root, grace, &mut budget, &mut stamp)?;
+    Ok((size, stamp.finalize().into()))
+}
+
+fn inspect_idle(
+    dir: &Path,
+    root: &Path,
+    grace: Duration,
+    budget: &mut usize,
+    stamp: &mut Sha256,
+) -> R<u64> {
     // An exclusive directory handle also blocks our own read_dir on Windows.
-    drop(file(dir, true)?);
+    for n in unique_id(&file(dir, true)?)? {
+        stamp.update(n.to_le_bytes());
+    }
     if recent(dir, grace)? {
         return Err("近期仍有活动".into());
     }
@@ -249,10 +282,15 @@ fn idle(dir: &Path, root: &Path, grace: Duration, budget: &mut usize) -> R<u64> 
         if p.file_name().unwrap().eq_ignore_ascii_case(".git") && (dir != root || m.is_dir()) {
             return Err("含嵌套仓库".into());
         }
+        stamp.update(p.to_str().ok_or("路径不可读")?.as_bytes());
+        stamp.update(m.last_write_time().to_le_bytes());
+        stamp.update(m.len().to_le_bytes());
         if m.is_dir() {
-            total += idle(&p, root, grace, budget)?
+            total += inspect_idle(&p, root, grace, budget, stamp)?
         } else {
-            let _f = file(&p, true)?;
+            for n in unique_id(&file(&p, true)?)? {
+                stamp.update(n.to_le_bytes());
+            }
             if recent(&p, grace)? {
                 return Err("近期仍有活动".into());
             }
@@ -433,8 +471,8 @@ fn candidate(
     live: &impl Fn() -> bool,
 ) -> R<(u64, String)> {
     let raw = row["path"].as_str().ok_or("目录未知")?;
-    let dir = real(Path::new(raw))?;
-    if !dir.starts_with(real(scope)?)
+    let dir = checked_dir(Path::new(raw))?;
+    if !dir.starts_with(checked_dir(scope)?)
         || p.repo.starts_with(&dir)
         || dir.starts_with(p.repo.join(".git"))
     {
@@ -452,7 +490,9 @@ fn candidate(
             return Err("近期仍有 Git 活动".into());
         }
     }
-    let size = idle(&dir, &dir, grace, &mut 200000)?;
+    let (size, stamp) = idle(&dir, grace, 200000)?;
+    checked_dir(&admin)?;
+    let admin_stamp = idle(&admin, Duration::ZERO, 4096)?;
     if !live() {
         return Err("已暂停".into());
     }
@@ -570,7 +610,12 @@ fn candidate(
     tag(&mut entry);
     entry["pending"] = json!(true);
     let body = seal(&entry)?;
-    if idle(&dir, &dir, grace, &mut 200000)? != size || key(&dir)? != id || !live() {
+    if idle(&dir, grace, 200000)? != (size, stamp)
+        || key(&dir)? != id
+        || checked_dir(Path::new(raw))? != dir
+        || idle(&admin, Duration::ZERO, 4096)? != admin_stamp
+        || !live()
+    {
         return Err("目录变化或已暂停".into());
     }
     let _protection = review::MUTATION.lock().map_err(|_| "无法复核保护")?;
