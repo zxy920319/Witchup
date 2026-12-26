@@ -184,3 +184,17 @@ v1 查询携带 requestId、operationId（既有执行 ID）、expectedRevision�
 - T5 开发。明确选择受管开发，将上例的 operation 改为 development，tool 选已授权工具。confirm 表示可前往原票，最终由 Hub 登录用户选择同一电脑、同一工具并确认。Deck 不用设备凭据代替用户提交。手机发起同样要求电脑在线、Client 可用、目录和工具授权匹配。子进程沿用父进程选定的票和工作树。
 - 关窗重开后按同一组 ID 和工具复查。existing 时到「查看任务记录」核对 request 和 execution。unknown、pending 或中断时先核对 Hub 原票和本机回执，有问题从原执行继续，禁止自动重发。摘要或授权变化时先刷新设备与项目。changed 只说明观察到工作树变化，merged 需要已验证的 main 记录，delivered 还要求至少一个交付目标且全部完成。没有交付记录时不能由关单推断上线。
 - 隔离联验使用临时 PostgreSQL 与回环 TLS Hub。用授权前、授权后、撤权后的测试配对运行 linked_browser。把一次成功的 reserve 响应通过 stdin 交给 isolated_hub_reservation，复查再次领取为空，重开后同一回执可读。该用例使用合成代码变更，不占用真实模型额度。
+
+## 核对当前项目的工作区授权（WI-149）
+
+设置页通过 Tauri 的 `workspace_access` 传入 `target`。无窗口调用先向 `--local-service` 发送 `{"action":"start"}`，再使用返回的 epoch。示例用虚构 UUID，实际值取自同一条已选 Client 连接，遵守其 `use_device_flag`。目前只核验 Codex，未选择目标时不猜测其他连接。
+
+```json
+{"action":"workspace_access","epoch":123,"target":{"agent":"codex","workspace_id":"11111111-1111-4111-8111-111111111111","device_id":"22222222-2222-4222-8222-222222222222","project_id":"33333333-3333-4333-8333-333333333333","use_device_flag":true,"operation":"board.start","ticket_id":"55555555-5555-4555-8555-555555555555"}}
+```
+
+`operation` 只查能力目录。只有 board.claim 和 board.start 对可用或有条件的操作才用可选 ticket_id 只读核对归属。服务返回的 `workspace` 与 Tauri 的结果相同。
+
+- `connection` 为 online 时，读 `last_verified` 中的 access、access_pending、action、checked_at 和 expires_at。时间单位为 Unix 秒。workspace 与 legacy 分别代表已开通和沿用旧范围。occupied、continuable、owner_required、denied 和 unsupported 只说明操作条件。
+- offline 时，last_verified 最多保留本进程同一目标的历史值，不能用于放行。credential_inactive 要到 Hub 核对，当前 CLI 不区分撤销、过期和会话失效。仅可信明确结论或实际到期可显示 revoked 或 expired。client_unavailable 表示缺少受信 Client，保留无 Client 的本机能力。其余缺失、身份不匹配或未核实的结果不可推断授权。
+- 切换目标或失效后丢弃旧结果。generation 只在本进程内递增，UI 仍须忽略已切换页面或旧请求的响应。此查询不改绑定，不执行同步、配对、领取、接续或任何业务操作。

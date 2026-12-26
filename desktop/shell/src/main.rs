@@ -59,6 +59,7 @@ struct Job {
     duplicate: Option<duplicates::Run>,
     client_revoked: bool,
     binding_epoch: u64,
+    workspace_access: wumode_core::tools::bridge::workspace::Monitor,
     inspecting: bool,
     binding: Option<wumode_core::tools::bridge::Binding>,
     pairing: Option<wumode_core::tools::bridge::Pairing>,
@@ -196,6 +197,7 @@ impl Job {
         }
     }
     fn invalidate_binding(&mut self) -> u64 {
+        self.workspace_access.invalidate();
         self.client_revoked = true;
         // A task-only launch has no startup check, but its old approval
         // must still fail and both polling streams need a new sequence.
@@ -2124,6 +2126,7 @@ fn main() {
             project_browser::project_browser,
             assistant_boards, assistant_pause, assistant_connection, mobile_development, development_history,
             project_link::link_project_choose, project_link::link_project_apply,
+            project_link::workspace_access,
             show_tray_menu, codex_available, dsh_available, agy_available, grok_available, codebuddy_available, ai_catalog, model_settings_read,
             model_settings_impact,
             model_settings_update,

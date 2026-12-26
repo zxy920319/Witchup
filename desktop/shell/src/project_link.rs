@@ -1,6 +1,7 @@
 //! Optional Deck entry point for the CLI's manual project link flow.
 use super::*;
 use wumode_core::{saved, tools::onboarding};
+use wumode_core::tools::bridge::workspace::{Report, Target};
 
 #[derive(Serialize)]
 pub struct Chosen {
@@ -10,6 +11,36 @@ pub struct Chosen {
 
 fn available(window: &tauri::WebviewWindow) -> bool {
     window.label() == "main" && window.is_visible().unwrap_or(false) && product_enabled()
+}
+
+#[tauri::command]
+pub async fn workspace_access(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    target: Target,
+) -> Result<Report, &'static str> {
+    if !available(&window) {
+        return Err("unavailable");
+    }
+    let d = state.inner().clone();
+    let probe = {
+        let mut job = d.job.lock().map_err(|_| "unavailable")?;
+        if job.quitting || job.paused {
+            return Err("unavailable");
+        }
+        job.workspace_access.begin(target).ok_or("invalid_target")?
+    };
+    let result = tauri::async_runtime::spawn_blocking(move || probe.run())
+        .await
+        .map_err(|_| "unavailable")?;
+    if !available(&window) {
+        return Err("unavailable");
+    }
+    let mut job = d.job.lock().map_err(|_| "unavailable")?;
+    if job.quitting || job.paused {
+        return Err("unavailable");
+    }
+    job.workspace_access.finish(result).ok_or("stale_target")
 }
 
 #[tauri::command]
@@ -58,5 +89,8 @@ pub async fn link_project_apply(
     )
     .await
     .map_err(|_| "操作中断".to_owned())?;
+    if applied.is_ok() {
+        state.job.lock().unwrap().workspace_access.invalidate();
+    }
     applied.map_err(|_| "CLI 不可用、摘要不符，或项目关联未确认".to_owned())
 }

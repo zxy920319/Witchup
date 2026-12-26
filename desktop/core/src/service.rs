@@ -36,6 +36,7 @@ const ON: &[&str] = &[
     "workspace_trees",
     "workspace_sessions",
     "workspace_hub",
+    "workspace_access",
     "workspace_pulls",
     "workspace_pulls_shared",
     "decision_seen",
@@ -55,6 +56,21 @@ pub fn last(dir: &std::path::Path) -> crate::Result<Option<Snapshot>> {
     Ok(crate::store::control(dir)?.query_row("SELECT id,started,files,bytes FROM scans WHERE status='complete' AND errors=0 AND offline=0 ORDER BY id DESC LIMIT 1",[],|r|Ok(Snapshot{id:r.get(0)?,started:r.get(1)?,files:r.get(2)?,bytes:r.get(3)?})).optional()?)
 }
 impl Service {
+    pub fn access_query(&self, raw: &[u8]) -> Option<crate::tools::bridge::workspace::Target> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Access {
+            action: String,
+            epoch: u64,
+            target: crate::tools::bridge::workspace::Target,
+        }
+        if !self.online || raw.len() > 4096 {
+            return None;
+        }
+        let q: Access = serde_json::from_slice(raw).ok()?;
+        (q.action == "workspace_access" && q.epoch == self.epoch && q.target.valid())
+            .then_some(q.target)
+    }
     // Keep preference writes separate from ordinary two-field read frames.
     pub fn decision_update(&self, raw: &[u8]) -> Option<(String, String)> {
         #[derive(Deserialize)]
