@@ -10,7 +10,7 @@ const props = defineProps<{
   bindingFloor?: number;
 }>();
 import Feedback from "./Feedback.vue";
-import { Plus, X, PanelLeft, HardDrive, Activity, ShieldCheck } from "@lucide/vue";
+import { Plus, X, PanelLeft, HardDrive, Activity, ShieldCheck, RefreshCw } from "@lucide/vue";
 import LoginEntry from "./LoginEntry.vue";
 import ServiceStatus from "./ServiceStatus.vue";
 import AiPage from "./AiPage.vue";
@@ -36,10 +36,11 @@ async function tray() {
   }
 }
 const ai = ref<InstanceType<typeof AiPage>>();
-const device = ref<InstanceType<typeof AssistantLink>>();
-import AssistantLink from "./AssistantLink.vue";
+const device = ref<InstanceType<typeof DeviceConnections>>();
+import DeviceConnections from "./DeviceConnections.vue";
 import UpdateCheck from "./UpdateCheck.vue";
 type Status = {
+  computer?: string;
   version?: string;
   receiver_check?:
     | "distribution"
@@ -237,7 +238,7 @@ onUnmounted(() => {
             device?.sync();
           "
         >
-          重新检查
+          <RefreshCw aria-hidden="true" />刷新状态
         </button>
         <button title="关闭设置 (Esc)" aria-label="关闭设置" @click="emit('close')"><X /></button>
       </header>
@@ -330,14 +331,16 @@ onUnmounted(() => {
       </section>
       <AiPage v-if="tab === 1" ref="ai" />
       <section class="wu-flat" v-show="tab === 2">
-        <AssistantLink
-          v-if="tab === 2 && status"
+        <DeviceConnections
+          v-if="tab === 2"
           ref="device"
-          :check="status.receiver_check"
+          :computer="status?.computer"
+          :offline="offline"
+          :check="status?.receiver_check"
           :paused="paused"
           @tasks="emit('tasks')"
-          @advanced="tab = 3"
-          @ai="tab = 1"
+          @advanced="select(3)"
+          @ai="select(1)"
           @refresh="emit('refresh')"
         />
         <Feedback v-if="message" :tone="messageTone" :title="message" reveal />
