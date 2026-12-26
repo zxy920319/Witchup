@@ -483,6 +483,25 @@ fn crash_after_git_remove_keeps_branch_and_intent() {
     let history = patrol::history(&state).unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0]["pending"], true);
+    assert!(
+        history[0]["reconciliation"]
+            .as_str()
+            .unwrap()
+            .contains("目录和 Git 登记已移除")
+    );
+    // The registration is gone but a leftover/reused directory exists.
+    fs::create_dir(&tree).unwrap();
+    fs::write(tree.join("keep"), "new data").unwrap();
+    let reread = patrol::history(&state).unwrap();
+    assert!(
+        reread[0]["reconciliation"]
+            .as_str()
+            .unwrap()
+            .contains("目录仍有残留")
+    );
+    patrol::run(&state, &p, tmp.path(), true, || true).unwrap();
+    assert_eq!(fs::read_to_string(tree.join("keep")).unwrap(), "new data");
+    assert_eq!(patrol::history(&state).unwrap().len(), 1);
     assert_eq!(
         git(
             &p.repo,
@@ -836,6 +855,138 @@ fn patrol_retains_shared_checkout_files() {
     assert!(tree.join("asset.blend").exists(), "{notes:?}");
     assert_eq!(fs::read_to_string(outside).unwrap(), "fixture");
     assert!(patrol::history(&state).unwrap().is_empty());
+}
+
+#[test]
+fn batch_stops_on_a_second_edit_to_an_already_dirty_primary() {
+    use patrol::review::*;
+    let (_tmp, p, _, state) = fixture();
+    fs::write(p.repo.join(".gitignore"), "__pycache__/\n").unwrap();
+    let note = p.repo.join("note");
+    fs::write(&note, "committed").unwrap();
+    git(&p.repo, &["add", "."]);
+    git(&p.repo, &["commit", "-m", "base"]);
+    fs::write(&note, "existing edit").unwrap();
+    for n in ["one", "two", "three"] {
+        let dir = p.repo.join(n).join("__pycache__");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("cache.pyc"), "tmp").unwrap();
+        old_workspace(&dir);
+    }
+    workspace::scan(&state, std::slice::from_ref(&p.repo), false, || true).unwrap();
+    let items = panel(&state).unwrap()["items"].clone();
+    assert_eq!(items.as_array().unwrap().len(), 3);
+    let clean = |i: usize| workspace::selected(&state, &items[i], &|| true);
+    patrol::cleanup_task(true, || {
+        clean(0).unwrap();
+        fs::write(&note, "second edit while still dirty").unwrap();
+        let err = clean(1).unwrap_err().to_string();
+        assert!(err.contains("note") && err.contains("git status"), "{err}");
+        assert!(clean(2).unwrap_err().to_string().contains("本批已停止"));
+    });
+    let row = patrol::history(&state).unwrap();
+    assert_eq!(row.len(), 1);
+    assert_eq!(row[0]["baseline"]["branch"], "main");
+    for i in [1, 2] {
+        assert!(
+            Path::new(items[i]["path"].as_str().unwrap())
+                .join("cache.pyc")
+                .exists()
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(note).unwrap(),
+        "second edit while still dirty"
+    );
+}
+
+#[test]
+fn interrupted_long_cache_never_replays_even_after_rescan() {
+    use patrol::review::*;
+    const CHILD: &str = "WUMODE_DISPOSABLE_LONG_CACHE";
+    if let Some(base) = std::env::var_os(CHILD) {
+        let state = Path::new(&base).join("state");
+        assert_eq!(
+            fs::read_to_string(Path::new(&base).join("marker")).unwrap(),
+            "interruption fixture"
+        );
+        let row = panel(&state).unwrap()["items"][0].clone();
+        let dir = Path::new(row["path"].as_str().unwrap());
+        workspace::selected(&state, &row, &|| {
+            if fs::read_dir(dir).unwrap().count() == 1 {
+                std::process::exit(74);
+            }
+            true
+        })
+        .unwrap();
+        panic!("no interruption");
+    }
+    let (tmp, p, _, state) = fixture();
+    fs::write(tmp.path().join("marker"), "interruption fixture").unwrap();
+    let dir = p
+        .repo
+        .join("x".repeat(115))
+        .join("y".repeat(115))
+        .join("__pycache__");
+    fs::create_dir_all(&dir).unwrap();
+    for n in ["one.pyc", "two.pyc"] {
+        fs::write(dir.join(n), "data").unwrap();
+    }
+    old_workspace(&dir);
+    let scan =
+        |execute| workspace::scan(&state, std::slice::from_ref(&p.repo), execute, || true).unwrap();
+    scan(false);
+    assert_eq!(panel(&state).unwrap()["items"][0]["eligible"], true);
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "interrupted_long_cache_never_replays_even_after_rescan",
+        ])
+        .env(CHILD, tmp.path())
+        .status()
+        .unwrap();
+    assert_eq!(child.code(), Some(74));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    old_workspace(&dir);
+    for _ in 0..2 {
+        let notes = scan(true);
+        assert!(notes.join("").contains("禁止重复处理"), "{notes:?}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let history = patrol::history(&state).unwrap();
+        assert_eq!(history.len(), 1);
+        assert!(
+            history[0]["reconciliation"]
+                .as_str()
+                .unwrap()
+                .contains("部分清理")
+        );
+    }
+}
+
+#[test]
+fn edit_after_checkout_removal_retains_branch_and_stops_batch() {
+    let (tmp, p, tree, state) = fixture();
+    git(&p.repo, &["merge", "--ff-only", "models"]);
+    age(&tree);
+    age(&p.repo.join(".git/worktrees"));
+    let changed = Cell::new(false);
+    let result = patrol::cleanup_task(false, || {
+        patrol::run(&state, &p, tmp.path(), true, || {
+            if !tree.exists() && !changed.replace(true) {
+                fs::write(p.repo.join("asset.blend"), "user edit").unwrap();
+            }
+            true
+        })
+    })
+    .unwrap();
+    assert!(changed.get());
+    assert!(result.join("").contains("主仓库变化"), "{result:?}");
+    assert_eq!(git(&p.repo, &["branch", "--list", "models"]), "models");
+    assert_eq!(
+        fs::read_to_string(p.repo.join("asset.blend")).unwrap(),
+        "user edit"
+    );
+    assert_eq!(patrol::history(&state).unwrap()[0]["pending"], true);
 }
 
 #[test]

@@ -424,7 +424,7 @@ it("reports completed batches and skips without counting failures or expired byt
     history: [
       record,
       { ...record, skipped: true, reason: "目录变化" },
-      { ...record, pending: true },
+      { ...record, pending: true, reconciliation: "Git 登记已移除，目录仍有残留" },
       ...data.history,
     ],
   });
@@ -434,6 +434,7 @@ it("reports completed batches and skips without counting failures or expired byt
   await click("回收记录");
   expect(w.text()).toContain("手动清理");
   expect(w.text()).toContain("1 个跳过");
+  expect(w.text()).toContain("Git 登记已移除，目录仍有残留");
   expect(w.text()).toContain("目录变化");
   expect(w.findAll(".batch")).toHaveLength(2);
   w.unmount();

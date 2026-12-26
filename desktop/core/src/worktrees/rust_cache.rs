@@ -511,18 +511,11 @@ pub(super) fn remove(
     if !live() || inspect_tree(&dir, live, true)?.stamp != planned.base_stamp {
         return Err("目录变化或已暂停".into());
     }
-    let c = removals(state)?;
     let mut record = json!({"kind":RUST,"path":row["path"],"repo":row["repo"],"branch":"","branchDeleted":false,
         "branchReason":"已核验的编译单元","pending":true,"bytes":planned.logical,"estimate":planned.estimate,
         "time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs()});
-    tag(&mut record);
-    let seal = |v: &Value| local_data(SECRET, v.to_string().as_bytes(), true);
+    let fence = journal::Fence::begin(state, &repo, &dir, &mut record)?;
     let before = available(&dir);
-    c.execute(
-        "INSERT INTO tree_removals(body) VALUES(?)",
-        [seal(&record)?],
-    )?;
-    let op = c.last_insert_rowid();
     for h in handles {
         if !live() {
             return Err("清理中断，请核对记录".into());
@@ -547,12 +540,8 @@ pub(super) fn remove(
     {
         return Err("未能核实清理结果".into());
     }
-    record["pending"] = json!(false);
     record["freed"] = json!(before.zip(available(&dir)).map(|(a, b)| b - a));
-    c.execute(
-        "UPDATE tree_removals SET body=? WHERE id=?",
-        rusqlite::params![seal(&record)?, op],
-    )?;
+    fence.finish(state, record)?;
     // The carrier directory survives. Do not keep advertising the old estimate.
     let mut conn = db(state)?;
     let tx = conn.transaction()?;
