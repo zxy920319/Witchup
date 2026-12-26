@@ -170,6 +170,7 @@ pub(super) fn reviewed(
     review: impl FnOnce(&str) -> bool,
 ) -> Result<Assessment, &'static str> {
     use crate::tools::harness;
+    let _activity = super::Activity::begin(Use::Explain);
     reviewed_with(dir, generation, subject, resolve, active, review, |protocol, body, valid| {
         match protocol {
             Protocol::Codex => harness::codex_json(body, valid),

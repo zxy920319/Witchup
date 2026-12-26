@@ -648,3 +648,21 @@ aside.wu-rail {
   .wu-dialog--model > header { padding: 12px 22px; }
   .wu-dialog.wu-dialog--model header h2 { font-size: 20px; }
 }
+
+.skip-main { position:fixed; z-index:20; top:8px; left:12px; transform:translateY(-160%); }
+.skip-main:focus { transform:none; }
+.workspace-link svg:last-child { margin-left:auto; width:14px; opacity:.8; }
+.once-option { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:10px 0; font-size:14px; }
+.once-option span { color:#635775; font-size:13px; }
+[data-back-cleanup] { margin-bottom:12px; }
+@media (max-height: 760px) {
+  .wu-rail > button { min-height:36px; padding-block:6px; }
+  aside.wu-rail { gap:2px; padding-block:14px 8px; }
+}
+@media (max-height: 605px) {
+  .wu-rail > button { min-height:32px; padding-block:4px; }
+  .wu-rail .brand { margin-bottom:2px; }
+  .wu-rail p { margin-block:3px 1px; }
+}
+
+.once-scope { display:flex; flex-wrap:wrap; gap:4px 16px; align-items:center; justify-content:space-between; margin-block:8px; }

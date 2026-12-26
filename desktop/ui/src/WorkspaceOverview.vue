@@ -353,9 +353,8 @@ onUnmounted(() => {
     <div class="ws-width">
       <div class="ws-header">
         <div>
-          <h1>Workspace</h1>
+          <h1>工作区总览</h1>
           <p>
-            工作总览 <span>·</span>
             {{
               now.toLocaleDateString("zh-CN", {
                 month: "long",
