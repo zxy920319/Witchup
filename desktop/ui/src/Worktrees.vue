@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ui } from "./i18n";
 import AppDataReview from "./AppDataReview.vue";
 import StorageReview, { type StorageReport } from "./StorageReview.vue";
 import ProjectInsights, { type Project } from "./ProjectInsights.vue";
@@ -907,7 +908,7 @@ onMounted(() => {
   <main class="trees">
     <header class="page-head">
       <div class="head-copy">
-        <h1>工作区管理</h1>
+        <h1>{{ ui.manageTitle }}</h1>
         <p v-if="data.summary" class="scan-meta">
           最近扫描 {{ fmtTime(data.summary.time) }} ·
           {{ data.summary.roots }} 个常用目录 · {{ data.summary.repos }} 个仓库
@@ -920,7 +921,7 @@ onMounted(() => {
         </p>
       </div>
       <div class="head-actions">
-        <button type="button" class="outline" :disabled="!!busy || !!progress" @click="emit('overview')">工作总览</button>
+        <button type="button" class="outline" :disabled="!!busy || !!progress" @click="emit('overview')">{{ ui.overview }}</button>
         <span v-if="busy && busy !== 'scan'" role="status" class="busy-chip">
           {{ busy === "ask" ? "AI 参考生成中…" : "正在处理…" }}
         </span>
@@ -930,7 +931,7 @@ onMounted(() => {
           :disabled="!!busy || !!progress"
           @click="run('scan')"
         >
-          <RefreshCw :size="16" />重新扫描
+          <RefreshCw :size="16" />{{ ui.rescan }}
         </button>
       </div>
     </header>
