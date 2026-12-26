@@ -1,5 +1,6 @@
 //! Local preferences. Only an explicit, individually reviewed CPU question can send data.
 pub mod assistant;
+pub mod calls;
 pub mod cpu;
 pub mod space;
 pub mod workspace;
@@ -179,7 +180,11 @@ fn open(dir: &Path) -> Result<rusqlite::Connection> {
         "CREATE TABLE IF NOT EXISTS model_preferences (
         purpose TEXT PRIMARY KEY, revision INTEGER NOT NULL, preference TEXT
     );
-    CREATE TABLE IF NOT EXISTS ai_catalog (preference TEXT PRIMARY KEY)",
+    CREATE TABLE IF NOT EXISTS ai_catalog (preference TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS model_last_call (
+        purpose TEXT PRIMARY KEY, binding BLOB NOT NULL, attempt TEXT NOT NULL,
+        outcome TEXT NOT NULL, recorded_at INTEGER NOT NULL
+    )",
     )?;
     Ok(c)
 }

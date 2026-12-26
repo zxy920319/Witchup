@@ -297,6 +297,36 @@ it("shows inherited DSH and separate Antigravity consent without launching a mod
   v.unmount();
 });
 
+it("shows only matching per-purpose call history and hides it if the tool becomes unavailable", async () => {
+  deviceOnly = false;
+  let installed = true;
+  const last = {
+    protocol: "agy", version: "1.5.26", model: null, recorded_at: 1700000000,
+    revision: 3, outcome: "success",
+  };
+  invoke.mockReset().mockImplementation(async (op: string, args) => {
+    if (op === "model_settings_read") {
+      if (args.purpose === "default")
+        return { revision: 3, preference: { protocol: "agy", model: "Antigravity (Google)", credential: "anonymous", endpoint: "agy://local" } };
+      return { revision: 0, preference: null, last_call: args.purpose === "explain" ? last : { ...last, revision: 2 } };
+    }
+    if (op === "ai_catalog") return [];
+    return op === "agy_available" && installed;
+  });
+  const v = mount(AiPage);
+  await flushPromises();
+  const history = v.get('[data-last-call="explain"]').text();
+  expect(history).toContain("上次调用成功");
+  expect(history).toContain("CLI 1.5.26");
+  expect(history).toContain("具体型号未上报");
+  expect(v.find('[data-last-call="ticket_review"]').exists()).toBe(false);
+  installed = false;
+  await v.findAll("button").find((b) => b.text() === "重新检查")!.trigger("click");
+  await flushPromises();
+  expect(v.find("[data-last-call]").exists()).toBe(false);
+  v.unmount();
+});
+
 it("shows a sanitized review failure separately from the Hub connection", async () => {
   deviceOnly = true;
   invoke.mockReset().mockResolvedValue({
