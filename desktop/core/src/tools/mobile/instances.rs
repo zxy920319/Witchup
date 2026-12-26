@@ -513,6 +513,7 @@ mod tests {
             target: "main".into(),
             github: 1,
             allow_delivery: false,
+            authorization: None,
         })
     }
 

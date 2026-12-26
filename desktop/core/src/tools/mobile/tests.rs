@@ -42,7 +42,10 @@ fn mobile_binding() -> Result<()> {
         .to_owned();
     let origin = crate::names::env_var("WUMODE_TEST_ORIGIN", "WITCHUP_TEST_ORIGIN")?;
     let b = Binding::bind(path, &origin)?;
-    assert_eq!(b.project, crate::names::env_var("WUMODE_TEST_PROJECT", "WITCHUP_TEST_PROJECT")?);
+    assert_eq!(
+        b.project,
+        crate::names::env_var("WUMODE_TEST_PROJECT", "WITCHUP_TEST_PROJECT")?
+    );
     if let Ok(ticket) = crate::names::env_var("WUMODE_TEST_TICKET", "WITCHUP_TEST_TICKET") {
         let thread = id()?;
         assert_eq!(b.status(&thread)?, b.grant);
@@ -99,6 +102,7 @@ fn run_flow(ask: bool, clarify: bool) -> Result<()> {
         device: id()?,
         grant: id()?,
         allow_delivery: false,
+        authorization: None,
         github: 1,
         target: "main".into(),
         project: id()?,
@@ -311,13 +315,13 @@ fn mobile_selects_codex_dsh_agy_grok_and_codebuddy() {
         delivery: false,
         agent: agent.into(),
     };
-    assert_eq!(offer("codex").agent(), "codex");
-    assert_eq!(offer("dsh").agent(), "dsh");
-    assert_eq!(offer("agy").agent(), "agy");
-    assert_eq!(offer("grok").agent(), "grok");
-    assert_eq!(offer("codebuddy").agent(), "codebuddy");
-    assert_eq!(offer("").agent(), "codex");
-    assert_eq!(offer("other").agent(), "codex");
+    assert_eq!(offer("codex").agent().unwrap(), "codex");
+    assert_eq!(offer("dsh").agent().unwrap(), "dsh");
+    assert_eq!(offer("agy").agent().unwrap(), "agy");
+    assert_eq!(offer("grok").agent().unwrap(), "grok");
+    assert_eq!(offer("codebuddy").agent().unwrap(), "codebuddy");
+    assert!(offer("").agent().is_err());
+    assert!(offer("other").agent().is_err());
 }
 #[test]
 fn mobile_rejects_stale_and_unauthorized_before_claim() -> Result<()> {
@@ -327,6 +331,7 @@ fn mobile_rejects_stale_and_unauthorized_before_claim() -> Result<()> {
         device: id()?,
         grant: id()?,
         allow_delivery: false,
+        authorization: None,
         github: 1,
         target: "main".into(),
         project: id()?,
@@ -343,6 +348,24 @@ fn mobile_rejects_stale_and_unauthorized_before_claim() -> Result<()> {
     };
     let ctx = json!({"ticket_id":o().ticket,"snapshot_id":o().snapshot,"device_id":b.device,"state":"todo","row_version":1,"context":{"leaf":true,"ready":true,"dependencies":[],"repository":{"canonical_url":"demo","integration_branch":"main"},"ticket":{"project_id":b.project,"id":o().ticket}}});
     o().check(&b, &ctx, None)?;
+    for name in ["grok", "codebuddy", "other", ""] {
+        let mut offer = o();
+        offer.agent = name.into();
+        let state = tempfile::tempdir()?;
+        assert!(
+            b.execute_with(
+                state.path(),
+                offer,
+                || panic!(),
+                |_| panic!(),
+                || panic!(),
+                |_, _| panic!()
+            )
+            .is_err()
+        );
+    }
+    assert!(b.permits("codex", false));
+    assert!(!b.permits("codex", true));
     let state = tempfile::tempdir()?;
     let send = |data: Value| {
         assert_eq!(data["phase"], "failed");
@@ -433,6 +456,7 @@ fn durable_question_replays_only_unacknowledged_progress() -> Result<()> {
         github: 1,
         project: id()?,
         allow_delivery: false,
+        authorization: None,
     };
     let mut o = Offer {
         ticket: id()?,

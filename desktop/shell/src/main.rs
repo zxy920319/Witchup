@@ -660,6 +660,7 @@ async fn mobile_development(
     state: State<'_, Arc<Desktop>>,
     window: tauri::WebviewWindow,
     device: String,
+    agent: String,
     enable: bool,
 ) -> Result<(), ()> {
     if window.label() != "main"
@@ -682,11 +683,11 @@ async fn mobile_development(
         } else {
             None
         };
-        wumode_core::model_settings::assistant::development(&dir, &device, repo, |remote| {
+        wumode_core::model_settings::assistant::development(&dir, &device, repo, &agent, |remote| {
             rfd::MessageDialog::new().set_parent(&window)
-                .set_title("允许手机派发 Codex 任务？")
+                .set_title("允许手机派发给这个工具？")
                 .set_description(format!(
-                    "{remote}\n允许已配对 Hub 的该项目使用本机 Codex 登录。任务与代码上下文会发给 Codex，在独立工作树中自动修改、执行命令并继续，结果摘要和待决问题回到工单。派发时勾选交付可推送新分支、创建草稿 PR，并在人工合并后核验关票。不会自动合并或发布。每次派发无需电脑确认。"
+                    "{remote}\n允许已配对 Hub 的该项目使用该工具当前本机账户，含后续同一系统用户的登录变更。任务、指令、规格与代码上下文会发送到该工具的模型服务商进行评审和开发，可能计费。工作树不提供文件隔离，结果摘要和待决问题回到工单。派发时勾选交付可推送新分支、创建草稿 PR，并在人工合并后核验关票。不会自动合并或发布。每次派发无需电脑确认。"
                 ))
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show() == rfd::MessageDialogResult::Yes
