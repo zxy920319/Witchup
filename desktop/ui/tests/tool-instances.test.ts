@@ -13,6 +13,7 @@ const snapshot = {
   items: [
     {
       request: "first",
+      project: "project-x",
       agent: "codex",
       key: "A-1",
       phase: "paused",
@@ -20,6 +21,7 @@ const snapshot = {
     },
     {
       request: "second",
+      project: "project-x",
       agent: "dsh",
       key: "B-2",
       phase: "unknown",
@@ -48,6 +50,31 @@ it("reads only on demand, filters locally and clears details on denial", async (
   expect(v.text()).not.toContain("B-2");
   expect(v.text()).not.toContain("project-x");
   expect(v.text()).toContain("没有有效的开发授权");
+  v.unmount();
+});
+
+it("filters two projects using the same tool and drops the remote project offline", async () => {
+  const v = mount(ToolInstances, { props });
+  call
+    .mockResolvedValueOnce({
+      ...snapshot,
+      refreshed: true,
+      items: [
+        snapshot.items[0],
+        { ...snapshot.items[1], agent: "codex", project: "project-y" },
+      ],
+    })
+    .mockResolvedValueOnce(snapshot);
+  await v.findAll("button")[1].trigger("click");
+  await flushPromises();
+  await v.find('[aria-label="按项目筛选实例"]').setValue("project-y");
+  expect(v.text()).not.toContain("A-1");
+  expect(v.text()).toContain("B-2");
+  expect(v.text()).toContain("仅查看");
+  await v.find("button").trigger("click");
+  await flushPromises();
+  expect(v.text()).not.toContain("project-y");
+  expect(v.text()).toContain("A-1");
   v.unmount();
 });
 

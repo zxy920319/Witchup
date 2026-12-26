@@ -153,9 +153,13 @@ impl Binding {
         Ok(v)
     }
     fn status(&self, thread: &str) -> Result<String> {
+        self.status_for(thread, None)
+    }
+    fn status_for(&self, thread: &str, session: Option<&str>) -> Result<String> {
         let v = self.query(thread, "status", Value::Null)?;
         let c = &v["context"];
-        if c["project_id"] != self.project
+        if session.is_some_and(|s| v["session_id"] != s)
+            || c["project_id"] != self.project
             || c["access_pending"] != false
             || c["unified_device"] != true
             || c["expires_at"] != "9999-12-31T00:00:00Z"
@@ -626,6 +630,7 @@ impl Binding {
         &self,
         dir: &Path,
         origin: &str,
+        pairing: &str,
         o: Offer,
         active: impl Fn() -> bool,
         send: impl Fn(Value) -> Result<Value>,
@@ -657,7 +662,8 @@ impl Binding {
             |op, data| {
                 let mut v = self.query(&thread, op, data)?;
                 if op == "context" {
-                    v["local_client"] = json!(thread)
+                    v["local_client"] = json!(thread);
+                    v["local_pairing"] = json!(pairing);
                 }
                 Ok(v)
             },
@@ -940,6 +946,8 @@ impl Binding {
                 info["binding"] = serde_json::to_value(self)?;
                 info["version"] = started["row_version"].clone();
                 info["client"] = started["local_client"].clone();
+                info["pairing"] = started["local_pairing"].clone();
+                info["hub_session"] = started["session_id"].clone();
             }
             let e = field(&started, "execution_id")?;
             o.check(self, &started, Some(e))?;

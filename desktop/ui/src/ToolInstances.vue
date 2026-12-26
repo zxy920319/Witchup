@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { stage } from "./development";
 
 type Instance = {
+  project: string;
   request: string;
   execution: string;
   ticket: string | null;
@@ -33,12 +34,18 @@ const view = ref<Snapshot>();
 const message = ref("");
 const busy = ref(false);
 const filter = ref("");
+const project = ref("");
+const projects = computed(() => [
+  ...new Set(view.value?.items.map((r) => r.project)),
+]);
 let revision = 0;
 let expiry: ReturnType<typeof setTimeout>;
 const rows = computed(
   () =>
     view.value?.items.filter(
-      (r) => !filter.value || r.agent === filter.value,
+      (r) =>
+        (!filter.value || r.agent === filter.value) &&
+        (!project.value || r.project === project.value),
     ) ?? [],
 );
 function clear() {
@@ -46,6 +53,7 @@ function clear() {
   clearTimeout(expiry);
   busy.value = false;
   message.value = "";
+  project.value = "";
   view.value = undefined;
 }
 function visibility() {
@@ -107,8 +115,8 @@ function install(r: Instance) {
   >
     <summary>受托工具实例与接入诊断</summary>
     <p>
-      从最近 100
-      条执行记录筛选当前开发授权。仅核对本机委托，不查找其他聊天或调用模型。
+      只读本机显示当前开发项目的委托。核对 Hub
+      后，还可查看同一配对下其他已授权项目中能确认归属的当前委托。不会查找其他聊天或调用模型。
     </p>
     <div class="actions">
       <select aria-label="按工具筛选实例" v-model="filter">
@@ -116,6 +124,14 @@ function install(r: Instance) {
         <option v-for="(label, id) in tools" :key="id" :value="id">
           {{ label }}
         </option>
+      </select>
+      <select
+        v-if="projects.length > 1"
+        v-model="project"
+        aria-label="按项目筛选实例"
+      >
+        <option value="">全部已核对项目</option>
+        <option v-for="p in projects" :key="p" :value="p">{{ p }}</option>
       </select>
       <button
         class="outline"
@@ -138,7 +154,10 @@ function install(r: Instance) {
       {{ busy ? "正在核对…" : message }}
     </p>
     <template v-if="view">
-      <p>项目 {{ view.project }} · {{ rows.length }} 条 · 快照在 15 秒后隐藏</p>
+      <p>
+        开发项目 {{ view.project }} · 共显示 {{ rows.length }} 条 · 快照在 15
+        秒后隐藏
+      </p>
       <p v-if="!rows.length">没有匹配的已绑定委托。未登记不代表工具未运行。</p>
       <article v-for="r of rows" :key="r.request">
         <b
@@ -157,6 +176,10 @@ function install(r: Instance) {
           · {{ when(r.started) }} 开始
         </p>
         <dl>
+          <dt>所属项目</dt>
+          <dd>
+            {{ r.project }}{{ r.project !== view.project ? " · 仅查看" : "" }}
+          </dd>
           <dt>用途</dt>
           <dd>受托开发</dd>
           <dt>初次预检版本</dt>
@@ -191,7 +214,7 @@ function install(r: Instance) {
                   new Date(r.hub.received).toLocaleString()
                 : view.refreshed
                   ? "最近记录中无唯一匹配，状态未知"
-                  : "未查询，请核对 Hub"
+                  : "未查询或缺少原始配对与会话记录"
             }}
           </dd>
           <dt>当前连接</dt>
@@ -230,6 +253,9 @@ summary {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+select {
+  max-width: 100%;
 }
 article {
   border-top: 1px solid #8794ab55;
