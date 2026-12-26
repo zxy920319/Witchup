@@ -16,6 +16,7 @@ import {
 } from "@lucide/vue";
 import OverviewPulls from "./OverviewPulls.vue";
 import OverviewSessions from "./OverviewSessions.vue";
+import TokenMeter from "./TokenMeter.vue";
 import OverviewTrees from "./OverviewTrees.vue";
 import {
   journal,
@@ -48,6 +49,11 @@ const errors = ref<Partial<Record<Source, string>>>({});
 const generation = { pulls: 0, sessions: 0, trees: 0 };
 const last = ref<Partial<Record<Source, number>>>({});
 const view = ref<Source | "journal">("journal");
+const meterSession = ref<string | null>(null);
+function showMeter(id = "") {
+  meterSession.value = id;
+  nextTick(() => { if (root.value) root.value.scrollTop = 0; });
+}
 const focusRef = ref("");
 const project = ref(""),
   device = ref(""),
@@ -205,6 +211,7 @@ function refresh() {
   if (data.value.pulls) void load("pulls");
 }
 function jump(target: Source | "journal", id = "") {
+  meterSession.value = null;
   if (target !== "journal" && !sources.includes(target)) return;
   if (view.value === "journal" && target !== "journal")
     scroll = root.value?.scrollTop || 0;
@@ -247,6 +254,7 @@ async function go(command: string, args: Record<string, string>) {
 }
 function sync() {
   if (!props.active || document.hidden) {
+    meterSession.value = null;
     for (const s of sources) reset(s);
     project.value = device.value = focusRef.value = message.value = "";
     last.value = {};
@@ -270,7 +278,7 @@ function watchRows() {
   if (
     typeof IntersectionObserver === "undefined" ||
     !props.active ||
-    view.value !== "journal" ||
+    meterSession.value !== null || view.value !== "journal" ||
     document.hidden ||
     !document.hasFocus()
   )
@@ -289,6 +297,7 @@ function watchRows() {
       timer = window.setTimeout(async () => {
         if (
           !props.active ||
+            meterSession.value !== null ||
           view.value !== "journal" ||
           document.hidden ||
           !document.hasFocus() ||
@@ -321,7 +330,7 @@ function watchRows() {
     ?.querySelectorAll("[data-entry]")
     .forEach((n) => observer!.observe(n));
 }
-watch([visible, view, () => props.active], watchRows, { flush: "post" });
+watch([visible, view, meterSession, () => props.active], watchRows, { flush: "post" });
 onMounted(() => {
   sync();
   clock = window.setInterval(() => {
@@ -374,21 +383,26 @@ onUnmounted(() => {
         </div>
       </div>
       <nav class="ws-tabs" aria-label="工作区">
-        <button :aria-pressed="view === 'journal'" @click="jump('journal')">
+        <button :aria-pressed="meterSession === null && view === 'journal'" @click="jump('journal')">
           <History :size="16" />最近变化
         </button>
         <button
           v-for="s of sources"
           :key="s"
-          :aria-pressed="view === s"
+          :aria-pressed="meterSession === null && view === s"
           @click="jump(s)"
         >
           <component :is="icons[s]" :size="16" />{{ labels[s] }}
           <b v-if="data[s]">{{ count(s) }}{{ data[s]?.partial ? "+" : "" }}</b>
         </button>
+        <button :aria-pressed="meterSession !== null" @click="showMeter()">Token 用量</button>
       </nav>
       <p v-if="message" role="alert" class="ws-error">{{ message }}</p>
-      <div v-if="view === 'journal'" class="ws-grid">
+      <div v-if="meterSession !== null" class="ws-box ws-detail">
+        <button class="ws-link" @click="jump(view,focusRef)"><ArrowLeft :size="15" />返回{{view==='journal'?'工作记录':labels[view]}}</button>
+        <TokenMeter :session="meterSession || undefined" @changed="load('sessions')" />
+      </div>
+      <div v-else-if="view === 'journal'" class="ws-grid">
         <div class="ws-feed ws-box">
           <div class="ws-row">
             <h2><CalendarDays :size="18" />工作记录</h2>
