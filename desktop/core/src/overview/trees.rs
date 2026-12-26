@@ -454,6 +454,47 @@ impl Source<'_> {
     }
 }
 
+// Reuse the last approved cache inventory. This must not run patrol(), which
+// may send a notification or remove caches when cleanup has been enabled.
+pub(super) fn budget_alerts(dir: &Path, now: u64) -> crate::Result<Vec<Value>> {
+    let mut roots = vec![];
+    let mut grants = vec![];
+    for choice in saved::list(dir)? {
+        let mut path = PathBuf::new();
+        if let Ok(grant) = saved::authorize(dir, choice.id, false, |p| {
+            path = p.into();
+            true
+        }) && allowed(&path, &[normal(&path)])
+        {
+            roots.push(normal(&path));
+            grants.push((choice.id, grant));
+        }
+    }
+    if roots.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut panel = review::panel(dir)?;
+    let Some(at) = panel["summary"]["time"]
+        .as_u64()
+        .filter(|t| *t <= now && now - *t < 3600)
+    else {
+        return Ok(vec![]);
+    };
+    let valid = |r: &Value| allowed(Path::new(text(&r["repo"])), &roots);
+    panel["items"]
+        .as_array_mut()
+        .ok_or("missing rows")?
+        .retain(valid);
+    let alerts=review::workspace::budget::summary(dir,&panel)?.into_iter()
+        .filter(|r|r["alert"]==true && r["present"]==true && r["limits"]["automatic"]==false && valid(r))
+        .map(|r|json!({"project":Path::new(text(&r["repo"])).file_name().unwrap_or_default().to_string_lossy(),
+            "ref":r["id"],"expiry":at+3600,"time":at})).collect();
+    for (id, _) in grants {
+        saved::authorize(dir, id, false, |_| true)?;
+    }
+    Ok(alerts)
+}
+
 pub fn query(dir: &Path) -> Result<Value, String> {
     let until = Instant::now() + Duration::from_secs(18);
     let mut view = View::default();

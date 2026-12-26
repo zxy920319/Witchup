@@ -273,14 +273,14 @@ impl Binding {
                     "hooksDisabled": info["hooks_disabled"].as_bool(), "activity":null,
                     "hub": null
                 });
+                item["quota"] = quota(&info, agent, phase);
                 if overview {
+                    item["blocked"] = json!(info["blocked"]==true);
                     item["branch"] = json!(info["branch"].as_str());
                     item["head"] = json!(info["packet"]["head"].as_str());
                     item["prUrl"] = json!(info["packet"]["url"].as_str());
                     item["hubSession"] = json!(route.as_ref().map(|r| &r.1));
                     item["localUsage"] = info["local_usage"].clone();
-                } else {
-                    item["quota"] = quota(&info, agent, phase);
                 }
                 records.push((owner, route, item));
             }

@@ -3,6 +3,7 @@ import {useDevelopment} from "./development";
 const development=useDevelopment();
 import { taskSnapshot } from "./taskSnapshot";
 import BindingStatus from "./BindingStatus.vue";
+import DecisionPanel from "./DecisionPanel.vue";
 
 import WorkspaceQueue from "./WorkspaceQueue.vue";
 import { ref, computed, onBeforeUnmount } from "vue";
@@ -50,7 +51,7 @@ function open(next: Page) {
       ? document.activeElement
       : null;
   page.value = next;
-  if(next==="inbox") void development.refresh();
+  if(next==="inbox") void development.refresh(false, true);
   showing.value = true;
   now.value = Date.now();
   clearInterval(timer);
@@ -78,6 +79,7 @@ defineExpose({ open });
       <h2 id="desk-title">{{ titles[page] }}</h2>
       <button class="outline" autofocus @click="dialog?.close()">关闭</button>
     </header>
+    <DecisionPanel v-if="showing && page === 'inbox'" @close="dialog?.close()" />
     <template v-if="page === 'help'">
       <dl>
         <dt>F1</dt>

@@ -63,9 +63,9 @@ export const useDevelopment = defineStore("development", () => {
   const active = computed(() => rows.value.filter(running));
   const pending = computed(() => rows.value.filter(attention));
   let nextSync = 0;
-  async function refresh(sync = false) {
+  async function refresh(sync = false, localOnly = false) {
     if (busy.value || document.hidden) return;
-    if (!sync && Date.now() >= nextSync && rows.value.some(r => ["failed","stopped","review","pending","retryable"].includes(r.phase))) sync = true;
+    if (!localOnly && !sync && Date.now() >= nextSync && rows.value.some(r => ["failed","stopped","review","pending","retryable"].includes(r.phase))) sync = true;
     if (sync) nextSync = Date.now() + 60000;
     busy.value = true;
     try {
