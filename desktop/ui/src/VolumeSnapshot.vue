@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, language } from "./messages";
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 type Volume = { drive: string } & (
@@ -25,7 +26,7 @@ onBeforeUnmount(() => {
 });
 function size(bytes: bigint) {
   return (
-    (Number((bytes * 100n) / 1073741824n) / 100).toLocaleString("zh-CN", {
+    (Number((bytes * 100n) / 1073741824n) / 100).toLocaleString(language(), {
       minimumFractionDigits: 2,
     }) + " GiB"
   );
@@ -67,23 +68,20 @@ async function inspect() {
 </script>
 <template>
   <button class="outline" @click="inspect" :disabled="busy">
-    {{ busy ? "正在核对…" : "选择目录核对磁盘容量" }}
+    {{ busy ? tr('正在核对…') : tr('选择目录核对磁盘容量') }}
   </button>
-  <p role="status" v-if="failed">
-    容量不可用。请核对所选目录是否仍在线并可访问。
-  </p>
+  <p role="status" v-if="failed">{{ tr(' 容量不可用。请核对所选目录是否仍在线并可访问。 ') }}</p>
   <div v-if="rows.length">
-    <p>当前用户配额快照 · 15 秒后清除 · 未扫描目录</p>
+    <p>{{ tr('当前用户配额快照 · 15 秒后清除 · 未扫描目录') }}</p>
     <div v-for="vol in rows" :key="vol.drive">
-      <strong>{{ vol.drive }} 盘</strong> ·
-      <span v-if="vol.total === null">容量不可用</span
+      <strong>{{ tr('{0} 盘', vol.drive) }}</strong> ·
+      <span v-if="vol.total === null">{{ tr('容量不可用') }}</span
       ><template v-else
-        >已用 {{ size(BigInt(vol.total) - BigInt(vol.free)) }} · 可用
-        {{ size(BigInt(vol.free)) }} · 共 {{ size(BigInt(vol.total)) }}
+        >{{ tr('已用 ') }}{{ size(BigInt(vol.total) - BigInt(vol.free)) }}{{ tr(' · 可用 ') }}{{ size(BigInt(vol.free)) }}{{ tr(' · 共 ') }}{{ size(BigInt(vol.total)) }}
         <progress
           :value="Number(BigInt(vol.total) - BigInt(vol.free))"
           :max="Number(vol.total)"
-          :aria-label="vol.drive + ' 盘已用'"
+          :aria-label="tr('{0} 盘已用', vol.drive)"
       /></template>
     </div>
   </div>

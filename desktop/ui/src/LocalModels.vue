@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ref, computed, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import ModelStatus from "./ModelStatus.vue";
@@ -58,18 +59,14 @@ const readings = computed(() => {
 });
 </script>
 <template>
-  <button class="outline" :disabled="busy" @click="query">
-    读取一次本机 Ollama 状态
-  </button>
+  <button class="outline" :disabled="busy" @click="query">{{ tr(' 读取一次本机 Ollama 状态 ') }}</button>
   <ModelStatus
     v-if="!result && message === '未连接模型服务'"
     connection="unconfigured"
     :now="now"
   />
-  <p v-else-if="!result" role="status">{{ message }}</p>
-  <p v-else-if="expired || now - result.at_ms >= 15000">
-    本次模型状态已过期，请重新读取。
-  </p>
+  <p v-else-if="!result" role="status">{{ displayMessage(message) }}</p>
+  <p v-else-if="expired || now - result.at_ms >= 15000">{{ tr(' 本次模型状态已过期，请重新读取。 ') }}</p>
   <template v-else>
     <ModelStatus
       v-for="r in readings"

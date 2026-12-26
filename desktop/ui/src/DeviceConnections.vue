@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { computed, nextTick, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -111,32 +112,23 @@ function closeLocal(event: KeyboardEvent) {
 defineExpose({ sync });
 </script>
 <template>
-  <h2 class="wu-title">Hub 工作区授权</h2>
+  <h2 class="wu-title">{{ tr('Hub 工作区授权') }}</h2>
   <div class="wu-lead workspace-lead">
     <DeviceArt :ok="authorized" :paused="checking || paused" />
     <div class="wu-grow">
       <div class="identity">
-        <h2>{{ computer || "这台电脑" }}上的 Codex</h2>
-        <span class="access-state" :data-access="access" role="status">{{
-          title
-        }}</span>
+        <h2>{{ tr('{0}上的 Codex', computer || tr('这台电脑')) }}</h2>
+        <span class="access-state" :data-access="access" role="status">{{ displayMessage(title) }}</span>
       </div>
       <p
         v-if="selection"
         class="workspace-name"
         :title="selection.target.workspace_id"
       >
-        {{ selection.origin }} · 工作区
-        {{ selection.target.workspace_id.slice(0, 8) }}
+        {{ tr('{0} · 工作区 {1}', selection.origin, selection.target.workspace_id.slice(0, 8)) }}
       </p>
       <p>
-        {{
-          !props.check
-            ? "正在读取本机连接状态。"
-            : !selection && picker?.failed
-              ? "暂时无法核对授权。请查看下方的连接与同步信息，已有连接无需重复配对。"
-              : note
-        }}
+        {{ !props.check ? tr('正在读取本机连接状态。') : !selection && picker?.failed ? tr('暂时无法核对授权。请查看下方的连接与同步信息，已有连接无需重复配对。') : displayMessage(note) }}
       </p>
     </div>
     <button
@@ -144,44 +136,33 @@ defineExpose({ sync });
       :disabled="opening"
       @click="manage"
     >
-      <ExternalLink aria-hidden="true" />{{
-        selection
-          ? access === "revoked"
-            ? "去 Hub 添加设备"
-            : "去 Hub 管理"
-          : "如何连接"
-      }}
+      <ExternalLink aria-hidden="true" />{{ selection ? access === "revoked" ? tr('去 Hub 添加设备') : tr('去 Hub 管理') : tr('如何连接') }}
     </button>
   </div>
-  <p v-if="openFailed" class="wu-warn" role="alert">
-    无法打开浏览器。请核对连接后，在对应 Hub 的「访问管理 → 设备授权」中查看。
-  </p>
-  <h2 class="wu-title">连接与同步</h2>
+  <p v-if="openFailed" class="wu-warn" role="alert">{{ tr(' 无法打开浏览器。请核对连接后，在对应 Hub 的「访问管理 → 设备授权」中查看。 ') }}</p>
+  <h2 class="wu-title">{{ tr('连接与同步') }}</h2>
   <div class="wu-panel workspace-rows">
     <div class="wu-row">
       <Plug aria-hidden="true" />
       <div class="wu-grow">
-        <b>WuMode Hub · {{ state }}</b>
+        <b>WuMode Hub · {{ displayMessage(state) }}</b>
         <p>
-          {{ checked ? "上次核对 " + checked : "暂无核对记录" }}
+          {{ checked ? tr('上次核对 {0}', displayMessage(checked)) : tr('暂无核对记录') }}
         </p>
-        <p v-if="action" class="wu-warn">{{ action }}</p>
+        <p v-if="action" class="wu-warn">{{ displayMessage(action) }}</p>
       </div>
       <button
         v-if="connection === 'client_unavailable'"
         class="wu-link"
         @click="emit('advanced')"
-      >
-        检查组件
-      </button>
+      >{{ tr(' 检查组件 ') }}</button>
       <button
         v-else
         class="wu-link"
         :disabled="!enabled || picker?.busy"
         @click="picker?.refresh()"
       >
-        <RefreshCw aria-hidden="true" />刷新列表
-      </button>
+        <RefreshCw aria-hidden="true" />{{ tr('刷新列表 ') }}</button>
     </div>
     <HubProjectPicker
       v-if="props.check"
@@ -200,15 +181,14 @@ defineExpose({ sync });
       @refresh="check"
     />
   </div>
-  <h2 class="wu-title">本机资源与执行</h2>
+  <h2 class="wu-title">{{ tr('本机资源与执行') }}</h2>
   <div class="wu-panel workspace-rows">
     <div class="wu-row">
       <FolderOpen aria-hidden="true" />
       <div class="wu-grow">
-        <b>项目目录</b>
+        <b>{{ tr('项目目录') }}</b>
         <p class="directory">
-          {{ selection?.directory || "尚未核对本机目录"
-          }}<template v-if="selection?.directory && selection.name">
+          {{ selection?.directory || tr('尚未核对本机目录') }}<template v-if="selection?.directory && selection.name">
             · {{ selection.name }}</template
           >
         </p>
@@ -218,22 +198,16 @@ defineExpose({ sync });
         :disabled="!enabled || picker?.busy"
         @click="picker?.open()"
       >
-        {{ selection?.directory ? "管理绑定" : "绑定目录" }}
+        {{ selection?.directory ? tr('管理绑定') : tr('绑定目录') }}
       </button>
     </div>
     <div class="wu-row">
       <Terminal aria-hidden="true" />
       <div class="wu-grow">
-        <b>工具与受托任务</b>
-        <p>
-          工具按范围确认 · {{ receiver
-          }}<template v-if="assistant?.development !== undefined">
+        <b>{{ tr('工具与受托任务') }}</b>
+        <p>{{ tr(' 工具按范围确认 · ') }}{{ displayMessage(receiver) }}<template v-if="assistant?.development !== undefined">
             ·
-            {{
-              assistant.development
-                ? "已允许手机开发派发"
-                : "未开启手机开发派发"
-            }}</template
+            {{ assistant.development ? tr('已允许手机开发派发') : tr('未开启手机开发派发') }}</template
           >
         </p>
       </div>
@@ -244,7 +218,7 @@ defineExpose({ sync });
         :aria-expanded="expanded"
         @click="toggleLocal"
       >
-        <Settings2 aria-hidden="true" />{{ expanded ? "收起设置" : "本机设置" }}
+        <Settings2 aria-hidden="true" />{{ expanded ? tr('收起设置') : tr('本机设置') }}
       </button>
     </div>
   </div>
@@ -255,10 +229,8 @@ defineExpose({ sync });
     ref="local"
     @keydown.esc="closeLocal"
   >
-    <h2 class="wu-title">本机设置</h2>
-    <p>
-      工作区授权不会自动派发任务。目录访问、会话读取、工具执行、模型外发及外部服务计费仍须分别核验。
-    </p>
+    <h2 class="wu-title">{{ tr('本机设置') }}</h2>
+    <p>{{ tr(' 工作区授权不会自动派发任务。目录访问、会话读取、工具执行、模型外发及外部服务计费仍须分别核验。 ') }}</p>
     <AssistantLink
       v-if="props.check"
       ref="assistant"
@@ -276,19 +248,17 @@ defineExpose({ sync });
     aria-labelledby="connect-heading"
   >
     <header>
-      <h2 id="connect-heading">连接这台电脑上的 Codex</h2>
-      <button aria-label="关闭连接说明" @click="guide?.close()"><X /></button>
+      <h2 id="connect-heading">{{ tr('连接这台电脑上的 Codex') }}</h2>
+      <button :aria-label="tr('关闭连接说明')" @click="guide?.close()"><X /></button>
     </header>
     <ol>
-      <li>在目标 Hub 打开「访问管理 → 设备授权 → 添加设备」。</li>
-      <li>在这台电脑的项目目录中运行 Hub 提供的 Client 连接命令。</li>
-      <li>
-        打开 Client 给出的链接。核对设备、Agent 和终端指纹，一致后再授权。
-      </li>
+      <li>{{ tr('在目标 Hub 打开「访问管理 → 设备授权 → 添加设备」。') }}</li>
+      <li>{{ tr('在这台电脑的项目目录中运行 Hub 提供的 Client 连接命令。') }}</li>
+      <li>{{ tr(' 打开 Client 给出的链接。核对设备、Agent 和终端指纹，一致后再授权。 ') }}</li>
     </ol>
-    <p>已有连接请先刷新项目列表。撤销后重新连接需核对新指纹。</p>
+    <p>{{ tr('已有连接请先刷新项目列表。撤销后重新连接需核对新指纹。') }}</p>
     <form method="dialog" class="wu-actions">
-      <button class="primary">知道了</button>
+      <button class="primary">{{ tr('知道了') }}</button>
     </form>
   </dialog>
 </template>

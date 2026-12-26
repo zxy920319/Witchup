@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{
@@ -20,7 +21,7 @@ let turn = 0,
   timer = 0,
   limit = 0;
 function time(at: number | null) {
-  return at === null ? "尚未观测到" : new Date(at * 1000).toLocaleString();
+  return at === null ? "尚未观测到" : new Date(at * 1000).toLocaleString(language());
 }
 function stop() {
   ++turn;
@@ -97,16 +98,14 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <p>
-    仅核对所选文件的打开状态。短暂访问和内存映射可能漏记，不能据此判断推理次数或是否可以删除。
-  </p>
+  <p>{{ tr(' 仅核对所选文件的打开状态。短暂访问和内存映射可能漏记，不能据此判断推理次数或是否可以删除。 ') }}</p>
   <select
-    aria-label="观察文件"
+    :aria-label="tr('观察文件')"
     v-model="entry"
     @change="read"
     :disabled="active"
   >
-    <option disabled :value="0">选择本页模型查看历史</option>
+    <option disabled :value="0">{{ tr('选择本页模型查看历史') }}</option>
     <option
       v-for="row in files.filter((f) => f.category === 'model')"
       :value="row.entry"
@@ -121,25 +120,17 @@ onBeforeUnmount(() => {
     data-observe
     :disabled="!entry"
     @click="start"
-  >
-    观察 60 秒
-  </button>
-  <button v-else class="outline" data-stop-activity @click="stop">
-    停止观察
-  </button>
-  <p v-if="info" role="status">{{ info }}</p>
+  >{{ tr(' 观察 60 秒 ') }}</button>
+  <button v-else class="outline" data-stop-activity @click="stop">{{ tr(' 停止观察 ') }}</button>
+  <p v-if="info" role="status">{{ displayMessage(info) }}</p>
   <template v-if="data">
-    <p>
-      首次 {{ time(data.first) }} · 最近 {{ time(data.last) }} · 已观察到
-      {{ data.starts }} 次开始占用 · 采样空档 {{ data.gaps }} 次
-    </p>
-    <p v-if="data.recent.length">
-      最近一轮采样 · {{ active ? "观察中" : "历史记录" }}
+    <p>{{ tr(' 首次 {0} · 最近 {1} · 已观察到 {2} 次开始占用 · 采样空档 {3} 次 ', time(data.first), time(data.last), data.starts, data.gaps) }}</p>
+    <p v-if="data.recent.length">{{ tr(' 最近一轮采样 · {0}', active ? tr('观察中') : tr('历史记录')) }}
     </p>
     <ul>
       <li v-for="([at, seen], i) in data.recent" :key="i">
         {{ time(at) }} ·
-        {{ seen === null ? "未知" : seen ? "观察到占用" : "未观察到占用" }}
+        {{ seen === null ? tr('未知') : seen ? tr('观察到占用') : tr('未观察到占用') }}
       </li>
     </ul>
   </template>

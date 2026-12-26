@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ref, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{ generation: number }>();
@@ -69,20 +70,15 @@ async function explain() {
 </script>
 <template>
   <section>
-    <button class="outline" v-if="request === undefined" @click="explain">
-      解释本机 CPU 趋势
-    </button>
+    <button class="outline" v-if="request === undefined" @click="explain">{{ tr(' 解释本机 CPU 趋势 ') }}</button>
     <button v-if="answer || request !== undefined" @click="cancel">
-      {{ answer ? "清除解释" : "取消等待" }}
+      {{ answer ? tr('清除解释') : tr('取消等待') }}
     </button>
-    <p class="meta">
-      仅本次汇总最近最多 30 条 CPU
-      读数，发送前在本机确认。取消等待无法撤回已发送的数据。
-    </p>
-    <p role="status" v-if="message">{{ message }}</p>
+    <p class="meta">{{ tr(' 仅本次汇总最近最多 30 条 CPU 读数，发送前在本机确认。取消等待无法撤回已发送的数据。 ') }}</p>
+    <p role="status" v-if="message">{{ displayMessage(message) }}</p>
     <dl v-if="answer">
       <template v-for="(label, key) in fields" :key="key"
-        ><dt>{{ label }}</dt>
+        ><dt>{{ displayMessage(label) }}</dt>
         <dd>{{ answer[key] }}</dd></template
       >
     </dl>

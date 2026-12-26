@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -161,7 +162,7 @@ function save() {
     }),
   ]);
 }
-const when = (t: number) => new Date(t * 1000).toLocaleString();
+const when = (t: number) => new Date(t * 1000).toLocaleString(language());
 const delta = (n?: number) =>
   n == null
     ? "未知"
@@ -184,7 +185,7 @@ const types = computed(() => [
     <div class="toolbar">
       <select
         v-if="current"
-        aria-label="查看项目"
+        :aria-label="tr('查看项目')"
         :value="current.id"
         @change="selected = ($event.target as HTMLSelectElement).value"
       >
@@ -192,61 +193,46 @@ const types = computed(() => [
           {{ g.repo }}
         </option>
       </select>
-      <button type="button" class="outline" @click="emit('run', 'scan', [])">
-        重新扫描
-      </button>
+      <button type="button" class="outline" @click="emit('run', 'scan', [])">{{ tr(' 重新扫描 ') }}</button>
     </div>
-    <p v-if="!current">
-      扫描常用目录后，可以跨盘查看同一项目的工作树、资源与增长。
-    </p>
+    <p v-if="!current">{{ tr(' 扫描常用目录后，可以跨盘查看同一项目的工作树、资源与增长。 ') }}</p>
     <template v-else>
       <small
-        >盘点于 {{ when(current.time) }}
-        {{ clock - current.time > 3600 ? " · 已过期" : "" }}
-        {{ current.partial ? " · 部分数据不可用" : "" }}</small
+        >{{ tr('盘点于 {0} {1} {2}', displayMessage(when(current.time)), clock - current.time > 3600 ? tr(' · 已过期') : "", current.partial ? tr(' · 部分数据不可用') : "") }}</small
       >
       <template v-if="current.common">
         <div class="totals">
-          <div>
-            缓存独占<b>{{ size(current.bytes) }}</b>
+          <div>{{ tr(' 缓存独占') }}<b>{{ size(current.bytes) }}</b>
           </div>
-          <div>
-            较昨日<b>{{ delta(current.day?.delta) }}</b>
+          <div>{{ tr(' 较昨日') }}<b>{{ delta(current.day?.delta) }}</b>
           </div>
-          <div>
-            较上周<b>{{ delta(current.week?.delta) }}</b>
+          <div>{{ tr(' 较上周') }}<b>{{ delta(current.week?.delta) }}</b>
           </div>
-          <div>
-            预计可回收<b>{{ size(current.estimate) }}</b>
+          <div>{{ tr(' 预计可回收') }}<b>{{ size(current.estimate) }}</b>
           </div>
         </div>
         <small
-          >所有项目的共享缓存共
-          {{
-            size(current.sharedTotal)
-          }}，已按文件去重，不分摊到项目。实测净变化见回收记录。</small
+          >{{ tr('所有项目的共享缓存共 {0}，已按文件去重，不分摊到项目。实测净变化见回收记录。', size(current.sharedTotal)) }}</small
         >
         <details>
-          <summary>增长明细 · {{ current.versions }} 个受托输出版本</summary>
-          <p>
-            昨日基线 {{ current.day ? when(current.day.from) : "未知" }} ·
-            上周基线 {{ current.week ? when(current.week.from) : "未知" }}
+          <summary>{{ tr('增长明细 · {0} 个受托输出版本', current.versions) }}</summary>
+          <p>{{ tr(' 昨日基线 {0} · 上周基线 {1}', current.day ? displayMessage(when(current.day.from)) : tr('未知'), current.week ? displayMessage(when(current.week.from)) : tr('未知')) }}
           </p>
           <small v-if="!current.day || !current.week"
-            >基线缺失、扫描范围变化或中间有断档时不推算。重新扫描可补充今天的记录。</small
+            >{{ tr('基线缺失、扫描范围变化或中间有断档时不推算。重新扫描可补充今天的记录。') }}</small
           >
           <table>
             <thead>
               <tr>
-                <th>缓存类别</th>
-                <th>独占</th>
-                <th>日变化</th>
-                <th>周变化</th>
+                <th>{{ tr('缓存类别') }}</th>
+                <th>{{ tr('独占') }}</th>
+                <th>{{ tr('日变化') }}</th>
+                <th>{{ tr('周变化') }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="k in types" :key="k">
-                <td>{{ k }}</td>
+                <td>{{ displayMessage(k) }}</td>
                 <td>{{ size(current.types[k] ?? 0) }}</td>
                 <td>{{ delta(current.day?.types[k]) }}</td>
                 <td>{{ delta(current.week?.types[k]) }}</td>
@@ -256,34 +242,30 @@ const types = computed(() => [
         </details>
         <section>
           <div class="toolbar">
-            <h3>实时资源</h3>
+            <h3>{{ tr('实时资源') }}</h3>
             <button type="button" :disabled="loading" @click="refresh">
-              {{ loading ? "采样中…" : "刷新资源" }}
+              {{ loading ? tr('采样中…') : tr('刷新资源') }}
             </button>
-            <button type="button" @click="emit('processes')">
-              查看本机进程
-            </button>
+            <button type="button" @click="emit('processes')">{{ tr(' 查看本机进程 ') }}</button>
           </div>
-          <p v-if="error" role="alert">{{ error }}</p>
+          <p v-if="error" role="alert">{{ displayMessage(error) }}</p>
           <small v-else-if="!sample"
-            >按程序路径、任务登记与进程创建时间匹配。查询只读取本机状态。</small
+            >{{ tr('按程序路径、任务登记与进程创建时间匹配。查询只读取本机状态。') }}</small
           >
           <template v-if="sample">
             <small
-              >{{ when(sample.time) }}
-              {{ clock - sample.time > 30 ? " · 采样已过期" : "" }} · 全机
-              {{ sample.unknown }} 个进程无法归属</small
+              >{{ tr('{0} {1} · 全机 {2} 个进程无法归属', displayMessage(when(sample.time)), clock - sample.time > 30 ? tr(' · 采样已过期') : "", sample.unknown) }}</small
             >
-            <p v-if="!sample.processes.length">暂未匹配到此项目的进程。</p>
+            <p v-if="!sample.processes.length">{{ tr('暂未匹配到此项目的进程。') }}</p>
             <table v-else>
               <thead>
                 <tr>
-                  <th>进程 / PID</th>
+                  <th>{{ tr('进程 / PID') }}</th>
                   <th>CPU</th>
-                  <th>内存</th>
+                  <th>{{ tr('内存') }}</th>
                   <th>GPU</th>
-                  <th>显存</th>
-                  <th>监听端口</th>
+                  <th>{{ tr('显存') }}</th>
+                  <th>{{ tr('监听端口') }}</th>
                 </tr>
               </thead>
               <tbody v-for="r in sample.processes" :key="r.pid + '-' + r.birth">
@@ -294,45 +276,38 @@ const types = computed(() => [
                   <td>{{ pct(r.gpu) }}</td>
                   <td>{{ size(r.vram) }}</td>
                   <td>
-                    {{
-                      sample.portsComplete ? r.ports.join(", ") || "无" : "未知"
-                    }}
+                    {{ sample.portsComplete ? r.ports.join(", ") || tr('无') : tr('未知') }}
                   </td>
                 </tr>
                 <tr>
                   <td colspan="6">
                     <small
-                      >{{ r.shared ? "共享" : "独占" }} · {{ r.evidence }}
-                      {{ r.task ? " · 任务 " + r.task : "" }} ·
+                      >{{ r.shared ? tr('共享') : tr('独占') }} · {{ r.evidence }}
+                      {{ r.task ? tr(' · 任务 {0}', r.task) : "" }} ·
                       {{ r.owners.join(" / ") }}</small
                     >
                   </td>
                 </tr>
               </tbody>
             </table>
-            <p v-if="!sample.containers">Docker 状态未知</p>
+            <p v-if="!sample.containers">{{ tr('Docker 状态未知') }}</p>
             <small v-else-if="!sample.containers.length"
-              >未发现关联的 Docker 挂载。</small
+              >{{ tr('未发现关联的 Docker 挂载。') }}</small
             >
-            <p v-for="c in sample.containers" :key="c.id">
-              Docker · {{ c.id.slice(0, 12) }} ·
-              {{ c.shared ? "共享" : "独占" }}挂载 · {{ c.owners.join(" / ") }}
+            <p v-for="c in sample.containers" :key="c.id">{{ tr(' Docker · {0} · {1}挂载 · {2}', c.id.slice(0, 12), c.shared ? tr('共享') : tr('独占'), c.owners.join(" / ")) }}
             </p>
           </template>
         </section>
         <details>
-          <summary>
-            项目提醒与完工回收 ·
-            {{ current.policy?.automatic ? "已授权" : "未开启自动回收" }}
+          <summary>{{ tr(' 项目提醒与完工回收 · {0}', current.policy?.automatic ? tr('已授权') : tr('未开启自动回收')) }}
           </summary>
           <form @submit.prevent="save">
             <small
-              >任一指标超限时提醒一次，回落后再次超限才提醒。填 0
-              关闭该项。提醒不会触发清理。「可以清理」里的磁盘预算授权独立生效。</small
+              >{{ tr('任一指标超限时提醒一次，回落后再次超限才提醒。填 0 关闭该项。提醒不会触发清理。「可以清理」里的磁盘预算授权独立生效。') }}</small
             >
             <div class="limits">
               <label
-                >缓存容量 GiB<input
+                >{{ tr('缓存容量 GiB') }}<input
                   type="number"
                   min="0"
                   step="0.1"
@@ -340,7 +315,7 @@ const types = computed(() => [
                   v-model.number="form.capacity"
               /></label>
               <label
-                >日增长 GiB<input
+                >{{ tr('日增长 GiB') }}<input
                   type="number"
                   min="0"
                   step="0.1"
@@ -348,14 +323,14 @@ const types = computed(() => [
                   v-model.number="form.growth"
               /></label>
               <label
-                >工作树数<input
+                >{{ tr('工作树数') }}<input
                   type="number"
                   min="0"
                   required
                   v-model.number="form.trees"
               /></label>
               <label
-                >输出版本数<input
+                >{{ tr('输出版本数') }}<input
                   type="number"
                   min="0"
                   required
@@ -363,22 +338,18 @@ const types = computed(() => [
               /></label>
             </div>
             <label
-              >提醒时间
-              <select v-model.number="form.snooze">
-                <option :value="0">下次巡检</option>
-                <option :value="86400">延迟一天</option>
-                <option :value="604800">延迟一周</option>
+              >{{ tr('提醒时间 ') }}<select v-model.number="form.snooze">
+                <option :value="0">{{ tr('下次巡检') }}</option>
+                <option :value="86400">{{ tr('延迟一天') }}</option>
+                <option :value="604800">{{ tr('延迟一周') }}</option>
                 <option
                   v-if="form.snooze && ![86400, 604800].includes(form.snooze)"
                   :value="form.snooze"
-                >
-                  保持延迟
-                </option>
+                >{{ tr(' 保持延迟 ') }}</option>
               </select></label
             >
             <label
-              ><input type="checkbox" v-model="form.automatic" />
-              仅自动回收已核实完工的 Deck 受托输出</label
+              ><input type="checkbox" v-model="form.automatic" />{{ tr(' 仅自动回收已核实完工的 Deck 受托输出') }}</label
             >
             <template v-if="form.automatic">
               <div class="options">
@@ -395,74 +366,64 @@ const types = computed(() => [
               </div>
               <div class="options">
                 <label
-                  >完工且闲置满
-                  <select v-model.number="form.hours">
-                    <option :value="24">24 小时</option>
-                    <option :value="72">72 小时</option>
-                    <option :value="168">7 天</option>
+                  >{{ tr('完工且闲置满 ') }}<select v-model.number="form.hours">
+                    <option :value="24">{{ tr('24 小时') }}</option>
+                    <option :value="72">{{ tr('72 小时') }}</option>
+                    <option :value="168">{{ tr('7 天') }}</option>
                   </select></label
                 >
                 <label
-                  >每类保留最新
-                  <input
+                  >{{ tr('每类保留最新 ') }}<input
                     type="number"
                     min="0"
                     max="10000"
                     required
                     v-model.number="form.keep"
-                  />
-                  个任务版本</label
+                  />{{ tr(' 个任务版本') }}</label
                 >
               </div>
               <small
-                >不处理外部、在用、离线或未核实的输出。删除不可撤销。中断后可从回收记录核对状态。</small
+                >{{ tr('不处理外部、在用、离线或未核实的输出。删除不可撤销。中断后可从回收记录核对状态。') }}</small
               >
             </template>
             <small v-if="!scheduled"
-              >常用目录巡检未运行，恢复巡检后生效。</small
+              >{{ tr('常用目录巡检未运行，恢复巡检后生效。') }}</small
             >
             <div class="options">
               <button
                 type="submit"
                 class="primary"
                 :disabled="form.automatic && !form.types.length"
-              >
-                保存设置
-              </button>
+              >{{ tr(' 保存设置 ') }}</button>
               <button
                 v-if="current.policy"
                 type="button"
                 @click="emit('run', 'project_revoke', [current.id])"
-              >
-                撤销项目设置和授权
-              </button>
+              >{{ tr(' 撤销项目设置和授权 ') }}</button>
             </div>
           </form>
         </details>
-        <button type="button" @click="emit('history')">
-          回收记录与中断核对 →
-        </button>
+        <button type="button" @click="emit('history')">{{ tr(' 回收记录与中断核对 → ') }}</button>
       </template>
-      <h3>工作树与登记 · {{ current.trees.length }}</h3>
-      <small v-if="current.common">公共目录 {{ current.common }}</small>
+      <h3>{{ tr('工作树与登记 · {0}', current.trees.length) }}</h3>
+      <small v-if="current.common">{{ tr('公共目录 {0}', current.common) }}</small>
       <article v-for="t in current.trees" :key="t.path">
         <strong>{{ t.source }}{{ t.branch ? " · " + t.branch : "" }}</strong>
         <span
-          >{{ t.state !== t.source ? t.state : "" }}
-          {{ t.localChanges ? " · 本地有改动" : "" }}
+          >{{ t.state !== t.source ? displayMessage(t.state) : "" }}
+          {{ t.localChanges ? tr(' · 本地有改动') : "" }}
           {{ t.merge ? " · " + t.merge : "" }}
-          {{ t.bytes != null ? " · 缓存 " + size(t.bytes) : "" }}</span
+          {{ t.bytes != null ? tr(' · 缓存 {0}', size(t.bytes)) : "" }}</span
         >
-        <small>{{ t.path }} {{ t.task ? " · 任务 " + t.task : "" }}</small>
+        <small>{{ t.path }} {{ t.task ? tr(' · 任务 {0}', t.task) : "" }}</small>
         <small v-if="t.disk"
-          >索引逻辑大小 {{ size(t.disk.logical) }} · {{ when(t.disk.time) }} ·
-          不含嵌套项目</small
+          >{{ tr('索引逻辑大小 {0} · {1} · 不含嵌套项目', size(t.disk.logical), displayMessage(when(t.disk.time))) }}</small
         >
         <small v-else-if="t.verified"
-          >完整磁盘索引未知，当前仅统计可核实的缓存。</small
+          >{{ tr('完整磁盘索引未知，当前仅统计可核实的缓存。') }}</small
         >
         <small v-if="t.aliases && t.aliases.length > 0"
-          >登记与扫描来源 {{ t.aliases.join(" / ") }}</small
+          >{{ tr('登记与扫描来源 {0}', t.aliases.join(" / ")) }}</small
         >
       </article>
     </template>

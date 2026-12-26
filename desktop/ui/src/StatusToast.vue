@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { CircleCheck, CircleAlert, Info, X } from "@lucide/vue";
 const props = defineProps<{
@@ -65,8 +66,8 @@ onBeforeUnmount(() => {
       "
       aria-hidden="true"
     />
-    <span role="status" aria-atomic="true">{{ message }}</span>
-    <button type="button" aria-label="关闭提示" @click="emit('dismiss')">
+    <span role="status" aria-atomic="true">{{ displayMessage(message) }}</span>
+    <button type="button" :aria-label="tr('关闭提示')" @click="emit('dismiss')">
       <X />
     </button>
   </div>

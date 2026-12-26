@@ -63,7 +63,7 @@ pub async fn check_duplicates(
             stop.clone(),
             |text| {
                 visible(&window)
-                    && cleanup::confirm_action(&window, text, windows_sys::w!("确认本次内容查重"))
+                    && cleanup::confirm_action(&window, text, "确认本次内容查重")
                     && visible(&window)
             },
             |stats| {

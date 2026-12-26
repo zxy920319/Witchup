@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { cacheError, cacheResult } from "./cacheFeedback";
 import AskIcon from "./AskIcon.vue";
 
@@ -142,27 +143,21 @@ async function run(kind: string, apply: boolean) {
 <template>
   <section class="totals">
     <div>
-      <small><Boxes />已统计位置</small><b>{{ known.length }} / 4</b>
+      <small><Boxes />{{ tr('已统计位置') }}</small><b>{{ known.length }} / 4</b>
     </div>
     <div>
-      <small><HardDrive />缓存占用</small
-      ><b>{{
-        known.length ? size(known.reduce((n, t) => n + t.bytes!, 0)) : "待核对"
-      }}</b>
+      <small><HardDrive />{{ tr('缓存占用') }}</small
+      ><b>{{ known.length ? size(known.reduce((n, t) => n + t.bytes!, 0)) : tr('待核对') }}</b>
     </div>
     <div>
-      <small><Layers />最大缓存</small
-      ><b>{{
-        known[0] ? known[0].key + " · " + size(known[0].bytes) : "待核对"
-      }}</b>
+      <small><Layers />{{ tr('最大缓存') }}</small
+      ><b>{{ known[0] ? known[0].key + " · " + size(known[0].bytes) : tr('待核对') }}</b>
     </div>
     <div>
-      <small><CheckCircle />本次已维护</small><b>{{ finished.length }}</b>
+      <small><CheckCircle />{{ tr('本次已维护') }}</small><b>{{ finished.length }}</b>
     </div>
   </section>
-  <p class="notice">
-    使用工具自身的维护方式，作用于整个默认缓存库，不受快速清理时间筛选限制。先核对位置和大小，再单独确认。
-  </p>
+  <p class="notice">{{ tr(' 使用工具自身的维护方式，作用于整个默认缓存库，不受快速清理时间筛选限制。先核对位置和大小，再单独确认。 ') }}</p>
   <section class="tools-list">
     <div class="inv-bar" v-for="t in list" :key="t.key">
       <i class="inv-symbol"><Package /></i
@@ -171,34 +166,33 @@ async function run(kind: string, apply: boolean) {
           $emit(
             'analyze',
             t.match && !t.p ? ':group:' + t.match.index : ':cache:' + t.key,
-            t.key + ' 缓存',
+            t.key + tr(' 缓存'),
           )
         "
       />
       <div>
-        <b>{{ t.key }} · {{ t.bytes == null ? "待核对" : size(t.bytes) }}</b>
+        <b>{{ t.key }} · {{ t.bytes == null ? tr('待核对') : size(t.bytes) }}</b>
         <small
-          >{{ t.text }} ·
-          {{ t.p ? "当前用户默认位置" : "扫描记录或默认位置" }}</small
+          >{{ displayMessage(t.text) }} ·
+          {{ t.p ? tr('当前用户默认位置') : tr('扫描记录或默认位置') }}</small
         >
         <small>{{
           !t.p && t.match ? t.match.path : "%LOCALAPPDATA%\\" + t.path
         }}</small>
-        <small role="status">{{ messages[t.key] }}</small>
+        <small role="status">{{ displayMessage(messages[t.key]) }}</small>
       </div>
       <button
         class="inv-link"
         v-if="t.match && !t.p"
         @click="$emit('locate', t.match.index)"
       >
-        <FolderOpen />打开文件夹
-      </button>
+        <FolderOpen />{{ tr('打开文件夹 ') }}</button>
       <button
         class="outline"
         :disabled="!!busy"
         @click="run(t.key, !!t.allowed)"
       >
-        {{ busy === t.key ? "核对中…" : t.allowed ? t.action : "核对缓存" }}
+        {{ busy === t.key ? tr('核对中…') : t.allowed ? displayMessage(t.action) : tr('核对缓存') }}
       </button>
     </div>
   </section>

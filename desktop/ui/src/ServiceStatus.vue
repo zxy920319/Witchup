@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Search } from "@lucide/vue";
@@ -32,7 +33,7 @@ async function check() {
       request: "snapshot",
       cancel: null,
     });
-    feedback.value = "查询完成 · " + new Date().toLocaleTimeString("zh-CN");
+    feedback.value = "查询完成 · " + new Date().toLocaleTimeString(language());
   } catch (e) {
     error.value = String(e);
   } finally {
@@ -44,38 +45,25 @@ async function check() {
   <div class="wu-row">
     <Search />
     <div class="wu-grow">
-      <b>本次扫描与上次完整盘点</b>
+      <b>{{ tr('本次扫描与上次完整盘点') }}</b>
       <p role="status">
-        {{
-          busy
-            ? "查询中…"
-            : info
-              ? feedback
-              : "只读取这台电脑上的记录，不会开始扫描。"
-        }}
+        {{ busy ? tr('查询中…') : info ? displayMessage(feedback) : tr('只读取这台电脑上的记录，不会开始扫描。') }}
       </p>
     </div>
     <button class="wu-link" data-health :disabled="busy" @click="check">
-      {{ info ? "重新查询" : "查询记录" }}
+      {{ info ? tr('重新查询') : tr('查询记录') }}
     </button>
   </div>
   <div class="wu-row" v-if="info && (info.last || info.job)">
     <div class="wu-grow">
-      <p v-if="info.last">
-        上次完整扫描 ·
-        {{ new Date(info.last.started * 1000).toLocaleString("zh-CN") }} ·
-        {{ info.last.files }} 个文件
-      </p>
-      <p v-if="info.job">
-        本次运行 #{{ info.job.id }} · {{ labels[info.job.state] }}
+      <p v-if="info.last">{{ tr(' 上次完整扫描 · {0} · {1} 个文件 ', new Date(info.last.started * 1000).toLocaleString(language()), info.last.files) }}</p>
+      <p v-if="info.job">{{ tr(' 本次运行 #') }}{{ info.job.id }} · {{ displayMessage(labels[info.job.state]) }}
         <span v-if="info.job.state === 'running'"
-          >如需取消，请前往「通用」中的本机活动。</span
+          >{{ tr('如需取消，请前往「通用」中的本机活动。') }}</span
         >
       </p>
     </div>
   </div>
-  <p class="wu-row" v-if="info && !info.last && !info.job">
-    当前没有扫描，也没有完整盘点记录。
-  </p>
-  <p class="wu-row" role="alert" v-if="error">{{ error }}</p>
+  <p class="wu-row" v-if="info && !info.last && !info.job">{{ tr(' 当前没有扫描，也没有完整盘点记录。 ') }}</p>
+  <p class="wu-row" role="alert" v-if="error">{{ displayMessage(error) }}</p>
 </template>

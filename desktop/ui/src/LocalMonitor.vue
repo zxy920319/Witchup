@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { ui } from "./i18n";
 import Feedback from "./Feedback.vue";
 import { nextTick, ref, onMounted, onUnmounted, computed, watch } from "vue";
@@ -460,22 +461,17 @@ const memory = (r: Reading) =>
     ? "未知"
     : ((r.total_bytes - r.available_bytes) / 1073741824).toFixed(1) + " GiB";
 const time = (n: number) =>
-  new Date(n).toLocaleTimeString("zh-CN", { hour12: false });
+  new Date(n).toLocaleTimeString(language(), { hour12: false });
 </script>
 <template>
   <main :class="{ live: !!latest }">
     <header>
       <div>
-        <h1>系统监控</h1>
-        <span>{{
-          enabled
-            ? "本机每 2 秒更新，隐藏到托盘后每 10 秒更新"
-            : "运行模型时，查看整台电脑的显存和内存用量"
-        }}</span>
+        <h1>{{ tr('系统监控') }}</h1>
+        <span>{{ enabled ? tr('本机每 2 秒更新，隐藏到托盘后每 10 秒更新') : tr('运行模型时，查看整台电脑的显存和内存用量') }}</span>
       </div>
       <button data-monitor-stop class="outline" v-if="enabled" @click="stop">
-        <Square />停止监控
-      </button>
+        <Square />{{ tr('停止监控 ') }}</button>
       <button
         v-else-if="stopStatus"
         data-retry-stop
@@ -492,12 +488,11 @@ const time = (n: number) =>
         v-else
         @click="start"
       >
-        <Activity />开始监控
-      </button>
+        <Activity />{{ tr('开始监控 ') }}</button>
     </header>
     <Feedback v-if="stopStatus || message" style="margin-bottom: 16px"
       :tone="stopStatus && !stopFailed ? 'info' : 'warning'"
-      :urgent="stopFailed" :title="stopStatus || message" />
+      :urgent="stopFailed" :title="stopStatus || displayMessage(message)" />
     <template v-if="latest">
       <SystemOverview
         :latest="latest"
@@ -507,15 +502,13 @@ const time = (n: number) =>
         :gpu="performanceCounters"
       />
       <p v-if="!hasMonitor" class="meta">
-        {{ hubText }}
+        {{ displayMessage(hubText) }}
         <button
           v-if="!hub || hub === 'unbound' || hub === 'unconfirmed'"
           class="wu-link"
           data-connect-hub
           @click="emit('connect')"
-        >
-          连接 Hub
-        </button>
+        >{{ tr(' 连接 Hub ') }}</button>
       </p>
       <ServiceList
         v-if="services"
@@ -532,68 +525,52 @@ const time = (n: number) =>
         :now="observedAt"
         :stale="stale"
       />
-      <p v-else class="meta">
-        本机服务与端口未开启。请先停止监控，勾选「查看本机服务与端口」，再开始监控。
-      </p>
+      <p v-else class="meta">{{ tr(' 本机服务与端口未开启。请先停止监控，勾选「查看本机服务与端口」，再开始监控。 ') }}</p>
       <details @toggle="expanded = ($event.target as HTMLDetailsElement).open">
-        <summary>本机采样详情</summary>
+        <summary>{{ tr('本机采样详情') }}</summary>
         <div class="stats">
           <div>
-            <span>CPU 使用率</span
-            ><strong>{{
-              stale ? "已过期" : percent(latest.cpu_percent)
-            }}</strong>
+            <span>{{ tr('CPU 使用率') }}</span
+            ><strong>{{ stale ? tr('已过期') : percent(latest.cpu_percent) }}</strong>
           </div>
           <div>
-            <span>已用物理内存</span
-            ><strong>{{ stale ? "已过期" : memory(latest) }}</strong>
+            <span>{{ tr('已用物理内存') }}</span
+            ><strong>{{ stale ? tr('已过期') : memory(latest) }}</strong>
           </div>
           <div>
-            <span>系统进程数</span
-            ><strong>{{
-              stale ? "已过期" : (latest.process_count ?? "未知")
-            }}</strong>
+            <span>{{ tr('系统进程数') }}</span
+            ><strong>{{ stale ? tr('已过期') : (latest.process_count ?? tr('未知')) }}</strong>
           </div>
         </div>
-        <p class="meta">
-          来源 {{ latest.source }} · 最近采样 {{ time(latest.at_ms) }}
+        <p class="meta">{{ tr(' 来源 {0} · 最近采样 {1}', latest.source, time(latest.at_ms)) }}
         </p>
         <p class="meta">
           <template v-if="phase"
             >Desktop ·
-            {{
-              phase === "running"
-                ? "1 项受托任务 · 进程运行中，进度未知"
-                : taskMessage(phase, native)
-            }}
-            <a href="#current-task">查看本次受托任务与活动</a>
+            {{ phase === "running" ? tr('1 项受托任务 · 进程运行中，进度未知') : displayMessage(taskMessage(phase, native)) }}
+            <a href="#current-task">{{ tr('查看本次受托任务与活动') }}</a>
             ·
-          </template>
-          外部工具任务活动未知
-        </p>
+          </template>{{ tr(' 外部工具任务活动未知 ') }}</p>
         <div class="reserve">
           <span
             v-for="r in remaining"
             :key="r.name"
             :class="{ low: r.value != null && r.value < threshold }"
           >
-            {{ r.name }}可用
-            {{ stale || r.expired ? "已过期" : percent(r.value) }}
-            <strong v-if="r.value != null && r.value < threshold">
-              · 低于 {{ threshold }}%</strong
+            {{ r.name }}{{ tr('可用 ') }}{{ stale || r.expired ? tr('已过期') : percent(r.value) }}
+            <strong v-if="r.value != null && r.value < threshold">{{ tr(' · 低于 {0}%', threshold) }}</strong
             >
           </span>
           <label
-            >本次提醒阈值
-            <input
+            >{{ tr('本次提醒阈值 ') }}<input
               type="range"
               min="0"
               max="30"
               step="5"
               v-model.number="threshold"
-              aria-label="余量提醒阈值"
+              :aria-label="tr('余量提醒阈值')"
             />
-            {{ threshold ? threshold + "%" : "关闭" }}
+            {{ threshold ? threshold + "%" : tr('关闭') }}
           </label>
         </div>
         <section class="trend">
@@ -601,52 +578,38 @@ const time = (n: number) =>
             data-metric="processes"
             :aria-pressed="metric === 'processes'"
             @click="metric = 'processes'"
-          >
-            系统进程数
-          </button>
+          >{{ tr(' 系统进程数 ') }}</button>
           <label
             ><input
               data-active-requests
               type="checkbox"
               v-model="showTasks"
-            />查看本桌面已报告的任务进度</label
+            />{{ tr('查看本桌面已报告的任务进度') }}</label
           >
-          <p v-if="progress">
-            本机受托请求 · 执行中 {{ progress.running }} · 等待
-            {{ progress.waiting }} · 待核对
-            {{ progress.uncertain }}。按请求去重，与系统进程数分开统计。
-          </p>
+          <p v-if="progress">{{ tr(' 本机受托请求 · 执行中 {0} · 等待 {1} · 待核对 {2}。按请求去重，与系统进程数分开统计。 ', progress.running, progress.waiting, progress.uncertain) }}</p>
           <button
             data-monitor-vault
             @click="
               stop();
               emit('inventory', false);
             "
-          >
-            停止监控并查看文件
-          </button>
+          >{{ tr(' 停止监控并查看文件 ') }}</button>
           <div class="tools">
-            <h2>资源趋势</h2>
+            <h2>{{ tr('资源趋势') }}</h2>
             <div class="filters">
-              <select aria-label="监控指标" v-model="metric">
-                <option value="cpu">CPU 使用率</option>
-                <option value="processes">系统进程数</option>
-                <option value="memory">内存使用率</option>
-                <option v-if="performanceCounters" value="gpu">
-                  GPU 最忙引擎
-                </option>
-                <option value="receive">网络接收</option>
-                <option value="send">网络发送</option>
-                <option v-if="performanceCounters" value="read">
-                  磁盘读取
-                </option>
-                <option v-if="performanceCounters" value="write">
-                  磁盘写入
-                </option>
+              <select :aria-label="tr('监控指标')" v-model="metric">
+                <option value="cpu">{{ tr('CPU 使用率') }}</option>
+                <option value="processes">{{ tr('系统进程数') }}</option>
+                <option value="memory">{{ tr('内存使用率') }}</option>
+                <option v-if="performanceCounters" value="gpu">{{ tr(' GPU 最忙引擎 ') }}</option>
+                <option value="receive">{{ tr('网络接收') }}</option>
+                <option value="send">{{ tr('网络发送') }}</option>
+                <option v-if="performanceCounters" value="read">{{ tr(' 磁盘读取 ') }}</option>
+                <option v-if="performanceCounters" value="write">{{ tr(' 磁盘写入 ') }}</option>
               </select>
-              <select data-sample-limit aria-label="采样范围" v-model="range">
-                <option :value="10">最近 10 条</option>
-                <option :value="30">最近 30 条</option>
+              <select data-sample-limit :aria-label="tr('采样范围')" v-model="range">
+                <option :value="10">{{ tr('最近 10 条') }}</option>
+                <option :value="30">{{ tr('最近 30 条') }}</option>
               </select>
             </div>
           </div>
@@ -657,7 +620,7 @@ const time = (n: number) =>
               metric === 'cpu' || metric === 'memory' || metric === 'gpu'
             "
           />
-          <p v-else class="meta">暂无可用读数</p>
+          <p v-else class="meta">{{ tr('暂无可用读数') }}</p>
           <CpuExplanation
             v-if="
               metric === 'cpu' &&
@@ -669,32 +632,23 @@ const time = (n: number) =>
             :generation="generation"
           />
           <div class="tools net">
-            <span>物理网卡合计</span
-            ><span>接收 {{ stale ? "已过期" : rate(latest.receive_bps) }}</span
-            ><span>发送 {{ stale ? "已过期" : rate(latest.send_bps) }}</span>
+            <span>{{ tr('物理网卡合计') }}</span
+            ><span>{{ tr('接收 {0}', stale ? tr('已过期') : rate(latest.receive_bps)) }}</span
+            ><span>{{ tr('发送 {0}', stale ? tr('已过期') : rate(latest.send_bps)) }}</span>
           </div>
           <div v-if="performanceCounters" class="tools net">
-            <span>物理磁盘合计</span>
-            <span>读取 {{ expired ? "已过期" : rate(perf?.read_bps) }}</span>
-            <span>写入 {{ expired ? "已过期" : rate(perf?.write_bps) }}</span>
+            <span>{{ tr('物理磁盘合计') }}</span>
+            <span>{{ tr('读取 {0}', expired ? tr('已过期') : rate(perf?.read_bps)) }}</span>
+            <span>{{ tr('写入 {0}', expired ? tr('已过期') : rate(perf?.write_bps)) }}</span>
           </div>
           <div v-if="performanceCounters" class="tools net">
             <span
-              >GPU 最忙引擎
-              {{
-                expired ? "已过期" : percent(perf?.busiest_gpu_percent ?? null)
-              }}</span
+              >{{ tr('GPU 最忙引擎 {0}', expired ? tr('已过期') : percent(perf?.busiest_gpu_percent ?? null)) }}</span
             >
-            <span>专用显存合计</span>
-            <span>{{
-              expired
-                ? "已过期"
-                : perf?.dedicated_bytes == null
-                  ? "未知"
-                  : (perf.dedicated_bytes / 1073741824).toFixed(2) + " GiB"
-            }}</span>
+            <span>{{ tr('专用显存合计') }}</span>
+            <span>{{ expired ? tr('已过期') : perf?.dedicated_bytes == null ? tr('未知') : (perf.dedicated_bytes / 1073741824).toFixed(2) + " GiB" }}</span>
             <span
-              >Windows PDH · {{ perf ? time(perf.at_ms) : "暂无数据" }}</span
+              >Windows PDH · {{ perf ? time(perf.at_ms) : tr('暂无数据') }}</span
             >
           </div>
         </section>
@@ -705,7 +659,7 @@ const time = (n: number) =>
         />
         <section class="tools storage">
           <div>
-            <h2>本机模型</h2>
+            <h2>{{ tr('本机模型') }}</h2>
             <LocalModels
               v-if="
                 expanded && visible !== false && !stale && generation != null
@@ -714,60 +668,45 @@ const time = (n: number) =>
               :generation="generation"
               :now="observedAt"
             />
-            <p v-else>模型状态未知</p>
-            <p v-if="!last">尚无可查的目录盘点。</p>
-            <p v-else-if="last.status === 'partial'">
-              部分文件离线，仅可查本次已读取的模型文件。
-            </p>
+            <p v-else>{{ tr('模型状态未知') }}</p>
+            <p v-if="!last">{{ tr('尚无可查的目录盘点。') }}</p>
+            <p v-else-if="last.status === 'partial'">{{ tr(' 部分文件离线，仅可查本次已读取的模型文件。 ') }}</p>
           </div>
           <button
             data-model-files
             v-if="last"
             @click="emit('inventory', false, true)"
-          >
-            查看已盘点的模型文件
-          </button>
+          >{{ tr(' 查看已盘点的模型文件 ') }}</button>
         </section>
         <section class="tools storage">
           <div>
-            <h2>Windows 系统盘</h2>
-            <span v-if="volume">
-              可用 {{ (volume.free / 1073741824).toFixed(1) }} /
-              {{ (volume.total / 1073741824).toFixed(1) }} GiB ·
-              {{ time(volume.at_ms) }} </span
-            ><span v-else>{{ stale ? "已过期" : "容量未知" }}</span>
-            <div v-if="busy">盘点中 · {{ files ?? 0 }} 个文件</div>
+            <h2>{{ tr('Windows 系统盘') }}</h2>
+            <span v-if="volume">{{ tr(' 可用 {0} / {1} GiB · {2}', (volume.free / 1073741824).toFixed(1), (volume.total / 1073741824).toFixed(1), time(volume.at_ms)) }} </span
+            ><span v-else>{{ stale ? tr('已过期') : tr('容量未知') }}</span>
+            <div v-if="busy">{{ tr('盘点中 · {0} 个文件', files ?? 0) }}</div>
             <div v-else-if="last">
-              {{
-                last.status === "partial"
-                  ? "部分离线 · 已读取"
-                  : "最近一次目录盘点 ·"
-              }}
-              {{ last.files }} 个文件
-            </div>
+              {{ tr('{0} {1} 个文件 ', last.status === "partial" ? tr('部分离线 · 已读取') : tr('最近一次目录盘点 ·'), last.files) }}</div>
           </div>
           <div class="filters">
             <button
               data-inventory
               class="outline"
               @click="emit('inventory', false)"
-            >
-              文件盘点
-            </button>
+            >{{ tr(' 文件盘点 ') }}</button>
           </div>
         </section>
         <section>
           <div class="tools">
-            <h2>本次采样</h2>
-            <span>显示 {{ visibleRows.length }} 条 · 停止后清空</span>
+            <h2>{{ tr('本次采样') }}</h2>
+            <span>{{ tr('显示 {0} 条 · 停止后清空', visibleRows.length) }}</span>
           </div>
           <table>
             <thead>
               <tr>
-                <th>本机时间</th>
+                <th>{{ tr('本机时间') }}</th>
                 <th>CPU</th>
-                <th>已用内存</th>
-                <th>进程数</th>
+                <th>{{ tr('已用内存') }}</th>
+                <th>{{ tr('进程数') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -775,7 +714,7 @@ const time = (n: number) =>
                 <td>{{ time(r.at_ms) }}</td>
                 <td>{{ percent(r.cpu_percent) }}</td>
                 <td>{{ memory(r) }}</td>
-                <td>{{ r.process_count ?? "未知" }}</td>
+                <td>{{ r.process_count ?? tr('未知') }}</td>
               </tr>
             </tbody>
           </table>
@@ -785,38 +724,34 @@ const time = (n: number) =>
     <template v-else>
       <section class="intro" :aria-busy="!!(enabled || stopStatus)">
         <h2 v-if="enabled || stopStatus">
-          {{ enabled ? "正在读取本机数据…" : "正在停止监控…" }}
+          {{ enabled ? tr('正在读取本机数据…') : tr('正在停止监控…') }}
         </h2>
         <template v-else>
-          <h2>运行本地 AI，先看这三项</h2>
+          <h2>{{ tr('运行本地 AI，先看这三项') }}</h2>
           <div class="guide">
             <div>
-              <b>GPU · 正在计算吗？</b>
-              <p>生成文字或图片时，显卡使用率通常会上升。</p>
+              <b>{{ tr('GPU · 正在计算吗？') }}</b>
+              <p>{{ tr('生成文字或图片时，显卡使用率通常会上升。') }}</p>
             </div>
             <div>
-              <b>显存 · 模型装得下吗？</b>
-              <p>模型和上下文会占用显存。可用空间越少，越容易加载失败。</p>
+              <b>{{ tr('显存 · 模型装得下吗？') }}</b>
+              <p>{{ tr('模型和上下文会占用显存。可用空间越少，越容易加载失败。') }}</p>
             </div>
             <div>
-              <b>内存 · 电脑会卡吗？</b>
-              <p>模型、编辑器和浏览器共用内存。快用满时，切换应用可能变慢。</p>
+              <b>{{ tr('内存 · 电脑会卡吗？') }}</b>
+              <p>{{ tr('模型、编辑器和浏览器共用内存。快用满时，切换应用可能变慢。') }}</p>
             </div>
           </div>
-          <p>
-            点击「开始监控」即可查看本机。使用云端模型时，这里只显示你电脑上的开销。
-          </p>
+          <p>{{ tr(' 点击「开始监控」即可查看本机。使用云端模型时，这里只显示你电脑上的开销。 ') }}</p>
         </template>
         <p v-if="!enabled" class="meta">
-          {{ hubText }}
+          {{ displayMessage(hubText) }}
           <button
             v-if="!hub || hub === 'unbound' || hub === 'unconfirmed'"
             class="wu-link"
             data-connect-hub
             @click="emit('connect')"
-          >
-            连接 Hub
-          </button>
+          >{{ tr(' 连接 Hub ') }}</button>
         </p>
         <fieldset :disabled="enabled" class="broker">
           <label
@@ -824,61 +759,55 @@ const time = (n: number) =>
               type="checkbox"
               v-model="services"
               data-services
-            />查看本机服务与端口</label
+            />{{ tr('查看本机服务与端口') }}</label
           >
-          <p>
-            只读查看 Windows 事件日志、搜索、更新服务和 TCP
-            11434、8188。开始后需停止监控才能更改。
-          </p>
+          <p>{{ tr(' 只读查看 Windows 事件日志、搜索、更新服务和 TCP 11434、8188。开始后需停止监控才能更改。 ') }}</p>
         </fieldset>
         <details>
-          <summary>本机采样范围</summary>
+          <summary>{{ tr('本机采样范围') }}</summary>
           <span
-            >基础监控读取 CPU、内存、进程总数、系统盘容量和物理网卡流量。</span
+            >{{ tr('基础监控读取 CPU、内存、进程总数、系统盘容量和物理网卡流量。') }}</span
           >
           <fieldset :disabled="enabled">
-            <legend>本次附加读数</legend>
+            <legend>{{ tr('本次附加读数') }}</legend>
             <label
               ><input
                 type="checkbox"
                 v-model="performanceCounters"
                 data-performance
-              />磁盘读写速率、GPU 最忙引擎和专用显存</label
+              />{{ tr('磁盘读写速率、GPU 最忙引擎和专用显存') }}</label
             >
           </fieldset>
           <span
-            >GPU
-            计数按引擎汇总，不保存进程标识。不连接应用，不读取会话或网络内容。</span
+            >{{ tr('GPU 计数按引擎汇总，不保存进程标识。不连接应用，不读取会话或网络内容。') }}</span
           >
         </details>
       </section>
       <Feedback v-if="!enabled && !stopStatus && historyResult" reveal
         :tone="historyResult" :urgent="historyResult === 'error'" class="history-feedback"
-        :title="historyResult === 'success' ? '已清除本机和服务器的资源历史。' : '清除历史的结果尚未确认'"
-        :detail="historyResult === 'error' ? '请先查看历史记录，核对清除结果后再操作。' : undefined" />
+        :title="historyResult === 'success' ? tr('已清除本机和服务器的资源历史。') : tr('清除历史的结果尚未确认')"
+        :detail="historyResult === 'error' ? tr('请先查看历史记录，核对清除结果后再操作。') : undefined" />
       <div v-if="!enabled && !stopStatus" class="archive">
         <div>
-          <b>最近 24 小时</b>
-          <p>资源读数保存在本机。停止后保留历史，未采样时段留空。</p>
+          <b>{{ tr('最近 24 小时') }}</b>
+          <p>{{ tr('资源读数保存在本机。停止后保留历史，未采样时段留空。') }}</p>
         </div>
         <template v-if="confirming">
-          <span>清除本机和所有服务器的历史？</span>
+          <span>{{ tr('清除本机和所有服务器的历史？') }}</span>
           <button
             class="outline"
             :disabled="clearing"
             @click="confirming = false"
-          >
-            取消
-          </button>
+          >{{ tr(' 取消 ') }}</button>
           <button class="primary" :disabled="clearing" @click="clearHistory">
-            {{ clearing ? "正在清除…" : "确认清除" }}
+            {{ clearing ? tr('正在清除…') : tr('确认清除') }}
           </button>
         </template>
         <template v-else>
           <button ref="historyButton" class="outline" data-review @click="reviewing = !reviewing">
-            {{ reviewing ? "收起历史" : "查看本机历史" }}
+            {{ reviewing ? tr('收起历史') : tr('查看本机历史') }}
           </button>
-          <button @click="historyResult = undefined; confirming = true">清除历史</button>
+          <button @click="historyResult = undefined; confirming = true">{{ tr('清除历史') }}</button>
         </template>
       </div>
       <SystemOverview

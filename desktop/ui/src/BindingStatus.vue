@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useInventory } from "./inventory";
@@ -39,24 +40,22 @@ async function probe() {
 </script>
 <template>
   <div v-if="plan || event" data-binding>
-    <p v-if="store.state.paused">已暂停新任务，暂不核对 Hub。</p>
+    <p v-if="store.state.paused">{{ tr('已暂停新任务，暂不核对 Hub。') }}</p>
     <p v-if="event">
-      {{ label[event.state] }} ·
-      {{ new Date(event.at * 1000).toLocaleString() }}
+      {{ displayMessage(label[event.state]) }} ·
+      {{ new Date(event.at * 1000).toLocaleString(language()) }}
     </p>
-    <p v-else-if="plan?.paired_locally">仅已核对本机配对，Hub 状态未知。</p>
-    <p v-else>尚未核对本次 Hub 绑定。</p>
+    <p v-else-if="plan?.paired_locally">{{ tr('仅已核对本机配对，Hub 状态未知。') }}</p>
+    <p v-else>{{ tr('尚未核对本次 Hub 绑定。') }}</p>
     <button
       class="outline"
       v-if="plan?.origin && plan.paired_locally"
       data-probe
       :disabled="pending || store.state.paused || store.state.pairing"
       @click="probe"
-    >
-      只读核对 Hub 绑定
-    </button>
+    >{{ tr(' 只读核对 Hub 绑定 ') }}</button>
     <p role="status" v-if="plan?.request === request && (notice || pending)">
-      {{ pending ? "等待确认或核对…" : notice }}
+      {{ pending ? tr('等待确认或核对…') : displayMessage(notice) }}
     </p>
   </div>
 </template>

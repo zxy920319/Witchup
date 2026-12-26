@@ -447,6 +447,7 @@ aside.wu-rail {
   height: 30px;
 }
 .brand > span {
+  color: inherit;
   white-space: nowrap;
   font: 700 22px/1 Corbel, "Segoe UI", system-ui, sans-serif;
   letter-spacing: -.035em;
@@ -454,6 +455,7 @@ aside.wu-rail {
 }
 .brand > span > span {
   color: #c6b3ff;
+  font-size: inherit;
   font-weight: 400;
   letter-spacing: -.025em;
 }

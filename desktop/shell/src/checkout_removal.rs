@@ -48,7 +48,7 @@ pub async fn checkout_removal(
                         "工单 {}\n{message}\n允许联网复核 Hub 完工和 GitHub 合并记录。",
                         job.ticket()
                     ),
-                    windows_sys::w!("确认永久删除范围"),
+                    "确认永久删除范围",
                 )
                 && live()
         };

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import Feedback from "./Feedback.vue";
 import { ref, onMounted, computed, nextTick } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -36,8 +37,8 @@ const rows = [
 ] as const;
 const followers = computed(() => {
   if (rows.some(r => !saved.value[r.id] || changes.value[r.id] === "unknown")) return "跟随默认的用途尚未核对";
-  const names = rows.filter(r => !saved.value[r.id]?.preference && !saved.value[r.id]?.invalid).map(r => r.label);
-  return names.length ? "跟随默认的用途：" + names.join("、") : "各用途已单独配置";
+  const names = rows.filter(r => !saved.value[r.id]?.preference && !saved.value[r.id]?.invalid).map(r => displayMessage(r.label));
+  return names.length ? tr('跟随默认的用途：{0}', names.join(language() === 'en-US' ? ', ' : '、')) : tr('各用途已单独配置');
 });
 const codex = {
   protocol: "codex",
@@ -185,7 +186,7 @@ function describe(m: Model) {
     m.protocol === "dsh"
       ? "本机账号 · deepseek-flash · 不自动切换 API Key"
       : "本机登录 · 命令行默认模型";
-  return route + " · 发送给 " + cli.service + "，可能消耗额度";
+  return tr('{0} · 发送给 {1}，可能消耗额度', tr(route), displayMessage(cli.service));
 }
 function supportsReview(m: Model) {
   return (
@@ -230,12 +231,12 @@ function callHistory(p: Use) {
     !native.get(call.protocol)?.ready.value
   )
     return "";
-  const time = new Date(call.recorded_at * 1000).toLocaleString("zh-CN");
+  const time = new Date(call.recorded_at * 1000).toLocaleString(language());
   return [
-    callResults[call.outcome] || callResults.unconfirmed,
+    displayMessage(callResults[call.outcome] || callResults.unconfirmed),
     time,
     "CLI " + call.version,
-    call.model ?? "命令行默认模型（具体型号未上报）",
+    call.model ?? tr('命令行默认模型（具体型号未上报）'),
   ].join(" · ");
 }
 function purposeInfo(p: Use) {
@@ -250,7 +251,7 @@ function purposeInfo(p: Use) {
       return "命令行检查未通过，请检查安装和登录。不会自动切换模型。";
     const consent =
       p === "ticket_review" ? "在 Hub 确认后发送" : "核对摘要后发送";
-    return describe(model) + "。" + consent + "，实际调用时验证权限。";
+    return tr('{0}。{1}，实际调用时验证权限。', describe(model), tr(consent));
   }
   if (p === "ticket_review" && !supportsReview(model))
     return "此接口不能用于 Hub 审核。请选择本机命令行或免密的本机 HTTP 模型。";
@@ -392,8 +393,8 @@ onMounted(() => {
 function name(p: Use) {
   const s = saved.value[p];
   return s?.invalid
-    ? "配置需要检查"
-    : s?.preference?.model || (p === "default" ? "尚未选择 AI" : "跟随默认");
+    ? tr("配置需要检查")
+    : s?.preference?.model || (p === "default" ? tr("尚未选择 AI") : tr("跟随默认"));
 }
 async function open(view: string, p: Use = "default") {
   if (view === "tool") toolUse.value = uses.find((k) => changes.value[k] === "unknown");
@@ -436,8 +437,8 @@ async function choose(p: Use, source: string) {
       return;
     if (!profile.invalid && same(profile.preference, preference) && source !== "-1") return;
     ++generation;
-    const target = source === "-1" ? "跟随默认" : preference.model;
-    const scope = useNames[p] + "将改为「" + target + "」。" + (p === "default" ? followers.value : "");
+    const target = source === "-1" ? tr('跟随默认') : preference.model;
+    const scope = tr('{0}将改为「{1}」。{2}', displayMessage(useNames[p]), target, p === "default" ? displayMessage(followers.value) : "");
     const decision = await change.value?.review(p,scope);
     if (!decision || decision === "cancelled" || !change.value) return;
     changes.value[p] = "pending";
@@ -472,27 +473,22 @@ async function choose(p: Use, source: string) {
   <div class="wu-lead model-lead">
     <Bot class="model-icon" :size="48" aria-hidden="true" />
     <div class="wu-grow">
-      <h2>默认 AI · {{ name("default") }}</h2>
+      <h2>{{ tr('默认 AI · {0}', name("default")) }}</h2>
       <p>
-        {{
-          saved.default?.preference
-            ? describe(saved.default.preference)
-            : "选择用于分析和审核的模型"
-        }}
+        {{ saved.default?.preference ? displayMessage(describe(saved.default.preference)) : tr('选择用于分析和审核的模型') }}
       </p>
-      <p v-if="saved.default?.preference && !saved.default.invalid && changes.default !== 'unknown'">已保存 · {{ connection }}</p>
-      <p>{{ followers }}。更改配置可能使未完成的结果失效。
-      </p>
+      <p v-if="saved.default?.preference && !saved.default.invalid && changes.default !== 'unknown'">{{ tr('已保存 · {0}', displayMessage(connection)) }}</p>
+      <p>{{ tr('{0}。更改配置可能使未完成的结果失效。 ', displayMessage(followers)) }}</p>
     </div>
     <div class="default-controls">
       <select
         v-if="models.length"
-        aria-label="默认 AI"
+        :aria-label="tr('默认 AI')"
         :disabled="busy || !saved.default || changes.default === 'unknown'"
         :value="selected('default')"
         @change="assign('default', $event)"
       >
-        <option disabled value="-1">选择默认 AI</option>
+        <option disabled value="-1">{{ tr('选择默认 AI') }}</option>
         <option
           v-for="(m, i) in models"
           :key="i"
@@ -500,7 +496,7 @@ async function choose(p: Use, source: string) {
           :disabled="!selectable(m)"
         >
           {{ m.model }} ·
-          {{ native.has(m.protocol) ? "本机命令行" : m.endpoint }}
+          {{ native.has(m.protocol) ? tr('本机命令行') : m.endpoint }}
         </option></select
       ><button
         class="outline"
@@ -508,47 +504,44 @@ async function choose(p: Use, source: string) {
         :aria-expanded="mode === 'model'"
         @click="open('model')"
       >
-        {{ models.length ? "配置模型" : "切换默认 AI" }}
+        {{ models.length ? tr('配置模型') : tr('切换默认 AI') }}
       </button>
     </div>
   </div>
   <Feedback v-if="changes.default && mode !== 'tool'" v-bind="feedback('default')" reveal class="use-feedback">
-    <button v-if="changes.default === 'unknown'" :disabled="busy" @click="checkUse('default')">重新读取</button>
+    <button v-if="changes.default === 'unknown'" :disabled="busy" @click="checkUse('default')">{{ tr('重新读取') }}</button>
   </Feedback>
-  <Feedback v-if="message && !mode" class="use-feedback" tone="warning" :title="message" reveal>
-    <button :disabled="busy" @click="read()">重新读取</button>
+  <Feedback v-if="message && !mode" class="use-feedback" tone="warning" :title="displayMessage(message)" reveal>
+    <button :disabled="busy" @click="read()">{{ tr('重新读取') }}</button>
   </Feedback>
-  <h2 class="wu-title">按用途选择</h2>
+  <h2 class="wu-title">{{ tr('按用途选择') }}</h2>
   <div class="wu-panel">
     <div class="wu-row">
       <Terminal />
       <div class="wu-grow">
-        <b>开发任务</b>
-        <p>
-          本机工作树任务可选择 Codex、DeepSeek Harness、Antigravity、Grok 或
-          CodeBuddy。Hub 受托任务沿用手机上选择的工具。
-        </p>
+        <b>{{ tr('开发任务') }}</b>
+        <p>{{ tr(' 本机工作树任务可选择 Codex、DeepSeek Harness、Antigravity、Grok 或 CodeBuddy。Hub 受托任务沿用手机上选择的工具。 ') }}</p>
       </div>
-      <button class="wu-link" @click="open('tool')">管理本机工具</button>
+      <button class="wu-link" @click="open('tool')">{{ tr('管理本机工具') }}</button>
     </div>
     <template v-for="r in rows" :key="r.id">
     <div class="wu-row">
       <component :is="r.icon" />
       <div class="wu-grow">
-        <b>{{ r.label }}</b>
-        <p v-if="r.id === 'explain'">解释 CPU 采样和空间地图中的文件、目录</p>
-        <p :data-purpose="r.id">{{ purposeInfo(r.id) }}</p>
+        <b>{{ displayMessage(r.label) }}</b>
+        <p v-if="r.id === 'explain'">{{ tr('解释 CPU 采样和空间地图中的文件、目录') }}</p>
+        <p :data-purpose="r.id">{{ displayMessage(purposeInfo(r.id)) }}</p>
         <p v-if="callHistory(r.id)" class="wu-muted" :data-last-call="r.id">
-          {{ callHistory(r.id) }}
+          {{ displayMessage(callHistory(r.id)) }}
         </p>
       </div>
       <select
-        :aria-label="r.label"
+        :aria-label="displayMessage(r.label)"
         :disabled="busy || !saved[r.id] || changes[r.id] === 'unknown'"
         :value="selected(r.id)"
         @change="assign(r.id, $event)"
       >
-        <option value="-1">跟随默认 · {{ name("default") }}</option>
+        <option value="-1">{{ tr('跟随默认 · {0}', name("default")) }}</option>
         <option
           v-for="(m, i) in models"
           :key="i"
@@ -558,19 +551,18 @@ async function choose(p: Use, source: string) {
           "
         >
           {{ m.model }} ·
-          {{ native.has(m.protocol) ? "本机命令行" : m.endpoint }}
+          {{ native.has(m.protocol) ? tr('本机命令行') : m.endpoint }}
         </option>
-        <option value="edit">单独配置…</option>
+        <option value="edit">{{ tr('单独配置…') }}</option>
       </select>
     </div>
     <Feedback v-if="changes[r.id] && mode !== 'tool'" :data-purpose-feedback="r.id"
       v-bind="feedback(r.id)" reveal class="use-feedback">
-      <button v-if="changes[r.id] === 'unknown'" :disabled="busy" @click="checkUse(r.id)">重新读取</button>
+      <button v-if="changes[r.id] === 'unknown'" :disabled="busy" @click="checkUse(r.id)">{{ tr('重新读取') }}</button>
     </Feedback>
     </template>
   </div>
-  <h2 class="wu-title">
-    我的 AI<button
+  <h2 class="wu-title">{{ tr(' 我的 AI') }}<button
       class="wu-link"
       @click="
         message = '';
@@ -581,9 +573,7 @@ async function choose(p: Use, source: string) {
         checkGrok();
         checkCodebuddy();
       "
-    >
-      重新检查
-    </button>
+    >{{ tr(' 重新检查 ') }}</button>
   </h2>
   <div class="wu-panel">
     <div class="wu-row">
@@ -591,175 +581,145 @@ async function choose(p: Use, source: string) {
       <div class="wu-grow">
         <b>Codex</b>
         <p>
-          {{ describe(codex) }}。{{
-            chosen.length
-              ? chosen
+          {{ displayMessage(describe(codex)) }}{{ language() === 'en-US' ? '. ' : '。' }}{{ chosen.length ? chosen
                   .map(
                     (k) =>
                       ({
-                        default: "默认 AI",
-                        explain: "本机分析",
-                        ticket_review: "工单审核",
+                        default: tr('默认 AI'),
+                        explain: tr('本机分析'),
+                        ticket_review: tr('工单审核'),
                       })[k],
                   )
-                  .join("、")
-              : "开发、分析与审核"
-          }}
+                  .join("、") : tr('开发、分析与审核') }}
         </p>
       </div>
-      <span :class="codexReady ? 'wu-ok' : 'wu-muted'">{{
-        checking ? "检查中" : codexReady ? "可用" : "需检查安装或登录"
-      }}</span>
+      <span :class="codexReady ? 'wu-ok' : 'wu-muted'">{{ checking ? tr('检查中') : codexReady ? tr('可用') : tr('需检查安装或登录') }}</span>
       <label v-if="codexReady" class="wu-default"
         ><input
           type="checkbox"
-          aria-label="将本机 Codex 设为默认 AI"
+          :aria-label="tr('将本机 Codex 设为默认 AI')"
           :checked="chosen.includes('default')"
           :disabled="busy || !saved.default || changes.default === 'unknown' || chosen.includes('default')"
           @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose('default', 'codex')"
-        />设为默认</label
+        />{{ tr('设为默认') }}</label
       >
-      <button class="wu-link" @click="open('tool')">管理</button>
+      <button class="wu-link" @click="open('tool')">{{ tr('管理') }}</button>
     </div>
     <div class="wu-row">
       <Terminal />
       <div class="wu-grow">
         <b>DeepSeek Harness</b>
         <p>
-          {{ describe(dsh) }}。{{
-            chosenDsh.length
-              ? chosenDsh
+          {{ displayMessage(describe(dsh)) }}{{ language() === 'en-US' ? '. ' : '。' }}{{ chosenDsh.length ? chosenDsh
                   .map(
                     (k) =>
                       ({
-                        default: "默认 AI",
-                        explain: "本机分析",
-                        ticket_review: "工单审核",
+                        default: tr('默认 AI'),
+                        explain: tr('本机分析'),
+                        ticket_review: tr('工单审核'),
                       })[k],
                   )
-                  .join("、")
-              : "分析与审核"
-          }}
+                  .join("、") : tr('分析与审核') }}
         </p>
       </div>
-      <span :class="dshReady ? 'wu-ok' : 'wu-muted'">{{
-        dshChecking ? "检查中" : dshReady ? "已安装" : "需检查安装"
-      }}</span>
+      <span :class="dshReady ? 'wu-ok' : 'wu-muted'">{{ dshChecking ? tr('检查中') : dshReady ? tr('已安装') : tr('需检查安装') }}</span>
       <label v-if="dshReady" class="wu-default"
         ><input
           type="checkbox"
-          aria-label="将本机 DeepSeek Harness 设为默认 AI"
+          :aria-label="tr('将本机 DeepSeek Harness 设为默认 AI')"
           :checked="chosenDsh.includes('default')"
           :disabled="busy || !saved.default || changes.default === 'unknown' || chosenDsh.includes('default')"
           @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose('default', 'dsh')"
-        />设为默认</label
+        />{{ tr('设为默认') }}</label
       >
-      <button class="wu-link" @click="open('tool')">管理</button>
+      <button class="wu-link" @click="open('tool')">{{ tr('管理') }}</button>
     </div>
     <div class="wu-row">
       <Terminal />
       <div class="wu-grow">
         <b>Antigravity</b>
         <p>
-          {{ describe(agy) }}。{{
-            chosenAgy.length
-              ? chosenAgy
+          {{ displayMessage(describe(agy)) }}{{ language() === 'en-US' ? '. ' : '。' }}{{ chosenAgy.length ? chosenAgy
                   .map(
                     (k) =>
                       ({
-                        default: "默认 AI",
-                        explain: "本机分析",
-                        ticket_review: "工单审核",
+                        default: tr('默认 AI'),
+                        explain: tr('本机分析'),
+                        ticket_review: tr('工单审核'),
                       })[k],
                   )
-                  .join("、")
-              : "开发、分析与审核"
-          }}
+                  .join("、") : tr('开发、分析与审核') }}
         </p>
       </div>
-      <span :class="agyReady ? 'wu-ok' : 'wu-muted'">{{
-        agyChecking ? "检查中" : agyReady ? "已安装" : "需检查安装"
-      }}</span>
+      <span :class="agyReady ? 'wu-ok' : 'wu-muted'">{{ agyChecking ? tr('检查中') : agyReady ? tr('已安装') : tr('需检查安装') }}</span>
       <label v-if="agyReady" class="wu-default"
         ><input
           type="checkbox"
-          aria-label="将本机 Antigravity 设为默认 AI"
+          :aria-label="tr('将本机 Antigravity 设为默认 AI')"
           :checked="chosenAgy.includes('default')"
           :disabled="busy || !saved.default || changes.default === 'unknown' || chosenAgy.includes('default')"
           @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose('default', 'agy')"
-        />设为默认</label
+        />{{ tr('设为默认') }}</label
       >
-      <button class="wu-link" @click="open('tool')">管理</button>
+      <button class="wu-link" @click="open('tool')">{{ tr('管理') }}</button>
     </div>
     <div class="wu-row">
       <Terminal />
       <div class="wu-grow">
         <b>Grok</b>
         <p>
-          {{ describe(grok) }}。{{
-            chosenGrok.length
-              ? chosenGrok
+          {{ displayMessage(describe(grok)) }}{{ language() === 'en-US' ? '. ' : '。' }}{{ chosenGrok.length ? chosenGrok
                   .map(
                     (k) =>
                       ({
-                        default: "默认 AI",
-                        explain: "本机分析",
-                        ticket_review: "工单审核",
+                        default: tr('默认 AI'),
+                        explain: tr('本机分析'),
+                        ticket_review: tr('工单审核'),
                       })[k],
                   )
-                  .join("、")
-              : "开发、分析与审核"
-          }}
+                  .join("、") : tr('开发、分析与审核') }}
         </p>
       </div>
-      <span :class="grokReady ? 'wu-ok' : 'wu-muted'">{{
-        grokChecking ? "检查中" : grokReady ? "已安装" : "需检查安装"
-      }}</span>
+      <span :class="grokReady ? 'wu-ok' : 'wu-muted'">{{ grokChecking ? tr('检查中') : grokReady ? tr('已安装') : tr('需检查安装') }}</span>
       <label v-if="grokReady" class="wu-default"
         ><input
           type="checkbox"
-          aria-label="将本机 Grok 设为默认 AI"
+          :aria-label="tr('将本机 Grok 设为默认 AI')"
           :checked="chosenGrok.includes('default')"
           :disabled="busy || !saved.default || changes.default === 'unknown' || chosenGrok.includes('default')"
           @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose('default', 'grok')"
-        />设为默认</label
+        />{{ tr('设为默认') }}</label
       >
-      <button class="wu-link" @click="open('tool')">管理</button>
+      <button class="wu-link" @click="open('tool')">{{ tr('管理') }}</button>
     </div>
     <div class="wu-row">
       <Terminal />
       <div class="wu-grow">
         <b>CodeBuddy</b>
         <p>
-          {{ describe(codebuddy) }}。{{
-            chosenCodebuddy.length
-              ? chosenCodebuddy
+          {{ displayMessage(describe(codebuddy)) }}{{ language() === 'en-US' ? '. ' : '。' }}{{ chosenCodebuddy.length ? chosenCodebuddy
                   .map(
                     (k) =>
                       ({
-                        default: "默认 AI",
-                        explain: "本机分析",
-                        ticket_review: "工单审核",
+                        default: tr('默认 AI'),
+                        explain: tr('本机分析'),
+                        ticket_review: tr('工单审核'),
                       })[k],
                   )
-                  .join("、")
-              : "开发、分析与审核"
-          }}
+                  .join("、") : tr('开发、分析与审核') }}
         </p>
       </div>
-      <span :class="codebuddyReady ? 'wu-ok' : 'wu-muted'">{{
-        codebuddyChecking ? "检查中" : codebuddyReady ? "已安装" : "需检查安装"
-      }}</span>
+      <span :class="codebuddyReady ? 'wu-ok' : 'wu-muted'">{{ codebuddyChecking ? tr('检查中') : codebuddyReady ? tr('已安装') : tr('需检查安装') }}</span>
       <label v-if="codebuddyReady" class="wu-default"
         ><input
           type="checkbox"
-          aria-label="将本机 CodeBuddy 设为默认 AI"
+          :aria-label="tr('将本机 CodeBuddy 设为默认 AI')"
           :checked="chosenCodebuddy.includes('default')"
           :disabled="busy || !saved.default || changes.default === 'unknown' || chosenCodebuddy.includes('default')"
           @change="($event.target as HTMLInputElement).checked = !($event.target as HTMLInputElement).checked; choose('default', 'codebuddy')"
-        />设为默认</label
+        />{{ tr('设为默认') }}</label
       >
-      <button class="wu-link" @click="open('tool')">管理</button>
+      <button class="wu-link" @click="open('tool')">{{ tr('管理') }}</button>
     </div>
     <div
       class="wu-row"
@@ -770,32 +730,30 @@ async function choose(p: Use, source: string) {
       <div class="wu-grow">
         <b>{{ m.model }}</b>
         <p>
-          {{ m.endpoint }} · {{ supportsReview(m) ? "分析与审核" : "仅分析" }}
+          {{ m.endpoint }} · {{ supportsReview(m) ? tr('分析与审核') : tr('仅分析') }}
         </p>
       </div>
-      <span class="wu-muted">{{ active(m) ? "已配置" : "已保存" }}</span>
+      <span class="wu-muted">{{ active(m) ? tr('已配置') : tr('已保存') }}</span>
       <button
         v-if="active(m)"
         class="wu-link"
         @click="open('model', active(m))"
-      >
-        管理
-      </button>
+      >{{ tr(' 管理 ') }}</button>
       <button v-else class="wu-link" :disabled="busy || !!removing || !!removalFailed" @click="remove(m)">
-        {{ removing && same(removing, m) ? "正在移除…" : "移除" }}
+        {{ removing && same(removing, m) ? tr('正在移除…') : tr('移除') }}
       </button>
       <Feedback v-if="removalFailed && same(removalFailed, m)" class="removal-error"
-        tone="warning" title="移除结果尚未确认，请重新读取模型列表。" reveal>
-        <button :disabled="busy" @click="read()">重新读取</button>
+        tone="warning" :title="tr('移除结果尚未确认，请重新读取模型列表。')" reveal>
+        <button :disabled="busy" @click="read()">{{ tr('重新读取') }}</button>
       </Feedback>
     </div>
     <div class="wu-row">
       <Terminal />
       <div class="wu-grow">
-        <b>本机工具检查</b>
-        <p>DSH、AGY 等 · 检查安装或选择其他程序</p>
+        <b>{{ tr('本机工具检查') }}</b>
+        <p>{{ tr('DSH、AGY 等 · 检查安装或选择其他程序') }}</p>
       </div>
-      <button class="wu-link" @click="open('tool')">管理</button>
+      <button class="wu-link" @click="open('tool')">{{ tr('管理') }}</button>
     </div>
   </div>
   <dialog
@@ -808,20 +766,14 @@ async function choose(p: Use, source: string) {
     <header>
       <div class="wu-dialog-heading">
         <h2 id="ai-dialog-title">
-          {{
-            mode === "tool"
-              ? "命令行工具"
-              : mode === "model"
-                ? "配置模型"
-                : "添加 AI"
-          }}
+          {{ mode === "tool" ? tr('命令行工具') : mode === "model" ? tr('配置模型') : tr('添加 AI') }}
         </h2>
-        <p v-if="mode === 'model'">选择用于分析与审核的服务和模型。</p>
+        <p v-if="mode === 'model'">{{ tr('选择用于分析与审核的服务和模型。') }}</p>
       </div>
       <button
         class="wu-dialog-close"
         type="button"
-        aria-label="关闭"
+        :aria-label="tr('关闭')"
         @click="dialog?.close()"
       >
         <X aria-hidden="true" />
@@ -830,55 +782,37 @@ async function choose(p: Use, source: string) {
     <template v-if="mode === 'add'">
       <div class="wu-row">
         <Terminal />
-        <div>
-          命令行工具
-          <p>Codex、DSH、Antigravity、Grok、CodeBuddy 等开发工具</p>
+        <div>{{ tr(' 命令行工具 ') }}<p>{{ tr('Codex、DSH、Antigravity、Grok、CodeBuddy 等开发工具') }}</p>
         </div>
-        <button class="outline" @click="open('tool')">选择工具</button>
+        <button class="outline" @click="open('tool')">{{ tr('选择工具') }}</button>
       </div>
       <div class="wu-row">
         <Layers />
-        <div>
-          本机模型或兼容服务
-          <p>Ollama、llama.cpp、OpenAI 兼容接口</p>
+        <div>{{ tr(' 本机模型或兼容服务 ') }}<p>{{ tr('Ollama、llama.cpp、OpenAI 兼容接口') }}</p>
         </div>
-        <button class="primary" @click="open('model')">配置模型</button>
+        <button class="primary" @click="open('model')">{{ tr('配置模型') }}</button>
       </div></template
     >
     <template v-if="mode === 'tool'">
       <div class="wu-row">
         <Terminal />
         <div class="wu-grow">
-          <b>本机 Codex</b>
+          <b>{{ tr('本机 Codex') }}</b>
           <p>
-            {{
-              checking
-                ? "正在检查…"
-                : codexReady
-                  ? "已核验安装和登录状态"
-                  : "请检查受支持的 Codex 版本，并在本机登录。"
-            }}
+            {{ checking ? tr('正在检查…') : codexReady ? tr('已核验安装和登录状态') : tr('请检查受支持的 Codex 版本，并在本机登录。') }}
           </p>
         </div>
-        <button class="outline" @click="checkCodex" :disabled="checking">
-          重新检查
-        </button>
+        <button class="outline" @click="checkCodex" :disabled="checking">{{ tr(' 重新检查 ') }}</button>
       </div>
-      <p>
-        使用 Codex 时，所选用途的内容会通过本机命令行发送给
-        OpenAI，可能消耗账号额度。跟随默认的用途也会一起切换。
-      </p>
+      <p>{{ tr(' 使用 Codex 时，所选用途的内容会通过本机命令行发送给 OpenAI，可能消耗账号额度。跟随默认的用途也会一起切换。 ') }}</p>
       <label class="wu-row" v-for="k in uses" :key="k">
         <input
           type="checkbox"
-          :aria-label="
-            'Codex · ' +
-            {
-              default: '默认 AI',
-              explain: '本机分析',
-              ticket_review: '工单审核',
-            }[k]
-          "
+          :aria-label="'Codex · ' + {
+              default: tr('默认 AI'),
+              explain: tr('本机分析'),
+              ticket_review: tr('工单审核'),
+            }[k]"
           :checked="chosen.includes(k)"
           :disabled="
             busy ||
@@ -890,45 +824,31 @@ async function choose(p: Use, source: string) {
         />
         <span class="wu-grow">{{
           {
-            default: "设为默认 AI",
-            explain: "单独用于本机分析",
-            ticket_review: "单独用于工单审核",
+            default: tr('设为默认 AI'),
+            explain: tr('单独用于本机分析'),
+            ticket_review: tr('单独用于工单审核'),
           }[k]
         }}</span><small>{{ name(k) }}</small>
       </label>
       <div class="wu-row">
         <Terminal />
         <div class="wu-grow">
-          <b>本机 DeepSeek Harness</b>
+          <b>{{ tr('本机 DeepSeek Harness') }}</b>
           <p>
-            {{
-              dshChecking
-                ? "正在检查…"
-                : dshReady
-                  ? "已核验安装 · 首次调用时验证账号"
-                  : "请检查受支持的 DeepSeek Harness 版本。"
-            }}
+            {{ dshChecking ? tr('正在检查…') : dshReady ? tr('已核验安装 · 首次调用时验证账号') : tr('请检查受支持的 DeepSeek Harness 版本。') }}
           </p>
         </div>
-        <button class="outline" @click="checkDsh" :disabled="dshChecking">
-          重新检查
-        </button>
+        <button class="outline" @click="checkDsh" :disabled="dshChecking">{{ tr(' 重新检查 ') }}</button>
       </div>
-      <p>
-        使用本机登录账号调用 deepseek-flash，内容会发送给
-        DeepSeek，可能消耗额度。登录失效时需重新登录，不会自动切换 API Key。
-      </p>
+      <p>{{ tr(' 使用本机登录账号调用 deepseek-flash，内容会发送给 DeepSeek，可能消耗额度。登录失效时需重新登录，不会自动切换 API Key。 ') }}</p>
       <label class="wu-row" v-for="k in uses" :key="'dsh-' + k">
         <input
           type="checkbox"
-          :aria-label="
-            'DeepSeek Harness · ' +
-            {
-              default: '默认 AI',
-              explain: '本机分析',
-              ticket_review: '工单审核',
-            }[k]
-          "
+          :aria-label="'DeepSeek Harness · ' + {
+              default: tr('默认 AI'),
+              explain: tr('本机分析'),
+              ticket_review: tr('工单审核'),
+            }[k]"
           :checked="chosenDsh.includes(k)"
           :disabled="
             busy ||
@@ -940,45 +860,31 @@ async function choose(p: Use, source: string) {
         />
         <span class="wu-grow">{{
           {
-            default: "设为默认 AI",
-            explain: "单独用于本机分析",
-            ticket_review: "单独用于工单审核",
+            default: tr('设为默认 AI'),
+            explain: tr('单独用于本机分析'),
+            ticket_review: tr('单独用于工单审核'),
           }[k]
         }}</span><small>{{ name(k) }}</small>
       </label>
       <div class="wu-row">
         <Terminal />
         <div class="wu-grow">
-          <b>本机 Antigravity</b>
+          <b>{{ tr('本机 Antigravity') }}</b>
           <p>
-            {{
-              agyChecking
-                ? "正在检查…"
-                : agyReady
-                  ? "已核验安装 · 首次调用时验证账号"
-                  : "请检查受支持的 Antigravity 版本。"
-            }}
+            {{ agyChecking ? tr('正在检查…') : agyReady ? tr('已核验安装 · 首次调用时验证账号') : tr('请检查受支持的 Antigravity 版本。') }}
           </p>
         </div>
-        <button class="outline" @click="checkAgy" :disabled="agyChecking">
-          重新检查
-        </button>
+        <button class="outline" @click="checkAgy" :disabled="agyChecking">{{ tr(' 重新检查 ') }}</button>
       </div>
-      <p>
-        使用本机登录账号和 Antigravity 命令行默认模型，内容会发送给
-        Google，可能消耗额度。
-      </p>
+      <p>{{ tr(' 使用本机登录账号和 Antigravity 命令行默认模型，内容会发送给 Google，可能消耗额度。 ') }}</p>
       <label class="wu-row" v-for="k in uses" :key="'agy-' + k">
         <input
           type="checkbox"
-          :aria-label="
-            'Antigravity · ' +
-            {
-              default: '默认 AI',
-              explain: '本机分析',
-              ticket_review: '工单审核',
-            }[k]
-          "
+          :aria-label="'Antigravity · ' + {
+              default: tr('默认 AI'),
+              explain: tr('本机分析'),
+              ticket_review: tr('工单审核'),
+            }[k]"
           :checked="chosenAgy.includes(k)"
           :disabled="
             busy ||
@@ -990,45 +896,31 @@ async function choose(p: Use, source: string) {
         />
         <span class="wu-grow">{{
           {
-            default: "设为默认 AI",
-            explain: "单独用于本机分析",
-            ticket_review: "单独用于工单审核",
+            default: tr('设为默认 AI'),
+            explain: tr('单独用于本机分析'),
+            ticket_review: tr('单独用于工单审核'),
           }[k]
         }}</span><small>{{ name(k) }}</small>
       </label>
       <div class="wu-row">
         <Terminal />
         <div class="wu-grow">
-          <b>本机 Grok</b>
+          <b>{{ tr('本机 Grok') }}</b>
           <p>
-            {{
-              grokChecking
-                ? "正在检查…"
-                : grokReady
-                  ? "已核验安装 · 首次调用时验证账号"
-                  : "请检查受支持的 Grok 版本。"
-            }}
+            {{ grokChecking ? tr('正在检查…') : grokReady ? tr('已核验安装 · 首次调用时验证账号') : tr('请检查受支持的 Grok 版本。') }}
           </p>
         </div>
-        <button class="outline" @click="checkGrok" :disabled="grokChecking">
-          重新检查
-        </button>
+        <button class="outline" @click="checkGrok" :disabled="grokChecking">{{ tr(' 重新检查 ') }}</button>
       </div>
-      <p>
-        使用 Grok 时，所选用途的内容会通过本机命令行发送给
-        xAI，可能消耗账号额度。跟随默认的用途也会一起切换。
-      </p>
+      <p>{{ tr(' 使用 Grok 时，所选用途的内容会通过本机命令行发送给 xAI，可能消耗账号额度。跟随默认的用途也会一起切换。 ') }}</p>
       <label class="wu-row" v-for="k in uses" :key="'grok-' + k">
         <input
           type="checkbox"
-          :aria-label="
-            'Grok · ' +
-            {
-              default: '默认 AI',
-              explain: '本机分析',
-              ticket_review: '工单审核',
-            }[k]
-          "
+          :aria-label="'Grok · ' + {
+              default: tr('默认 AI'),
+              explain: tr('本机分析'),
+              ticket_review: tr('工单审核'),
+            }[k]"
           :checked="chosenGrok.includes(k)"
           :disabled="
             busy ||
@@ -1040,49 +932,35 @@ async function choose(p: Use, source: string) {
         />
         <span class="wu-grow">{{
           {
-            default: "设为默认 AI",
-            explain: "单独用于本机分析",
-            ticket_review: "单独用于工单审核",
+            default: tr('设为默认 AI'),
+            explain: tr('单独用于本机分析'),
+            ticket_review: tr('单独用于工单审核'),
           }[k]
         }}</span><small>{{ name(k) }}</small>
       </label>
       <div class="wu-row">
         <Terminal />
         <div class="wu-grow">
-          <b>本机 CodeBuddy</b>
+          <b>{{ tr('本机 CodeBuddy') }}</b>
           <p>
-            {{
-              codebuddyChecking
-                ? "正在检查…"
-                : codebuddyReady
-                  ? "已核验安装 · 首次调用时验证账号"
-                  : "请检查 CodeBuddy 命令行是否安装并登录。"
-            }}
+            {{ codebuddyChecking ? tr('正在检查…') : codebuddyReady ? tr('已核验安装 · 首次调用时验证账号') : tr('请检查 CodeBuddy 命令行是否安装并登录。') }}
           </p>
         </div>
         <button
           class="outline"
           @click="checkCodebuddy"
           :disabled="codebuddyChecking"
-        >
-          重新检查
-        </button>
+        >{{ tr(' 重新检查 ') }}</button>
       </div>
-      <p>
-        使用 CodeBuddy 时，所选用途的内容会通过本机命令行发送给
-        腾讯，可能消耗账号额度。跟随默认的用途也会一起切换。
-      </p>
+      <p>{{ tr(' 使用 CodeBuddy 时，所选用途的内容会通过本机命令行发送给 腾讯，可能消耗账号额度。跟随默认的用途也会一起切换。 ') }}</p>
       <label class="wu-row" v-for="k in uses" :key="'codebuddy-' + k">
         <input
           type="checkbox"
-          :aria-label="
-            'CodeBuddy · ' +
-            {
-              default: '默认 AI',
-              explain: '本机分析',
-              ticket_review: '工单审核',
-            }[k]
-          "
+          :aria-label="'CodeBuddy · ' + {
+              default: tr('默认 AI'),
+              explain: tr('本机分析'),
+              ticket_review: tr('工单审核'),
+            }[k]"
           :checked="chosenCodebuddy.includes(k)"
           :disabled="
             busy ||
@@ -1094,15 +972,15 @@ async function choose(p: Use, source: string) {
         />
         <span class="wu-grow">{{
           {
-            default: "设为默认 AI",
-            explain: "单独用于本机分析",
-            ticket_review: "单独用于工单审核",
+            default: tr('设为默认 AI'),
+            explain: tr('单独用于本机分析'),
+            ticket_review: tr('单独用于工单审核'),
           }[k]
         }}</span><small>{{ name(k) }}</small>
       </label>
-      <p v-if="message" role="status">{{ message }}</p>
+      <p v-if="message" role="status">{{ displayMessage(message) }}</p>
       <Feedback v-if="toolUse && changes[toolUse]" v-bind="feedback(toolUse)" class="tool-feedback" reveal>
-        <button v-if="changes[toolUse] === 'unknown'" :disabled="busy" @click="checkUse(toolUse)">重新读取</button>
+        <button v-if="changes[toolUse] === 'unknown'" :disabled="busy" @click="checkUse(toolUse)">{{ tr('重新读取') }}</button>
       </Feedback>
       <InstallCheck
     /></template>

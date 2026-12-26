@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, ref, shallowRef, onMounted, onUnmounted, watch } from "vue";
 import { Monitor, Server } from "@lucide/vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -78,7 +79,7 @@ const format = (v?: number | null) =>
         : percent(v);
 
 const clock = (at: number) =>
-  new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
+  new Date(at).toLocaleTimeString(language(), { hour12: false });
 const percent = (n?: number | null) =>
   n == null || !Number.isFinite(n) || n < 0 || n > 100
     ? "—"
@@ -410,10 +411,8 @@ function step(dir: number) {
   <div class="overview">
     <section v-if="latest" class="computer">
       <div class="line">
-        <strong><Monitor :size="19" />我的电脑</strong
-        ><small>{{
-          stale ? "采样已过期" : "更新于 " + clock(latest.at_ms)
-        }}</small>
+        <strong><Monitor :size="19" />{{ tr('我的电脑') }}</strong
+        ><small>{{ stale ? tr('采样已过期') : tr('更新于 {0}', clock(latest.at_ms)) }}</small>
       </div>
       <div class="meters">
         <button
@@ -422,18 +421,18 @@ function step(dir: number) {
           :aria-pressed="metric === k"
           @click="metric = k"
         >
-          <span>{{ labels[k] }}</span><b>{{ value(k) }}</b>
+          <span>{{ displayMessage(labels[k]) }}</span><b>{{ value(k) }}</b>
           <div class="track">
             <div :style="{ width: Math.min(100, usage(k) ?? 0) + '%' }" />
           </div>
-          <small>{{ detail(k) }}</small>
+          <small>{{ displayMessage(detail(k)) }}</small>
         </button>
       </div>
       <div v-if="host" class="server">
         <div class="line">
-          <strong><Server :size="18" />Hub 服务器</strong>
+          <strong><Server :size="18" />{{ tr('Hub 服务器') }}</strong>
           <span :class="['status', { ok: status === '资源正常' }]"
-            >{{ status }} {{ remote ? " · " + clock(remote.at) : "" }}</span
+            >{{ displayMessage(status) }} {{ remote ? " · " + clock(remote.at) : "" }}</span
           >
         </div>
         <template v-if="host">
@@ -444,32 +443,26 @@ function step(dir: number) {
               @click="metric = k"
               :aria-pressed="metric === k"
             >
-              {{ labels[k] }}
-              <b>{{
-                k === "temperature"
-                  ? remote.temperature == null
-                    ? "—"
-                    : Math.round(remote.temperature) + "°C"
-                  : percent(remote[k])
-              }}</b>
+              {{ displayMessage(labels[k]) }}
+              <b>{{ k === "temperature" ? remote.temperature == null ? "—" : Math.round(remote.temperature) + "°C" : percent(remote[k]) }}</b>
             </button>
-            <small>已运行 {{ uptime(remote.uptime) }}</small>
+            <small>{{ tr('已运行 {0}', displayMessage(uptime(remote.uptime))) }}</small>
           </div>
-          <p v-else>{{ hint }}</p>
+          <p v-else>{{ displayMessage(hint) }}</p>
         </template>
       </div>
     </section>
     <section class="chart">
       <div class="line">
-        <h2>{{ latest ? "历史趋势" : "本机历史" }}</h2>
-        <div class="group" aria-label="指标">
+        <h2>{{ latest ? tr('历史趋势') : tr('本机历史') }}</h2>
+        <div class="group" :aria-label="tr('指标')">
           <button
             v-for="k in keys"
             :key="k"
             :aria-pressed="metric === k"
             @click="metric = k"
           >
-            {{ labels[k] }}
+            {{ displayMessage(labels[k]) }}
           </button>
         </div>
         <div class="filters">
@@ -480,31 +473,26 @@ function step(dir: number) {
               :aria-pressed="n === hours"
               @click="hours = n"
             >
-              {{ n }} 小时
-            </button>
+              {{ tr('{0} 小时 ', n) }}</button>
           </div>
         </div>
       </div>
       <div class="legend">
         <div class="group">
           <span class="key" v-for="s in plots" :key="s.label"
-            ><i :style="{ background: s.color }" />{{ s.label }}</span
+            ><i :style="{ background: s.color }" />{{ displayMessage(s.label) }}</span
           >
         </div>
         <p class="tip">
-          {{ help[metric] }}
-          {{
-            metric === "disk" && availableDisk
-              ? "本机剩余 " + availableDisk
-              : ""
-          }}
+          {{ displayMessage(help[metric]) }}
+          {{ metric === "disk" && availableDisk ? tr('本机剩余 {0}', availableDisk) : "" }}
         </p>
       </div>
       <div
         class="plot"
         tabindex="0"
         role="img"
-        :aria-label="labels[metric] + ' 历史读数，左右方向键查看数值'"
+        :aria-label="tr('{0} 历史读数，左右方向键查看数值', displayMessage(labels[metric]))"
         @keydown.left.prevent="step(-1)"
         @keydown.right.prevent="step(1)"
         @keydown.esc="cursor = undefined"
@@ -550,13 +538,7 @@ function step(dir: number) {
               background: s.color,
             }"
         /></template>
-        <span class="emptyPlot" v-if="!plots.some((s) => s.path)">{{
-          !latest
-            ? "这段时间没有记录，开始监控后会自动保存"
-            : metric === "gpu"
-              ? "暂未获得 GPU 读数，可先查看内存"
-              : "等待有效采样"
-        }}</span>
+        <span class="emptyPlot" v-if="!plots.some((s) => s.path)">{{ !latest ? tr('这段时间没有记录，开始监控后会自动保存') : metric === "gpu" ? tr('暂未获得 GPU 读数，可先查看内存') : tr('等待有效采样') }}</span>
         <div
           class="marker"
           v-if="cursor != null"
@@ -565,7 +547,7 @@ function step(dir: number) {
           <div class="tooltip" :class="{ flip: cursor > 0.5 }">
             {{ clock(atCursor) }}
             <div v-for="s in plots" :key="s.label">
-              {{ s.label }}　{{ nearest(s.items) }}
+              {{ displayMessage(s.label) }}　{{ displayMessage(nearest(s.items)) }}
             </div>
           </div>
         </div>
@@ -576,15 +558,9 @@ function step(dir: number) {
         }}</span>
       </div>
       <p v-if="error || history?.save_error" role="alert">
-        {{
-          error
-            ? "历史暂时无法刷新。"
-            : "部分历史未能保存，请检查本机可用空间。"
-        }}
+        {{ error ? tr('历史暂时无法刷新。') : tr('部分历史未能保存，请检查本机可用空间。') }}
       </p>
-      <p v-else>
-        仅在本机保留最近 24 小时的读数。曲线断开表示监控暂停或缺少采样。
-      </p>
+      <p v-else>{{ tr(' 仅在本机保留最近 24 小时的读数。曲线断开表示监控暂停或缺少采样。 ') }}</p>
     </section>
   </div>
 </template>

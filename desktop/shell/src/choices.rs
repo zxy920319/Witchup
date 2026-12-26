@@ -56,7 +56,7 @@ pub async fn scan_disks(
         let tracked=extra.clone().unwrap_or_default();if let Some(ids)=extra.filter(|x|!x.is_empty()){
           let mut declined=false;
           let batch=saved::batch(&d.dir,&ids,hash,|name|{
-            declined=!visible(&window)||!cleanup::confirm_action(&window,&format!("本次允许扫描 {name}？\n{mode}"),windows_sys::w!("确认额外目录"));!declined
+            declined=!visible(&window)||!cleanup::confirm_action(&window,&format!("本次允许扫描 {name}？\n{mode}"),"确认额外目录");!declined
           });
           if declined{return Ok(false)}
           roots.extend(batch.map_err(|_|"额外目录重叠或已失效，请重新选择")?);
@@ -70,15 +70,15 @@ pub async fn scan_disks(
         let grant=Grant::combine(roots,minimum).map_err(|_|"请核对扫描范围，已选整盘时无需重复选择盘内目录")?;
         let grant=grant.quick().map_err(|_|"仅支持元数据扫描")?;
         let names=grant.ranges().join("\n");
-        if !visible(&window)||!cleanup::confirm_action(&window,&format!("合并扫描以下位置？\n{names}\n{mode}。查重下限 {minimum} MiB。跳过受保护位置和链接，不会修改文件。"),windows_sys::w!("确认磁盘扫描"))||!visible(&window){return Ok(false)}
+        if !visible(&window)||!cleanup::confirm_action(&window,&format!("合并扫描以下位置？\n{names}\n{mode}。查重下限 {minimum} MiB。跳过受保护位置和链接，不会修改文件。"),"确认磁盘扫描")||!visible(&window){return Ok(false)}
         let grant = if mft.unwrap_or(false) {
             if selection.len()!=1 || !full_inventory || grant.ranges().len()!=1 || !visible(&window){return Err("MFT 仅限单个本地磁盘".into())}
             if let (Some(pin),Some(cert))=(MFT_PIN,WORKER_CERT)
-                && cleanup::confirm_action(&window,&format!("本次允许读取 {} 盘无文件名的 USN 变更记录并复用本地索引吗？无法复用时，独立组件可请求管理员权限读取整卷 NTFS 文件名、编号、属性与大小，包括私密及无访问权目录的元数据。仅在本地保存普通权限允许的盘点结果和编号。拒绝或失败则使用普通快速盘点。",selection[0].0),windows_sys::w!("可选的 MFT 盘点")) {
+                && cleanup::confirm_action(&window,&format!("本次允许读取 {} 盘无文件名的 USN 变更记录并复用本地索引吗？无法复用时，独立组件可请求管理员权限读取整卷 NTFS 文件名、编号、属性与大小，包括私密及无访问权目录的元数据。仅在本地保存普通权限允许的盘点结果和编号。拒绝或失败则使用普通快速盘点。",selection[0].0),"可选的 MFT 盘点") {
                 grant.allow_mft(pin,cert).map_err(|_|"MFT 范围无效")?
             } else {grant}
         } else if full_inventory && grant.ranges().len() == 1 && visible(&window)
-            && cleanup::confirm_action(&window,"本次允许读取所在卷的无文件名 USN 变更记录吗？记录包含所选目录以外的文件和父目录编号。仅保存授权范围内的索引和编号。拒绝则按原范围完整盘点。",windows_sys::w!("可选的 NTFS 增量盘点")) {
+            && cleanup::confirm_action(&window,"本次允许读取所在卷的无文件名 USN 变更记录吗？记录包含所选目录以外的文件和父目录编号。仅保存授权范围内的索引和编号。拒绝则按原范围完整盘点。","可选的 NTFS 增量盘点") {
             grant.allow_journal()
         } else { grant };
         if !visible(&window) {return Ok(false)}
@@ -169,7 +169,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
                     "以明文 JSON 保存 {} 条路径，可能包含用户名。请保存在可信位置。不会导出扫描记录、文件、巡检或授权。",
                     paths.len()
                 ),
-                windows_sys::w!("导出常用目录"),
+                "导出常用目录",
             ) {
                 return Err("已取消导出".into());
             }
@@ -217,7 +217,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
                         paths.len(),
                         paths.join("\n")
                     ),
-                    windows_sys::w!("导入常用目录"),
+                    "导入常用目录",
                 )
                 || !visible(w)
             {
@@ -234,7 +234,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
         }
         Action::Add => {
             let Some(path) = rfd::FileDialog::new().set_parent(w)
-                .set_title("选择常用扫描目录")
+                .set_title(crate::language::text("选择常用扫描目录"))
                 .pick_folder()
             else {
                 return list();
@@ -248,7 +248,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
                 &format!(
                     "为当前 Windows 用户保存以下目录？仅保存选择，不自动扫描。手动扫描需逐次确认，定时扫描须另行授权。\n{name}"
                 ),
-                windows_sys::w!("保存扫描目录"),
+                "保存扫描目录",
             ) && visible(w)
             {
                 saved::remember(&d.dir, &path)
@@ -266,7 +266,7 @@ fn edit(d: &Desktop, w: &tauri::WebviewWindow, action: Action) -> Result<Vec<Cho
                     "从常用扫描范围移除这个目录？关联巡检将停用，项目观察可能需要重新绑定，涉及此目录的扫描将停止，本批模型列表可能失效。磁盘文件、历史记录和项目登记会保留。\n{}",
                     item.label.as_deref().unwrap_or("不可解密的目录记录")
                 ),
-                windows_sys::w!("移除扫描目录"),
+                "移除扫描目录",
             ) && visible(w)
             {
                 saved::forget(&d.dir, id).map_err(|_| "未能保存移除操作，请重试")?;
@@ -488,7 +488,7 @@ pub async fn agent_usage(
     let d = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move||{
         let live=||cleanup::check(&window,&d);
-        if !live()||!cleanup::confirm_action(&window,"仅本次统计用户主目录内已知 AI 工具的会话、技能、插件、工作树、日志、缓存和 MCP 配置文件数量与大小？只查看目录项，不读取正文或凭据，不保存明细。",windows_sys::w!("AI 工具目录 · 只读")) || !live(){return Ok(None)}
+        if !live()||!cleanup::confirm_action(&window,"仅本次统计用户主目录内已知 AI 工具的会话、技能、插件、工作树、日志、缓存和 MCP 配置文件数量与大小？只查看目录项，不读取正文或凭据，不保存明细。","AI 工具目录 · 只读") || !live(){return Ok(None)}
         let usage=wumode_core::agent_usage(&d.dir,live).map_err(|_|())?;
         if !live(){return Err(())}
         let data=serde_json::json!(usage);
@@ -516,7 +516,7 @@ pub async fn group_detail(
         let group=catalog.groups.get(position).ok_or("已失效")?;
         let value=if git{
             if group.marker!="Git 仓库" || !cleanup::check(&window,&d){return Err("仓库不可用".into())}
-            if !cleanup::confirm_action(&window,&format!("只读查看该仓库的本地分支与工作树登记？不运行 Git，不读取工作区内容，不联网。\n{}",group.path),windows_sys::w!("查看 Git 登记")){return Err("已取消".into())}
+            if !cleanup::confirm_action(&window,&format!("只读查看该仓库的本地分支与工作树登记？不运行 Git，不读取工作区内容，不联网。\n{}",group.path),"查看 Git 登记"){return Err("已取消".into())}
             let rows=wumode_core::review::registrations(std::path::Path::new(&group.path)).map_err(|_|"无法读取本地 Git 登记")?;
             let summaries=rows.iter().map(|(path,branch,locked)|serde_json::json!({
                 "Git 工作树":std::path::Path::new(path).file_name().and_then(|v|v.to_str()),

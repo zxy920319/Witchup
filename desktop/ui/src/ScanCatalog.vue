@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import Feedback from "./Feedback.vue";
 import AskIcon from "./AskIcon.vue";
 import SpaceDetails from "./SpaceDetails.vue";
@@ -296,7 +297,7 @@ const metrics = computed(() => {
     rows.map((g) => g.path.split("\\").slice(0, -1).join("\\")),
   ).size;
   const common = {
-    文件数: sum("files").toLocaleString(),
+    文件数: sum("files").toLocaleString(language()),
     逻辑大小: props.size(sum("bytes")),
   };
   switch (tab.value) {
@@ -326,7 +327,7 @@ const metrics = computed(() => {
     case "folders":
       return {
         目录分组: rows.length,
-        "小于 64 KiB": sum("small").toLocaleString(),
+        "小于 64 KiB": sum("small").toLocaleString(language()),
         ...common,
       };
     case "cache":
@@ -365,31 +366,20 @@ async function use(indices: number[], save: boolean) {
   <dialog ref="popup" aria-labelledby="drill-title" class="inv-dialog drill" @close="info = undefined">
     <template v-if="info">
       <div class="inv-bar">
-        <h2 id="drill-title">{{ info.git ? "本地 Git 登记" : "文件明细" }}</h2>
-        <button class="outline" @click="popup?.close()">关闭</button>
+        <h2 id="drill-title">{{ info.git ? tr('本地 Git 登记') : tr('文件明细') }}</h2>
+        <button class="outline" @click="popup?.close()">{{ tr('关闭') }}</button>
       </div>
       <p>{{ all[info.index]?.path }}</p>
       <p class="notice">
-        {{
-          info.git
-            ? "此处显示当前磁盘上的登记，不代表历史状态，最多显示 256 个关联工作树。未检查本地修改、合并状态或是否仍在使用。"
-            : "按扫描时的逻辑大小排列，标记为候选的文件仍需核对。"
-        }}
+        {{ info.git ? tr('此处显示当前磁盘上的登记，不代表历史状态，最多显示 256 个关联工作树。未检查本地修改、合并状态或是否仍在使用。') : tr('按扫描时的逻辑大小排列，标记为候选的文件仍需核对。') }}
       </p>
-      <p v-if="!info.items.length">没有可用明细。</p>
+      <p v-if="!info.items.length">{{ tr('没有可用明细。') }}</p>
       <div
         class="entry"
         v-for="([path, value, kind], i) in info.items.slice(0, 40)"
         :key="i"
       >
-        <b>{{
-          info.git
-            ? (i ? "关联工作树" : "主工作目录") +
-              " · " +
-              value +
-              (kind ? " · 已锁定" : "")
-            : kind + " · " + size(Number(value))
-        }}</b>
+        <b>{{ info.git ? (i ? tr('关联工作树') : tr('主工作目录')) + " · " + value + (kind ? tr(' · 已锁定') : "") : displayMessage(kind) + " · " + size(Number(value)) }}</b>
         <small>{{ path }}</small>
         <AskIcon
           v-if="!store.archived"
@@ -410,57 +400,48 @@ async function use(indices: number[], save: boolean) {
         <button
           :disabled="!info.offset || busy"
           @click="inspect(info.index, false, info.offset - 40)"
-        >
-          上一页</button
-        >第 {{ 1 + info.offset / 40 }} 页<button
+        >{{ tr(' 上一页') }}</button
+        >{{ tr('第 ') }}{{ 1 + info.offset / 40 }}{{ tr(' 页') }}<button
           :disabled="info.items.length <= 40 || busy"
           @click="inspect(info.index, false, info.offset + 40)"
-        >
-          下一页
-        </button>
+        >{{ tr(' 下一页 ') }}</button>
       </footer>
     </template>
   </dialog>
   <details v-if="issue || problems.length" class="picked scan-warning">
-    <summary>{{issue || "部分位置无法读取"}} · 查看详情</summary>
-    <p v-if="store.history.some(row=>row.status==='complete')">已保留上次完整基线</p>
-    <small v-if="problems.length">以下列出 {{problems.length}} 个位置。</small>
+    <summary>{{ tr('{0} · 查看详情', issue || tr('部分位置无法读取')) }}</summary>
+    <p v-if="store.history.some(row=>row.status==='complete')">{{ tr('已保留上次完整基线') }}</p>
+    <small v-if="problems.length">{{ tr('以下列出 {0} 个位置。', problems.length) }}</small>
     <div v-for="{path,reason,i} in problems" :key="path">
-      <b>{{ reason }}</b><small>{{ path }}</small
+      <b>{{ displayMessage(reason) }}</b><small>{{ path }}</small
       ><button
         v-if="!store.archived"
         class="inv-link"
         :disabled="busy || store.busy"
         @click="retryLocation(i)"
-      >
-        重扫所在目录
-      </button>
+      >{{ tr(' 重扫所在目录 ') }}</button>
     </div>
-    <button class="outline" v-if="!store.archived" @click="emit('scope')">
-      选择需要重新扫描的文件夹
-    </button>
+    <button class="outline" v-if="!store.archived" @click="emit('scope')">{{ tr(' 选择需要重新扫描的文件夹 ') }}</button>
   </details>
   <div class="inv-bar" v-if="focusPath && (tab!=='map' || store.mapDirs.length>1)">
     <b style="overflow-wrap: anywhere"
-      >{{
-        tab === "docker" ? "Docker 为本机实时数据，已保留目录" : "当前范围"
-      }}
+      >{{ tab === "docker" ? tr('Docker 为本机实时数据，已保留目录') : tr('当前范围') }}
       · {{ focusPath }}</b
-    ><button class="inv-link" @click="store.mapDirs = []">清除目录筛选</button>
+    ><button class="inv-link" @click="store.mapDirs = []">{{ tr('清除目录筛选') }}</button>
   </div>
-  <nav class="catalog" aria-label="扫描结果分类">
+  <nav class="catalog" :aria-label="tr('扫描结果分类')">
     <button
       v-for="(label, key) in labels"
       :key="key"
       :aria-pressed="tab === key"
       @click="tab = key"
     >
-      {{ label }}
+      {{ displayMessage(label) }}
     </button>
   </nav>
-  <p v-if="loading && tab!=='map'" role="status">正在根据扫描记录归纳常用目录…</p>
+  <p v-if="loading && tab!=='map'" role="status">{{ tr('正在根据扫描记录归纳常用目录…') }}</p>
   <Feedback class="catalog-result" v-if="msg" :tone="catalog ? 'info' : 'warning'" :title="msg">
-    <button v-if="!catalog" :disabled="loading" @click="load">重试</button>
+    <button v-if="!catalog" :disabled="loading" @click="load">{{ tr('重试') }}</button>
   </Feedback>
   <SpaceDetails
     v-if="analysis"
@@ -487,9 +468,7 @@ async function use(indices: number[], save: boolean) {
     :auto="autoDocker"
   />
   <template v-if="tab === 'docker' && !store.archived"></template>
-  <p v-else-if="tab === 'docker'">
-    历史文件快照不包含实时 Docker 状态。请返回最新结果读取。
-  </p>
+  <p v-else-if="tab === 'docker'">{{ tr(' 历史文件快照不包含实时 Docker 状态。请返回最新结果读取。 ') }}</p>
   <template v-else-if="tab !== 'map'">
     <section
       class="live-agent"
@@ -498,32 +477,26 @@ async function use(indices: number[], save: boolean) {
       "
     >
       <div class="inv-bar">
-        <b>本机 AI 工具 · 用户目录</b
+        <b>{{ tr('本机 AI 工具 · 用户目录') }}</b
         ><button class="outline" :disabled="busy" @click="measure">
-          {{ usage ? "刷新统计" : "只读统计使用量" }}
+          {{ usage ? tr('刷新统计') : tr('只读统计使用量') }}
         </button>
       </div>
       <small
-        >另行统计用户主目录内的常见数据位置，跳过链接和受保护路径。会话、技能、插件和
-        MCP 按文件标记计数，不读取内容。</small
+        >{{ tr('另行统计用户主目录内的常见数据位置，跳过链接和受保护路径。会话、技能、插件和 MCP 按文件标记计数，不读取内容。') }}</small
       >
-      <p v-if="usage && !usage.length">未发现可统计的用户目录。</p>
-      <p v-if="usage?.length">
-        共 {{ usage.length }} 个工具目录 · 会话候选
-        {{ usage.reduce((n, u) => n + u.sessions, 0) }} 个 · 占用
-        {{ size(usage.reduce((n, u) => n + u.bytes, 0)) }}
-        <span v-if="usage.some((u) => u.incomplete)">（部分统计）</span>
+      <p v-if="usage && !usage.length">{{ tr('未发现可统计的用户目录。') }}</p>
+      <p v-if="usage?.length">{{ tr(' 共 ') }}{{ usage.length }}{{ tr(' 个工具目录 · 会话候选 ') }}{{ usage.reduce((n, u) => n + u.sessions, 0) }}{{ tr(' 个 · 占用 ') }}{{ size(usage.reduce((n, u) => n + u.bytes, 0)) }}
+        <span v-if="usage.some((u) => u.incomplete)">{{ tr('（部分统计）') }}</span>
       </p>
       <div v-for="u in usage" :key="u.name" class="entry">
         <AskIcon @click="analyze(':agent:' + u.name, u.name)" />
         <b
           >{{ u.name }} · {{ size(u.bytes) }}
-          {{ u.incomplete ? " · 部分统计" : "" }}</b
+          {{ u.incomplete ? tr(' · 部分统计') : "" }}</b
         >
         <small
-          >{{ u.files.toLocaleString() }} 个文件 · 会话候选 {{ u.sessions }} ·
-          技能说明 {{ u.skills }} · 插件清单 {{ u.plugins }} · MCP 配置
-          {{ u.configs }}</small
+          >{{ tr('{0} 个文件 · 会话候选 {1} · 技能说明 {2} · 插件清单 {3} · MCP 配置 {4}', u.files.toLocaleString(language()), u.sessions, u.skills, u.plugins, u.configs) }}</small
         >
       </div>
     </section>
@@ -534,9 +507,7 @@ async function use(indices: number[], save: boolean) {
       :size="size"
       @locate="use([$event], false)"
     />
-    <h2 v-if="tab === 'cache'" style="margin-top: 24px">
-      扫描发现的缓存和依赖位置
-    </h2>
+    <h2 v-if="tab === 'cache'" style="margin-top: 24px">{{ tr(' 扫描发现的缓存和依赖位置 ') }}</h2>
     <div class="tools">
       <button
         v-if="tab === 'models'"
@@ -545,9 +516,7 @@ async function use(indices: number[], save: boolean) {
           tab = 'map';
           emit('models', false);
         "
-      >
-        查看模型文件
-      </button>
+      >{{ tr(' 查看模型文件 ') }}</button>
       <button
         v-if="!store.archived && tab === 'agents'"
         class="outline"
@@ -555,65 +524,49 @@ async function use(indices: number[], save: boolean) {
           store.cleanDraft.wanted = ['ai'];
           emit('quick');
         "
-      >
-        检查 AI 遗留文件
-      </button>
+      >{{ tr(' 检查 AI 遗留文件 ') }}</button>
       <select
         v-if="tab === 'projects'"
         v-model="projectType"
-        aria-label="项目类型"
+        :aria-label="tr('项目类型')"
       >
-        <option value="all">全部项目位置</option>
-        <option>Git 仓库</option>
-        <option>Git 工作树或子模块</option>
-        <option value="项目标记">其他项目候选</option>
+        <option value="all">{{ tr('全部项目位置') }}</option>
+        <option value="Git 仓库">{{ tr('Git 仓库') }}</option>
+        <option value="Git 工作树或子模块">{{ tr('Git 工作树或子模块') }}</option>
+        <option value="项目标记">{{ tr('其他项目候选') }}</option>
       </select>
       <label class="search"
         ><Search /><input
           type="search"
           v-model="query"
-          placeholder="搜索名称或目录" /></label
+          :placeholder="tr('搜索名称或目录')" /></label
       ><button
         v-if="query"
         class="inv-link"
-        aria-label="清除搜索"
+        :aria-label="tr('清除搜索')"
         @click="query = ''"
-      >
-        清除
-      </button>
+      >{{ tr(' 清除 ') }}</button>
       <button
         v-if="!store.archived"
         class="primary"
         :disabled="!picked.length || busy"
         @click="use(picked, true)"
-      >
-        加入常用范围（{{ picked.length }}）
-      </button>
+      >{{ tr(' 加入常用范围（{0}） ', picked.length) }}</button>
     </div>
     <details v-if="picked.length" class="picked">
-      <summary>已选 {{ picked.length }} 个目录（包含其他分类）</summary>
+      <summary>{{ tr('已选 {0} 个目录（包含其他分类）', picked.length) }}</summary>
       <div v-for="i in picked" :key="i">
         {{ all[i]?.path }}
-        <button class="outline" @click="picked = picked.filter((n) => n !== i)">
-          取消选择
-        </button>
+        <button class="outline" @click="picked = picked.filter((n) => n !== i)">{{ tr(' 取消选择 ') }}</button>
       </div>
-      <button @click="picked = []">清空选择</button>
+      <button @click="picked = []">{{ tr('清空选择') }}</button>
     </details>
-    <p class="notice" v-if="tab === 'projects'">
-      按项目清单和 Git 入口归纳。只识别 .git
-      的类型，工作树归属和合并状态需另行核实。
-    </p>
+    <p class="notice" v-if="tab === 'projects'">{{ tr(' 按项目清单和 Git 入口归纳。只识别 .git 的类型，工作树归属和合并状态需另行核实。 ') }}</p>
     <p
       class="notice"
       v-if="['agents', 'skills', 'plugins', 'mcp'].includes(tab)"
-    >
-      仅统计本次可见的目录和配置文件。私密 Agent
-      目录、会话正文、凭据均不读取。未发现不代表未安装。
-    </p>
-    <p v-if="catalog?.omitted" role="alert">
-      分类数量超限，部分路径未汇总。请缩小范围后重扫。
-    </p>
+    >{{ tr(' 仅统计本次可见的目录和配置文件。私密 Agent 目录、会话正文、凭据均不读取。未发现不代表未安装。 ') }}</p>
+    <p v-if="catalog?.omitted" role="alert">{{ tr(' 分类数量超限，部分路径未汇总。请缩小范围后重扫。 ') }}</p>
     <section v-if="catalog" class="summary">
       <div v-for="(value, key, index) in metrics" :key="key">
         <span class="measure"
@@ -625,9 +578,7 @@ async function use(indices: number[], save: boolean) {
         ><strong>{{ value }}</strong>
       </div>
     </section>
-    <p v-if="catalog && !shown.length">
-      当前范围没有匹配项。请核对搜索词或扫描范围。
-    </p>
+    <p v-if="catalog && !shown.length">{{ tr(' 当前范围没有匹配项。请核对搜索词或扫描范围。 ') }}</p>
     <section v-if="shown.length" class="catalog-list">
       <div
         class="group"
@@ -648,27 +599,19 @@ async function use(indices: number[], save: boolean) {
           /><i class="inv-symbol"
             ><FolderGit2 v-if="r.kind === 'projects'" /><FileText v-else /></i
           ><span class="catalog-identity" :title="r.path"
-            ><b>{{
-              r.path.split("\\").filter(Boolean).pop() || "扫描根目录"
-            }}</b>
-            <small class="catalog-path">{{ r.path || "扫描根目录" }}</small>
+            ><b>{{ r.path.split("\\").filter(Boolean).pop() || tr('扫描根目录') }}</b>
+            <small class="catalog-path">{{ r.path || tr('扫描根目录') }}</small>
             <small
               >{{ r.marker }}
-              {{
-                r.marker.includes("受保护")
-                  ? ""
-                  : " · " + r.files.toLocaleString() + " 个文件"
-              }}</small
+              {{ r.marker.includes("受保护") ? "" : tr(' · {0} 个文件', r.files.toLocaleString(language())) }}</small
             ></span
           ></label
         >
-        <strong>{{
-          r.marker.includes("受保护") ? "未读取" : size(r.bytes)
-        }}</strong>
+        <strong>{{ r.marker.includes("受保护") ? tr('未读取') : size(r.bytes) }}</strong>
         <div class="result-actions">
           <button
-            title="检查项目遗留"
-            aria-label="检查项目遗留"
+            :title="tr('检查项目遗留')"
+            :aria-label="tr('检查项目遗留')"
             v-if="!store.archived && r.kind === 'projects'"
             @click="
               store.quickProject = { id, index: r.index, path: r.path };
@@ -684,8 +627,8 @@ async function use(indices: number[], save: boolean) {
           <button
             v-if="r.marker === 'Git 仓库'"
             :disabled="busy"
-            :title="store.archived ? '查看当前登记' : '分支与工作树'"
-            :aria-label="store.archived ? '查看当前登记' : '分支与工作树'"
+            :title="store.archived ? tr('查看当前登记') : tr('分支与工作树')"
+            :aria-label="store.archived ? tr('查看当前登记') : tr('分支与工作树')"
             @click="inspect(r.index, true)"
           >
             <GitBranch />
@@ -693,8 +636,8 @@ async function use(indices: number[], save: boolean) {
           <button
             v-if="!r.marker.includes('受保护') && r.files"
             :disabled="busy"
-            title="文件明细"
-            aria-label="文件明细"
+            :title="tr('文件明细')"
+            :aria-label="tr('文件明细')"
             @click="inspect(r.index)"
           >
             <List />
@@ -702,8 +645,8 @@ async function use(indices: number[], save: boolean) {
           <button
             v-if="!r.marker.includes('受保护')"
             :disabled="busy"
-            title="打开文件夹"
-            aria-label="打开文件夹"
+            :title="tr('打开文件夹')"
+            :aria-label="tr('打开文件夹')"
             @click="use([r.index], false)"
           >
             <FolderOpen />
@@ -715,11 +658,9 @@ async function use(indices: number[], save: boolean) {
         </div>
       </div>
       <footer v-if="shown.length > 40">
-        <button :disabled="!page" @click="page--">上一页</button
+        <button :disabled="!page" @click="page--">{{ tr('上一页') }}</button
         >{{ page + 1 }} / {{ Math.ceil(shown.length / 40)
-        }}<button :disabled="(page + 1) * 40 >= shown.length" @click="page++">
-          下一页
-        </button>
+        }}<button :disabled="(page + 1) * 40 >= shown.length" @click="page++">{{ tr(' 下一页 ') }}</button>
       </footer>
     </section>
   </template>

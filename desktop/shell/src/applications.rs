@@ -37,7 +37,7 @@ pub async fn cache_apply(
             return Err("protected");
         }
         cache::apply(kind, &image, live, |msg| {
-            cleanup::confirm_action(&window, msg, windows_sys::w!("确认缓存操作")) && permitted()
+            cleanup::confirm_action(&window, msg, "确认缓存操作") && permitted()
         })
         .map_err(cache_error)
     })
@@ -79,7 +79,7 @@ fn preview(
         kind.location()
     );
     if !live()
-        || !cleanup::confirm_action(window, &message, windows_sys::w!("缓存只读预览"))
+        || !cleanup::confirm_action(window, &message, "缓存只读预览")
         || !live()
     {
         return Ok(None);

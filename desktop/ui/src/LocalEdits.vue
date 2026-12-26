@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 type Note = {
@@ -135,37 +136,29 @@ async function run(kind: string, key?: number[], index?: number) {
   <main>
     <header>
       <div>
-        <h1>本机文本编辑</h1>
-        <span>仅本机 · 同一目录最多 12 个 UTF-8 文件 · 预览有效期 15 分钟</span>
+        <h1>{{ tr('本机文本编辑') }}</h1>
+        <span>{{ tr('仅本机 · 同一目录最多 12 个 UTF-8 文件 · 预览有效期 15 分钟') }}</span>
       </div>
-      <button data-inspect :disabled="busy" @click="run('inspect')">
-        选择文本文件
-      </button>
-      <button data-journals :disabled="busy" @click="run('history')">
-        查看恢复记录
-      </button>
+      <button data-inspect :disabled="busy" @click="run('inspect')">{{ tr(' 选择文本文件 ') }}</button>
+      <button data-journals :disabled="busy" @click="run('history')">{{ tr(' 查看恢复记录 ') }}</button>
     </header>
-    <p>
-      仅选择需要修改的文件，每个文件最多 64
-      KiB。写入前会加密保存备份。批次中断后请核对记录，遇到外部改动时保留现场。
-    </p>
-    <p role="status">{{ error || (busy ? "正在核对…" : "") }}</p>
+    <p>{{ tr(' 仅选择需要修改的文件，每个文件最多 64 KiB。写入前会加密保存备份。批次中断后请核对记录，遇到外部改动时保留现场。 ') }}</p>
+    <p role="status">{{ displayMessage(error) || (busy ? tr('正在核对…') : "") }}</p>
     <div class="batch">
       <article v-if="original">
-        <h2>{{ original[0] }} · 写入前的原文</h2>
-        <p>仅供核对，当前文件保持不变。两分钟后或离开页面时清空。</p>
-        <button data-close-original @click="clear">清空原文</button>
+        <h2>{{ tr('{0} · 写入前的原文', original[0]) }}</h2>
+        <p>{{ tr('仅供核对，当前文件保持不变。两分钟后或离开页面时清空。') }}</p>
+        <button data-close-original @click="clear">{{ tr('清空原文') }}</button>
         <pre>{{ original[1] }}</pre>
       </article>
       <div v-for="([name, text], i) in draft?.items" :key="name">
-        <h2>{{ name }} · {{ text.split(/\r?\n/).length }} 行</h2>
+        <h2>{{ tr('{0} · {1} 行', name, text.split(/\r?\n/).length) }}</h2>
         <div class="pair">
           <label
-            >原文
-            <pre>{{ text }}</pre>
+            >{{ tr('原文 ') }}<pre>{{ text }}</pre>
           </label>
           <label
-            >修改后<textarea
+            >{{ tr('修改后') }}<textarea
               :value="changes[i]"
               :disabled="busy"
               spellcheck="false"
@@ -183,7 +176,7 @@ async function run(kind: string, key?: number[], index?: number) {
       </div>
       <div v-for="card in proof ? [proof] : history" :key="card.key.join()">
         <h2>
-          {{ labels[card.stage] }} ·
+          {{ displayMessage(labels[card.stage]) }} ·
           {{
             card.key
               .slice(0, 6)
@@ -199,36 +192,28 @@ async function run(kind: string, key?: number[], index?: number) {
             v-if="['applied', 'applying', 'restoring'].includes(card.stage)"
             :disabled="busy"
             @click="run('original', card.key, index)"
-          >
-            只读查看备份
-          </button>
+          >{{ tr(' 只读查看备份 ') }}</button>
         </p>
         <button
           v-if="card.stage !== 'preview' && card.stage !== 'restored'"
           :disabled="busy"
           @click="run('rollback', card.key)"
-        >
-          核对并恢复此批次
-        </button>
+        >{{ tr(' 核对并恢复此批次 ') }}</button>
       </div>
     </div>
     <div v-if="draft" class="tools">
-      <button :disabled="busy" @click="clear">丢弃</button>
+      <button :disabled="busy" @click="clear">{{ tr('丢弃') }}</button>
       <button
         data-diff
         :disabled="busy || draft.items.some((x, i) => x[1] === changes[i])"
         @click="run('preview')"
-      >
-        核对差异
-      </button>
+      >{{ tr(' 核对差异 ') }}</button>
       <button
         v-if="proof?.stage === 'preview'"
         data-apply
         :disabled="busy"
         @click="run('apply')"
-      >
-        确认写入…
-      </button>
+      >{{ tr(' 确认写入… ') }}</button>
     </div>
   </main>
 </template>

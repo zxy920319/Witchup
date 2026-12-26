@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderKanban } from "@lucide/vue";
@@ -191,8 +192,8 @@ defineExpose({ open, refresh, busy, failed });
   <div class="wu-row project-picker">
     <FolderKanban aria-hidden="true" />
     <div class="wu-grow">
-      <b>{{ view.selected?.name || "Hub 项目" }}</b>
-      <p :class="{ 'wu-warn': failed }" role="status">{{ details }}</p>
+      <b>{{ view.selected?.name || tr('Hub 项目') }}</b>
+      <p :class="{ 'wu-warn': failed }" role="status">{{ displayMessage(details) }}</p>
     </div>
     <div class="project-actions">
       <button
@@ -201,15 +202,13 @@ defineExpose({ open, refresh, busy, failed });
         :disabled="busy || !enabled"
         @click="request('sync')"
       >
-        {{ retry ? "重试同步" : "同步项目" }}
+        {{ retry ? tr('重试同步') : tr('同步项目') }}
       </button>
       <button
         :class="pending ? 'outline' : 'primary'"
         :disabled="busy || !enabled"
         @click="show(false)"
-      >
-        选择项目
-      </button>
+      >{{ tr(' 选择项目 ') }}</button>
     </div>
     <dialog
       ref="dialog"
@@ -219,35 +218,26 @@ defineExpose({ open, refresh, busy, failed });
       @cancel="busy && $event.preventDefault()"
     >
       <h2 id="hub-pick-title">
-        {{ binding ? "管理本机目录绑定" : "选择项目" }}
+        {{ binding ? tr('管理本机目录绑定') : tr('选择项目') }}
       </h2>
       <p>
-        {{
-          binding
-            ? "选择要在此目录中使用的 Hub 项目。只更新本机绑定，Hub 仓库配置保持不变。"
-            : "选择当前工作目标。切换项目不会改变本机目录或工作区授权。"
-        }}
+        {{ binding ? tr('选择要在此目录中使用的 Hub 项目。只更新本机绑定，Hub 仓库配置保持不变。') : tr('选择当前工作目标。切换项目不会改变本机目录或工作区授权。') }}
       </p>
       <div v-if="binding" class="folder">
-        <b>{{ folder?.path || "尚未选择目录" }}</b>
+        <b>{{ folder?.path || tr('尚未选择目录') }}</b>
         <p v-if="folder">
-          {{
-            bound
-              ? "已绑定 · " +
-                (rows.find(
+          {{ bound ? tr('已绑定 · {0}', (rows.find(
                   (p) =>
                     p.origin === bound?.origin &&
                     p.project_id === bound?.project_id,
-                )?.name || bound.project_id)
-              : "此目录尚未绑定"
-          }}
+                )?.name || bound.project_id)) : tr('此目录尚未绑定') }}
         </p>
         <button class="outline" :disabled="busy" @click="request('folder')">
-          {{ folder ? "更换目录" : "选择本机目录" }}
+          {{ folder ? tr('更换目录') : tr('选择本机目录') }}
         </button>
       </div>
       <fieldset v-if="rows.length" :disabled="busy">
-        <legend>可用项目</legend>
+        <legend>{{ tr('可用项目') }}</legend>
         <label v-for="(row, i) in rows" :key="row.device_id + row.project_id">
           <input
             v-model="index"
@@ -259,17 +249,9 @@ defineExpose({ open, refresh, busy, failed });
           />
           <span
             ><b>{{ row.name || row.project_id }}</b
-            >{{ i === current ? " · 当前" : ""
-            }}{{
-              !row.business_access
-                ? " · 旧版授权"
-                : row.access_pending
-                  ? " · 待同步"
-                  : ""
-            }}
+            >{{ i === current ? tr(' · 当前') : "" }}{{ !row.business_access ? tr(' · 旧版授权') : row.access_pending ? tr(' · 待同步') : "" }}
             <small
-              >{{ row.origin }} · 项目 {{ row.project_id.slice(0, 8) }} · 设备
-              {{ row.device_id.slice(-6) }}</small
+              >{{ tr('{0} · 项目 {1} · 设备 {2}', row.origin, row.project_id.slice(0, 8), row.device_id.slice(-6)) }}</small
             ></span
           >
         </label>
@@ -279,43 +261,35 @@ defineExpose({ open, refresh, busy, failed });
         v-if="busy || message || !rows.length"
         :class="{ 'wu-warn': failed }"
       >
-        {{ busy ? "正在核对…" : details }}
+        {{ busy ? tr('正在核对…') : displayMessage(details) }}
       </p>
       <div class="wu-actions">
-        <button class="wu-link" :disabled="busy" @click="refresh">
-          刷新列表
-        </button>
+        <button class="wu-link" :disabled="busy" @click="refresh">{{ tr(' 刷新列表 ') }}</button>
         <button
           v-if="!binding"
           class="wu-link"
           :disabled="busy"
           @click="binding = true"
-        >
-          管理绑定
-        </button>
+        >{{ tr(' 管理绑定 ') }}</button>
         <button
           class="outline"
           autofocus
           :disabled="busy"
           @click="dialog?.close()"
-        >
-          取消
-        </button>
+        >{{ tr(' 取消 ') }}</button>
         <button
           v-if="binding && same"
           class="outline"
           :disabled="busy"
           @click="apply(true)"
-        >
-          解除绑定
-        </button>
+        >{{ tr(' 解除绑定 ') }}</button>
         <button
           v-else
           class="primary"
           :disabled="busy || !chosen || (binding && !folder)"
           @click="apply(false)"
         >
-          {{ binding ? (bound ? "确认改绑" : "绑定此目录") : "使用此项目" }}
+          {{ binding ? (bound ? tr('确认改绑') : tr('绑定此目录')) : tr('使用此项目') }}
         </button>
       </div>
     </dialog>

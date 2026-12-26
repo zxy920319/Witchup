@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { ui, locale } from "./i18n";
 import AppDataReview from "./AppDataReview.vue";
 import StorageReview, { type StorageReport } from "./StorageReview.vue";
@@ -951,40 +952,25 @@ onMounted(() => {
         :class="{ quiet: !pending.length }"
         @click="changeTab('需要你确认')"
       >
-        <span class="overview-label">现在需要你决定</span>
-        <strong class="overview-main">{{
-          pending.length ? pending.length + " 项需要你确认" : "现在没有待确认项"
-        }}</strong>
-        <span class="overview-note">{{
-          pending.length
-            ? "先看原因，再决定保留还是删除。"
-            : "有新变化时，会自动出现在这里。"
-        }}</span>
+        <span class="overview-label">{{ tr('现在需要你决定') }}</span>
+        <strong class="overview-main">{{ pending.length ? tr('{0} 项需要你确认', pending.length) : tr('现在没有待确认项') }}</strong>
+        <span class="overview-note">{{ pending.length ? tr('先看原因，再决定保留还是删除。') : tr('有新变化时，会自动出现在这里。') }}</span>
       </button>
       <button type="button" class="overview-card" @click="changeTab('可以清理')">
-        <span class="overview-label">可以清理 · {{ eligible.length }} 项</span>
-        <strong class="overview-main">{{ estimate }}</strong>
-        <span class="overview-note">{{
-          eligible.length
-            ? "预计可释放 · 只处理你勾选的目录。"
-            : "当前没有符合清理规则的目录。"
-        }}</span>
+        <span class="overview-label">{{ tr('可以清理 · {0} 项', eligible.length) }}</span>
+        <strong class="overview-main">{{ displayMessage(estimate) }}</strong>
+        <span class="overview-note">{{ eligible.length ? tr('预计可释放 · 只处理你勾选的目录。') : tr('当前没有符合清理规则的目录。') }}</span>
       </button>
       <div class="overview-card mode-card">
-        <span class="overview-label">自动清理</span>
-        <strong class="overview-main">{{ mode }}</strong>
+        <span class="overview-label">{{ tr('自动清理') }}</span>
+        <strong class="overview-main">{{ displayMessage(mode) }}</strong>
         <span class="overview-note">
           <template v-if="data.enabled && !data.paused">
-            {{
-              data.next && data.next * 1000 > Date.now()
-                ? "下次预计 " + fmtTime(data.next)
-                : "等待空闲巡检"
-            }}
-            · 近 30 天已回收 {{ recent.length }} 个项目 · 逻辑大小 {{ total(recent) }}
+            {{ tr('{0} · 近 30 天已回收 {1} 个项目 · 逻辑大小 {2}', data.next && data.next * 1000 > Date.now() ? tr('下次预计 {0}', fmtTime(data.next)) : tr('等待空闲巡检'), recent.length, total(recent)) }}
           </template>
-          <template v-else-if="data.paused">恢复巡检后，才会自动清理。</template>
+          <template v-else-if="data.paused">{{ tr('恢复巡检后，才会自动清理。') }}</template>
           <template v-else
-            >手动清理只处理你在「可以清理」里勾选的目录。</template
+            >{{ tr('手动清理只处理你在「可以清理」里勾选的目录。') }}</template
           >
         </span>
         <button
@@ -992,51 +978,22 @@ onMounted(() => {
           type="button"
           class="overview-link"
           @click="changeTab('回收记录')"
-        >
-          查看回收记录 →
-        </button>
+        >{{ tr(' 查看回收记录 → ') }}</button>
       </div>
     </section>
 
     <div v-if="data.enabled && recent.length" class="submetrics">
       <span v-for="m in monthly" :key="m.label">
-        {{ m.label }} · {{ m.count }} 个 · {{ m.size }}
+        {{ tr('{0} · {1} 个 · {2}', displayMessage(m.label), m.count, m.size) }}
       </span>
     </div>
     <div v-if="data.enabled" class="page-note">
-      {{
-        eligible.length
-          ? "还有 " + eligible.length + " 个目录可以清理 · " + estimate
-          : data.summary
-            ? "当前没有符合自动清理条件的目录。"
-            : "等待首次扫描"
-      }}
+      {{ eligible.length ? tr('还有 {0} 个目录可以清理 · {1}', eligible.length, displayMessage(estimate)) : data.summary ? tr('当前没有符合自动清理条件的目录。') : tr('等待首次扫描') }}
     </div>
-    <div v-if="progress && !progress.cleaning" class="page-note">
-      下方显示上次扫描结果，完成后会自动更新。
-    </div>
+    <div v-if="progress && !progress.cleaning" class="page-note">{{ tr(' 下方显示上次扫描结果，完成后会自动更新。 ') }}</div>
     <div v-if="progress || busy === 'scan'" role="status" class="scan-box">
       <progress :value="progress?.done" :max="progress?.total || 1"></progress>
-      <span>{{
-        progress
-          ? progress.cleaning
-            ? "正在复核并清理 " +
-              (progress.done + 1) +
-              " / " +
-              progress.total +
-              " · " +
-              progress.folder
-            : "正在检查 " +
-              progress.folder +
-              " · 已检查 " +
-              progress.done +
-              " / " +
-              progress.total +
-              " 个目录 · " +
-              progress.repos +
-              " 个仓库"
-          : "正在核对常用目录…"
-      }}</span>
+      <span>{{ progress ? progress.cleaning ? tr('正在复核并清理 {0} / {1} · {2}', (progress.done + 1), progress.total, progress.folder) : tr('正在检查 {0} · 已检查 {1} / {2} 个目录 · {3} 个仓库', progress.folder, progress.done, progress.total, progress.repos) : tr('正在核对常用目录…') }}</span>
     </div>
 
     <nav class="tabs" :aria-label="ui.workspaceViews">
@@ -1049,7 +1006,7 @@ onMounted(() => {
           :aria-pressed="tab === name"
           @click="changeTab(name)"
         >
-          {{ label }}
+          {{ displayMessage(label) }}
           <span v-if="name !== '回收记录'" class="tab-count">{{
             counts[name]
           }}</span>
@@ -1078,23 +1035,21 @@ onMounted(() => {
       <span>{{ ui.folderHint }}</span>
     </div>
 
-    <Feedback v-if="error" :title="error" tone="error" urgent reveal class="error-banner">
-      <button type="button" :disabled="!!busy" @click="run('read')">
-        刷新列表
-      </button>
+    <Feedback v-if="error" :title="displayMessage(error)" tone="error" urgent reveal class="error-banner">
+      <button type="button" :disabled="!!busy" @click="run('read')">{{ tr(' 刷新列表 ') }}</button>
     </Feedback>
     <details v-if="data.outcome?.failures?.length" open class="log">
-      <summary>清理未完成，请核对回收记录</summary>
-      <p v-for="r in data.outcome.failures" :key="r.path">{{ r.path }} · {{ r.reason }}</p>
+      <summary>{{ tr('清理未完成，请核对回收记录') }}</summary>
+      <p v-for="r in data.outcome.failures" :key="r.path">{{ r.path }} · {{ displayMessage(r.reason) }}</p>
     </details>
     <details v-if="data.outcome?.skips.length" class="log">
-      <summary>查看跳过原因</summary>
+      <summary>{{ tr('查看跳过原因') }}</summary>
       <p v-for="r in data.outcome.skips" :key="r.path">
-        {{ r.path }} · {{ r.reason }}
+        {{ r.path }} · {{ displayMessage(r.reason) }}
       </p>
     </details>
 
-    <StatusToast v-if="notice" :message="notice" :tone="noticeTone"
+    <StatusToast v-if="notice" :message="displayMessage(notice)" :tone="noticeTone"
       :persistent="keepNotice" @dismiss="dismissNotice" />
 
     <fieldset class="panel-body" :disabled="!!busy">
@@ -1105,30 +1060,22 @@ onMounted(() => {
       <template v-else-if="tab === '需要你确认'">
         <details v-if="pending.length" class="model-picker">
           <summary>
-            <span>AI 分析模型（可选）</span>
-            <b>{{
-              selectedModel
-                ? selectedModel.label
-                : loadingModels
-                  ? "正在读取模型…"
-                  : "选择分析模型"
-            }}</b>
-            <small v-if="selectedModel" class="model-status">{{
-              selectedModel.status
-            }}</small>
+            <span>{{ tr('AI 分析模型（可选）') }}</span>
+            <b>{{ selectedModel ? displayMessage(selectedModel.label) : loadingModels ? tr('正在读取模型…') : tr('选择分析模型') }}</b>
+            <small v-if="selectedModel" class="model-status">{{ displayMessage(selectedModel.status) }}</small>
           </summary>
           <div class="model-controls">
             <select
               v-model="model"
-              aria-label="分析模型"
+              :aria-label="tr('分析模型')"
               :disabled="loadingModels || !!busy"
               @change="saveModel"
             >
               <option value="" disabled>
-                {{ loadingModels ? "正在读取模型…" : "选择分析模型" }}
+                {{ loadingModels ? tr('正在读取模型…') : tr('选择分析模型') }}
               </option>
               <option v-for="m in models" :key="m.id" :value="m.id">
-                {{ m.label }}
+                {{ displayMessage(m.label) }}
               </option>
             </select>
             <button
@@ -1136,57 +1083,51 @@ onMounted(() => {
               class="outline small"
               :disabled="loadingModels || !!busy"
               @click="refreshModels"
-            >
-              刷新模型
-            </button>
+            >{{ tr(' 刷新模型 ') }}</button>
             <span v-if="!loadingModels && !models.length"
-              >还没有可用的 AI 模型，可在 AI 设置中添加；不影响手动决定。</span
+              >{{ tr('还没有可用的 AI 模型，可在 AI 设置中添加；不影响手动决定。') }}</span
             >
             <span v-else
-              >AI 只供你参考，不会自动改变目录状态；发送前还会再次确认。</span
+              >{{ tr('AI 只供你参考，不会自动改变目录状态；发送前还会再次确认。') }}</span
             >
           </div>
         </details>
 
-        <section v-if="answers.batch" class="batch-advice" aria-label="所选目录的 AI 参考">
+        <section v-if="answers.batch" class="batch-advice" :aria-label="tr('所选目录的 AI 参考')">
           <div class="ai-head">
             <div>
-              <b>所选目录的 AI 参考</b>
-              <span class="ai-pill">仅为建议</span>
+              <b>{{ tr('所选目录的 AI 参考') }}</b>
+              <span class="ai-pill">{{ tr('仅为建议') }}</span>
             </div>
             <span class="ai-model">{{ answers.batch.model }}</span>
           </div>
           <div class="ai-fields">
-            <p><b>可能用途</b>{{ answers.batch.answer.decision }}</p>
-            <p><b>依据</b>{{ answers.batch.answer.evidence }}</p>
-            <p><b>风险与未知</b>{{ answers.batch.answer.limits }}</p>
-            <p><b>建议下一步</b>{{ answers.batch.answer.next }}</p>
+            <p><b>{{ tr('可能用途') }}</b>{{ displayMessage(answers.batch.answer.decision) }}</p>
+            <p><b>{{ tr('依据') }}</b>{{ answers.batch.answer.evidence }}</p>
+            <p><b>{{ tr('风险与未知') }}</b>{{ answers.batch.answer.limits }}</p>
+            <p><b>{{ tr('建议下一步') }}</b>{{ answers.batch.answer.next }}</p>
           </div>
-          <small>AI 不会改变目录状态，也不会自动执行。</small>
+          <small>{{ tr('AI 不会改变目录状态，也不会自动执行。') }}</small>
         </section>
 
         <div v-if="pending.length" class="workbench">
-          <section class="queue" aria-label="需要确认的目录">
+          <section class="queue" :aria-label="tr('需要确认的目录')">
             <div class="queue-head">
               <div>
-                <b>按「为什么还需要你」分组</b>
-                <span>共 {{ pending.length }} 项 · {{ sum(pending) }}</span>
+                <b>{{ tr('按「为什么还需要你」分组') }}</b>
+                <span>{{ tr('共 {0} 项 · {1}', pending.length, sum(pending)) }}</span>
               </div>
             </div>
             <div v-for="g in pendingGroups" :key="g.key" class="queue-group">
               <div class="group-label">
-                <span>{{ g.key }} · {{ g.rows.length }} 项</span>
+                <span>{{ tr('{0} · {1} 项', g.key, g.rows.length) }}</span>
                 <button
                   v-if="g.rows.length > 1"
                   type="button"
                   class="text-link"
                   @click="toggle(g.rows)"
                 >
-                  {{
-                    g.rows.every((r) => selected.includes(r.token))
-                      ? "取消此组"
-                      : "选择此组"
-                  }}
+                  {{ g.rows.every((r) => selected.includes(r.token)) ? tr('取消此组') : tr('选择此组') }}
                 </button>
               </div>
               <article
@@ -1195,7 +1136,7 @@ onMounted(() => {
                 class="queue-item"
                 :class="{ active: activeItem?.token === r.token }"
               >
-                <label class="item-check" :title="'选择 ' + short(r.repo)">
+                <label class="item-check" :title="tr('选择 {0}', short(r.repo))">
                   <input
                     v-model="selected"
                     type="checkbox"
@@ -1210,7 +1151,7 @@ onMounted(() => {
                 >
                   <span class="item-title-row">
                     <strong>{{ short(r.repo) }}</strong>
-                    <span class="status-pill">{{ status(r) }}</span>
+                    <span class="status-pill">{{ displayMessage(status(r)) }}</span>
                   </span>
                   <span class="item-branch"
                     >{{ r.branch
@@ -1225,7 +1166,7 @@ onMounted(() => {
 
             <div v-if="picked.length" class="selection-bar">
               <div class="selection-copy">
-                <b>已选 {{ picked.length }} 项</b>
+                <b>{{ tr('已选 {0} 项', picked.length) }}</b>
                 <span>{{ sum(picked) }}</span>
               </div>
               <div class="selection-actions">
@@ -1235,33 +1176,25 @@ onMounted(() => {
                   :disabled="!!busy"
                   @click="ask(picked.map((r) => r.token), 'batch')"
                 >
-                  {{
-                    askingKey === "batch" ? "正在分析…" : "AI 帮我判断"
-                  }}
+                  {{ askingKey === "batch" ? tr('正在分析…') : tr('AI 帮我判断') }}
                 </button>
                 <button
                   type="button"
                   class="primary"
                   @click="run('hold', picked.map((r) => r.token))"
-                >
-                  本次先保留
-                </button>
+                >{{ tr(' 本次先保留 ') }}</button>
                 <button
                   type="button"
                   class="outline"
                   @click="run('protect', picked.map((r) => r.path))"
-                >
-                  保护所选
-                </button>
+                >{{ tr(' 保护所选 ') }}</button>
                 <span class="danger-sep">
                   <button
                     type="button"
                     class="danger"
                     :disabled="!!progress || data.paused"
                     @click="run('discard', picked.map((r) => r.token))"
-                  >
-                    永久删除所选…
-                  </button>
+                  >{{ tr(' 永久删除所选… ') }}</button>
                 </span>
               </div>
             </div>
@@ -1270,7 +1203,7 @@ onMounted(() => {
           <section
             v-if="activeItem"
             class="detail"
-            :aria-label="'目录：' + short(activeItem.repo)"
+            :aria-label="tr('目录：{0}', short(activeItem.repo))"
           >
             <div class="detail-head">
               <div class="detail-title">
@@ -1282,14 +1215,12 @@ onMounted(() => {
                   >
                 </p>
               </div>
-              <span class="status-pill">{{ status(activeItem) }}</span>
+              <span class="status-pill">{{ displayMessage(status(activeItem)) }}</span>
               <button
                 type="button"
                 class="outline small detail-open"
                 @click="run('open', [activeItem.token])"
-              >
-                打开文件夹
-              </button>
+              >{{ tr(' 打开文件夹 ') }}</button>
             </div>
 
             <div class="pathline">
@@ -1300,8 +1231,8 @@ onMounted(() => {
             </div>
 
             <div class="why">
-              <p class="eyebrow">为什么还在这里？</p>
-              <h3>{{ headline(activeItem) }}</h3>
+              <p class="eyebrow">{{ tr('为什么还在这里？') }}</p>
+              <h3>{{ displayMessage(headline(activeItem)) }}</h3>
             </div>
 
             <div v-if="factsFor(activeItem).length" class="fact-grid">
@@ -1310,58 +1241,46 @@ onMounted(() => {
                 :key="fact.label"
                 class="fact"
               >
-                <small>{{ fact.label }}</small>
+                <small>{{ displayMessage(fact.label) }}</small>
                 <strong>{{ fact.value }}</strong>
               </div>
             </div>
             <p v-if="activeItem.size?.partial" class="support-line">
-              {{ activeItem.size.note }}
+              {{ displayMessage(activeItem.size.note) }}
             </p>
 
             <details class="evidence">
-              <summary>查看完整证据</summary>
+              <summary>{{ tr('查看完整证据') }}</summary>
               <dl class="evidence-grid">
                 <template v-if="activeItem.path">
-                  <dt>完整路径</dt>
+                  <dt>{{ tr('完整路径') }}</dt>
                   <dd>{{ activeItem.path }}</dd>
                 </template>
                 <template v-if="activeItem.merge || activeItem.modified">
-                  <dt>提交与合并</dt>
+                  <dt>{{ tr('提交与合并') }}</dt>
                   <dd>
-                    {{ activeItem.merge || "合并状态未说明"
-                    }}<template v-if="activeItem.modified">
-                      · 本地状态 {{ activeItem.modified }} 项变化</template
-                    ><template v-if="activeItem.ignored">
-                      · {{ activeItem.ignored }} 个忽略项</template
+                    {{ activeItem.merge || tr('合并状态未说明') }}<template v-if="activeItem.modified">{{ tr(' · 本地状态 {0} 项变化', activeItem.modified) }}</template
+                    ><template v-if="activeItem.ignored">{{ tr(' · {0} 个忽略项', activeItem.ignored) }}</template
                     >
                   </dd>
                 </template>
                 <template v-if="activeItem.head">
-                  <dt>当前提交</dt>
+                  <dt>{{ tr('当前提交') }}</dt>
                   <dd>{{ activeItem.head.slice(0, 8) }}</dd>
                 </template>
                 <template v-if="activeItem.facts">
-                  <dt>目录证据</dt>
-                  <dd>
-                    全目录 {{ activeItem.facts.files }} 个文件{{
-                      activeItem.facts.types.length ? " · " : ""
-                    }}{{
-                      activeItem.facts.types
+                  <dt>{{ tr('目录证据') }}</dt>
+                  <dd>{{ tr(' 全目录 {0} 个文件{1}{2}', activeItem.facts.files, activeItem.facts.types.length ? " · " : "", activeItem.facts.types
                         .map(([ext, n]) => ext + " × " + n)
-                        .join("　")
-                    }}
+                        .join("　")) }}
                   </dd>
                 </template>
                 <template v-if="activeItem.facts?.local">
-                  <dt>未跟踪（含忽略文件）</dt>
+                  <dt>{{ tr('未跟踪（含忽略文件）') }}</dt>
                   <dd>
-                    {{ activeItem.facts.local }} 个 ·
-                    {{ format(activeItem.facts.localBytes) }} ·
-                    {{
-                      Object.entries(activeItem.facts.localTypes)
+                    {{ tr('{0} 个 · {1} · {2}', activeItem.facts.local, displayMessage(format(activeItem.facts.localBytes)), Object.entries(activeItem.facts.localTypes)
                         .map(([ext, n]) => ext + " × " + n)
-                        .join("　")
-                    }}
+                        .join("　")) }}
                   </dd>
                 </template>
                 <template
@@ -1371,72 +1290,60 @@ onMounted(() => {
                     !activeItem.registration
                   "
                 >
-                  <dt>目录大小</dt>
-                  <dd>大小未统计</dd>
+                  <dt>{{ tr('目录大小') }}</dt>
+                  <dd>{{ tr('大小未统计') }}</dd>
                 </template>
                 <template v-if="activeItem.reviewPaths?.length">
-                  <dt>请核对</dt>
+                  <dt>{{ tr('请核对') }}</dt>
                   <dd>{{ activeItem.reviewPaths.join("、") }}</dd>
                 </template>
                 <template v-if="activeItem.outputs?.length">
-                  <dt>可单独清理的构建产物</dt>
+                  <dt>{{ tr('可单独清理的构建产物') }}</dt>
                   <dd>{{ activeItem.outputs.join("、") }}</dd>
                 </template>
               </dl>
               <p v-if="activeItem.registration" class="evidence-note">
-                {{
-                  activeItem.reason === "不在授权目录内"
-                    ? "如需检查，可把所在目录加入常用目录。"
-                    : activeItem.reason === "失效登记"
-                      ? "可能已移动或手动移除。未清理 Git 记录。"
-                      : "已保留，不执行自动删除。"
-                }}
+                {{ activeItem.reason === "不在授权目录内" ? tr('如需检查，可把所在目录加入常用目录。') : activeItem.reason === "失效登记" ? tr('可能已移动或手动移除。未清理 Git 记录。') : tr('已保留，不执行自动删除。') }}
               </p>
             </details>
 
-            <section class="ai-advice" aria-label="AI 参考">
+            <section class="ai-advice" :aria-label="tr('AI 参考')">
               <div class="ai-head">
                 <div>
-                  <b>AI 参考</b>
-                  <span class="ai-pill">仅为建议</span>
+                  <b>{{ tr('AI 参考') }}</b>
+                  <span class="ai-pill">{{ tr('仅为建议') }}</span>
                 </div>
                 <span v-if="selectedModel" class="ai-model">
-                  {{ selectedModel.label }} · {{ selectedModel.status }}
+                  {{ displayMessage(selectedModel.label) }} · {{ displayMessage(selectedModel.status) }}
                 </span>
               </div>
               <template v-if="answers[activeItem.token]">
                 <div class="ai-fields">
                   <p>
-                    <b>可能用途</b
-                    >{{ answers[activeItem.token].answer.decision }}
+                    <b>{{ tr('可能用途') }}</b
+                    >{{ displayMessage(answers[activeItem.token].answer.decision) }}
                   </p>
                   <p>
-                    <b>依据</b>{{ answers[activeItem.token].answer.evidence }}
+                    <b>{{ tr('依据') }}</b>{{ answers[activeItem.token].answer.evidence }}
                   </p>
                   <p>
-                    <b>风险与未知</b
+                    <b>{{ tr('风险与未知') }}</b
                     >{{ answers[activeItem.token].answer.limits }}
                   </p>
                   <p>
-                    <b>建议下一步</b
+                    <b>{{ tr('建议下一步') }}</b
                     >{{ answers[activeItem.token].answer.next }}
                   </p>
                 </div>
-                <small>这是模型建议，不是核验结论；目录仍然保留。</small>
+                <small>{{ tr('这是模型建议，不是核验结论；目录仍然保留。') }}</small>
               </template>
               <p
                 v-else-if="askingKey === activeItem.token"
                 role="status"
                 class="ai-wait"
-              >
-                正在分析此目录…
-              </p>
+              >{{ tr(' 正在分析此目录… ') }}</p>
               <p v-else class="ai-hint">
-                {{
-                  selectedModel
-                    ? "让模型帮你梳理可能用途、依据和风险。它不会替你做决定，也不会自动执行。"
-                    : "还没有可选的 AI 模型。你可以继续手动判断；AI 不是必需步骤。"
-                }}
+                {{ selectedModel ? tr('让模型帮你梳理可能用途、依据和风险。它不会替你做决定，也不会自动执行。') : tr('还没有可选的 AI 模型。你可以继续手动判断；AI 不是必需步骤。') }}
               </p>
               <button
                 type="button"
@@ -1444,30 +1351,24 @@ onMounted(() => {
                 :disabled="!!busy || !selectedModel"
                 @click="ask([activeItem.token], activeItem.token)"
               >
-                {{
-                  askingKey === activeItem.token
-                    ? "正在分析…"
-                    : answers[activeItem.token]
-                      ? "重新分析此目录"
-                      : "AI 帮我判断"
-                }}
+                {{ askingKey === activeItem.token ? tr('正在分析…') : answers[activeItem.token] ? tr('重新分析此目录') : tr('AI 帮我判断') }}
               </button>
             </section>
 
             <div class="outcome-preview">
-              <p class="preview-label">结果预览</p>
+              <p class="preview-label">{{ tr('结果预览') }}</p>
               <div class="preview-grid">
                 <div>
-                  <b>本次先保留</b>
-                  <span>不改文件；状态变化时再提醒。</span>
+                  <b>{{ tr('本次先保留') }}</b>
+                  <span>{{ tr('不改文件；状态变化时再提醒。') }}</span>
                 </div>
                 <div>
-                  <b>保护此目录</b>
-                  <span>以后自动清理都跳过它，可随时解除。</span>
+                  <b>{{ tr('保护此目录') }}</b>
+                  <span>{{ tr('以后自动清理都跳过它，可随时解除。') }}</span>
                 </div>
                 <div class="preview-danger">
-                  <b>永久删除</b>
-                  <span>删除目录及未提交文件，无法撤销；分支保留。</span>
+                  <b>{{ tr('永久删除') }}</b>
+                  <span>{{ tr('删除目录及未提交文件，无法撤销；分支保留。') }}</span>
                 </div>
               </div>
             </div>
@@ -1477,16 +1378,12 @@ onMounted(() => {
                 type="button"
                 class="primary"
                 @click="run('hold', [activeItem.token])"
-              >
-                本次先保留
-              </button>
+              >{{ tr(' 本次先保留 ') }}</button>
               <button
                 type="button"
                 class="outline"
                 @click="run('protect', [activeItem.path])"
-              >
-                保护此目录
-              </button>
+              >{{ tr(' 保护此目录 ') }}</button>
               <button
                 v-if="
                   activeItem.outputs?.length &&
@@ -1497,98 +1394,84 @@ onMounted(() => {
                 type="button"
                 class="outline"
                 @click="run('outputs', [activeItem.token])"
-              >
-                仅清理构建产物
-              </button>
+              >{{ tr(' 仅清理构建产物 ') }}</button>
               <span class="danger-sep">
                 <button
                   type="button"
                   class="danger"
                   :disabled="!!progress || data.paused"
                   @click="run('remove', [activeItem.token])"
-                >
-                  永久删除…
-                </button>
+                >{{ tr(' 永久删除… ') }}</button>
               </span>
             </div>
-            <p class="action-hint">
-              拿不准时，先选「本次先保留」；之后仍可改为保护或删除。
-            </p>
+            <p class="action-hint">{{ tr(' 拿不准时，先选「本次先保留」；之后仍可改为保护或删除。 ') }}</p>
           </section>
         </div>
 
         <div v-else class="empty-state">
-          <b>现在没有需要你确认的目录。</b>
-          <p>
-            上次扫描：{{
-              data.summary ? fmtTime(data.summary.time) : "尚未扫描"
-            }}。有新变化时可以重新扫描。
-          </p>
+          <b>{{ tr('现在没有需要你确认的目录。') }}</b>
+          <p>{{ tr(' 上次扫描：{0}。有新变化时可以重新扫描。 ', data.summary ? fmtTime(data.summary.time) : tr('尚未扫描')) }}</p>
           <button
             type="button"
             class="outline"
             :disabled="!!busy || !!progress"
             @click="run('scan')"
           >
-            <RefreshCw :size="16" />重新扫描
-          </button>
+            <RefreshCw :size="16" />{{ tr('重新扫描 ') }}</button>
         </div>
       </template>
 
       <!-- 可以清理 -->
       <template v-else-if="tab === '可以清理'">
         <details v-if="stale.length" class="cache-budget">
-          <summary>失效登记预览 · {{ stale.length }} 条</summary>
-          <p>原检出目录缺失，可能已迁移。下列登记不参与文件删除，不修剪分支。</p>
+          <summary>{{ tr('失效登记预览 · {0} 条', stale.length) }}</summary>
+          <p>{{ tr('原检出目录缺失，可能已迁移。下列登记不参与文件删除，不修剪分支。') }}</p>
           <p v-for="r in stale" :key="r.token">{{ r.repo }} · {{ r.branch }} → {{ r.path }}</p>
         </details>
         <details v-if="helpers.length" class="cache-budget">
-          <summary>未登记辅助目录 · {{ helpers.length }} 个</summary>
-          <p>没有 Git 检出登记。只单列能核实的缓存或临时副本，不整目录删除。</p>
+          <summary>{{ tr('未登记辅助目录 · {0} 个', helpers.length) }}</summary>
+          <p>{{ tr('没有 Git 检出登记。只单列能核实的缓存或临时副本，不整目录删除。') }}</p>
           <p v-for="path in helpers" :key="path">{{ path }}</p>
         </details>
         <AppDataReview :format="format" :disabled="!!busy || !!progress || !!data.paused" @refreshed="run('read')" />
         <StorageReview v-if="data.storage" :report="data.storage" :format="format" />
         <details v-if="budget" class="cache-budget">
-          <summary>缓存预算与试算<span v-if="alerts"> · {{ alerts }} 个项目触发提醒</span></summary>
+          <summary>{{ tr('缓存预算与试算') }}<span v-if="alerts">{{ tr(' · {0} 个项目触发提醒', displayMessage(alerts)) }}</span></summary>
           <form @submit.prevent="saveBudget">
-            <select aria-label="预算项目" :value="budget.id"
+            <select :aria-label="tr('预算项目')" :value="budget.id"
               @change="chooseBudget(data.budgets?.find(b => b.id === ($event.target as HTMLSelectElement).value))">
               <option v-for="b in data.budgets" :key="b.id" :value="b.id">
-                {{ b.alert ? "已超限 · " : "" }}{{ b.repo }}{{ b.limits?.automatic ? " · 已授权" : "" }}
+                {{ b.alert ? tr('已超限 · ') : "" }}{{ b.repo }}{{ b.limits?.automatic ? tr(' · 已授权') : "" }}
               </option>
             </select>
             <template v-if="budget.present">
-              <p>缓存独占 {{ format(budget.bytes) }} · 磁盘可用 {{ budget.free == null ? "未知" : format(budget.free) }}</p>
-              <p>预计可回收 <span v-for="(label, i) in ['24 小时', '72 小时', '7 天']" :key="label">
-                {{ label }} · <b>{{ format(budget.trial[i]) }}</b>
+              <p>{{ tr('缓存独占 {0} · 磁盘可用 {1}', displayMessage(format(budget.bytes)), budget.free == null ? tr('未知') : displayMessage(format(budget.free))) }}</p>
+              <p>{{ tr('预计可回收 ') }}<span v-for="(label, i) in ['24 小时', '72 小时', '7 天']" :key="label">
+                {{ displayMessage(label) }} · <b>{{ displayMessage(format(budget.trial[i])) }}</b>
               </span></p>
               <div>
-                <label>缓存超过 <input v-model.number="cap" type="number" min="0" max="1048576" step="0.1" required /> GiB</label>
-                <label>或磁盘可用低于 <input v-model.number="reserve" type="number" min="0" max="1048576" step="0.1" required /> GiB</label>
-                <label>闲置满
-                  <select v-model.number="hours"><option :value="24">24 小时</option><option :value="72">72 小时</option><option :value="168">7 天</option></select>
+                <label>{{ tr('缓存超过 ') }}<input v-model.number="cap" type="number" min="0" max="1048576" step="0.1" required /> GiB</label>
+                <label>{{ tr('或磁盘可用低于 ') }}<input v-model.number="reserve" type="number" min="0" max="1048576" step="0.1" required /> GiB</label>
+                <label>{{ tr('闲置满 ') }}<select v-model.number="hours"><option :value="24">{{ tr('24 小时') }}</option><option :value="72">{{ tr('72 小时') }}</option><option :value="168">{{ tr('7 天') }}</option></select>
                 </label>
               </div>
-              <label><input v-model="automatic" type="checkbox" /> 超出预算时自动清理（不勾选则仅提醒）</label>
-              <small>阈值填 0 可关闭该条件。试算与自动清理只包括 Rust、Go 和 Python 缓存。迁移目录和 npm 依赖需手动勾选。</small>
-              <small v-if="!data.scheduled || data.paused">巡检未运行，恢复常用目录巡检后生效。</small>
+              <label><input v-model="automatic" type="checkbox" />{{ tr(' 超出预算时自动清理（不勾选则仅提醒）') }}</label>
+              <small>{{ tr('阈值填 0 可关闭该条件。试算与自动清理只包括 Rust、Go 和 Python 缓存。迁移目录和 npm 依赖需手动勾选。') }}</small>
+              <small v-if="!data.scheduled || data.paused">{{ tr('巡检未运行，恢复常用目录巡检后生效。') }}</small>
             </template>
-            <p v-else>本次扫描没有匹配到该项目的缓存。</p>
+            <p v-else>{{ tr('本次扫描没有匹配到该项目的缓存。') }}</p>
             <div>
-              <button v-if="budget.present" type="submit" class="outline" :disabled="!!busy || (!cap && !reserve)">保存预算</button>
-              <button v-if="budget.limits" type="button" :disabled="!!busy" @click="run('budget_remove', [budget.id])">撤销预算和授权</button>
+              <button v-if="budget.present" type="submit" class="outline" :disabled="!!busy || (!cap && !reserve)">{{ tr('保存预算') }}</button>
+              <button v-if="budget.limits" type="button" :disabled="!!busy" @click="run('budget_remove', [budget.id])">{{ tr('撤销预算和授权') }}</button>
             </div>
           </form>
         </details>
-        <p v-if="eligible.some((r) => r.cache)" class="section-hint">
-          手动清理 Rust 闲置单元无需等满 24 小时。清理后首次构建可能更慢。
-        </p>
+        <p v-if="eligible.some((r) => r.cache)" class="section-hint">{{ tr(' 手动清理 Rust 闲置单元无需等满 24 小时。清理后首次构建可能更慢。 ') }}</p>
         <div v-if="eligible.length" class="line cleanbar">
           <label
             ><input
               type="checkbox"
-              aria-label="全选可清理目录"
+              :aria-label="tr('全选可清理目录')"
               :disabled="!localRows.length"
               :checked="localRows.length > 0 && localRows.every(r => checked.includes(r.token))"
               :indeterminate="
@@ -1597,9 +1480,9 @@ onMounted(() => {
               @change="
                 checkRows(localRows, ($event.target as HTMLInputElement).checked)
               "
-            />全选{{ localRows.length !== eligible.length ? "（不含外部检出）" : "" }}</label
+            />{{ tr('全选') }}{{ localRows.length !== eligible.length ? tr('（不含外部检出）') : "" }}</label
           >
-          <strong>已选 {{ chosen.length }} 项 · {{ sum(chosen) }}</strong>
+          <strong>{{ tr('已选 {0} 项 · {1}', chosen.length, sum(chosen)) }}</strong>
           <button
             class="primary"
             :disabled="!chosen.length || !!progress || data.paused || !!busy"
@@ -1609,18 +1492,14 @@ onMounted(() => {
                 chosen.map((r) => r.token),
               )
             "
-          >
-            核对清理范围
-          </button>
+          >{{ tr(' 核对清理范围 ') }}</button>
         </div>
-        <p v-if="eligible.length" class="section-hint">
-          历史产物仅删除清单中的文件，保留目录。确认后会逐项复核，跳过已变化、受保护或正在使用的目录。手动清理不会开启自动清理。
-        </p>
+        <p v-if="eligible.length" class="section-hint">{{ tr(' 历史产物仅删除清单中的文件，保留目录。确认后会逐项复核，跳过已变化、受保护或正在使用的目录。手动清理不会开启自动清理。 ') }}</p>
         <template v-for="b in breakdown" :key="b.label">
           <div v-if="b.count" class="category">
             <input
               type="checkbox"
-              :aria-label="'选择全部' + b.label"
+              :aria-label="tr('选择全部{0}', displayMessage(b.label))"
               :checked="b.rows.every((r) => checked.includes(r.token))"
               :indeterminate="
                 b.rows.some((r) => checked.includes(r.token)) &&
@@ -1633,8 +1512,7 @@ onMounted(() => {
             <details>
               <summary>
                 <ChevronRight class="expand-group" aria-hidden="true" />
-                <b>{{ b.label }}</b> · {{ b.count }} 个
-                <b class="amount">{{ b.size }}</b>
+                <b>{{ displayMessage(b.label) }}</b> · {{ b.count }}{{ tr(' 个 ') }}<b class="amount">{{ b.size }}</b>
               </summary>
               <article
                 v-for="r in b.rows"
@@ -1649,33 +1527,20 @@ onMounted(() => {
                 />
                 <strong
                   >{{ r.cache ? r.branch : short(r.path) }}<small>{{ r.path }}</small
-                  ><small>{{
-                    r.kind || r.external
-                      ? r.reason
-                      : r.branch + " → " + r.target + " · 已确认合并满 24 小时"
-                  }}</small><small v-if="r.cache">{{ cacheInfo(r) }}</small>
-                  <small v-if="r.artifact">仅手动清理 · {{ r.releaseFiles?.join("、") }}</small>
-                  <small v-if="r.origin">关联任务 {{ r.origin.task.slice(0, 8) }} · {{ fmtTime(r.origin.ended) }} 已结束</small></strong
+                  ><small>{{ r.kind || r.external ? displayMessage(r.reason) : tr('{0} → {1} · 已确认合并满 24 小时', r.branch, r.target) }}</small><small v-if="r.cache">{{ displayMessage(cacheInfo(r)) }}</small>
+                  <small v-if="r.artifact">{{ tr('仅手动清理 · {0}', r.releaseFiles?.join("、")) }}</small>
+                  <small v-if="r.origin">{{ tr('关联任务 {0} · {1} 已结束', r.origin.task.slice(0, 8), fmtTime(r.origin.ended)) }}</small></strong
                 >
                 <b>{{ sum([r]) }}</b>
-                <button type="button" @click="run('open', [r.token])">
-                  打开文件夹</button
-                ><button type="button" @click="run('protect', [r.path])">
-                  保护此目录
-                </button>
+                <button type="button" @click="run('open', [r.token])">{{ tr(' 打开文件夹') }}</button
+                ><button type="button" @click="run('protect', [r.path])">{{ tr(' 保护此目录 ') }}</button>
               </article>
             </details>
           </div>
         </template>
         <div class="empty-state small-empty" v-if="!eligible.length">
-          <b>{{
-            data.summary
-              ? "现在没有符合清理规则的目录。"
-              : "请先扫描常用目录。"
-          }}</b>
-          <p v-if="data.summary">
-            可以在「查看全部目录」里核对每个目录保留的原因。
-          </p>
+          <b>{{ data.summary ? tr('现在没有符合清理规则的目录。') : tr('请先扫描常用目录。') }}</b>
+          <p v-if="data.summary">{{ tr(' 可以在「查看全部目录」里核对每个目录保留的原因。 ') }}</p>
           <button
             type="button"
             class="outline"
@@ -1688,28 +1553,22 @@ onMounted(() => {
           v-if="pending.length"
           class="review-link"
           @click="changeTab('需要你确认')"
-        >
-          还有 {{ pending.length }} 个目录需要你确认，自动清理不会动它们 →
-        </button>
+        >{{ tr(' 还有 {0} 个目录需要你确认，自动清理不会动它们 → ', pending.length) }}</button>
       </template>
 
       <!-- 受保护：规则与常用目录 -->
       <template v-else-if="tab === '受保护'">
         <section class="settings-panel">
-          <h2>保护规则</h2>
-          <p class="section-hint">
-            保护范围覆盖父目录和子目录。解除保护后不会立即删除，下次巡检才会重新判断。
-          </p>
+          <h2>{{ tr('保护规则') }}</h2>
+          <p class="section-hint">{{ tr(' 保护范围覆盖父目录和子目录。解除保护后不会立即删除，下次巡检才会重新判断。 ') }}</p>
           <form @submit.prevent="run('protect', [path.trim()])">
             <input
               v-model="path"
-              aria-label="文件夹路径"
-              placeholder="输入本机文件夹的完整路径"
+              :aria-label="tr('文件夹路径')"
+              :placeholder="tr('输入本机文件夹的完整路径')"
             /><button type="button" @click="run('pick')">
-              <FolderOpen :size="16" />选择文件夹</button
-            ><button class="primary" :disabled="!path.trim() || !!busy">
-              添加保护
-            </button>
+              <FolderOpen :size="16" />{{ tr('选择文件夹') }}</button
+            ><button class="primary" :disabled="!path.trim() || !!busy">{{ tr(' 添加保护 ') }}</button>
           </form>
           <article v-for="r in data.rules" :key="r.id" class="rule-row">
             <div class="line">
@@ -1718,39 +1577,31 @@ onMounted(() => {
                 type="button"
                 :disabled="!!busy"
                 @click="run('release', [r.id])"
-              >
-                解除保护
-              </button>
+              >{{ tr(' 解除保护 ') }}</button>
             </div>
           </article>
-          <p v-if="!data.rules.length" class="section-hint">
-            尚未添加保护目录。
-          </p>
+          <p v-if="!data.rules.length" class="section-hint">{{ tr(' 尚未添加保护目录。 ') }}</p>
         </section>
 
         <section class="settings-panel folder-panel">
           <div class="line shelf">
-            <h2>常用目录</h2>
+            <h2>{{ tr('常用目录') }}</h2>
             <button
               v-if="folderPick.length"
               type="button"
               class="primary"
               :disabled="!!busy"
               @click="run('protect', folderPick)"
-            >
-              保护所选 {{ folderPick.length }} 个目录
-            </button>
+            >{{ tr(' 保护所选 {0} 个目录 ', folderPick.length) }}</button>
           </div>
           <input
             class="filter"
             v-model="query"
             type="search"
-            aria-label="搜索常用目录"
-            placeholder="搜索名称或路径"
+            :aria-label="tr('搜索常用目录')"
+            :placeholder="tr('搜索名称或路径')"
           />
-          <p v-if="!folders.length" class="section-hint">
-            没有其他匹配的常用目录。
-          </p>
+          <p v-if="!folders.length" class="section-hint">{{ tr(' 没有其他匹配的常用目录。 ') }}</p>
           <div v-for="f in folders" :key="f" class="line folder">
             <input
               type="checkbox"
@@ -1761,7 +1612,7 @@ onMounted(() => {
             <strong
               >{{ short(f) }}<small>{{ f }}</small></strong
             >
-            <button type="button" @click="run('protect', [f])">保护</button>
+            <button type="button" @click="run('protect', [f])">{{ tr('保护') }}</button>
           </div>
         </section>
       </template>
@@ -1769,23 +1620,15 @@ onMounted(() => {
       <!-- 回收记录 -->
       <template v-else-if="tab === '回收记录'">
         <section class="history-panel">
-          <h2>近 30 天 · 已回收 {{ recent.length }} 项</h2>
-          <p class="section-hint">
-            已移除文件的逻辑大小
-            {{ format(recent.reduce((n, r) => n + r.bytes, 0)) }}。卷空间变化还会受其他写入影响。
-          </p>
+          <h2>{{ tr('近 30 天 · 已回收 {0} 项', recent.length) }}</h2>
+          <p class="section-hint">{{ tr(' 已移除文件的逻辑大小 {0}。卷空间变化还会受其他写入影响。 ', displayMessage(format(recent.reduce((n, r) => n + r.bytes, 0)))) }}</p>
           <details v-if="data.history.some((r) => r.pending)">
-            <summary>操作中断，结果待核对</summary>
+            <summary>{{ tr('操作中断，结果待核对') }}</summary>
             <p v-for="r in data.history.filter((r) => r.pending)" :key="r.time">
-              {{ fmtTime(r.time) }} · {{ r.path }} · {{ r.reconciliation || "请核对目录和分支" }}
+              {{ fmtTime(r.time) }} · {{ r.path }} · {{ displayMessage(r.reconciliation) || tr('请核对目录和分支') }}
             </p>
           </details>
-          <p v-if="!success.length" class="section-hint">
-            暂无确认成功的回收。{{
-              data.enabled
-                ? "上次扫描的保留原因见全部目录。"
-                : "自动清理已关闭，手动扫描只检查。"
-            }}
+          <p v-if="!success.length" class="section-hint">{{ tr(' 暂无确认成功的回收。{0}', data.enabled ? tr('上次扫描的保留原因见全部目录。') : tr('自动清理已关闭，手动扫描只检查。')) }}
           </p>
           <details
             class="batch"
@@ -1794,53 +1637,32 @@ onMounted(() => {
           >
             <summary>
               {{ fmtTime(g.first.time) }} ·
-              {{
-                g.first.manual
-                  ? "手动清理"
-                  : g.first.task
-                    ? "自动清理"
-                    : "历史清理"
-              }}
-              · {{ g.ok.length }} 个已清理 · {{ g.fail.length }} 个跳过
-              <template v-if="g.errors.length"> · {{ g.errors.length }} 个失败</template>
+              {{ g.first.manual ? tr('手动清理') : g.first.task ? tr('自动清理') : tr('历史清理') }}
+              · {{ g.ok.length }}{{ tr(' 个已清理 · ') }}{{ g.fail.length }}{{ tr(' 个跳过 ') }}<template v-if="g.errors.length">{{ tr(' · {0} 个失败', g.errors.length) }}</template>
               <b class="amount">{{ total(g.ok) }}</b>
             </summary>
             <p v-for="line in g.volumes" :key="line">{{ line }}</p>
-            <p v-for="r in g.errors" :key="r.path">{{ r.path }} · 失败 · {{ r.reason }} · {{ r.reconciliation }}</p>
+            <p v-for="r in g.errors" :key="r.path">{{ tr('{0} · 失败 · {1} · {2}', r.path, displayMessage(r.reason), displayMessage(r.reconciliation)) }}</p>
             <p v-for="r in g.fail" :key="r.path">
-              {{ r.path }} · 跳过 · {{ r.reason }}
+              {{ tr('{0} · 跳过 · {1}', r.path, displayMessage(r.reason)) }}
             </p>
             <article v-for="(r, i) in g.ok" :key="i">
               <strong>{{ r.path }}</strong>
               <p>
-                {{ new Date(r.time * 1000).toLocaleString() }} · {{ r.repo }}
-                <template v-if="r.target"> · 已合入 {{ r.target }}</template>
-                <template v-if="r.retried"> · 自动复核后清理</template>
+                {{ new Date(r.time * 1000).toLocaleString(language()) }} · {{ r.repo }}
+                <template v-if="r.target">{{ tr(' · 已合入 {0}', r.target) }}</template>
+                <template v-if="r.retried">{{ tr(' · 自动复核后清理') }}</template>
               </p>
-              <p v-if="r.pathAfter != null">
-                目录 {{ r.pathAfter ? "保留" : "已移除" }}
-                <template v-if="r.registeredBefore"> · Git 登记{{ r.registeredAfter === false ? "已移除" : "待核对" }}</template>
+              <p v-if="r.pathAfter != null">{{ tr(' 目录 ') }}{{ r.pathAfter ? tr('保留') : tr('已移除') }}
+                <template v-if="r.registeredBefore">{{ tr(' · Git 登记{0}', r.registeredAfter === false ? tr('已移除') : tr('待核对')) }}</template>
               </p>
-              <p v-if="r.kind">{{ r.kind }} · {{ r.branchReason }}</p>
+              <p v-if="r.kind">{{ displayMessage(r.kind) }} · {{ displayMessage(r.branchReason) }}</p>
               <p v-else>
-                {{
-                  r.pending
-                    ? "操作中断或尚未核实，请检查目录与分支"
-                    : r.branchDeleted
-                      ? "已删除本地分支"
-                      : "已保留本地分支"
-                }}
-                {{ r.branch }} {{ r.branchReason }}
+                {{ r.pending ? tr('操作中断或尚未核实，请检查目录与分支') : r.branchDeleted ? tr('已删除本地分支') : tr('已保留本地分支') }}
+                {{ r.branch }} {{ displayMessage(r.branchReason) }}
               </p>
-              <p>
-                逻辑大小 {{ format(r.bytes) }} ·
-                <template v-if="r.estimate != null">预计释放 {{ format(r.estimate) }} · </template>
-                卷可用空间变化
-                {{
-                  r.freed == null
-                    ? "未测量"
-                    : (r.freed < 0 ? "−" : "+") + format(Math.abs(r.freed))
-                }}
+              <p>{{ tr(' 逻辑大小 ') }}{{ displayMessage(format(r.bytes)) }} ·
+                <template v-if="r.estimate != null">{{ tr('预计释放 {0} · ', displayMessage(format(r.estimate))) }}</template>{{ tr(' 卷可用空间变化 ') }}{{ r.freed == null ? tr('未测量') : (r.freed < 0 ? "−" : "+") + displayMessage(format(Math.abs(r.freed))) }}
               </p>
             </article>
           </details>
@@ -1850,25 +1672,24 @@ onMounted(() => {
       <!-- 全部目录：次级浏览视图 -->
       <template v-else>
         <details v-if="data.notes?.length" class="log scan-log">
-          <summary>扫描详情和跳过原因</summary>
+          <summary>{{ tr('扫描详情和跳过原因') }}</summary>
           <p v-for="(n, i) in data.notes" :key="i">
             {{ n.startsWith("@") ? fmtTime(Number(n.slice(1))) : n }}
           </p>
         </details>
         <div v-if="!groups.length && !busy" class="empty-state small-empty">
-          <b>还没有目录记录。</b>
-          <p>点击「重新扫描」核对最新状态。</p>
+          <b>{{ tr('还没有目录记录。') }}</b>
+          <p>{{ tr('点击「重新扫描」核对最新状态。') }}</p>
         </div>
         <section v-for="g in groups" :key="g.repo" class="all-project">
           <div class="line project">
             <h2>
-              {{ short(g.repo) }} · {{ g.rows.length }} 项
-              <small>{{ g.repo }}</small>
+              {{ short(g.repo) }} · {{ g.rows.length }}{{ tr(' 项 ') }}<small>{{ g.repo }}</small>
             </h2>
           </div>
           <div v-for="[key, rows] in g.sections" :key="key" class="all-section">
             <div class="line reason">
-              <strong>{{ key }} · {{ rows.length }} 项</strong>
+              <strong>{{ tr('{0} · {1} 项', key, rows.length) }}</strong>
             </div>
             <article v-for="r in rows" :key="r.token" class="all-row" :data-checkout="r.path" tabindex="-1">
               <div class="line">
@@ -1877,62 +1698,35 @@ onMounted(() => {
                   }}<template v-if="!r.registration && !r.kind">
                     → {{ r.target }}</template
                   ></strong
-                ><strong class="tree-size">{{
-                  r.size?.partial ? "至少 " : ""
-                }}{{
-                  r.size || r.facts
-                    ? format(r.size?.bytes ?? r.facts!.bytes)
-                    : "大小未统计"
-                }}</strong
-                ><span class="status-pill">{{ status(r) }}</span
-                ><span v-if="r.kind">{{ r.kind }}</span>
+                ><strong class="tree-size">{{ r.size?.partial ? tr('至少 ') : "" }}{{ r.size || r.facts ? displayMessage(format(r.size?.bytes ?? r.facts!.bytes)) : tr('大小未统计') }}</strong
+                ><span class="status-pill">{{ displayMessage(status(r)) }}</span
+                ><span v-if="r.kind">{{ displayMessage(r.kind) }}</span>
               </div>
               <p>
                 {{ r.path
                 }}<template v-if="r.head"> · {{ r.head.slice(0, 8) }}</template>
               </p>
-              <p v-if="r.cache">{{ cacheInfo(r) }}</p>
+              <p v-if="r.cache">{{ displayMessage(cacheInfo(r)) }}</p>
               <p v-if="r.merge">
                 {{ r.merge
-                }}<template v-if="r.modified">
-                  · 本地状态 {{ r.modified }} 项变化</template
-                ><template v-if="r.ignored">
-                  · {{ r.ignored }} 个忽略项</template
+                }}<template v-if="r.modified">{{ tr(' · 本地状态 {0} 项变化', r.modified) }}</template
+                ><template v-if="r.ignored">{{ tr(' · {0} 个忽略项', r.ignored) }}</template
                 >
               </p>
-              <p v-if="r.facts">
-                全目录 {{ r.facts.files }} 个文件{{
-                  r.facts.types.length ? " · " : ""
-                }}
-                {{
-                  r.facts.types.map(([ext, n]) => ext + " × " + n).join("　")
-                }}
+              <p v-if="r.facts">{{ tr(' 全目录 {0} 个文件{1} {2}', r.facts.files, r.facts.types.length ? " · " : "", r.facts.types.map(([ext, n]) => ext + " × " + n).join("　")) }}
               </p>
               <p v-else-if="r.registration">
-                {{
-                  r.reason === "不在授权目录内"
-                    ? "如需检查，可把所在目录加入常用目录。"
-                    : r.reason === "失效登记"
-                      ? "可能已移动或手动移除。未清理 Git 记录。"
-                      : "已保留，不执行自动删除。"
-                }}
+                {{ r.reason === "不在授权目录内" ? tr('如需检查，可把所在目录加入常用目录。') : r.reason === "失效登记" ? tr('可能已移动或手动移除。未清理 Git 记录。') : tr('已保留，不执行自动删除。') }}
               </p>
-              <p v-else>文件状态未核实，目录大小单独统计。</p>
-              <p v-if="r.facts?.local">
-                未跟踪（含忽略文件） {{ r.facts.local }} 个 ·
-                {{ format(r.facts.localBytes) }} ·
-                {{
-                  Object.entries(r.facts.localTypes)
+              <p v-else>{{ tr('文件状态未核实，目录大小单独统计。') }}</p>
+              <p v-if="r.facts?.local">{{ tr(' 未跟踪（含忽略文件） {0} 个 · {1} · {2}', r.facts.local, displayMessage(format(r.facts.localBytes)), Object.entries(r.facts.localTypes)
                     .slice(0, 12)
                     .map(([ext, n]) => ext + " × " + n)
-                    .join("　")
-                }}
+                    .join("　")) }}
               </p>
-              <p v-if="r.reviewPaths?.length">
-                请核对 · {{ r.reviewPaths.join("、") }}
+              <p v-if="r.reviewPaths?.length">{{ tr(' 请核对 · {0}', r.reviewPaths.join("、")) }}
               </p>
-              <p v-if="r.outputs?.length">
-                可单独清理的构建产物 · {{ r.outputs.join("、") }}
+              <p v-if="r.outputs?.length">{{ tr(' 可单独清理的构建产物 · {0}', r.outputs.join("、")) }}
               </p>
               <div v-if="!r.registration" class="line actions">
                 <button
@@ -1941,63 +1735,53 @@ onMounted(() => {
                   "
                   type="button"
                   @click="run('outputs', [r.token])"
-                >
-                  仅清理构建产物
-                </button>
+                >{{ tr(' 仅清理构建产物 ') }}</button>
                 <button
                   type="button"
                   @click="run('open', [r.token])"
-                >
-                  打开文件夹
-                </button>
+                >{{ tr(' 打开文件夹 ') }}</button>
                 <button
                   v-if="!r.protected"
                   type="button"
                   @click="run('protect', [r.path])"
-                >
-                  保护此目录
-                </button>
+                >{{ tr(' 保护此目录 ') }}</button>
                 <button
                   v-if="r.pending"
                   type="button"
                   @click="run('hold', [r.token])"
-                >
-                  本次先保留
-                </button>
+                >{{ tr(' 本次先保留 ') }}</button>
                 <button
                   v-if="r.pending && !r.protected && !r.held"
                   type="button"
                   class="danger"
                   @click="run('remove', [r.token])"
                 >
-                  {{ r.kind ? "永久删除目录…" : "永久删除…" }}
+                  {{ r.kind ? tr('永久删除目录…') : tr('永久删除…') }}
                 </button>
                 <button
                   v-if="r.pending"
                   type="button"
                   class="text-link"
                   @click="changeTab('需要你确认')"
-                >
-                  去确认 →
-                </button>
+                >{{ tr(' 去确认 → ') }}</button>
               </div>
               <section
                 v-if="answers[r.token]"
                 class="ai-advice compact"
-                aria-label="AI 参考"
+                :aria-label="tr('AI 参考')"
               >
                 <div class="ai-head">
                   <div>
-                    <b>AI 参考</b>
-                    <span class="ai-pill">仅为建议</span>
+                    <b>{{ tr('AI 参考') }}</b>
+                    <span class="ai-pill">{{ tr('仅为建议') }}</span>
                   </div>
                   <span class="ai-model">{{ answers[r.token].model }}</span>
                 </div>
                 <div class="ai-fields">
-                  <p><b>可能用途</b>{{ answers[r.token].answer.decision }}</p>
-                  <p><b>依据</b>{{ answers[r.token].answer.evidence }}</p>
-                  <p><b>风险与未知</b>{{ answers[r.token].answer.limits }}</p>
-                  <p><b>建议下一步</b>{{ answers[r.token].answer.next }}</p>
+                  <p><b>{{ tr('可能用途') }}</b>{{ displayMessage(answers[r.token].answer.decision) }}</p>
+                  <p><b>{{ tr('依据') }}</b>{{ answers[r.token].answer.evidence }}</p>
+                  <p><b>{{ tr('风险与未知') }}</b>{{ answers[r.token].answer.limits }}</p>
+                  <p><b>{{ tr('建议下一步') }}</b>{{ answers[r.token].answer.next }}</p>
                 </div>
               </section>
             </article>
@@ -2017,15 +1801,14 @@ onMounted(() => {
     >
       <div class="confirm-panel">
         <header class="confirm-head">
-          <h2 id="confirm-dialog-title">{{ expiredIntent ? "重新核对清理范围" : confirmation.title }}</h2>
-          <p class="confirm-sub" id="confirm-impact">
-            删除范围 · {{ confirmation.lose }}。{{ confirmation.recovery }}
+          <h2 id="confirm-dialog-title">{{ expiredIntent ? tr('重新核对清理范围') : displayMessage(confirmation.title) }}</h2>
+          <p class="confirm-sub" id="confirm-impact">{{ tr(' 删除范围 · {0}。{1}', displayMessage(confirmation.lose), displayMessage(confirmation.recovery)) }}
           </p>
         </header>
         <div class="confirm-body">
           <div v-if="confirmation.action !== 'clean'" class="confirm-warning">
-            <strong>确认前请看</strong>
-            <span>{{ confirmation.warning }}</span>
+            <strong>{{ tr('确认前请看') }}</strong>
+            <span>{{ displayMessage(confirmation.warning) }}</span>
           </div>
           <ul class="confirm-list">
             <li
@@ -2035,10 +1818,8 @@ onMounted(() => {
             >
               <div class="confirm-item-head">
                 <strong>{{ short(item.path) }}</strong>
-                <span v-if="item.external" class="confirm-kind">外部检出 · 保留分支</span>
-                <span v-if="item.kind" class="confirm-kind">{{
-                  item.kind
-                }}</span>
+                <span v-if="item.external" class="confirm-kind">{{ tr('外部检出 · 保留分支') }}</span>
+                <span v-if="item.kind" class="confirm-kind">{{ displayMessage(item.kind) }}</span>
               </div>
               <p v-if="item.branch" class="confirm-item-branch">
                 {{ item.branch
@@ -2048,69 +1829,62 @@ onMounted(() => {
               </p>
               <p class="confirm-item-path">{{ item.path }}</p>
               <div class="confirm-item-facts">
-                <span v-if="item.estimate != null">预计释放 {{ format(item.estimate) }}</span>
+                <span v-if="item.estimate != null">{{ tr('预计释放 {0}', displayMessage(format(item.estimate))) }}</span>
                 <span v-else-if="item.bytes != null"
-                  >目录大小 {{ format(item.bytes) }}</span
+                  >{{ tr('目录大小 {0}', displayMessage(format(item.bytes))) }}</span
                 >
-                <span v-if="item.files != null">{{ item.files }} 个文件</span>
+                <span v-if="item.files != null">{{ tr('{0} 个文件', item.files) }}</span>
                 <span v-if="item.local"
-                  >{{ item.local }} 个未跟踪或忽略文件 ·
-                  {{ format(item.localBytes || 0) }}</span
+                  >{{ tr('{0} 个未跟踪或忽略文件 · {1}', item.local, displayMessage(format(item.localBytes || 0))) }}</span
                 >
                 <span v-if="item.modified"
-                  >{{ item.modified }} 项本地变化</span
+                  >{{ tr('{0} 项本地变化', item.modified) }}</span
                 >
-                <span v-if="item.ignored">{{ item.ignored }} 个忽略项</span>
+                <span v-if="item.ignored">{{ tr('{0} 个忽略项', item.ignored) }}</span>
               </div>
               <p v-if="item.retention" class="confirm-merge">{{ item.retention }}</p>
               <p v-if="item.merge" class="confirm-merge">{{ item.merge }}</p>
-              <p v-if="item.outputs?.length" class="confirm-outputs">
-                仅处理：{{ item.outputs.join("、") }}
+              <p v-if="item.outputs?.length" class="confirm-outputs">{{ tr(' 仅处理：{0}', item.outputs.join("、")) }}
               </p>
             </li>
           </ul>
           <p
             v-if="confirmation.count > 1 || confirmation.action === 'outputs'"
             class="confirm-total"
-          >
-            共 {{ confirmation.count }} 项<template
+          >{{ tr(' 共 ') }}{{ confirmation.count }}{{ tr(' 项') }}<template
               v-if="confirmation.action !== 'outputs'"
-            >
-              · 合计 {{ format(confirmation.totalBytes) }}</template
+            >{{ tr(' · 合计 {0}', displayMessage(format(confirmation.totalBytes))) }}</template
             >
           </p>
-          <p v-if="confirmation.action === 'clean'" class="confirm-total">
-            预计释放 · {{ volumeEstimates(confirmation.items) }}
+          <p v-if="confirmation.action === 'clean'" class="confirm-total">{{ tr(' 预计释放 · {0}', displayMessage(volumeEstimates(confirmation.items))) }}
           </p>
           <div class="confirm-outcomes">
             <div>
-              <b>将删除</b>
-              <p>{{ confirmation.lose }}</p>
+              <b>{{ tr('将删除') }}</b>
+              <p>{{ displayMessage(confirmation.lose) }}</p>
             </div>
             <div>
-              <b>将保留</b>
+              <b>{{ tr('将保留') }}</b>
               <ul>
-                <li v-for="k in confirmation.keep" :key="k">{{ k }}</li>
+                <li v-for="k in confirmation.keep" :key="k">{{ displayMessage(k) }}</li>
               </ul>
             </div>
             <div>
-              <b>可以恢复吗？</b>
-              <p>{{ confirmation.recovery }}</p>
+              <b>{{ tr('可以恢复吗？') }}</b>
+              <p>{{ displayMessage(confirmation.recovery) }}</p>
             </div>
           </div>
           <details class="confirm-more">
-            <summary>查看完整核对文本</summary>
-            <pre>{{ confirmation.message }}</pre>
+            <summary>{{ tr('查看完整核对文本') }}</summary>
+            <pre>{{ displayMessage(confirmation.message) }}</pre>
           </details>
         </div>
         <footer class="confirm-footer">
           <Feedback v-if="confirmError" class="confirm-error" urgent
             :tone="expiredIntent ? 'warning' : 'error'"
-            :title="expiredIntent ? '确认已过期，本次未执行' : '请核对操作结果'"
+            :title="expiredIntent ? tr('确认已过期，本次未执行') : tr('请核对操作结果')"
             :detail="confirmError" />
-          <span v-else class="confirm-expiry">
-            预览有效期约 {{ Math.max(1, Math.floor(confirmation.expiresInSeconds / 60)) }} 分钟。取消不会改动文件。
-          </span>
+          <span v-else class="confirm-expiry">{{ tr(' 预览有效期约 {0} 分钟。取消不会改动文件。 ', Math.max(1, Math.floor(confirmation.expiresInSeconds / 60))) }}</span>
           <div class="confirm-actions">
             <button
               ref="cancelConfirmButton"
@@ -2119,7 +1893,7 @@ onMounted(() => {
               :disabled="confirmBusy"
               @click="cancelConfirmation"
             >
-              {{ confirmError ? "关闭" : "取消" }}
+              {{ confirmError ? tr('关闭') : tr('取消') }}
             </button>
             <button
               v-if="!confirmError"
@@ -2129,12 +1903,12 @@ onMounted(() => {
               @click="commitConfirmation"
             >
               {{
-                confirmBusy ? ui.processing : confirmation.confirmLabel
+                confirmBusy ? ui.processing : displayMessage(confirmation.confirmLabel)
               }}
             </button>
             <button v-else type="button" class="primary" :disabled="confirmBusy"
               @click="expiredIntent ? renewPreview() : inspectRecords()">
-              {{ confirmBusy ? "正在核对…" : expiredIntent ? "重新核对" : "核对记录" }}
+              {{ confirmBusy ? tr('正在核对…') : expiredIntent ? tr('重新核对') : tr('核对记录') }}
             </button>
           </div>
         </footer>

@@ -119,19 +119,22 @@ fn image() -> Result<Image, String> {
     worker_image().map_err(|_| "unverified worker".to_owned())
 }
 fn confirm_deletion(window: &tauri::WebviewWindow, message: &str) -> bool {
-    confirm_action(window, message, windows_sys::w!("确认永久清除 · 无法撤销"))
+    confirm_action(window, message, "确认永久清除 · 无法撤销")
 }
 pub(super) fn confirm_action(
     window: &tauri::WebviewWindow,
     message: &str,
-    title: *const u16,
+    title: &str,
 ) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let original = message;
+    let message = crate::language::text(original);
+    let title: Vec<_> = crate::language::text(title).encode_utf16().chain([0]).collect();
     // Keep No focused. Refuse ambiguous, truncated or bidirectional labels.
-    if message.encode_utf16().count() > 1800
+    if [original, message.as_str()].iter().any(|message| message.encode_utf16().count() > 1800
         || message
             .chars()
-            .any(|c| matches!(c,'\0'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+            .any(|c| matches!(c,'\0'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')))
     {
         return false;
     }
@@ -143,15 +146,15 @@ pub(super) fn confirm_action(
         MessageBoxW(
             owner.0,
             text.as_ptr(),
-            title,
+            title.as_ptr(),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         ) == IDYES
     }
 }
 fn confirm(window: &tauri::WebviewWindow, message: String) -> bool {
     rfd::MessageDialog::new().set_parent(window)
-        .set_title("核对本机文件操作")
-        .set_description(message)
+        .set_title(crate::language::text("核对本机文件操作"))
+        .set_description(crate::language::text(message))
         .set_buttons(rfd::MessageButtons::OkCancel)
         .show()
         == rfd::MessageDialogResult::Ok
@@ -188,7 +191,7 @@ pub async fn cleanup_probe(
         return Err("busy".into());
     }
     let Some(f) = rfd::AsyncFileDialog::new().set_parent(&window)
-        .set_title("选择原扫描根目录核对隔离位置")
+        .set_title(crate::language::text("选择原扫描根目录核对隔离位置"))
         .pick_folder()
         .await
     else {
@@ -230,7 +233,7 @@ pub async fn cleanup_pick(
         PathBuf::new()
     } else {
         let Some(f) = rfd::AsyncFileDialog::new().set_parent(&window)
-            .set_title(title)
+            .set_title(crate::language::text(title))
             .pick_folder()
             .await
         else {
@@ -255,7 +258,7 @@ pub async fn cleanup_pick(
             return Ok(Some(list));
         }
         if action=="recover_weight"{
-            let done=api::weight::recovery::recover(&d.dir,&path,id,&image()?,|msg|check(&window,&d)&&confirm_action(&window,msg,windows_sys::w!("确认模型下载与恢复")),&||check(&window,&d)).map_err(|_|"unconfirmed")?;
+            let done=api::weight::recovery::recover(&d.dir,&path,id,&image()?,|msg|check(&window,&d)&&confirm_action(&window,msg,"确认模型下载与恢复"),&||check(&window,&d)).map_err(|_|"unconfirmed")?;
             return Ok(done.then_some(List{ free_delta: None,number:s.number,rows:vec![]}))
         }
         if matches!(action.as_str(),"purge"|"expire"){
@@ -326,7 +329,7 @@ pub async fn file_preference(
         return Err(());
     }
     let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
-        .set_title("选择原扫描根目录以核对文件身份")
+        .set_title(crate::language::text("选择原扫描根目录以核对文件身份"))
         .pick_folder()
         .await
     else {
@@ -336,7 +339,7 @@ pub async fn file_preference(
  let mut session=d.cleanup.try_lock().map_err(|_|())?;
  if !check(&window,&d){return Err(())}
  let changed=api::prefer(&d.dir,folder.path(),id,entry,&choice,|label,path|{
- check(&window,&d)&&confirm_action(&window,&format!("为以下路径设置「{label}」？生效期间不列入清理预览。可在清理规则中撤销。\n{}",path.display()),windows_sys::w!("确认文件偏好"))&&check(&window,&d)
+ check(&window,&d)&&confirm_action(&window,&format!("为以下路径设置「{label}」？生效期间不列入清理预览。可在清理规则中撤销。\n{}",path.display()),"确认文件偏好")&&check(&window,&d)
  }).map_err(|_|())?;
  if changed{session.preview=None}
  Ok(changed)
@@ -452,7 +455,7 @@ pub async fn completed_estimate(
         return Err("busy".into());
     }
     let Some(root) = rfd::AsyncFileDialog::new().set_parent(&window)
-        .set_title("选择已完工的单个 Git 工作树根目录")
+        .set_title(crate::language::text("选择已完工的单个 Git 工作树根目录"))
         .pick_folder()
         .await
     else {
@@ -491,7 +494,7 @@ fn inspect_checkout(
         return Err("busy".to_owned());
     }
     let Some(root) = rfd::FileDialog::new().set_parent(window)
-        .set_title("选择已完工的工作树")
+        .set_title(crate::language::text("选择已完工的工作树"))
         .pick_folder()
     else {
         return Ok(None);
@@ -500,7 +503,7 @@ fn inspect_checkout(
         return Ok(None);
     }
     let Some(main) = rfd::FileDialog::new().set_parent(window)
-        .set_title("选择对应主仓库，检查主仓库时请重复选择")
+        .set_title(crate::language::text("选择对应主仓库，检查主仓库时请重复选择"))
         .pick_folder()
     else {
         return Ok(None);
@@ -517,7 +520,7 @@ fn inspect_checkout(
         main.display()
     );
     if !live()
-        || !confirm_action(window, &question, windows_sys::w!("工作树状态 · 只读"))
+        || !confirm_action(window, &question, "工作树状态 · 只读")
         || !live()
     {
         return Ok(None);
@@ -546,8 +549,8 @@ pub async fn local_delivery(
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         let live=||check(&window,&d);
         if !live(){return Err("busy".to_owned())}
-        let Some(root)=rfd::FileDialog::new().set_parent(&window).set_title("选择已完工的附加工作树").pick_folder() else{return Ok(None)};
-        let Some(main)=rfd::FileDialog::new().set_parent(&window).set_title("选择主仓库，以当前检出的分支为目标").pick_folder() else{return Ok(None)};
+        let Some(root)=rfd::FileDialog::new().set_parent(&window).set_title(crate::language::text("选择已完工的附加工作树")).pick_folder() else{return Ok(None)};
+        let Some(main)=rfd::FileDialog::new().set_parent(&window).set_title(crate::language::text("选择主仓库，以当前检出的分支为目标")).pick_folder() else{return Ok(None)};
         let question=format!("只读检查本地 Git 登记、分支及提交对象？\n完工工作树 {}\n目标仓库 {}\n不联网，不执行 Git 或仓库脚本。",root.display(),main.display());
         if !live() || !confirm(&window, question){return Ok(None)}
         let scope=Selection::finished(&root,true).map_err(|_|"scope")?;
@@ -594,7 +597,7 @@ pub async fn completed_dependencies(
         let _lock=d.cleanup.try_lock().map_err(|_|"busy")?;
         let live=||check(&window,&d);
         if !live(){return Err("busy".to_owned())}
-        let Some(root)=rfd::FileDialog::new().set_parent(&window).set_title("选择已完工的工作树根目录").pick_folder() else{return Ok(None)};
+        let Some(root)=rfd::FileDialog::new().set_parent(&window).set_title(crate::language::text("选择已完工的工作树根目录")).pick_folder() else{return Ok(None)};
         let action=match compress{
             Some(true)=>"压缩", Some(false)=>"解压",None if preview=>"本地提交关系与依赖可恢复条件（仅限附加工作树，不作任何修改）",None if restore=>"恢复",None=>"暂存"
         };
@@ -604,11 +607,11 @@ pub async fn completed_dependencies(
         if !live() || !confirm(&window, intro) {return Ok(None)}
         let mut scope=Selection::finished(&root,true).map_err(|_|"scope")?;
         let repo=if std::fs::symlink_metadata(root.join(".git")).is_ok_and(|m|m.is_file()){
-            let Some(main)=rfd::FileDialog::new().set_parent(&window).set_title("选择对应主仓库，核对 Git 登记、分支与锁").pick_folder() else{return Ok(None)};
+            let Some(main)=rfd::FileDialog::new().set_parent(&window).set_title(crate::language::text("选择对应主仓库，核对 Git 登记、分支与锁")).pick_folder() else{return Ok(None)};
             Selection::finished(&main,true).map_err(|_|"repository")?
         }else{Selection::finished(&root,true).map_err(|_|"repository")?};
         if shared==Some(true){
-            let Some(cache)=rfd::FileDialog::new().set_parent(&window).set_title("仅选择对应的包缓存目录").pick_folder() else{return Ok(None)};
+            let Some(cache)=rfd::FileDialog::new().set_parent(&window).set_title(crate::language::text("仅选择对应的包缓存目录")).pick_folder() else{return Ok(None)};
             let question=format!("允许枚举此目录内的文件标识，核对只有两处链接的共享依赖？\n{}\n不会修改缓存。",cache.display());
             if !live() || !confirm(&window, question){return Ok(None)}
             scope=scope.with_dependency_store(&cache).map_err(|_|"store")?;
@@ -759,7 +762,7 @@ fn tree_action(
     let ask = |message: &str| {
         live()
             && !message.contains(['\r', '\t'])
-            && confirm_action(&window, message, windows_sys::w!("工作树 · 核对单个目录"))
+            && confirm_action(&window, message, "工作树 · 核对单个目录")
             && live()
     };
     if !live() {
@@ -770,11 +773,11 @@ fn tree_action(
         paths
     } else {
         let Some(root) = rfd::FileDialog::new().set_parent(&window)
-            .set_title(if restore {
+            .set_title(crate::language::text(if restore {
                 "选择暂存目录，若中断后仍在原位则选择原目录"
             } else {
                 "选择已完工且停止使用的受托工作树"
-            })
+            }))
             .pick_folder()
         else {
             return Ok(None);
@@ -782,7 +785,7 @@ fn tree_action(
         if !live() {
             return Ok(None);
         }
-        let Some(main) = rfd::FileDialog::new().set_parent(&window).set_title("选择主仓库").pick_folder() else {
+        let Some(main) = rfd::FileDialog::new().set_parent(&window).set_title(crate::language::text("选择主仓库")).pick_folder() else {
             return Ok(None);
         };
         (root, main)
@@ -868,7 +871,7 @@ pub async fn weight_action(
         return Err(());
     }
     let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
-        .set_title("选择原内容扫描的独立模型目录")
+        .set_title(crate::language::text("选择原内容扫描的独立模型目录"))
         .pick_folder()
         .await
     else {
@@ -892,7 +895,7 @@ pub async fn weight_action(
         selected
             .apply(
                 action,
-                |msg| active() && confirm_action(&window, msg, windows_sys::w!("确认独立模型操作")),
+                |msg| active() && confirm_action(&window, msg, "确认独立模型操作"),
                 active,
             )
             .map_err(|_| ())
@@ -914,7 +917,7 @@ pub async fn space_preview(
     let d = state.inner().clone();
     if !check(&window, &d) || path.is_empty() { return Err("busy"); }
     let Some(root) = rfd::AsyncFileDialog::new().set_parent(&window)
-        .set_title("选择原内容扫描的根目录，核对所选项目")
+        .set_title(crate::language::text("选择原内容扫描的根目录，核对所选项目"))
         .pick_folder().await else { return Ok(None); };
     tauri::async_runtime::spawn_blocking(move || {
         let mut session = d.cleanup.try_lock().map_err(|_| "busy")?;

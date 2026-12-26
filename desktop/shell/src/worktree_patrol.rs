@@ -602,17 +602,18 @@ fn batch(
     } else {
         "清理所选目录"
     };
+    let action_label = crate::language::text(action_label);
     let result = rfd::MessageDialog::new()
         .set_parent(w)
-        .set_title(if pending {
+        .set_title(crate::language::text(if pending {
             "确认永久删除所选目录？"
         } else {
             "确认清理所选目录？"
-        })
-        .set_description(message)
+        }))
+        .set_description(crate::language::text(message))
         .set_buttons(rfd::MessageButtons::OkCancelCustom(
-            action_label.into(),
-            "取消".into(),
+            action_label.clone(),
+            crate::language::text("取消"),
         ))
         .show();
     let confirmed = match result {
@@ -891,7 +892,7 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, Str
                 || !cleanup::confirm_action(
                     w,
                     "每小时巡检全部常用目录（包括新增目录）。永久删除已确认合并满 24 小时、没有后续工作的工作树及其中的任务产物，清理符合条件的本地分支，保留远端。还会清理闲置超过 24 小时的可核实临时副本和开发缓存、超过 7 天的临时浏览器环境。请先保护仍有用途的目录。AI 不参与自动决定。",
-                    windows_sys::w!("开启 Workspace 自动删除？"),
+                    "开启 Workspace 自动删除？",
                 )
             {
                 return Err("已取消".into());
@@ -1021,7 +1022,7 @@ pub async fn worktree_manager(
                     return Ok(result);
                 }
                 let message = appdata_message(&APPDATA_PREVIEW.lock().unwrap(), &values)?;
-                if !cleanup::confirm_action(&window, &message, windows_sys::w!("确认整理 AppData？")) {
+                if !cleanup::confirm_action(&window, &message, "确认整理 AppData？") {
                     return Ok(Value::Null);
                 }
                 APPDATA_PREVIEW.lock().unwrap().clear();
@@ -1050,7 +1051,7 @@ pub async fn worktree_manager(
                     Some(serde_json::from_str::<projects::policy::Settings>(values.get(1).ok_or("缺少策略")?).map_err(|_|"项目策略无效")?)
                 }else{None};
                 projects::policy::configure(state,first()?,limits,|message|{
-                    visible() && cleanup::confirm_action(&window,message,windows_sys::w!("授权完工回收？")) && visible()
+                    visible() && cleanup::confirm_action(&window,message,"授权完工回收？") && visible()
                 }).map_err(err)?;
             }
             "budget" | "budget_remove"=>{
@@ -1058,7 +1059,7 @@ pub async fn worktree_manager(
                     Some(serde_json::from_str::<review::workspace::budget::Limits>(values.get(1).ok_or("缺少预算设置")?).map_err(|_|"预算设置无效")?)
                 }else{None};
                 review::workspace::budget::configure(state,first()?,limits,|message|{
-                    visible() && cleanup::confirm_action(&window,message,windows_sys::w!("授权按预算清理缓存？")) && visible()
+                    visible() && cleanup::confirm_action(&window,message,"授权按预算清理缓存？") && visible()
                 }).map_err(err)?;
             }
             "confirm_preview" => {
@@ -1113,7 +1114,7 @@ pub async fn worktree_manager(
             "pick" => {
                 return Ok(json!(
                     rfd::FileDialog::new().set_parent(&window)
-                        .set_title("选择要保护的文件夹")
+                        .set_title(crate::language::text("选择要保护的文件夹"))
                         .pick_folder()
                 ));
             }
@@ -1155,8 +1156,15 @@ pub async fn worktree_manager(
                     only,
                     || visible() && d.local_task.idle() && !d.job.lock().unwrap().paused,
                     |preview| {
+                        let action_label = crate::language::text(if only {
+                            "清理产物"
+                        } else if copy {
+                            "永久删除副本"
+                        } else {
+                            "永久删除工作树"
+                        });
                         let result = rfd::MessageDialog::new().set_parent(&window)
-                            .set_title(if only {
+                            .set_title(crate::language::text(if only {
                                 "仅清理构建产物"
                             } else {
                                 if copy {
@@ -1164,32 +1172,15 @@ pub async fn worktree_manager(
                                 } else {
                                     "删除整个工作树？"
                                 }
-                            })
-                            .set_description(preview)
+                            }))
+                            .set_description(crate::language::text(preview))
                             .set_buttons(rfd::MessageButtons::OkCancelCustom(
-                                if only {
-                                    "清理产物".into()
-                                } else {
-                                    if copy {
-                                        "永久删除副本".into()
-                                    } else {
-                                        "永久删除工作树".into()
-                                    }
-                                },
-                                "取消".into(),
+                                action_label.clone(),
+                                crate::language::text("取消"),
                             ))
                             .show();
                         let confirmed = result == rfd::MessageDialogResult::Ok
-                            || result
-                                == rfd::MessageDialogResult::Custom(if only {
-                                    "清理产物".into()
-                                } else {
-                                    if copy {
-                                        "永久删除副本".into()
-                                    } else {
-                                        "永久删除工作树".into()
-                                    }
-                                });
+                            || result == rfd::MessageDialogResult::Custom(action_label);
                         revoked = confirmed && !authorized();
                         confirmed && !revoked
                     },
@@ -1224,8 +1215,8 @@ pub async fn worktree_manager(
                 let _one = d.model_query.try_lock().map_err(|_| "模型正在使用中")?;
                 return review::explain_with_model(state, &values, model, visible, |preview| {
                     rfd::MessageDialog::new().set_parent(&window)
-                        .set_title("这是什么？ · 确认发送给所选 AI")
-                        .set_description(preview)
+                        .set_title(crate::language::text("这是什么？ · 确认发送给所选 AI"))
+                        .set_description(crate::language::text(preview))
                         .set_buttons(rfd::MessageButtons::OkCancel)
                         .show()
                         == rfd::MessageDialogResult::Ok

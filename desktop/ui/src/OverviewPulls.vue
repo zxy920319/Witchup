@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { computed, nextTick, ref, watch } from "vue";
 import { ArrowUpRight, GitPullRequest, ShieldAlert } from "@lucide/vue";
 
@@ -175,26 +176,22 @@ function sessions(p: Pull) {
   <div class="pr-view" ref="view">
     <div class="pr-scope">
       <span
-        ><b>@{{ data.login }}</b> · {{ data.repoCount }} 个{{
-          data.shared ? "自有及协作" : "自有"
-        }}仓库及跨仓发起、待评审项</span
+        ><b>@{{ data.login }}</b> · {{ data.repoCount }}{{ tr(' 个') }}{{ data.shared ? tr('自有及协作') : tr('自有') }}{{ tr('仓库及跨仓发起、待评审项') }}</span
       >
       <select
         v-if="!project && repos.length"
-        aria-label="按仓库筛选 PR"
+        :aria-label="tr('按仓库筛选 PR')"
         v-model="repo"
         @change="select('全部')"
       >
-        <option value="">所有仓库</option>
+        <option value="">{{ tr('所有仓库') }}</option>
         <option v-for="name in repos" :key="name" :value="name">
           {{ name }}
         </option>
       </select>
     </div>
-    <div v-if="data.partial" role="status" class="pr-warn">
-      仅载入 {{ data.items.length }} 条，部分仓库或分页未能核实，请稍后刷新。
-    </div>
-    <div class="pr-filters" aria-label="PR 分类">
+    <div v-if="data.partial" role="status" class="pr-warn">{{ tr(' 仅载入 {0} 条，部分仓库或分页未能核实，请稍后刷新。 ', data.items.length) }}</div>
+    <div class="pr-filters" :aria-label="tr('PR 分类')">
       <button
         v-for="f in counts"
         :key="f.label"
@@ -202,7 +199,7 @@ function sessions(p: Pull) {
         @click="select(f.label)"
       >
         <ShieldAlert v-if="f.label === '安全相关' && f.count" />
-        {{ f.label }} {{ f.count }}
+        {{ displayMessage(f.label) }} {{ f.count }}
       </button>
     </div>
     <div
@@ -214,58 +211,46 @@ function sessions(p: Pull) {
       <div class="pr-line">
         <span>{{ p.repo }} #{{ p.number }}</span>
         <span v-if="p.author">@{{ p.author }}</span>
-        <span v-if="p.draft">草稿</span>
-        <span v-if="p.bot">机器人</span>
+        <span v-if="p.draft">{{ tr('草稿') }}</span>
+        <span v-if="p.bot">{{ tr('机器人') }}</span>
         <strong
           v-if="p.security"
           class="pr-warn"
-          title="来自标题或标签的安全提示，请在 GitHub 核实"
-          >安全相关</strong
+          :title="tr('来自标题或标签的安全提示，请在 GitHub 核实')"
+          >{{ tr('安全相关') }}</strong
         >
-        <strong v-if="p.requested">待我评审</strong>
+        <strong v-if="p.requested">{{ tr('待我评审') }}</strong>
         <time>{{ new Date(p.time * 1000).toLocaleDateString() }}</time>
       </div>
       <button
         class="pr-title"
         @click="emit('open', p.url)"
-        :title="'在 GitHub 打开 ' + p.repo + ' #' + p.number"
+        :title="tr('在 GitHub 打开 {0} #{1}', p.repo, p.number)"
       >
         <GitPullRequest /><span>{{ p.title }}</span
         ><ArrowUpRight />
       </button>
       <div class="pr-line">
-        <span :class="{ 'pr-warn': failed(p) }">{{
-          checks[p.checks || ""] || "检查未知"
-        }}</span>
-        <span>{{ reviews[p.review || ""] || "评审结论未知" }}</span>
+        <span :class="{ 'pr-warn': failed(p) }">{{ displayMessage(checks[p.checks || ""]) || tr('检查未知') }}</span>
+        <span>{{ reviews[p.review || ""] || tr('评审结论未知') }}</span>
         <span :class="{ 'pr-warn': p.mergeable === 'CONFLICTING' }">
-          {{
-            p.mergeable === "CONFLICTING"
-              ? "有合并冲突"
-              : p.mergeable === "MERGEABLE"
-                ? "无合并冲突"
-                : "冲突状态未知"
-          }}
+          {{ p.mergeable === "CONFLICTING" ? tr('有合并冲突') : p.mergeable === "MERGEABLE" ? tr('无合并冲突') : tr('冲突状态未知') }}
         </span>
-        <span>{{ merge[p.mergeState || ""] || "合并条件未知" }}</span>
+        <span>{{ merge[p.mergeState || ""] || tr('合并条件未知') }}</span>
         <button
           v-for="tree in trees(p)"
           :key="tree.id"
           @click="emit('jump', 'trees', tree.id)"
-        >
-          工作树
-        </button>
+        >{{ tr(' 工作树 ') }}</button>
         <button
           v-for="s in sessions(p)"
           :key="s.ref"
           @click="emit('jump', 'sessions', s.ref)"
         >
-          {{ s.key || s.agent }} 会话
-        </button>
+          {{ tr('{0} 会话 ', s.key || s.agent) }}</button>
         <template v-for="s in sessions(p)" :key="'delivery-' + s.ref">
           <button v-if="s.request" @click="emit('task', s.request)">
-            {{ s.key || s.agent }} 执行与交付记录
-          </button>
+            {{ tr('{0} 执行与交付记录 ', s.key || s.agent) }}</button>
         </template>
       </div>
     </div>
@@ -273,17 +258,11 @@ function sessions(p: Pull) {
       v-if="!rows.length && !(filter === '全部' && collapsed)"
       class="pr-empty"
     >
-      {{
-        data.partial ? "已载入记录中没有匹配项" : "当前范围没有匹配的开放 PR"
-      }}
+      {{ data.partial ? tr('已载入记录中没有匹配项') : tr('当前范围没有匹配的开放 PR') }}
     </div>
     <div class="pr-more">
-      <button v-if="page.length < rows.length" @click="limit += size">
-        加载更多 · 还有 {{ rows.length - page.length }} 条
-      </button>
-      <button v-if="filter === '全部' && collapsed" @click="select('机器人')">
-        已折叠 {{ collapsed }} 条常规机器人更新 · 查看
-      </button>
+      <button v-if="page.length < rows.length" @click="limit += size">{{ tr(' 加载更多 · 还有 {0} 条 ', rows.length - page.length) }}</button>
+      <button v-if="filter === '全部' && collapsed" @click="select('机器人')">{{ tr(' 已折叠 {0} 条常规机器人更新 · 查看 ', collapsed) }}</button>
     </div>
   </div>
 </template>

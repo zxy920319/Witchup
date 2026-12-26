@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { receiverMessage, receptionReady } from "./receiver";
 import { invoke } from "@tauri-apps/api/core";
 import { ref, computed, onMounted, onUnmounted } from "vue";
@@ -118,7 +119,7 @@ async function sync(action = "read") {
         open: true,
       });
     }
-    checked.value = new Date().toLocaleTimeString("zh-CN");
+    checked.value = new Date().toLocaleTimeString(language());
     if (action === "read" && connected.value) error.value = "";
     if (action !== "read") {
       error.value = "";
@@ -208,69 +209,41 @@ onUnmounted(() => {
   <div class="wu-lead" :class="{ warn: !ready }">
     <DeviceArt :ok="ready" :paused="paused" />
     <div class="wu-grow">
-      <h2>这台电脑 · {{ title }}</h2>
+      <h2>{{ tr('这台电脑 · {0}', title) }}</h2>
       <p v-if="receiverMessage(check)">
-        {{ receiverMessage(check) }} 无需重复配对。
-      </p>
-      <p v-else-if="check === 'distribution'">
-        此版本未通过任务接收所需的安装检查。请检查安装包和文件组件。
-      </p>
-      <p v-else-if="!verified">尚未确认任务组件状态。</p>
-      <p v-else-if="paused">恢复后继续接收任务，也会恢复本机任务队列。</p>
-      <p v-else-if="link === null">
-        首次连接会打开
-        Hub。核对短码并确认一次，即可接收所有现有和新建项目的审核任务，不会开放本机文件。
-      </p>
-      <p v-else-if="pending && link && !connected">
-        请在 {{ link.origin }} 核对短码
-        <b>{{ link.code }}</b>，确认后自动连接所有项目。
-      </p>
-      <p v-else-if="unavailable">
-        请检查网络和 Hub
-        是否可用。连接信息已保留，恢复后会自动重试，无需重新配对。
-      </p>
+        {{ tr('{0} 无需重复配对。 ', displayMessage(receiverMessage(check))) }}</p>
+      <p v-else-if="check === 'distribution'">{{ tr(' 此版本未通过任务接收所需的安装检查。请检查安装包和文件组件。 ') }}</p>
+      <p v-else-if="!verified">{{ tr('尚未确认任务组件状态。') }}</p>
+      <p v-else-if="paused">{{ tr('恢复后继续接收任务，也会恢复本机任务队列。') }}</p>
+      <p v-else-if="link === null">{{ tr(' 首次连接会打开 Hub。核对短码并确认一次，即可接收所有现有和新建项目的审核任务，不会开放本机文件。 ') }}</p>
+      <p v-else-if="pending && link && !connected">{{ tr(' 请在 ') }}{{ link.origin }}{{ tr(' 核对短码 ') }}<b>{{ link.code }}</b>{{ tr('，确认后自动连接所有项目。 ') }}</p>
+      <p v-else-if="unavailable">{{ tr(' 请检查网络和 Hub 是否可用。连接信息已保留，恢复后会自动重试，无需重新配对。 ') }}</p>
       <p v-else-if="resuming">
-        {{
-          link?.phase === "recovering"
-            ? "Hub 已确认这台电脑。重启后可能需要约 30 秒，WuMode 会自动重试，无需重新配对。"
-            : "正在向 Hub 核对设备状态，请稍候。"
-        }}
+        {{ link?.phase === "recovering" ? tr('Hub 已确认这台电脑。重启后可能需要约 30 秒，WuMode 会自动重试，无需重新配对。') : tr('正在向 Hub 核对设备状态，请稍候。') }}
       </p>
       <p v-else-if="link && !connected">
-        {{ link.origin }} · 首次连接请核对
-        <b>{{ link.code }}</b>。已确认过请检查网络和 Hub 设备状态。
-      </p>
+        {{ link.origin }}{{ tr(' · 首次连接请核对 ') }}<b>{{ link.code }}</b>{{ tr('。已确认过请检查网络和 Hub 设备状态。 ') }}</p>
       <p v-else-if="connected">
-        {{
-          ready
-            ? "Hub 工单审核使用 " + link?.model
-            : "请检查审核 AI 的服务或登录状态。"
-        }}
+        {{ ready ? tr('Hub 工单审核使用 {0}', link?.model) : tr('请检查审核 AI 的服务或登录状态。') }}
       </p>
       <p v-if="ready && link?.reviewProblem" role="status">
-        {{ reviewProblems[link.reviewProblem] }}
+        {{ displayMessage(reviewProblems[link.reviewProblem]) }}
       </p>
       <div class="wu-actions">
-        <button v-if="!verified" class="primary" @click="emit('advanced')">
-          检查组件
-        </button>
+        <button v-if="!verified" class="primary" @click="emit('advanced')">{{ tr(' 检查组件 ') }}</button>
         <button
           v-else-if="paused"
           class="primary"
           :disabled="busy"
           @click="sync('pause')"
-        >
-          恢复新任务
-        </button>
+        >{{ tr(' 恢复新任务 ') }}</button>
         <button
           v-else-if="link === null"
           class="primary"
           :disabled="busy"
           @click="sync('discover')"
         >
-          {{
-            busy ? "正在查找 Hub…" : manual ? "重新查找 Hub" : "连接这台电脑"
-          }}
+          {{ busy ? tr('正在查找 Hub…') : manual ? tr('重新查找 Hub') : tr('连接这台电脑') }}
         </button>
         <button
           v-else-if="
@@ -279,58 +252,48 @@ onUnmounted(() => {
           class="primary"
           :disabled="busy"
           @click="sync('open')"
-        >
-          打开 Hub 核对
-        </button>
+        >{{ tr(' 打开 Hub 核对 ') }}</button>
         <button
           v-else-if="connected && !ready"
           class="primary"
           @click="emit('ai')"
-        >
-          选择 AI
-        </button>
-        <button v-else-if="ready" class="primary" @click="emit('tasks')">
-          查看任务
-        </button>
+        >{{ tr(' 选择 AI ') }}</button>
+        <button v-else-if="ready" class="primary" @click="emit('tasks')">{{ tr(' 查看任务 ') }}</button>
         <button
           v-if="verified && connected && !paused"
           class="outline"
           :disabled="busy"
           @click="sync('pause')"
-        >
-          暂停新任务
-        </button>
+        >{{ tr(' 暂停新任务 ') }}</button>
         <button class="wu-link" @click="details = !details">
-          {{ details ? "收起" : "查看" }}诊断详情
-        </button>
+          {{ tr('{0}诊断详情 ', details ? tr('收起') : tr('查看')) }}</button>
       </div>
       <div v-if="verified && link && (link.development || (connected && !paused))">
-        <p v-if="link.development">已允许 Hub 派发 · {{ link.developmentAgent ?? "codex" }} · {{ link.development }}</p>
-        <label v-else>允许手机派发给
-          <select v-model="developmentAgent">
+        <p v-if="link.development">{{ tr('已允许 Hub 派发 · {0} · {1}', link.developmentAgent ?? "codex", link.development) }}</p>
+        <label v-else>{{ tr('允许手机派发给 ') }}<select v-model="developmentAgent">
             <option value="codex">Codex</option>
             <option value="dsh">DeepSeek Harness</option>
             <option value="agy">Antigravity</option>
-            <option value="grok">Grok（关闭沙箱）</option>
-            <option value="codebuddy">CodeBuddy（自动批准）</option>
+            <option value="grok">{{ tr('Grok（关闭沙箱）') }}</option>
+            <option value="codebuddy">{{ tr('CodeBuddy（自动批准）') }}</option>
           </select>
         </label>
         <button class="outline" :disabled="configuring || busy" @click="configureDevelopment">
-          {{ configuring ? "正在核对…" : link.development ? "关闭手机开发授权" : "选择开发仓库" }}
+          {{ configuring ? tr('正在核对…') : link.development ? tr('关闭手机开发授权') : tr('选择开发仓库') }}
         </button>
-        <p v-if="developmentError" role="alert">{{ developmentError }}</p>
+        <p v-if="developmentError" role="alert">{{ displayMessage(developmentError) }}</p>
       </div>
       <div v-if="!verified && !paused" class="wu-actions">
-        <button v-if="link === null" class="outline" @click="manual = true">通过看板链接接入项目</button>
-        <button v-else-if="link && !connected" class="outline" :disabled="busy" @click="sync('open')">在 Hub 核对连接</button>
+        <button v-if="link === null" class="outline" @click="manual = true">{{ tr('通过看板链接接入项目') }}</button>
+        <button v-else-if="link && !connected" class="outline" :disabled="busy" @click="sync('open')">{{ tr('在 Hub 核对连接') }}</button>
       </div>
       <div v-if="manual && !link" class="wu-actions">
         <select
           v-if="choices.length > 1"
           v-model="address"
-          aria-label="选择 Hub"
+          :aria-label="tr('选择 Hub')"
         >
-          <option value="">选择 Hub</option>
+          <option value="">{{ tr('选择 Hub') }}</option>
           <option v-for="url in choices" :key="url" :value="url">
             {{ url.split("/app/")[0] }}
           </option>
@@ -339,94 +302,77 @@ onUnmounted(() => {
           v-else
           class="wu-grow"
           v-model="address"
-          placeholder="未发现 Hub，可粘贴完整看板链接手动连接"
-          aria-label="Hub 项目看板链接"
+          :placeholder="tr('未发现 Hub，可粘贴完整看板链接手动连接')"
+          :aria-label="tr('Hub 项目看板链接')"
         />
         <button
           class="primary"
           :disabled="busy || !address.trim()"
           @click="sync('start')"
-        >
-          继续
-        </button>
+        >{{ tr(' 继续 ') }}</button>
       </div>
-      <p role="alert" v-if="error">{{ error }}</p>
+      <p role="alert" v-if="error">{{ displayMessage(error) }}</p>
       <p v-if="details">
-        {{ link?.origin || (link === null ? "尚未连接 Hub" : "Hub 状态待核对") }} ·
-        {{ verified ? "任务组件已通过启动检查。" : "组件尚未通过检查。"
-        }}<button class="wu-link" @click="emit('advanced')">组件与诊断</button>
+        {{ link?.origin || (link === null ? tr('尚未连接 Hub') : tr('Hub 状态待核对')) }} ·
+        {{ verified ? tr('任务组件已通过启动检查。') : tr('组件尚未通过检查。') }}<button class="wu-link" @click="emit('advanced')">{{ tr('组件与诊断') }}</button>
       </p>
     </div>
   </div>
-  <h2 class="wu-title">
-    连接检查<time v-if="checked">最近核对 {{ checked }}</time>
+  <h2 class="wu-title">{{ tr(' 连接检查') }}<time v-if="checked">{{ tr('最近核对 {0}', displayMessage(checked)) }}</time>
   </h2>
   <div class="wu-panel">
     <div class="wu-row">
       <Monitor />
       <div class="wu-grow">
-        <b>本机功能</b>
-        <p>文件盘点、资源监控和本机记录</p>
+        <b>{{ tr('本机功能') }}</b>
+        <p>{{ tr('文件盘点、资源监控和本机记录') }}</p>
       </div>
-      <span class="wu-ok">可使用</span>
+      <span class="wu-ok">{{ tr('可使用') }}</span>
     </div>
     <div class="wu-row">
       <Boxes />
       <div class="wu-grow">
-        <b>任务连接组件</b>
-        <p>{{ verified ? "已通过兼容性检查" : "当前版本未通过核验" }}</p>
+        <b>{{ tr('任务连接组件') }}</b>
+        <p>{{ verified ? tr('已通过兼容性检查') : tr('当前版本未通过核验') }}</p>
       </div>
-      <span :class="verified ? 'wu-ok' : 'wu-warn'">{{
-        verified ? "正常" : "需要检查"
-      }}</span>
+      <span :class="verified ? 'wu-ok' : 'wu-warn'">{{ verified ? tr('正常') : tr('需要检查') }}</span>
     </div>
     <div class="wu-row">
       <ShieldCheck />
       <div class="wu-grow">
-        <b>{{ connected ? "Hub 已连接" : "Hub 连接" }}</b>
-        <p>包含之后新建的项目，不更改本机文件访问范围</p>
+        <b>{{ connected ? tr('Hub 已连接') : tr('Hub 连接') }}</b>
+        <p>{{ tr('包含之后新建的项目，不更改本机文件访问范围') }}</p>
       </div>
-      <span class="wu-muted">{{
-        connected
-          ? link?.projects + " 个项目"
-          : unavailable || link === undefined
-            ? "待核对"
-            : resuming
-              ? "核对中"
-              : "待连接"
-      }}</span>
+      <span class="wu-muted">{{ connected ? tr('{0} 个项目', link?.projects) : unavailable || link === undefined ? tr('待核对') : resuming ? tr('核对中') : tr('待连接') }}</span>
     </div>
     <div class="wu-row">
       <Cloud />
       <div class="wu-grow">
-        <b>Hub 任务接收</b>
-        <p>{{ link?.origin || "连接后自动接收工单审核" }}</p>
+        <b>{{ tr('Hub 任务接收') }}</b>
+        <p>{{ link?.origin || tr('连接后自动接收工单审核') }}</p>
       </div>
-      <span :class="ready ? 'wu-ok' : 'wu-muted'">{{
-        ready ? "可接收" : paused ? "已暂停" : "未就绪"
-      }}</span>
+      <span :class="ready ? 'wu-ok' : 'wu-muted'">{{ ready ? tr('可接收') : paused ? tr('已暂停') : tr('未就绪') }}</span>
     </div>
   </div>
   <ProjectBrowser @tasks="emit('tasks')" v-if="link?.device && !paused" :key="link.device" :device="link.device" :origin="link.origin" :check="check" />
-  <h2 class="wu-title">运行偏好</h2>
+  <h2 class="wu-title">{{ tr('运行偏好') }}</h2>
   <div class="wu-panel">
     <div class="wu-row">
       <Layers />
       <div class="wu-grow">
-        <b>工单审核</b>
+        <b>{{ tr('工单审核') }}</b>
         <p>{{ link?.model || configured }}</p>
       </div>
-      <button class="wu-link" @click="emit('ai')">AI 与模型</button>
+      <button class="wu-link" @click="emit('ai')">{{ tr('AI 与模型') }}</button>
     </div>
   </div>
   <details v-if="link && (verified || manual || !connected)" class="wu-sheet">
-    <summary>管理连接</summary>
-    <p>停止 Hub 派发请先在 Hub 断开这台电脑。忘记连接仅移除本机记录。</p>
-    <button v-if="!forget" class="outline" @click="forget = true">
-      忘记本机连接</button
+    <summary>{{ tr('管理连接') }}</summary>
+    <p>{{ tr('停止 Hub 派发请先在 Hub 断开这台电脑。忘记连接仅移除本机记录。') }}</p>
+    <button v-if="!forget" class="outline" @click="forget = true">{{ tr(' 忘记本机连接') }}</button
     ><template v-else
-      ><button :disabled="busy" @click="sync('forget')">确认忘记</button
-      ><button @click="forget = false">取消</button></template
+      ><button :disabled="busy" @click="sync('forget')">{{ tr('确认忘记') }}</button
+      ><button @click="forget = false">{{ tr('取消') }}</button></template
     >
   </details>
 </template>

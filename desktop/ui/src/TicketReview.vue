@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 const labels = {
@@ -66,40 +67,29 @@ onBeforeUnmount(() => {
     data-ticket-review
     @toggle="!($event.target as HTMLDetailsElement).open && stop()"
   >
-    <summary>本机工单审核</summary>
-    <p>
-      请先在“本机审核模型设置”单独选择模型。粘贴含 reviewId、version 和
-      snapshot.Ticket
-      的审核任务。仅在你确认后发送允许的工单字段，不认领、不回传。
-    </p>
+    <summary>{{ tr('本机工单审核') }}</summary>
+    <p>{{ tr(' 请先在“本机审核模型设置”单独选择模型。粘贴含 reviewId、version 和 snapshot.Ticket 的审核任务。仅在你确认后发送允许的工单字段，不认领、不回传。 ') }}</p>
     <textarea
       v-model="input"
       :disabled="busy"
-      aria-label="审核任务 JSON"
+      :aria-label="tr('审核任务 JSON')"
       maxlength="65536"
       spellcheck="false"
     />
     <div class="tools">
-      <button data-review :disabled="busy || !input.trim()" @click="run()">
-        核对并审核…
-      </button>
-      <button data-review-history :disabled="busy" @click="run(true)">
-        读取本机历史
-      </button>
-      <button @click="stop()">清空并停止接收</button>
+      <button data-review :disabled="busy || !input.trim()" @click="run()">{{ tr(' 核对并审核… ') }}</button>
+      <button data-review-history :disabled="busy" @click="run(true)">{{ tr(' 读取本机历史 ') }}</button>
+      <button @click="stop()">{{ tr('清空并停止接收') }}</button>
     </div>
-    <p role="status">{{ error || (busy ? "正在核对…" : "") }}</p>
+    <p role="status">{{ displayMessage(error) || (busy ? tr('正在核对…') : "") }}</p>
     <article v-for="r in items" :key="r.review">
       <h3>{{ r.review }} · {{ r.model }}</h3>
-      <p>
-        版本 {{ r.version }} · {{ new Date(r.at * 1000).toLocaleString() }} ·
-        仅本机保存 · 未提交 Hub
-      </p>
+      <p>{{ tr(' 版本 {0} · {1} · 仅本机保存 · 未提交 Hub ', r.version, new Date(r.at * 1000).toLocaleString(language())) }}</p>
       <template v-for="(label, key) in labels" :key="key"
-        ><b>{{ label }}</b>
+        ><b>{{ displayMessage(label) }}</b>
         <ul>
           <li v-for="(v, i) in r.report[key]" :key="i">{{ v }}</li>
-          <li v-if="!r.report[key].length">无</li>
+          <li v-if="!r.report[key].length">{{ tr('无') }}</li>
         </ul></template
       >
     </article>

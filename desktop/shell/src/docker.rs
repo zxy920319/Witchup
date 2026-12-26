@@ -94,7 +94,7 @@ pub async fn quick_docker(
         let mut results = vec![];
         let confirm = |msg: &str| {
             valid()
-                && cleanup::confirm_action(&window, msg, windows_sys::w!("确认本机 Docker 操作"))
+                && cleanup::confirm_action(&window, msg, "确认本机 Docker 操作")
                 && valid()
         };
         if let Some(n) = days {
@@ -156,7 +156,7 @@ pub async fn docker_action(
                             && cleanup::confirm_action(
                                 &window,
                                 message,
-                                windows_sys::w!("Docker 保护"),
+                                "Docker 保护",
                             )
                             && valid()
                     })
@@ -170,7 +170,7 @@ pub async fn docker_action(
         };
         let outcome = view
             .maintain(&d.dir, index, days, valid, |message| {
-                cleanup::confirm_action(&window, message, windows_sys::w!("确认本机 Docker 操作"))
+                cleanup::confirm_action(&window, message, "确认本机 Docker 操作")
             })
             .map_err(|_| ())?;
         let report = if let Some(mut after) = outcome.after {
@@ -215,7 +215,7 @@ pub(super) fn read_snapshot(
             && !cleanup::confirm_action(
                 &window,
                 "仅本次通过已核验的 Docker 工具读取本机容器、镜像、卷与容量？不连接远端，不读取个人配置，不清理资源。",
-                windows_sys::w!("读取本机 Docker"),
+                "读取本机 Docker",
             ))
         || !valid()
     {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import Feedback from "./Feedback.vue";
 import {
   FolderGit2,
@@ -547,18 +548,16 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <details ref="panel" data-scan-choices @toggle="toggle">
-    <summary>常用目录</summary>
+    <summary>{{ tr('常用目录') }}</summary>
     <div class="inv-bar">
-      <h2>
-        我的常用目录
-        <span class="folder-count" v-if="rows.length">{{ rows.length }}</span>
+      <h2>{{ tr(' 我的常用目录 ') }}<span class="folder-count" v-if="rows.length">{{ rows.length }}</span>
       </h2>
       <div class="inv-buttons">
         <button
           data-refresh-choices
           class="inv-link"
-          aria-label="刷新目录"
-          title="刷新目录"
+          :aria-label="tr('刷新目录')"
+          :title="tr('刷新目录')"
           :disabled="busy"
           @click="run('list')"
         >
@@ -570,10 +569,9 @@ onBeforeUnmount(() => {
           :disabled="busy"
           @click="run('add')"
         >
-          <Plus />保存到常用目录
-        </button>
+          <Plus />{{ tr('保存到常用目录 ') }}</button>
         <details class="folder-menu">
-          <summary aria-label="更多目录操作"><Ellipsis /></summary>
+          <summary :aria-label="tr('更多目录操作')"><Ellipsis /></summary>
           <div
             @click="
               (
@@ -581,12 +579,8 @@ onBeforeUnmount(() => {
               ).parentElement?.removeAttribute('open')
             "
           >
-            <button data-import :disabled="busy" @click="run('import')">
-              导入目录
-            </button>
-            <button :disabled="busy || !rows.length" @click="run('export')">
-              导出目录
-            </button>
+            <button data-import :disabled="busy" @click="run('import')">{{ tr(' 导入目录 ') }}</button>
+            <button :disabled="busy || !rows.length" @click="run('export')">{{ tr(' 导出目录 ') }}</button>
           </div>
         </details>
       </div>
@@ -594,17 +588,17 @@ onBeforeUnmount(() => {
     <slot name="patrol" :folders="rows" :pending="busy" />
     <section class="choice-list" v-show="rows.length">
       <div class="inv-bar">
-        <small>已选择 {{ selected.length }} 个常用目录</small>
+        <small>{{ tr('已选择 {0} 个常用目录', selected.length) }}</small>
         <button
           class="inv-link"
           :disabled="busy || inventory.busy"
           @click="selectGroup(selectableRows, !savedPageSelected)"
         >
-          {{ savedPageSelected ? "取消本页选择" : "全选本页" }}
+          {{ savedPageSelected ? tr('取消本页选择') : tr('全选本页') }}
         </button>
       </div>
       <FolderFilters
-        label="常用目录"
+        :label="tr('常用目录')"
         v-model:query="savedQuery"
         v-model:category="savedCategory"
         v-model:page="savedPage"
@@ -621,7 +615,7 @@ onBeforeUnmount(() => {
         <summary>
           <input
             type="checkbox"
-            :aria-label="'选择' + g.name"
+            :aria-label="tr('选择{0}', g.name)"
             :disabled="!g.valid.length || busy || inventory.busy"
             :checked="!!g.count && g.count === g.valid.length"
             :indeterminate="!!g.count && g.count < g.valid.length"
@@ -632,7 +626,7 @@ onBeforeUnmount(() => {
           <i class="inv-symbol"
             ><component :is="icons[g.name] ?? FolderOpen"
           /></i>
-          <b>{{ g.name }}</b><span>{{ g.count }} / {{ g.items.length }}</span
+          <b>{{ displayMessage(g.name) }}</b><span>{{ g.count }} / {{ g.items.length }}</span
           ><ChevronRight />
         </summary>
         <div v-for="row in g.items" :key="row.id.join('-')" class="choice">
@@ -643,19 +637,13 @@ onBeforeUnmount(() => {
               type="checkbox"
               :disabled="busy || !row.label || inventory.busy"
             /><span
-              ><b>{{
-                row.label
-                  ? row.category === "Skills 目录"
-                    ? row.label.split("\\").slice(-2).join("\\")
-                    : basename(row.label)
-                  : "目录不可用"
-              }}</b
+              ><b>{{ row.label ? row.category === "Skills 目录" ? row.label.split("\\").slice(-2).join("\\") : basename(row.label) : tr('目录不可用') }}</b
               ><small>{{ row.label }}</small></span
             ></label
           >
-          <small>{{ occupied(row.label) }}</small>
+          <small>{{ displayMessage(occupied(row.label)) }}</small>
           <details class="folder-menu">
-            <summary :aria-label="'目录操作 ' + row.label">
+            <summary :aria-label="tr('目录操作 {0}', row.label)">
               <Ellipsis />
             </summary>
             <div
@@ -674,22 +662,16 @@ onBeforeUnmount(() => {
                   !inventory.state.ready
                 "
                 @click="run('start', row.id)"
-              >
-                扫描此目录
-              </button>
+              >{{ tr(' 扫描此目录 ') }}</button>
               <button
                 :disabled="busy || inventory.busy"
                 @click="run('remove', row.id)"
-              >
-                移除
-              </button>
+              >{{ tr(' 移除 ') }}</button>
               <button
                 v-if="inventory.state.model_batch && row.label"
                 :disabled="busy"
                 @click="models(row)"
-              >
-                本批模型
-              </button>
+              >{{ tr(' 本批模型 ') }}</button>
             </div>
           </details>
         </div>
@@ -697,19 +679,18 @@ onBeforeUnmount(() => {
     </section>
     <section v-if="suggested.length" class="recommended">
       <div class="inv-bar">
-        <h3>
-          为你推荐 <span class="folder-count">{{ suggested.length }}</span>
+        <h3>{{ tr(' 为你推荐 ') }}<span class="folder-count">{{ suggested.length }}</span>
         </h3>
         <button
           class="inv-link"
           :disabled="busy"
           @click="toggleWorkspace(visibleItems, !pageSelected)"
         >
-          {{ pageSelected ? "取消本页选择" : "全选本页" }}
+          {{ pageSelected ? tr('取消本页选择') : tr('全选本页') }}
         </button>
       </div>
       <FolderFilters
-        label="推荐目录"
+        :label="tr('推荐目录')"
         v-model:query="query"
         v-model:category="category"
         v-model:page="page"
@@ -732,7 +713,7 @@ onBeforeUnmount(() => {
           <summary>
             <input
               type="checkbox"
-              :aria-label="'选择工作区 ' + group.path"
+              :aria-label="tr('选择工作区 {0}', group.path)"
               :checked="group.items.every((r) => chosen.includes(r.path))"
               :indeterminate="
                 group.items.some((r) => chosen.includes(r.path)) &&
@@ -752,11 +733,7 @@ onBeforeUnmount(() => {
               ><small>{{ group.path }}</small></span
             >
             <strong
-              >{{ group.items.length }} 个 Git 仓库{{
-                group.items.length > group.visible.length
-                  ? " · 本页 " + group.visible.length + " 个"
-                  : ""
-              }}</strong
+              >{{ tr('{0} 个 Git 仓库{1}', group.items.length, group.items.length > group.visible.length ? tr(' · 本页 {0} 个', group.visible.length) : "") }}</strong
             >
           </summary>
           <label
@@ -785,40 +762,33 @@ onBeforeUnmount(() => {
           />
           <span
             ><b>{{ r.kind === "skill_roots" ? r.marker : basename(r.path) }}</b>
-            · {{ r.title }}<small>{{ r.path }}</small></span
+            · {{ displayMessage(r.title) }}<small>{{ r.path }}</small></span
           >
-          <small>{{
-            r.kind === "skill_roots" ? occupied(r.path) : size?.(r.bytes)
-          }}</small>
+          <small>{{ r.kind === "skill_roots" ? displayMessage(occupied(r.path)) : size?.(r.bytes) }}</small>
         </label>
       </div>
     </section>
-    <p v-else-if="catalog?.loadingSuggestions()" role="status">
-      正在整理推荐目录…
-    </p>
+    <p v-else-if="catalog?.loadingSuggestions()" role="status">{{ tr(' 正在整理推荐目录… ') }}</p>
     <label class="scope-docker"
       ><input
         type="checkbox"
         v-model="inventory.withDocker"
         :disabled="busy || inventory.busy"
-      /><Boxes :size="17" />同时检查 Docker Desktop
-      <small>单独确认</small></label
+      /><Boxes :size="17" />{{ tr('同时检查 Docker Desktop ') }}<small>{{ tr('单独确认') }}</small></label
     >
     <div class="inv-foot folder-actions">
       <Feedback v-if="error || message || busy" class="feedback"
         :tone="error ? 'error' : 'info'" :urgent="!!error"
-        :title="error || message || '正在核对目录…'">
+        :title="displayMessage(error) || displayMessage(message) || tr('正在核对目录…')">
         <details v-if="failed.length">
-          <summary>查看 {{ failed.length }} 个不可用目录</summary>
+          <summary>{{ tr('查看 {0} 个不可用目录', failed.length) }}</summary>
           <p v-for="path in failed" :key="path">{{ path }}</p>
         </details>
-        <button v-if="failed.length" class="inv-link" @click="skipFailed">
-          跳过这些目录
-        </button>
+        <button v-if="failed.length" class="inv-link" @click="skipFailed">{{ tr(' 跳过这些目录 ') }}</button>
       </Feedback>
       <div class="selection">
         <details v-if="total">
-          <summary>已选 {{ total }} 个目录</summary>
+          <summary>{{ tr('已选 {0} 个目录', total) }}</summary>
           <button
             class="inv-link"
             :disabled="busy || inventory.busy"
@@ -826,27 +796,24 @@ onBeforeUnmount(() => {
               selected = [];
               chosen = [];
             "
-          >
-            清空全部选择
-          </button>
+          >{{ tr(' 清空全部选择 ') }}</button>
           <p v-for="path in selectionPreview" :key="path">{{ path }}</p>
           <small v-if="total > pageSize"
-            >仅显示前 {{ pageSize }} 个目录，另有
-            {{ total - pageSize }} 个已选。</small
+            >{{ tr('仅显示前 {0} 个目录，另有 {1} 个已选。', pageSize, total - pageSize) }}</small
           >
         </details>
-        <span v-else>请选择要扫描的目录</span>
+        <span v-else>{{ tr('请选择要扫描的目录') }}</span>
         <small v-if="accepted.length && rows.length + accepted.length > 512"
-          >常用目录还可保存 {{ 512 - rows.length }} 项</small
+          >{{ tr('常用目录还可保存 {0} 项', 512 - rows.length) }}</small
         >
-        <small v-if="scanCount > 512">一次最多选择 512 个位置</small>
+        <small v-if="scanCount > 512">{{ tr('一次最多选择 512 个位置') }}</small>
         <small v-else-if="scanCount > 32"
-          >分批扫描 {{ scanCount }} 个位置，结果合并显示</small
+          >{{ tr('分批扫描 {0} 个位置，结果合并显示', scanCount) }}</small
         >
         <small v-else-if="scanCount < total"
-          >子目录随上层一起扫描，共 {{ scanCount }} 个位置</small
+          >{{ tr('子目录随上层一起扫描，共 {0} 个位置', scanCount) }}</small
         >
-        <small v-if="inventory.withDocker">包含 Docker</small>
+        <small v-if="inventory.withDocker">{{ tr('包含 Docker') }}</small>
       </div>
       <div class="inv-buttons">
         <button
@@ -859,9 +826,7 @@ onBeforeUnmount(() => {
             catalog?.loadingSuggestions()
           "
           @click="run('save')"
-        >
-          加入常用目录（{{ accepted.length }}）
-        </button>
+        >{{ tr(' 加入常用目录（{0}） ', accepted.length) }}</button>
         <button
           data-scan-selected
           class="primary"
@@ -876,31 +841,24 @@ onBeforeUnmount(() => {
           "
           @click="startSelected"
         >
-          <ScanLine />开始扫描
-        </button>
+          <ScanLine />{{ tr('开始扫描 ') }}</button>
       </div>
     </div>
     <section v-if="preview" data-model-page>
-      <h3>{{ preview.root.label }} · 本批模型（只读）</h3>
-      <p v-if="!preview.items.length">此目录未发现模型候选</p>
+      <h3>{{ tr('{0} · 本批模型（只读）', displayMessage(preview.root.label)) }}</h3>
+      <p v-if="!preview.items.length">{{ tr('此目录未发现模型候选') }}</p>
       <ul>
         <li v-for="item in preview.items.slice(0, 50)" :key="item.path">
-          {{ item.path }} · {{ item.precision ?? "未知" }} ·
-          {{ item.bytes.toLocaleString() }} 字节
-        </li>
+          {{ tr('{0} · {1} · {2} 字节 ', item.path, item.precision ?? tr('未知'), item.bytes.toLocaleString(language())) }}</li>
       </ul>
       <button
         :disabled="preview.offset === 0"
         @click="models(preview.root, preview.offset - 50)"
-      >
-        上一页
-      </button>
+      >{{ tr(' 上一页 ') }}</button>
       <button
         :disabled="preview.items.length <= 50"
         @click="models(preview.root, preview.offset + 50)"
-      >
-        下一页
-      </button>
+      >{{ tr(' 下一页 ') }}</button>
     </section>
   </details>
 </template>

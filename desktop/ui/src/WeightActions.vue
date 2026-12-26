@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { computed, ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{
@@ -85,17 +86,14 @@ document.addEventListener("visibilitychange", hide);
 onBeforeUnmount(() => document.removeEventListener("visibilitychange", hide));
 </script>
 <template>
-  <p>
-    先对独立模型目录启用内容检测。仅支持根目录下单个 GGUF、Safetensors 或 ONNX
-    权重。仓库、分片和组件请用原软件管理。
-  </p>
+  <p>{{ tr(' 先对独立模型目录启用内容检测。仅支持根目录下单个 GGUF、Safetensors 或 ONNX 权重。仓库、分片和组件请用原软件管理。 ') }}</p>
   <select
-    aria-label="独立权重"
+    :aria-label="tr('独立权重')"
     v-model="entry"
     @change="reset"
     :disabled="busy || done"
   >
-    <option disabled :value="0">选择本页权重</option>
+    <option disabled :value="0">{{ tr('选择本页权重') }}</option>
     <option v-for="row in choices" :key="row.entry" :value="row.entry">
       {{ row.path }}
     </option>
@@ -103,7 +101,7 @@ onBeforeUnmount(() => document.removeEventListener("visibilitychange", hide));
   <template v-if="selected && !done">
     <select
       v-if="!disabled"
-      aria-label="模型操作"
+      :aria-label="tr('模型操作')"
       v-model="mode"
       @change="
         content = '';
@@ -111,27 +109,24 @@ onBeforeUnmount(() => document.removeEventListener("visibilitychange", hide));
       "
       :disabled="busy"
     >
-      <option value="register">登记公开来源</option>
-      <option value="disable">停用</option>
-      <option value="hold">隔离已登记模型</option>
+      <option value="register">{{ tr('登记公开来源') }}</option>
+      <option value="disable">{{ tr('停用') }}</option>
+      <option value="hold">{{ tr('隔离已登记模型') }}</option>
     </select>
     <input
       v-if="mode === 'register'"
       type="url"
       autocomplete="off"
-      aria-label="公开模型直链"
+      :aria-label="tr('公开模型直链')"
       maxlength="1024"
-      placeholder="https://huggingface.co/组织/仓库/resolve/版本/文件"
+      :placeholder="tr('https://huggingface.co/组织/仓库/resolve/版本/文件')"
       :disabled="busy"
       v-model="content"
     />
     <template v-else-if="!disabled"
-      ><p>
-        目录中须只有该权重和一份 API 格式工作流。粘贴这份 JSON
-        原文，系统将核对摘要和引用。不会检查外部脚本。若还有其他引用，请勿继续。
-      </p>
+      ><p>{{ tr(' 目录中须只有该权重和一份 API 格式工作流。粘贴这份 JSON 原文，系统将核对摘要和引用。不会检查外部脚本。若还有其他引用，请勿继续。 ') }}</p>
       <textarea
-        aria-label="独立模型工作流"
+        :aria-label="tr('独立模型工作流')"
         maxlength="1048576"
         :disabled="busy"
         v-model="content"
@@ -143,10 +138,10 @@ onBeforeUnmount(() => document.removeEventListener("visibilitychange", hide));
       :disabled="busy || (!disabled && !content.trim())"
       @click="run"
     >
-      {{ disabled ? "恢复文件名" : "选择原目录并核对" }}
+      {{ disabled ? tr('恢复文件名') : tr('选择原目录并核对') }}
     </button>
   </template>
-  <p role="status" v-if="info || busy">{{ busy ? "正在核对…" : info }}</p>
+  <p role="status" v-if="info || busy">{{ busy ? tr('正在核对…') : displayMessage(info) }}</p>
 </template>
 <style scoped>
 select {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import Feedback from "./Feedback.vue";
 import Docker from "./Docker.vue";
 import Resident from "./Resident.vue";
@@ -198,7 +199,7 @@ async function refresh() {
     timer = window.setTimeout(() => {
       stale.value = true;
     }, 60000);
-    stamp.value = new Date().toLocaleTimeString("zh-CN");
+    stamp.value = new Date().toLocaleTimeString(language());
     selected.value = rows.value
       .filter((r) => !r.reason && !!r.birth && prior.includes(key(r)))
       .map(key);
@@ -301,64 +302,56 @@ onBeforeUnmount(() => {
   <main>
     <header>
       <div>
-        <h1>本机进程</h1>
+        <h1>{{ tr('本机进程') }}</h1>
         <span
-          >{{ view ? "采样于 " + stamp : "仅读取本机数据" }} ·
-          不读取命令行或会话
-          {{ stale ? "· 数据可能已变化，操作前会重新核对" : "" }}</span
+          >{{ tr('{0} · 不读取命令行或会话 {1}', view ? tr('采样于 {0}', displayMessage(stamp)) : tr('仅读取本机数据'), stale ? tr('· 数据可能已变化，操作前会重新核对') : "") }}</span
         >
       </div>
       <div v-if="tab === 'process'" class="actions">
-        <button v-if="view" :disabled="busy" @click="reset()">清空列表</button
+        <button v-if="view" :disabled="busy" @click="reset()">{{ tr('清空列表') }}</button
         ><button
           :class="view ? 'outline' : 'primary'"
           data-read-processes
           :disabled="busy"
           @click="refresh"
         >
-          <RefreshCw />{{ view ? "刷新" : "读取进程" }}
+          <RefreshCw />{{ view ? tr('刷新') : tr('读取进程') }}
         </button>
       </div>
     </header>
-    <div class="tabs" role="group" aria-label="本机资源">
+    <div class="tabs" role="group" :aria-label="tr('本机资源')">
       <button
         v-for="(label, k) in tabs"
         :key="k"
         :aria-pressed="tab === k"
         @click="tab = k"
       >
-        {{ label }}
+        {{ displayMessage(label) }}
       </button>
     </div>
     <div v-show="tab === 'process'">
       <Feedback v-if="busy || info" class="process-feedback"
         :tone="readFailed ? 'error' : 'info'" :urgent="readFailed"
-        :reveal="readFailed" :title="busy ? '等待本机确认或核对…' : info" />
+        :reveal="readFailed" :title="busy ? tr('等待本机确认或核对…') : displayMessage(info)" />
       <section v-if="!view && !busy && !readFailed" class="empty page-empty">
         <AppWindow aria-hidden="true" />
-        <h2>尚未读取本机进程</h2>
-        <span>读取进程后，可按资源占用排序，查看监听端口与启动来源。停止前将重新核对身份。</span>
+        <h2>{{ tr('尚未读取本机进程') }}</h2>
+        <span>{{ tr('读取进程后，可按资源占用排序，查看监听端口与启动来源。停止前将重新核对身份。') }}</span>
       </section>
 
       <section v-if="results.length">
-        <button class="outline" :disabled="busy" @click="refresh">
-          只读核对
-        </button>
+        <button class="outline" :disabled="busy" @click="refresh">{{ tr(' 只读核对 ') }}</button>
         <p v-for="r in results" :key="r.pid">
-          PID {{ r.pid }} · {{ outcomes[r.status] }}
+          PID {{ r.pid }} · {{ displayMessage(outcomes[r.status]) }}
         </p>
       </section>
       <details v-if="view?.report.history?.length">
-        <summary>本机停止记录 · 截至 {{ stamp }}</summary>
+        <summary>{{ tr('本机停止记录 · 截至 {0}', displayMessage(stamp)) }}</summary>
         <p v-for="entry in view.report.history" :key="entry.id">
           #{{ entry.id }} ·
-          {{ new Date(entry.stamp * 1000).toLocaleString() }} ·
-          {{ outcomes[entry.status] ?? "未知" }}
-          <span v-if="entry.status !== 'exited'">{{
-            entry.matching_pid
-              ? "原实例仍在列表中，PID " + entry.matching_pid
-              : "未匹配原实例，不能据此确认已退出"
-          }}</span>
+          {{ new Date(entry.stamp * 1000).toLocaleString(language()) }} ·
+          {{ displayMessage(outcomes[entry.status]) ?? tr('未知') }}
+          <span v-if="entry.status !== 'exited'">{{ entry.matching_pid ? tr('原实例仍在列表中，PID {0}', entry.matching_pid) : tr('未匹配原实例，不能据此确认已退出') }}</span>
         </p>
       </details>
       <section v-if="view">
@@ -368,32 +361,28 @@ onBeforeUnmount(() => {
               data-filter
               type="search"
               v-model="filter"
-              placeholder="名称、PID 或监听端口"
-              aria-label="搜索进程"
+              :placeholder="tr('名称、PID 或监听端口')"
+              :aria-label="tr('搜索进程')"
             />
           </div>
-          <select v-model="group" aria-label="进程分组">
-            <option value="all">全部</option>
-            <option value="ai">AI 任务</option>
-            <option value="gpu">使用 GPU</option>
-            <option value="ports">有监听端口</option>
-            <option value="orphan">父进程未知</option>
-            <option value="known">已知程序</option>
-            <option value="unknown">未标记</option>
+          <select v-model="group" :aria-label="tr('进程分组')">
+            <option value="all">{{ tr('全部') }}</option>
+            <option value="ai">{{ tr('AI 任务') }}</option>
+            <option value="gpu">{{ tr('使用 GPU') }}</option>
+            <option value="ports">{{ tr('有监听端口') }}</option>
+            <option value="orphan">{{ tr('父进程未知') }}</option>
+            <option value="known">{{ tr('已知程序') }}</option>
+            <option value="unknown">{{ tr('未标记') }}</option>
           </select>
           <button
             data-stop-selected
             class="outline"
             :disabled="busy || !selected.length || selected.length > 10"
             @click="act()"
-          >
-            停止选中项（{{ selected.length }}）
-          </button>
+          >{{ tr(' 停止选中项（{0}） ', selected.length) }}</button>
         </div>
         <details v-if="selected.length">
-          <summary>
-            已选 {{ selected.length }} 项 · 当前页外 {{ hiddenCount }} 项
-          </summary>
+          <summary>{{ tr(' 已选 {0} 项 · 当前页外 {1} 项 ', selected.length, hiddenCount) }}</summary>
           <button
             v-for="r in chosen"
             :key="key(r)"
@@ -405,24 +394,20 @@ onBeforeUnmount(() => {
           </button>
         </details>
         <p class="meta">
-          {{ filtered.length }} 个进程 · 最多选 10 项 · 停止前逐项核对<button
+          {{ filtered.length }}{{ tr(' 个进程 · 最多选 10 项 · 停止前逐项核对') }}<button
             v-if="selected.length"
             :disabled="busy"
             @click="selected = []"
-          >
-            取消全部选择
-          </button>
+          >{{ tr(' 取消全部选择 ') }}</button>
         </p>
-        <p v-if="!view.report.ports_complete" role="status">
-          部分 TCP 监听信息无法读取，未列出的端口状态未知。
-        </p>
+        <p v-if="!view.report.ports_complete" role="status">{{ tr(' 部分 TCP 监听信息无法读取，未列出的端口状态未知。 ') }}</p>
 
         <div ref="grid" class="grid">
           <table>
             <thead>
               <tr>
-                <th>程序与进程号</th>
-                <th>启动来源</th>
+                <th>{{ tr('程序与进程号') }}</th>
+                <th>{{ tr('启动来源') }}</th>
                 <th
                   v-for="(name, k) in metrics"
                   :key="k"
@@ -439,8 +424,8 @@ onBeforeUnmount(() => {
                     />
                   </button>
                 </th>
-                <th>TCP 监听</th>
-                <th>分组</th>
+                <th>{{ tr('TCP 监听') }}</th>
+                <th>{{ tr('分组') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -449,7 +434,7 @@ onBeforeUnmount(() => {
                   <td>
                     <div class="identity">
                       <input
-                        :aria-label="`选择 ${r.name} ${r.pid}`"
+                        :aria-label="tr('选择 {0} {1}', r.name, r.pid)"
                         type="checkbox"
                         v-model="selected"
                         :value="key(r)"
@@ -472,15 +457,14 @@ onBeforeUnmount(() => {
                       >
                         {{ r.name
                         }}<small
-                          >PID {{ r.pid }} · 父进程
-                          {{ r.parent ?? "未知" }}</small
+                          >{{ tr('PID {0} · 父进程 {1}', r.pid, r.parent ?? tr('未知')) }}</small
                         >
                       </button>
                     </div>
-                    <div v-if="r.reason">{{ reasons[r.reason] }}</div>
+                    <div v-if="r.reason">{{ displayMessage(reasons[r.reason]) }}</div>
                   </td>
                   <td>
-                    <span :class="{ ai: r.task }">{{ origin(r) }}</span>
+                    <span :class="{ ai: r.task }">{{ displayMessage(origin(r)) }}</span>
                   </td>
                   <td>{{ percent(r.cpu) }}</td>
                   <td>{{ size(r.memory) }}</td>
@@ -490,30 +474,21 @@ onBeforeUnmount(() => {
                   </td>
                   <td>{{ r.vram == null ? "—" : size(r.vram) }}</td>
                   <td>
-                    {{
-                      r.ports.join(", ") ||
-                      (view.report.ports_complete ? "—" : "未知")
-                    }}
+                    {{ r.ports.join(", ") || (view.report.ports_complete ? "—" : tr('未知')) }}
                   </td>
                   <td>
                     <button
                       :disabled="busy || !r.birth || r.reason === 'unknown'"
                       @click="act(r)"
                     >
-                      {{ r.known ? "取消已知" : "标为已知" }}
+                      {{ r.known ? tr('取消已知') : tr('标为已知') }}
                     </button>
                   </td>
                 </tr>
                 <tr v-if="detail === key(r)">
                   <td colspan="8" class="extra">
                     {{ chain(r) }} ·
-                    {{
-                      r.task
-                        ? "Desktop 受托任务 " + r.task + "，PID 和创建时间匹配"
-                        : origin(r) === "疑似 AI"
-                          ? "仅父进程匹配受托任务，无法确认发起者"
-                          : "没有匹配的启动记录，无法确认发起者"
-                    }}
+                    {{ r.task ? tr('Desktop 受托任务 {0}，PID 和创建时间匹配', r.task) : origin(r) === "疑似 AI" ? tr('仅父进程匹配受托任务，无法确认发起者') : tr('没有匹配的启动记录，无法确认发起者') }}
                   </td>
                 </tr></template
               >
@@ -521,20 +496,13 @@ onBeforeUnmount(() => {
           </table>
         </div>
         <details>
-          <summary>资源与启动来源说明</summary>
-          GPU 显示采样期间最忙引擎的利用率，显存为专用显存。— 表示没有采样。AI
-          任务表示关联了本机受托启动记录，无法据此判断是否由 AI
-          自主决定。点击进程名可查看依据。
-        </details>
-        <p v-if="!filtered.length">没有匹配的进程</p>
+          <summary>{{ tr('资源与启动来源说明') }}</summary>{{ tr(' GPU 显示采样期间最忙引擎的利用率，显存为专用显存。— 表示没有采样。AI 任务表示关联了本机受托启动记录，无法据此判断是否由 AI 自主决定。点击进程名可查看依据。 ') }}</details>
+        <p v-if="!filtered.length">{{ tr('没有匹配的进程') }}</p>
         <footer v-if="filtered.length > 40">
-          <button :disabled="!page" @click="page--">上一页</button>第
-          {{ page + 1 }} 页<button
+          <button :disabled="!page" @click="page--">{{ tr('上一页') }}</button>{{ tr('第 ') }}{{ page + 1 }}{{ tr(' 页') }}<button
             :disabled="(page + 1) * 40 >= filtered.length"
             @click="page++"
-          >
-            下一页
-          </button>
+          >{{ tr(' 下一页 ') }}</button>
         </footer>
       </section>
     </div>

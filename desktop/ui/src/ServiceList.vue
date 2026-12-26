@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { subscriptionGuard } from "./subscription";
@@ -194,7 +195,7 @@ const feedback = computed(() => {
 <template>
   <section class="services">
     <div class="tools">
-      <h2>服务状态</h2>
+      <h2>{{ tr('服务状态') }}</h2>
       <button
         v-if="target?.device === 'local' && target.source === 'Windows SCM'"
         type="button"
@@ -203,27 +204,22 @@ const feedback = computed(() => {
         :disabled="refreshing || disconnected"
         @click="refresh"
       >
-        {{ refreshing ? "刷新中…" : "刷新服务与端口" }}
+        {{ refreshing ? tr('刷新中…') : tr('刷新服务与端口') }}
       </button>
       <input
         type="search"
         v-model.trim="filter"
-        aria-label="筛选服务"
-        placeholder="筛选服务"
+        :aria-label="tr('筛选服务')"
+        :placeholder="tr('筛选服务')"
       />
     </div>
-    <p v-if="feedback" role="status" class="meta">{{ feedback }}</p>
+    <p v-if="feedback" role="status" class="meta">{{ displayMessage(feedback) }}</p>
     <p class="meta">
-      {{ target?.source ?? "无数据源" }} ·
-      {{
-        latest
-          ? "上次核对 " +
-            new Date(latest.at_ms).toLocaleTimeString("zh-CN", {
+      {{ target?.source ?? tr('无数据源') }} ·
+      {{ latest ? tr('上次核对 {0}', new Date(latest.at_ms).toLocaleTimeString(language(), {
               hour12: false,
-            })
-          : "暂无读数"
-      }}
-      · {{ unavailable || "运行状态不代表服务健康" }}
+            })) : tr('暂无读数') }}
+      · {{ displayMessage(unavailable) || tr('运行状态不代表服务健康') }}
     </p>
     <ul v-if="entries.length">
       <li v-for="s of entries" :key="s.name" class="service">
@@ -234,47 +230,34 @@ const feedback = computed(() => {
           :disabled="disconnected"
           @click="selected = selected === s.name ? '' : s.name"
         >
-          {{
-            target?.source === "Windows SCM"
-              ? (names.get(s.name) ?? s.name)
-              : s.name
-          }}
+          {{ target?.source === "Windows SCM" ? (names.get(s.name) ?? s.name) : s.name }}
           <span v-if="target?.source === 'Windows SCM' && names.has(s.name)">{{
             s.name
           }}</span>
-          <span>{{ selected === s.name ? "收起" : "查看历史" }}</span>
+          <span>{{ selected === s.name ? tr('收起') : tr('查看历史') }}</span>
         </button>
         <span :class="{ running: !unavailable && s.state === 'running' }"
-          >{{ unavailable || states[s.state] || "未知"
-          }}<template v-if="!unavailable && s.error">
+          >{{ displayMessage(unavailable) || displayMessage(states[s.state]) || tr('未知') }}<template v-if="!unavailable && s.error">
             ·
-            {{
-              s.error === 5
-                ? "访问被拒绝"
-                : s.error === 1060
-                  ? "未安装该服务"
-                  : "原因未知，Windows 错误 " + s.error
-            }}</template
+            {{ s.error === 5 ? tr('访问被拒绝') : s.error === 1060 ? tr('未安装该服务') : tr('原因未知，Windows 错误 {0}', displayMessage(s.error)) }}</template
           ></span
         >
         <div v-if="selected === s.name" class="timeline">
           <strong
-            >{{ target?.device === "local" ? "本机" : target?.device }} ·
+            >{{ target?.device === "local" ? tr('本机') : target?.device }} ·
             {{ target?.source }} · {{ s.name }}</strong
           >
-          <p>本次监控的历史读数，按采样时间去重。应用健康未核实。</p>
-          <ol aria-label="服务历史读数">
+          <p>{{ tr('本次监控的历史读数，按采样时间去重。应用健康未核实。') }}</p>
+          <ol :aria-label="tr('服务历史读数')">
             <li v-for="[at, label] in timeline" :key="at">
-              <time :datetime="new Date(at).toISOString()">{{
-                new Date(at).toLocaleTimeString("zh-CN", { hour12: false })
-              }}</time>
-              <span>{{ label }}</span>
+              <time :datetime="new Date(at).toISOString()">{{ new Date(at).toLocaleTimeString(language(), { hour12: false }) }}</time>
+              <span>{{ displayMessage(label) }}</span>
             </li>
           </ol>
         </div>
       </li>
     </ul>
-    <p v-else-if="latest" class="meta">没有匹配的服务</p>
+    <p v-else-if="latest" class="meta">{{ tr('没有匹配的服务') }}</p>
     <template
       v-if="
         target?.device === 'local' &&
@@ -283,32 +266,17 @@ const feedback = computed(() => {
       "
     >
       <div class="tools">
-        <h2>本机 TCP 监听</h2>
+        <h2>{{ tr('本机 TCP 监听') }}</h2>
         <span>Windows IP Helper</span>
       </div>
-      <p class="meta">
-        仅查看默认端口。应用身份、服务健康、模型驻留和推理活动均未核实。
-      </p>
+      <p class="meta">{{ tr(' 仅查看默认端口。应用身份、服务健康、模型驻留和推理活动均未核实。 ') }}</p>
       <ul>
         <li v-for="item in latest.listeners" :key="item.port">
           <div>
             TCP {{ item.port
-            }}<span>{{
-              item.port === 11434
-                ? "Ollama 默认端口"
-                : item.port === 8188
-                  ? "ComfyUI 默认端口"
-                  : ""
-            }}</span>
+            }}<span>{{ item.port === 11434 ? tr('Ollama 默认端口') : item.port === 8188 ? tr('ComfyUI 默认端口') : "" }}</span>
           </div>
-          <span>{{
-            unavailable ||
-            (item.listening == null
-              ? "未知"
-              : item.listening
-                ? "有监听"
-                : "未监听")
-          }}</span>
+          <span>{{ displayMessage(unavailable) || (item.listening == null ? tr('未知') : item.listening ? tr('有监听') : tr('未监听')) }}</span>
         </li>
       </ul>
     </template>

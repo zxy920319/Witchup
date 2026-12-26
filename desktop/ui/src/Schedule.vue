@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import BindingStatus from "./BindingStatus.vue";
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -52,81 +53,57 @@ async function act(pair: boolean, restore = false) {
 </script>
 <template>
   <section>
-    <h2>配对与调度</h2>
+    <h2>{{ tr('配对与调度') }}</h2>
     <BindingStatus v-if="!store.state.failure" />
-    <p v-if="store.state.handoff_check" role="status">
-      交接核验 ·
-      {{
-        {
-          checking: "正在查询接收方归属…",
-          matched: "启动时已确认分配给当前会话，尚未启动执行。",
-          mismatch: "接收会话、快照或版本不一致，未接管。",
-          unavailable: "无法核对，请检查授权或依赖。",
-        }[store.state.handoff_check]
-      }}
+    <p v-if="store.state.handoff_check" role="status">{{ tr(' 交接核验 · {0}', {
+          checking: tr('正在查询接收方归属…'),
+          matched: tr('启动时已确认分配给当前会话，尚未启动执行。'),
+          mismatch: tr('接收会话、快照或版本不一致，未接管。'),
+          unavailable: tr('无法核对，请检查授权或依赖。'),
+        }[store.state.handoff_check]) }}
     </p>
     <template v-if="task">
-      <b>{{ task.tool }} · 工单 {{ task.ticket }}</b>
-      <p>
-        项目 {{ task.project }}<br />设备 {{ task.device || "待核验"
-        }}<br />执行 {{ task.execution }}
+      <b>{{ tr('{0} · 工单 {1}', task.tool, task.ticket) }}</b>
+      <p>{{ tr(' 项目 ') }}{{ task.project }}<br />{{ tr('设备 ') }}{{ task.device || tr('待核验') }}<br />{{ tr('执行 ') }}{{ task.execution }}
       </p>
       <p v-if="task.origin">
         {{ task.origin }} ·
-        {{
-          task.paired_locally
-            ? "本机配对已就绪，仍需在 Hub 核对指纹和设备"
-            : "等待本机确认"
-        }}
+        {{ task.paired_locally ? tr('本机配对已就绪，仍需在 Hub 核对指纹和设备') : tr('等待本机确认') }}
       </p>
-      <p v-else>使用本次执行已有的独立配对，连接时由 Hub 核验。</p>
+      <p v-else>{{ tr('使用本次执行已有的独立配对，连接时由 Hub 核验。') }}</p>
       <button
         v-if="task.origin && !task.paired_locally"
         class="outline"
         :disabled="pending || store.state.pairing || store.state.paused"
         @click="act(true)"
-      >
-        创建本机配对
-      </button>
+      >{{ tr(' 创建本机配对 ') }}</button>
       <button
         v-if="task.origin && !task.paired_locally"
         data-restore-binding
         :disabled="pending || store.state.pairing || store.state.paused"
         @click="act(true, true)"
-      >
-        核对已有配对
-      </button>
+      >{{ tr(' 核对已有配对 ') }}</button>
       <button
         v-else
         data-dispatch
         class="primary"
         :disabled="pending || store.state.pairing || store.state.paused"
         @click="act(false)"
-      >
-        请求一次调度
-      </button>
+      >{{ tr(' 请求一次调度 ') }}</button>
       <button
         v-if="task.origin && task.paired_locally"
         data-disconnect
         :disabled="pending || store.state.pairing || store.state.paused"
         @click="disconnect"
-      >
-        断开本次配对
-      </button>
-      <p>Hub 决定是否派发。收到任务后，仍需单独批准执行。</p>
+      >{{ tr(' 断开本次配对 ') }}</button>
+      <p>{{ tr('Hub 决定是否派发。收到任务后，仍需单独批准执行。') }}</p>
     </template>
-    <p v-else-if="store.state.schedule_error" role="alert">
-      无法核验原生计划，请从可信启动器重新发起。
-    </p>
+    <p v-else-if="store.state.schedule_error" role="alert">{{ tr(' 无法核验原生计划，请从可信启动器重新发起。 ') }}</p>
     <p v-else>
-      {{
-        store.state.proposal
-          ? "本次调度状态见执行卡片。"
-          : "暂无单独调度计划。Hub 开发任务请在任务中心上方查看。"
-      }}
+      {{ store.state.proposal ? tr('本次调度状态见执行卡片。') : tr('暂无单独调度计划。Hub 开发任务请在任务中心上方查看。') }}
     </p>
     <p v-if="message && (!task || task.request === lastRequest)" role="status">
-      {{ message }}
+      {{ displayMessage(message) }}
     </p>
   </section>
 </template>

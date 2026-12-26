@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 type Category = {
   files: number;
   logical: number;
@@ -27,56 +28,45 @@ const sorted = (v: Volume) =>
 
 <template>
   <details v-if="report.volumes.length" class="storage-review">
-    <summary>
-      按卷查看占用与可释放空间 <span>{{ report.volumes.length }} 个卷</span>
+    <summary>{{ tr(' 按卷查看占用与可释放空间 ') }}<span>{{ tr('{0} 个卷', report.volumes.length) }}</span>
     </summary>
-    <p>
-      扫描于 {{ new Date(report.time * 1000).toLocaleString() }} ·
-      仅统计已识别的开发缓存、临时副本和审查项。硬链接的实际占用只计一次，虚拟磁盘和容器不计入可释放量。
-    </p>
+    <p>{{ tr(' 扫描于 {0} · 仅统计已识别的开发缓存、临时副本和审查项。硬链接的实际占用只计一次，虚拟磁盘和容器不计入可释放量。 ', new Date(report.time * 1000).toLocaleString(language())) }}</p>
     <details v-if="report.retention?.length">
-      <summary>安装包留存依据</summary>
-      <p>按项目、发布目录、产品和平台分组。仅手动清理旧版 MSI 和核实匹配的同目录程序。版本或归属不明的文件保留。</p>
-      <p v-for="(line, i) in report.retention" :key="i">{{ line }}</p>
+      <summary>{{ tr('安装包留存依据') }}</summary>
+      <p>{{ tr('按项目、发布目录、产品和平台分组。仅手动清理旧版 MSI 和核实匹配的同目录程序。版本或归属不明的文件保留。') }}</p>
+      <p v-for="(line, i) in report.retention" :key="i">{{ displayMessage(line) }}</p>
     </details>
-    <p v-if="report.partial" role="status">
-      部分文件无法读取，以下统计不完整。可在解除占用后重新扫描。
-    </p>
+    <p v-if="report.partial" role="status">{{ tr(' 部分文件无法读取，以下统计不完整。可在解除占用后重新扫描。 ') }}</p>
     <section v-for="v in report.volumes" :key="v.drive">
       <h3>
-        {{ v.drive }} <span>预计可释放 {{ format(v.estimate) }}</span>
+        {{ v.drive }} <span>{{ tr('预计可释放 {0}', displayMessage(format(v.estimate))) }}</span>
       </h3>
-      <p>
-        逻辑大小 {{ format(v.logical) }} · 实际占用 {{ format(v.allocated) }} ·
-        其中共享 {{ format(v.shared) }}
+      <p>{{ tr(' 逻辑大小 {0} · 实际占用 {1} · 其中共享 {2}', displayMessage(format(v.logical)), displayMessage(format(v.allocated)), displayMessage(format(v.shared))) }}
       </p>
       <table>
         <thead>
           <tr>
-            <th>类别与路径示例</th>
-            <th>文件数</th>
-            <th>逻辑大小</th>
-            <th>实际占用</th>
+            <th>{{ tr('类别与路径示例') }}</th>
+            <th>{{ tr('文件数') }}</th>
+            <th>{{ tr('逻辑大小') }}</th>
+            <th>{{ tr('实际占用') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="[k, c] in sorted(v)" :key="k">
             <td>
               <details>
-                <summary>{{ k }}</summary>
-                <small>{{ c.example }}</small>
+                <summary>{{ displayMessage(k) }}</summary>
+                <small>{{ displayMessage(c.example) }}</small>
               </details>
             </td>
             <td>{{ c.files }}</td>
-            <td>{{ format(c.logical) }}</td>
-            <td>{{ format(c.allocated) }}</td>
+            <td>{{ displayMessage(format(c.logical)) }}</td>
+            <td>{{ displayMessage(format(c.allocated)) }}</td>
           </tr>
         </tbody>
       </table>
-      <p>
-        如另存一份全部文件，按未压缩内容估算还需
-        {{ format(v.logical) }}。清理不会自动归档。
-      </p>
+      <p>{{ tr(' 如另存一份全部文件，按未压缩内容估算还需 {0}。清理不会自动归档。 ', displayMessage(format(v.logical))) }}</p>
     </section>
   </details>
 </template>

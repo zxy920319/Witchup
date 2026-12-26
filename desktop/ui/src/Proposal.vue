@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ShieldCheck, Square } from "@lucide/vue";
@@ -119,28 +120,22 @@ async function decide(
     :id="batch ? undefined : 'current-task'"
     tabindex="-1"
     class="proposal"
-    aria-label="本次受托任务"
+    :aria-label="tr('本次受托任务')"
     :data-phase="card.phase"
   >
     <div class="summary">
       <ShieldCheck /><strong
-        >受托任务 · {{ card.ticket ? name : "核对中" }}</strong
-      ><span role="status">{{
-        stale
-          ? "任务状态未知，等待重新核对。"
-          : card.phase === "running"
-            ? name + " 正在运行"
-            : taskMessage(card.phase, card.native)
-      }}</span>
+        >{{ tr('受托任务 · {0}', card.ticket ? name : tr('核对中')) }}</strong
+      ><span role="status">{{ stale ? tr('任务状态未知，等待重新核对。') : card.phase === "running" ? tr('{0} 正在运行', name) : displayMessage(taskMessage(card.phase, card.native)) }}</span>
     </div>
     <div v-if="card.ticket && !stale" class="binding">
-      <span>项目 {{ card.project }}</span
-      ><span>工单 {{ card.ticket }} · 版本 {{ card.revision }}</span
+      <span>{{ tr('项目 {0}', card.project) }}</span
+      ><span>{{ tr('工单 {0} · 版本 {1}', card.ticket, card.revision) }}</span
       ><span v-if="card.execution" data-execution
-        >执行号 {{ card.execution }}</span
+        >{{ tr('执行号 {0}', card.execution) }}</span
       >
       <span v-if="!card.native || !card.linked"
-        >无可用原生会话引用 · 仅跟踪本轮，不支持续聊</span
+        >{{ tr('无可用原生会话引用 · 仅跟踪本轮，不支持续聊') }}</span
       >
     </div>
     <div
@@ -148,21 +143,17 @@ async function decide(
       class="binding"
     >
       <span v-if="!card.preview || expired" role="status"
-        >授权缺失或已到期，请重新核对。</span
+        >{{ tr('授权缺失或已到期，请重新核对。') }}</span
       >
       <template v-else>
-        <span>设备 {{ card.preview.device }}</span>
+        <span>{{ tr('设备 {0}', card.preview.device) }}</span>
         <span
-          >工具版本 {{ card.preview.version }} · 授权代次
-          {{ card.preview.epoch }}</span
+          >{{ tr('工具版本 {0} · 授权代次 {1}', card.preview.version, card.preview.epoch) }}</span
         >
         <span
-          >有效至
-          {{
-            new Date(card.preview.expires * 1000).toLocaleTimeString("zh-CN", {
+          >{{ tr('有效至 {0}', new Date(card.preview.expires * 1000).toLocaleTimeString(language(), {
               hour12: false,
-            })
-          }}</span
+            })) }}</span
         >
       </template>
     </div>
@@ -173,32 +164,17 @@ async function decide(
         (missingTask || expired || stale)
       "
       role="status"
-    >
-      本次文本任务暂时无法核对，请勿发送。
-    </p>
+    >{{ tr(' 本次文本任务暂时无法核对，请勿发送。 ') }}</p>
     <p v-else-if="!stale && card.phase === 'review' && card.native">
       <template v-if="card.dsh_api"
-        >仅本次向 {{ name }} 传入本机 DEEPSEEK_API_KEY，使用官方
-        api.deepseek.com。启动器只在内存中传递，Hub 不接收密钥。</template
+        >{{ tr('仅本次向 {0} 传入本机 DEEPSEEK_API_KEY，使用官方 api.deepseek.com。启动器只在内存中传递，Hub 不接收密钥。', name) }}</template
       >
       <template v-else
-        >原生受信模式将使用本机 {{ name }} 的账号或 API 配置。</template
+        >{{ tr('原生受信模式将使用本机 {0} 的账号或 API 配置。', name) }}</template
       >
-      {{
-        card.prompt
-          ? "下方任务将发给模型，完整答案按当前 Windows 用户加密保存在本机。"
-          : "向模型发送一次 6 × 7 的算术题。"
-      }}可能消耗额度。工具可能具有当前用户的文件和网络权限。此次不授权修改文件，Hub
-      只接收状态。
-    </p>
-    <p v-else-if="!stale && card.phase === 'review' && card.codex">
-      使用本机 Codex 已有登录，向模型发送一次固定的 Rust
-      过滤条件编程题。工具自行鉴权，可能拥有当前用户的文件与网络权限。写入独立工作树前需再次确认。
-    </p>
-    <p v-else-if="!stale && card.phase === 'review'">
-      仅运行一次本机验证，使用临时目录、合成身份和本机模型。不会修改项目文件。Hub
-      只接收执行状态与回执。
-    </p>
+      {{ card.prompt ? tr('下方任务将发给模型，完整答案按当前 Windows 用户加密保存在本机。') : tr('向模型发送一次 6 × 7 的算术题。') }}{{ tr('可能消耗额度。工具可能具有当前用户的文件和网络权限。此次不授权修改文件，Hub 只接收状态。 ') }}</p>
+    <p v-else-if="!stale && card.phase === 'review' && card.codex">{{ tr(' 使用本机 Codex 已有登录，向模型发送一次固定的 Rust 过滤条件编程题。工具自行鉴权，可能拥有当前用户的文件与网络权限。写入独立工作树前需再次确认。 ') }}</p>
+    <p v-else-if="!stale && card.phase === 'review'">{{ tr(' 仅运行一次本机验证，使用临时目录、合成身份和本机模型。不会修改项目文件。Hub 只接收执行状态与回执。 ') }}</p>
     <pre
       v-if="
         !stale &&
@@ -230,15 +206,10 @@ async function decide(
         card.phase === 'proposed' &&
         card.answer != null
       "
-    >
-      本次结果为 {{ card.answer }} ·
-      {{ card.linked ? "已关联本次原生会话" : "仅记录执行号，不能续聊" }}
+    >{{ tr(' 本次结果为 {0} · {1}', card.answer, card.linked ? tr('已关联本次原生会话') : tr('仅记录执行号，不能续聊')) }}
     </p>
     <div v-if="card.codex && !card.native && card.phase === 'change_review'">
-      <p>
-        仅在分支 codex/assistant-056-codex-turn 修改
-        desktop/core/src/store.rs。分页查询将拒绝嵌入空字符的过滤词，并提示过滤条件无效。
-      </p>
+      <p>{{ tr(' 仅在分支 codex/assistant-056-codex-turn 修改 desktop/core/src/store.rs。分页查询将拒绝嵌入空字符的过滤词，并提示过滤条件无效。 ') }}</p>
       <code>filter.len() &gt; 512 || filter.contains('\0')</code>
     </div>
     <div
@@ -255,9 +226,7 @@ async function decide(
         data-apply
         :disabled="paused || pending || stale || expired"
         @click="decide('apply_filter_change')"
-      >
-        应用这一处修改
-      </button>
+      >{{ tr(' 应用这一处修改 ') }}</button>
       <button
         v-if="card.phase === 'review'"
         data-approve
@@ -265,17 +234,7 @@ async function decide(
         :disabled="paused || pending || stale || expired || missingTask"
         @click="decide('approve_proposal')"
       >
-        {{
-          stale
-            ? "等待核对"
-            : card.dsh_api
-              ? "授权本次 DSH API 调用"
-              : card.codex && !card.native
-                ? "允许本次运行"
-                : card.prompt
-                  ? "发送本次任务"
-                  : "允许本次验证"
-        }}
+        {{ stale ? tr('等待核对') : card.dsh_api ? tr('授权本次 DSH API 调用') : card.codex && !card.native ? tr('允许本次运行') : card.prompt ? tr('发送本次任务') : tr('允许本次验证') }}
       </button>
       <button
         data-stop
@@ -283,13 +242,7 @@ async function decide(
         :disabled="pending"
         @click="decide('stop_proposal')"
       >
-        <Square />{{
-          card.phase === "review"
-            ? "拒绝本次请求"
-            : card.phase === "change_review"
-              ? "不写入"
-              : "停止受托任务"
-        }}
+        <Square />{{ card.phase === "review" ? tr('拒绝本次请求') : card.phase === "change_review" ? tr('不写入') : tr('停止受托任务') }}
       </button>
     </div>
     <button
@@ -298,28 +251,22 @@ async function decide(
       data-sync
       :disabled="pending || stale"
       @click="decide('sync_stop')"
-    >
-      核对停止回执
-    </button>
-    <p v-if="failed" role="alert">
-      操作未确认，请核对最新状态。也可以从托盘停止任务。
-    </p>
+    >{{ tr(' 核对停止回执 ') }}</button>
+    <p v-if="failed" role="alert">{{ tr(' 操作未确认，请核对最新状态。也可以从托盘停止任务。 ') }}</p>
     <details v-if="!stale && card.activity?.length">
-      <summary>本次任务活动 · {{ card.activity.length }} 条</summary>
-      <p v-if="card.activity[0].number > 1">仅显示最近 32 条状态变化。</p>
+      <summary>{{ tr('本次任务活动 · {0} 条', card.activity.length) }}</summary>
+      <p v-if="card.activity[0].number > 1">{{ tr('仅显示最近 32 条状态变化。') }}</p>
       <ol :start="card.activity[0].number">
         <li v-for="step in card.activity" :key="step.number">
           <time
             v-if="step.at_ms != null"
             :datetime="new Date(step.at_ms).toISOString()"
-            >{{
-              new Date(step.at_ms).toLocaleTimeString("zh-CN", {
+            >{{ new Date(step.at_ms).toLocaleTimeString(language(), {
                 hour12: false,
-              })
-            }}</time
+              }) }}</time
           >
-          <span v-else>时间未知</span>
-          {{ taskMessage(step.phase, card.native) }}
+          <span v-else>{{ tr('时间未知') }}</span>
+          {{ displayMessage(taskMessage(step.phase, card.native)) }}
         </li>
       </ol>
     </details>

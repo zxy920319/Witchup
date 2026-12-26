@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import AskIcon from "./AskIcon.vue";
 import FolderButton from "./FolderButton.vue";
 
@@ -182,47 +183,38 @@ async function preview() {
   >
     <header>
       <h2 id="space-title">
-        {{ label ? "对象" : folder ? "目录" : "文件" }}详情
-      </h2>
-      <button class="outline" @click="emit('close')">关闭</button>
+        {{ tr('{0}详情 ', label ? tr('对象') : folder ? tr('目录') : tr('文件')) }}</h2>
+      <button class="outline" @click="emit('close')">{{ tr('关闭') }}</button>
     </header>
-    <b>{{ label || path }}</b>
+    <b>{{ displayMessage(label) || path }}</b>
     <Cleanup v-if="reviewing && list" :map-preview="list" />
     <template v-else>
       <p v-if="!label">
-        {{ id < 0 ? "合并结果" : "扫描 #" + id }} ·
-        {{
-          folder && (store.filter || store.modelsOnly) ? "筛选后" : ""
-        }}逻辑大小 {{ size(bytes)
-        }}<span v-if="item"> · 分配空间 {{ size(item.allocated) }}</span>
+        {{ id < 0 ? tr('合并结果') : tr('扫描 #{0}', id) }} ·
+        {{ folder && (store.filter || store.modelsOnly) ? tr('筛选后') : "" }}{{ tr('逻辑大小 ') }}{{ size(bytes)
+        }}<span v-if="item">{{ tr(' · 分配空间 {0}', size(item.allocated)) }}</span>
       </p>
-      <p v-if="store.last?.status === 'partial'">
-        仅统计已读取的文件，可能不完整。
-      </p>
+      <p v-if="store.last?.status === 'partial'">{{ tr(' 仅统计已读取的文件，可能不完整。 ') }}</p>
       <div class="tools">
         <template v-if="!store.archived">
-          <span v-if="loading" role="status">正在读取本地分析…</span>
+          <span v-if="loading" role="status">{{ tr('正在读取本地分析…') }}</span>
           <template v-else-if="choices.length">
             <select
-              aria-label="分析模型"
+              :aria-label="tr('分析模型')"
               v-model="choice"
               :disabled="pending"
               @change="remember"
             >
               <option v-for="c in choices" :key="c.id" :value="c.id">
-                {{ c.label }}
+                {{ displayMessage(c.label) }}
               </option>
             </select>
             <AskIcon v-if="!pending && !answer && !failure" @click="ask" />
             <button v-else :disabled="pending" @click="ask">
-              {{
-                pending ? "等待确认或回复…" : answer ? "重新分析" : "重试分析"
-              }}
+              {{ pending ? tr('等待确认或回复…') : answer ? tr('重新分析') : tr('重试分析') }}
             </button>
           </template>
-          <button v-else-if="!failure" @click="emit('settings')">
-            配置分析模型
-          </button>
+          <button v-else-if="!failure" @click="emit('settings')">{{ tr(' 配置分析模型 ') }}</button>
         </template>
         <FolderButton v-if="!label" :id="id" :path="path" :folder="folder" />
         <button
@@ -231,65 +223,45 @@ async function preview() {
           :disabled="previewing"
           @click="preview"
         >
-          {{ previewing ? "正在核对…" : "清理预览" }}
+          {{ previewing ? tr('正在核对…') : tr('清理预览') }}
         </button>
       </div>
       <small v-if="!store.archived"
-        >{{
-          label
-            ? "仅分析所选对象的元数据，不保存本次回复。"
-            : "分析结果保存在本机。仅发送名称、常见技术目录名和索引统计。"
-        }}发送前请核对预览，不含文件正文。</small
+        >{{ tr('{0}发送前请核对预览，不含文件正文。', label ? tr('仅分析所选对象的元数据，不保存本次回复。') : tr('分析结果保存在本机。仅发送名称、常见技术目录名和索引统计。')) }}</small
       >
       <p role="status" v-if="failure">
-        {{ errors[failure] ?? errors.provider }}
+        {{ displayMessage(errors[failure] ?? errors.provider) }}
         <button
           v-if="failure === 'settings' || failure === 'load'"
           @click="loadPanel"
-        >
-          刷新模型列表
-        </button>
+        >{{ tr(' 刷新模型列表 ') }}</button>
       </p>
       <template v-if="answer">
         <small
-          >上次分析 · {{ new Date(answer.generated * 1000).toLocaleString() }} ·
-          {{ answer.model }}</small
+          >{{ tr('上次分析 · {0} · {1}', new Date(answer.generated * 1000).toLocaleString(language()), answer.model) }}</small
         >
-        <p v-if="answer.stale" role="status">扫描信息已变化，建议重新分析。</p>
+        <p v-if="answer.stale" role="status">{{ tr('扫描信息已变化，建议重新分析。') }}</p>
         <dl>
           <template v-for="(label, key) in labels" :key="key"
-            ><dt>{{ label }}</dt>
+            ><dt>{{ displayMessage(label) }}</dt>
             <dd>{{ answer.answer[key] }}</dd></template
           >
         </dl>
       </template>
       <FileReview v-if="item" :id="id" :file="item" />
-      <p v-if="fileError">{{ fileError }}</p>
-      <p v-if="!restricted" class="meta">
-        预览只核对{{
-          folder ? "该目录及其子目录（不受列表筛选限制）" : "该文件"
-        }}，不会删除文件。
-      </p>
-      <p role="status" v-if="note">{{ note }}</p>
+      <p v-if="fileError">{{ displayMessage(fileError) }}</p>
+      <p v-if="!restricted" class="meta">{{ tr(' 预览只核对{0}，不会删除文件。 ', folder ? tr('该目录及其子目录（不受列表筛选限制）') : tr('该文件')) }}</p>
+      <p role="status" v-if="note">{{ displayMessage(note) }}</p>
       <section v-if="candidates">
-        <h3>只读预览 · {{ candidates.length }} 个候选</h3>
-        <p v-if="!candidates.length">
-          无符合条件的文件。未核对内容、受保护或已变化的项目会跳过。
-        </p>
+        <h3>{{ tr('只读预览 · {0} 个候选', candidates.length) }}</h3>
+        <p v-if="!candidates.length">{{ tr(' 无符合条件的文件。未核对内容、受保护或已变化的项目会跳过。 ') }}</p>
         <template v-else
-          ><p>
-            候选逻辑大小
-            {{
-              size(candidates.reduce((n, r) => n + r.bytes, 0))
-            }}，实际可释放空间未核实。最多核对 200 项，进入清理后逐项勾选。
-          </p>
-          <button data-review :disabled="pending" @click="reviewing = true">
-            在清理中复核
-          </button>
+          ><p>{{ tr(' 候选逻辑大小 {0}，实际可释放空间未核实。最多核对 200 项，进入清理后逐项勾选。 ', size(candidates.reduce((n, r) => n + r.bytes, 0))) }}</p>
+          <button data-review :disabled="pending" @click="reviewing = true">{{ tr(' 在清理中复核 ') }}</button>
           <p v-for="c in candidates.slice(0, 50)" :key="c.relative">
-            {{ c.relative }} · {{ size(c.bytes) }}
+            {{ displayMessage(c.relative) }} · {{ size(c.bytes) }}
           </p>
-          <small v-if="candidates.length > 50">仅列出前 50 项</small></template
+          <small v-if="candidates.length > 50">{{ tr('仅列出前 50 项') }}</small></template
         >
       </section>
     </template>

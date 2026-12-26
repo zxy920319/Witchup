@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, language } from "./messages";
 import AskIcon from "./AskIcon.vue";
 import FolderButton from "./FolderButton.vue";
 
@@ -20,15 +21,15 @@ defineEmits<{
 }>();
 </script>
 <template>
-  <section class="space" aria-label="本层排名">
+  <section class="space" :aria-label="tr('本层排名')">
     <table class="ranking-table">
       <thead>
         <tr>
-          <th>名称</th>
-          <th>文件数</th>
-          <th>逻辑大小 ↓</th>
-          <th>本层占比</th>
-          <th>操作</th>
+          <th>{{ tr('名称') }}</th>
+          <th>{{ tr('文件数') }}</th>
+          <th>{{ tr('逻辑大小 ↓') }}</th>
+          <th>{{ tr('本层占比') }}</th>
+          <th>{{ tr('操作') }}</th>
         </tr>
       </thead>
       <tbody>
@@ -45,12 +46,12 @@ defineEmits<{
               <Folder v-if="r.folder" /><File v-else /><span>{{ r.name }}</span>
             </button>
           </td>
-          <td>{{ r.files.toLocaleString() }}</td>
+          <td>{{ r.files.toLocaleString(language()) }}</td>
           <td>{{ size(r.bytes) }}</td>
           <td>
             <div class="usage-share">
               <progress
-                aria-label="本层占比"
+                :aria-label="tr('本层占比')"
                 :max="r.total || 1"
                 :value="r.bytes"
               />{{
@@ -61,8 +62,8 @@ defineEmits<{
           <td>
             <div class="result-actions">
               <button
-                title="详情"
-                aria-label="详情"
+                :title="tr('详情')"
+                :aria-label="tr('详情')"
                 @click="$emit('inspect', r)"
               >
                 <Info />
@@ -79,13 +80,7 @@ defineEmits<{
       </tbody>
     </table>
     <footer v-if="offset || rows.length > 50">
-      <button :disabled="!offset" @click="$emit('page', offset - 50)">
-        上一页
-      </button>
-      第 {{ offset / 50 + 1 }} 页 · 共 {{ rows[0]?.items }} 项
-      <button :disabled="rows.length <= 50" @click="$emit('page', offset + 50)">
-        下一页
-      </button>
+      <button :disabled="!offset" @click="$emit('page', offset - 50)">{{ tr(' 上一页 ') }}</button>{{ tr(' 第 ') }}{{ offset / 50 + 1 }}{{ tr(' 页 · 共 ') }}{{ rows[0]?.items }}{{ tr(' 项 ') }}<button :disabled="rows.length <= 50" @click="$emit('page', offset + 50)">{{ tr(' 下一页 ') }}</button>
     </footer>
   </section>
 </template>

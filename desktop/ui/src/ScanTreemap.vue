@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr } from "./messages";
 import Feedback from "./Feedback.vue";
 import AskIcon from "./AskIcon.vue";
 
@@ -229,7 +230,7 @@ const tiles = computed(() => {
   if (rest > 0)
     items.push({
       items: 0,
-      name: "其余项目",
+      name: tr('其余项目'),
       bytes: rest,
       folder: false,
       total: total.value,
@@ -276,23 +277,23 @@ const tiles = computed(() => {
   split(items, 0, 0, 100, 100);
   return output;
 });
-const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
+const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, (_, letter) => tr('{0} 盘', letter));
 </script>
 <template>
   <div ref="root" @keydown="navigate">
     <div class="result-toolbar">
       <button
         data-up
-        title="返回上级"
-        aria-label="返回上级"
+        :title="tr('返回上级')"
+        :aria-label="tr('返回上级')"
         :disabled="!dirs.length"
         @click="up(dirs.length - 1)"
       >
         <ArrowUp />
       </button>
-      <nav class="result-path" aria-label="空间地图路径">
+      <nav class="result-path" :aria-label="tr('空间地图路径')">
         <button :disabled="!dirs.length" @click="up(0)">
-          {{ id < 0 ? "所有磁盘" : "本次扫描" }}
+          {{ id < 0 ? tr('所有磁盘') : tr('本次扫描') }}
         </button>
         <template v-for="(part, i) in dirs" :key="i">
           <ChevronRight aria-hidden="true" />
@@ -308,45 +309,39 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
       <slot name="controls" />
     </div>
     <slot name="duplicates" />
-    <p v-if="filtered" class="meta">
-      按当前筛选重新计算本层占比。
-      <button
+    <p v-if="filtered" class="meta">{{ tr(' 按当前筛选重新计算本层占比。 ') }}<button
         @click="
           store.filter = '';
           store.modelsOnly = false;
         "
-      >
-        清除筛选
-      </button>
+      >{{ tr(' 清除筛选 ') }}</button>
     </p>
-    <p v-if="loading" role="status">正在汇总本层空间…</p>
-    <Feedback v-else-if="error" tone="error" urgent title="空间地图暂不可用，索引可能已失效。">
-      <button data-retry-map @click="retry++">重新读取</button>
+    <p v-if="loading" role="status">{{ tr('正在汇总本层空间…') }}</p>
+    <Feedback v-else-if="error" tone="error" urgent :title="tr('空间地图暂不可用，索引可能已失效。')">
+      <button data-retry-map @click="retry++">{{ tr('重新读取') }}</button>
     </Feedback>
     <template v-else-if="data.length">
       <section class="measures">
         <div>
           <small
-            ><HardDrive />{{
-              filtered ? "匹配逻辑大小" : "本层逻辑大小"
-            }}</small
+            ><HardDrive />{{ filtered ? tr('匹配逻辑大小') : tr('本层逻辑大小') }}</small
           ><b>{{ size(total) }}</b>
         </div>
         <div>
-          <small><Folder />本层项目</small
+          <small><Folder />{{ tr('本层项目') }}</small
           ><b>{{ data[0].items ?? data.length }}</b>
         </div>
         <div>
-          <small><Layers />最大项目</small
+          <small><Layers />{{ tr('最大项目') }}</small
           ><b :title="data[0].name">{{ display(data[0].name) }}</b>
         </div>
         <div>
-          <small><ScanLine />占本层</small><b>{{ percent(data[0]) }}</b>
+          <small><ScanLine />{{ tr('占本层') }}</small><b>{{ percent(data[0]) }}</b>
         </div>
       </section>
     </template>
     <p v-else role="status">
-      {{ filtered ? "当前目录没有匹配文件。" : "本层没有已索引文件。" }}
+      {{ filtered ? tr('当前目录没有匹配文件。') : tr('本层没有已索引文件。') }}
     </p>
     <section class="chart" v-if="data.length">
       <div class="canvas" v-if="tiles.length" :aria-busy="loading">
@@ -381,20 +376,9 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
         </div>
       </div>
       <small
-        >{{
-          hovered
-            ? hovered.name +
-              " · " +
-              size(hovered.bytes) +
-              " · " +
-              percent(hovered)
-            : "点击目录深入查看。展示本层最大的 12 项，其余合并显示。"
-        }}
-        · 逻辑大小不等于可释放空间</small
+        >{{ tr('{0} · 逻辑大小不等于可释放空间', hovered ? hovered.name + " · " + size(hovered.bytes) + " · " + percent(hovered) : tr('点击目录深入查看。展示本层最大的 12 项，其余合并显示。')) }}</small
       >
-      <button v-if="data.length > 12" class="outline" @click="rest">
-        查看其余 {{ data[0].items - 12 }} 项
-      </button>
+      <button v-if="data.length > 12" class="outline" @click="rest">{{ tr(' 查看其余 {0} 项 ', data[0].items - 12) }}</button>
       <AskIcon
         v-if="dirs.length && !store.archived"
         class="outline"
@@ -408,13 +392,9 @@ const display = (s: string) => s.replace(/^([A-Z])盘-\d+$/, "$1 盘");
         "
       />
     </section>
-    <nav class="result-tabs" aria-label="盘点视图">
-      <button :aria-pressed="!ranking" @click="ranking = false">
-        全部文件
-      </button>
-      <button data-folders :aria-pressed="ranking" @click="ranking = true">
-        本层排名
-      </button>
+    <nav class="result-tabs" :aria-label="tr('盘点视图')">
+      <button :aria-pressed="!ranking" @click="ranking = false">{{ tr(' 全部文件 ') }}</button>
+      <button data-folders :aria-pressed="ranking" @click="ranking = true">{{ tr(' 本层排名 ') }}</button>
     </nav>
     <SpaceRanking
       v-if="ranking && rows.length"

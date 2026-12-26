@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import Activity from "./Activity.vue";
 import Publishers from "./Publishers.vue";
 import WeightActions from "./WeightActions.vue";
@@ -135,20 +136,20 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <details @toggle="!($event.target as HTMLDetailsElement).open && reset()">
-    <summary>模型依赖、建议和实测</summary>
-    <p>仅在本机处理。请勿粘贴密钥或私人提示词。</p>
+    <summary>{{ tr('模型依赖、建议和实测') }}</summary>
+    <p>{{ tr('仅在本机处理。请勿粘贴密钥或私人提示词。') }}</p>
     <select
-      aria-label="分析方式"
+      :aria-label="tr('分析方式')"
       v-model="kind"
       @change="reset()"
       :disabled="busy"
     >
-      <option value="workflow">核对工作流依赖</option>
-      <option value="catalog">替换本机建议目录</option>
-      <option value="activity">文件占用历史</option>
-      <option value="publishers">公开发布者目录</option>
-      <option value="weight">独立模型管理</option>
-      <option value="read">查看建议与记录实测</option>
+      <option value="workflow">{{ tr('核对工作流依赖') }}</option>
+      <option value="catalog">{{ tr('替换本机建议目录') }}</option>
+      <option value="activity">{{ tr('文件占用历史') }}</option>
+      <option value="publishers">{{ tr('公开发布者目录') }}</option>
+      <option value="weight">{{ tr('独立模型管理') }}</option>
+      <option value="read">{{ tr('查看建议与记录实测') }}</option>
     </select>
     <Activity v-if="kind === 'activity'" :files="files" :id="id" />
     <Publishers v-else-if="kind === 'publishers'" />
@@ -156,12 +157,12 @@ onBeforeUnmount(() => {
     <template v-else-if="kind === 'read'">
       <select
         data-model
-        aria-label="本页模型"
+        :aria-label="tr('本页模型')"
         v-model="entry"
         :disabled="busy"
         @change="entry && run('read')"
       >
-        <option disabled :value="0">选择本页的完整模型候选</option>
+        <option disabled :value="0">{{ tr('选择本页的完整模型候选') }}</option>
         <option
           v-for="file in files.filter((f) => f.category === 'model')"
           :value="file.entry"
@@ -171,41 +172,32 @@ onBeforeUnmount(() => {
         </option>
       </select>
       <template v-if="detail">
-        <p>文件名标注精度 {{ detail.precision || "未知" }} · 未验证权重</p>
-        <p v-if="detail.candidate">
-          按文件名匹配，仅供参考 · {{ detail.candidate.alternative }} ·
-          {{ detail.candidate.note }} · {{ detail.candidate.source }}
+        <p>{{ tr('文件名标注精度 {0} · 未验证权重', detail.precision || tr('未知')) }}</p>
+        <p v-if="detail.candidate">{{ tr(' 按文件名匹配，仅供参考 · {0} · {1} · {2}', displayMessage(detail.candidate.alternative), displayMessage(detail.candidate.note), detail.candidate.source) }}
         </p>
-        <p v-else>本机建议目录无同名候选</p>
+        <p v-else>{{ tr('本机建议目录无同名候选') }}</p>
         <label
-          >实测记录 · 仅在本机加密保存，留空保存可清除
-          <textarea
-            aria-label="实测记录"
+          >{{ tr('实测记录 · 仅在本机加密保存，留空保存可清除 ') }}<textarea
+            :aria-label="tr('实测记录')"
             v-model="note"
             :disabled="busy"
             maxlength="1024"
-            placeholder="同一工作流的显存峰值、用时、效果和兼容性"
+            :placeholder="tr('同一工作流的显存峰值、用时、效果和兼容性')"
           />
         </label>
         <button class="outline" data-note :disabled="busy" @click="run('note')">
-          {{ note.trim() ? "保存实测" : "清除实测" }}
+          {{ note.trim() ? tr('保存实测') : tr('清除实测') }}
         </button>
       </template>
     </template>
     <template v-else>
-      <p v-if="kind === 'workflow'">
-        粘贴工作流 JSON，每两份之间用单独一行 --- 分隔。最多 8 份，共 1
-        MiB。只核对当前扫描候选，不会执行或保存工作流。
-      </p>
-      <p v-else>
-        粘贴 JSON，最多 120000 字节。以文件名为键，每条填写 alternative、note 和
-        Hugging Face 公开页面 source。确认后替换整个本机目录。
-      </p>
+      <p v-if="kind === 'workflow'">{{ tr(' 粘贴工作流 JSON，每两份之间用单独一行 --- 分隔。最多 8 份，共 1 MiB。只核对当前扫描候选，不会执行或保存工作流。 ') }}</p>
+      <p v-else>{{ tr(' 粘贴 JSON，最多 120000 字节。以文件名为键，每条填写 alternative、note 和 Hugging Face 公开页面 source。确认后替换整个本机目录。 ') }}</p>
       <textarea
         v-model="content"
-        aria-label="粘贴 JSON"
+        :aria-label="tr('粘贴 JSON')"
         :disabled="busy"
-        placeholder="粘贴 JSON"
+        :placeholder="tr('粘贴 JSON')"
         maxlength="1048576"
       />
       <button
@@ -214,22 +206,12 @@ onBeforeUnmount(() => {
         :disabled="busy || !content.trim()"
         @click="run(kind)"
       >
-        {{ kind === "workflow" ? "核对依赖" : "检查并替换" }}
+        {{ kind === "workflow" ? tr('核对依赖') : tr('检查并替换') }}
       </button>
     </template>
-    <p role="status" v-if="busy || info">{{ busy ? "正在核对…" : info }}</p>
+    <p role="status" v-if="busy || info">{{ busy ? tr('正在核对…') : displayMessage(info) }}</p>
     <ul v-if="links.length">
-      <li v-for="(row, i) in links" :key="i">
-        第 {{ row.document }} 份 · 图 {{ row.graph }} · 节点 {{ row.node }} ·
-        {{
-          row.matches.length > 1
-            ? "同名多路径，待确认"
-            : row.matches.length
-              ? "文件名候选"
-              : "缺少模型"
-        }}
-        {{ row.matches.join("、") }} · 下游
-        {{ row.downstream.join("、") || "无" }}
+      <li v-for="(row, i) in links" :key="i">{{ tr(' 第 {0} 份 · 图 {1} · 节点 {2} · {3} {4} · 下游 {5}', row.document, row.graph, row.node, row.matches.length > 1 ? tr('同名多路径，待确认') : row.matches.length ? tr('文件名候选') : tr('缺少模型'), row.matches.join("、"), row.downstream.join("、") || tr('无')) }}
       </li>
     </ul>
   </details>

@@ -25,7 +25,7 @@ pub async fn project_browser(
                 return Err(());
             }
             let Some(p) = rfd::FileDialog::new()
-                .set_title("选择当前项目的仓库或工作树")
+                .set_title(crate::language::text("选择当前项目的仓库或工作树"))
                 .pick_folder()
             else {
                 return Ok(Value::Null);

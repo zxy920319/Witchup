@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setLanguage } from "../src/i18n";
 import { it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
@@ -419,4 +420,15 @@ it("keeps a failed preview beside the retry action without applying anything", a
   expect(mock.mock.calls.map(([op]) => op)).toEqual(["quick_inventory", "quick_inventory"]);
   expect(v.find(".actions [role=alert]").exists()).toBe(false);
   v.unmount();
+});
+
+it("renders an English preview without executing cleanup", async () => {
+  setLanguage("en-US");
+  try {
+    const v = await ready();
+    expect(v.text()).toContain("one.log");
+    expect(v.text()).toContain("Items selected: 1");
+    expect(mock.mock.calls.map(([name]) => name)).toEqual(["quick_inventory", "read_docker"]);
+    v.unmount();
+  } finally { setLanguage("zh-CN"); }
 });

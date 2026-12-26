@@ -1,3 +1,4 @@
+import { language } from "./messages";
 import {
   computed,
   onBeforeUnmount,
@@ -83,7 +84,7 @@ export function useWorkspaceAccess(
   const checked = computed(() => {
     const at = snapshot.value?.checked_at;
     if (!at) return "";
-    return new Date(at * 1000).toLocaleString("zh-CN", {
+    return new Date(at * 1000).toLocaleString(language(), {
       month: "numeric",
       day: "numeric",
       hour: "2-digit",

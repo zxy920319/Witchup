@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ui, locale } from "./i18n";
 import Feedback from "./Feedback.vue";
 import { computed, ref, onMounted } from "vue";
@@ -112,15 +113,7 @@ async function uri(register = false) {
         <div class="wu-grow">
           <b>{{ ui.loginStartup }}</b>
           <p>
-            {{
-              status === undefined
-                ? target?.registered || error.includes("属于其他安装")
-                  ? ui.loginOther
-                  : ui.unconfirmed
-                : status
-                  ? ui.loginEnabled
-                  : ui.loginDisabled
-            }}
+            {{ status === undefined ? target?.registered || error.includes("属于其他安装") ? ui.loginOther : ui.unconfirmed : status ? ui.loginEnabled : ui.loginDisabled }}
           </p>
         </div>
         <button
@@ -149,11 +142,7 @@ async function uri(register = false) {
         <div class="wu-grow">
           <b>{{ ui.loginTarget }}</b>
           <p role="status" aria-live="polite">
-            {{
-              reading
-                ? ui.readingStartup
-                : result || ui.checkTargetHint
-            }}
+            {{ reading ? ui.readingStartup : result || ui.checkTargetHint }}
           </p>
           <div v-if="target" class="wu-paths">
             <p v-if="target.registered && !target.matches">
@@ -182,33 +171,22 @@ async function uri(register = false) {
     <div class="wu-row" v-if="mode !== 'general'">
       <Network />
       <div class="wu-grow">
-        <b>在终端打开 Hub 工单</b>
+        <b>{{ tr('在终端打开 Hub 工单') }}</b>
+        <p>{{ tr(' 启用后，在 Hub 工单中点「在终端打开」即可调用本机客户端。仅需设置一次，不影响配对和自动审核。 ') }}</p>
         <p>
-          启用后，在 Hub
-          工单中点「在终端打开」即可调用本机客户端。仅需设置一次，不影响配对和自动审核。
+          {{ busy ? tr('正在检查链接…') : displayMessage(outcomes[protocol]) || tr('还没有可靠的检查结果。') }}
         </p>
-        <p>
-          {{
-            busy
-              ? "正在检查链接…"
-              : outcomes[protocol] || "还没有可靠的检查结果。"
-          }}
-        </p>
-        <p role="status">{{ uriResult }}</p>
+        <p role="status">{{ displayMessage(uriResult) }}</p>
       </div>
-      <button class="wu-link" data-uri :disabled="busy" @click="uri()">
-        检查链接
-      </button>
+      <button class="wu-link" data-uri :disabled="busy" @click="uri()">{{ tr(' 检查链接 ') }}</button>
       <button
         class="outline"
         data-register
         v-if="protocol === 'missing'"
         :disabled="busy"
         @click="uri(true)"
-      >
-        启用终端打开…
-      </button>
+      >{{ tr(' 启用终端打开… ') }}</button>
     </div>
-    <Feedback v-if="error" tone="error" urgent :title="error" class="login-feedback" />
+    <Feedback v-if="error" tone="error" urgent :title="displayMessage(error)" class="login-feedback" />
   </div>
 </template>

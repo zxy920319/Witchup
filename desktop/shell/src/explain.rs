@@ -122,7 +122,7 @@ fn handle(
     let p = &d.explain;
     let valid = || p.valid(&d, &window, generation);
     let confirm = |msg: &str| {
-        valid() && cleanup::confirm_action(&window, msg, windows_sys::w!("本机模型")) && valid()
+        valid() && cleanup::confirm_action(&window, msg, "本机模型") && valid()
     };
     if !valid() {
         return Err(());
@@ -285,7 +285,7 @@ pub async fn ticket_review(
                             && cleanup::confirm_action(
                                 &window,
                                 note,
-                                windows_sys::w!("单次本机工单审核"),
+                                "单次本机工单审核",
                             )
                             && valid()
                     },
@@ -392,8 +392,8 @@ pub async fn explain_space(
         let valid=||active() && (data.is_none()||resource()==data);
         model_settings::space::explain_selected(&d.dir, id, &path, folder, &choice, data.clone(),valid, |preview| {
             rfd::MessageDialog::new().set_parent(&window)
-                .set_title("核对本次空间地图分析与发送内容")
-                .set_description(preview)
+                .set_title(crate::language::text("核对本次空间地图分析与发送内容"))
+                .set_description(crate::language::text(preview))
                 .set_buttons(rfd::MessageButtons::OkCancel)
                 .show()
                 == rfd::MessageDialogResult::Ok

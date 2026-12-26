@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage, language } from "./messages";
 import { computed, ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ListChecks, ArrowUpRight, RefreshCw, Clock3 } from "@lucide/vue";
@@ -199,23 +200,22 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <section class="decisions" aria-label="需要你处理">
+  <section class="decisions" :aria-label="tr('需要你处理')">
     <div class="decision-head">
       <strong
-        ><ListChecks />需要你处理
-        <span data-decision-count>{{ active.length }}</span></strong
+        ><ListChecks />{{ tr('需要你处理 ') }}<span data-decision-count>{{ active.length }}</span></strong
       >
       <button
         v-if="deferred.length || showLater"
         @click="showLater = !showLater"
         :aria-pressed="showLater"
       >
-        <Clock3 />{{ showLater ? "返回待处理" : "暂缓 " + deferred.length }}
+        <Clock3 />{{ showLater ? tr('返回待处理') : tr('暂缓 {0}', deferred.length) }}
       </button>
       <button
         :disabled="loading"
-        title="刷新已读取的待处理来源"
-        aria-label="刷新待处理"
+        :title="tr('刷新已读取的待处理来源')"
+        :aria-label="tr('刷新待处理')"
         @click="refresh"
       >
         <RefreshCw />
@@ -226,66 +226,52 @@ onUnmounted(() => {
         v-if="!snapshots.sessions?.hub"
         :disabled="!!(loading || pending)"
         @click="load('hub')"
-      >
-        核对 Hub
-      </button>
+      >{{ tr(' 核对 Hub ') }}</button>
       <button
         v-if="!snapshots.pulls"
         :disabled="!!(loading || pending)"
         @click="load('pulls')"
-      >
-        核对 GitHub
-      </button>
+      >{{ tr(' 核对 GitHub ') }}</button>
       <button
         v-if="!data && snapshots.pulls"
         :disabled="!!(loading || pending)"
         @click="load(snapshots.pulls.shared ? 'pulls' : 'pulls_shared')"
       >
-        {{ snapshots.pulls.shared ? "仅默认范围" : "含协作仓库" }}
+        {{ snapshots.pulls.shared ? tr('仅默认范围') : tr('含协作仓库') }}
       </button>
-      <span v-if="loading">正在核对…</span>
-      <span v-else-if="!shown.length">{{
-        showLater ? "暂无暂缓项" : "已核对范围暂无待办"
-      }}</span>
+      <span v-if="loading">{{ tr('正在核对…') }}</span>
+      <span v-else-if="!shown.length">{{ showLater ? tr('暂无暂缓项') : tr('已核对范围暂无待办') }}</span>
       <span v-if="expired || issues.length" role="status"
-        >{{ issues.join("、") }}{{ issues.length ? " 部分不可用。" : ""
-        }}{{ expired ? "部分证据过期，请刷新。" : "" }}</span
+        >{{ issues.length ? tr('{0} 部分不可用。', issues.map((item) => displayMessage(item)).join(language() === "en-US" ? ", " : "、")) : "" }}{{ expired ? tr('部分证据过期，请刷新。') : "" }}</span
       >
     </div>
-    <div v-if="message" role="status">{{ message }}</div>
+    <div v-if="message" role="status">{{ displayMessage(message) }}</div>
     <div class="decision-row" v-for="r in shown.slice(0, count)" :key="r.token">
       <div class="decision-head">
-        <b>{{ r.reason }}</b><span v-if="r.seen">已读</span>
+        <b>{{ displayMessage(r.reason) }}</b><span v-if="r.seen">{{ tr('已读') }}</span>
         <span v-if="showLater"
-          >至
-          {{
-            new Date(r.later * 1000).toLocaleTimeString("zh-CN", {
+          >{{ tr('至 {0}', new Date(r.later * 1000).toLocaleTimeString(language(), {
               hour: "2-digit",
               minute: "2-digit",
-            })
-          }}</span
+            })) }}</span
         >
         <button
           v-if="!r.seen"
           :disabled="!!pending"
           @click="mark(r, 'decision_seen')"
-        >
-          标为已读
-        </button>
+        >{{ tr(' 标为已读 ') }}</button>
         <button
           :disabled="!!pending"
           @click="mark(r, showLater ? 'decision_restore' : 'decision_later')"
         >
-          {{ showLater ? "恢复显示" : "暂缓 1 小时" }}
+          {{ showLater ? tr('恢复显示') : tr('暂缓 1 小时') }}
         </button>
       </div>
       <button
         v-if="r.targets.length > 1"
         :aria-expanded="expanded === r.token"
         @click="expanded = expanded === r.token ? '' : r.token"
-      >
-        影响 {{ r.targets.length }} 项 ·
-        {{ [...new Set(r.targets.map((t) => t.project))].join("、") }}
+      >{{ tr(' 影响 {0} 项 · {1}', r.targets.length, [...new Set(r.targets.map((t) => t.project))].join("、")) }}
       </button>
       <template v-if="r.targets.length === 1 || expanded === r.token">
         <button
@@ -300,9 +286,7 @@ onUnmounted(() => {
         </button>
       </template>
     </div>
-    <button v-if="shown.length > count" @click="count += 6">
-      还有 {{ shown.length - count }} 项
-    </button>
+    <button v-if="shown.length > count" @click="count += 6">{{ tr(' 还有 {0} 项 ', shown.length - count) }}</button>
   </section>
 </template>
 <style scoped>

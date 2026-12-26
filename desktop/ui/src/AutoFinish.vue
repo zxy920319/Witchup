@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ref, watch, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 export type Choice = {
@@ -68,15 +69,13 @@ async function toggle() {
             ['cancelled', 'unknown', 'complete'].includes(phase))
         "
         @click.prevent="toggle"
-      />自动完成</label
+      />{{ tr('自动完成') }}</label
     >
     <small v-if="choice.state !== 'off'" role="status"
-      >{{ messages[choice.state] ?? "待核实"
-      }}<template v-if="choice.attempts">
-        · 已尝试 {{ choice.attempts }} 次</template
+      >{{ displayMessage(messages[choice.state]) ?? tr('待核实') }}<template v-if="choice.attempts">{{ tr(' · 已尝试 {0} 次', choice.attempts) }}</template
       ></small
     >
-    <small v-if="error" role="alert">{{ error }}</small>
+    <small v-if="error" role="alert">{{ displayMessage(error) }}</small>
   </div>
 </template>
 <style scoped>

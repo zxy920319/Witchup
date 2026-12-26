@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -87,66 +88,61 @@ async function run(clean: boolean) {
 </script>
 
 <template>
-  <section class="app-data" aria-label="AppData 清理">
+  <section class="app-data" :aria-label="tr('AppData 清理')">
     <div class="top">
-      <strong>AppData 清理</strong>
+      <strong>{{ tr('AppData 清理') }}</strong>
       <button type="button" class="outline" :disabled="disabled || !!pending" @click="run(false)">
-        {{ result || scan ? "复扫 AppData" : "扫描 AppData" }}
+        {{ result || scan ? tr('复扫 AppData') : tr('扫描 AppData') }}
       </button>
     </div>
-    <p>手动清理开发缓存、已完成的升级包、临时编译产物、历史版本和重复模型，整理盘点库。全程本机核验。</p>
-    <p v-if="pending" role="status">{{ pending }}</p>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="result" role="status">
-      完成 {{ result.done.length }} 项 · 核实回收 {{ format(result.done.reduce((s, r) => s + r.bytes, 0)) }} ·
-      未完成 {{ result.failed.length }} 项
-    </p>
+    <p>{{ tr('手动清理开发缓存、已完成的升级包、临时编译产物、历史版本和重复模型，整理盘点库。全程本机核验。') }}</p>
+    <p v-if="pending" role="status">{{ displayMessage(pending) }}</p>
+    <p v-if="error" role="alert">{{ displayMessage(error) }}</p>
+    <p v-if="result" role="status">{{ tr(' 完成 {0} 项 · 核实回收 {1} · 未完成 {2} 项 ', result.done.length, displayMessage(format(result.done.reduce((s, r) => s + r.bytes, 0))), result.failed.length) }}</p>
     <template v-if="scan && !pending">
       <details v-if="scan.budgets?.length" class="budgets" :open="alerts > 0">
-        <summary>全局工具缓存预算 · {{ alerts ? alerts + " 项超出预算" : "均在预算内" }}</summary>
-        <p>按上次写入时间判断闲置。保存预算后，定时巡检只提醒。手动勾选会清理该工具全部符合条件的闲置缓存。保留安装环境、共享依赖和占用中的文件。</p>
+        <summary>{{ tr('全局工具缓存预算 · {0}', alerts ? tr('{0} 项超出预算', displayMessage(alerts)) : tr('均在预算内')) }}</summary>
+        <p>{{ tr('按上次写入时间判断闲置。保存预算后，定时巡检只提醒。手动勾选会清理该工具全部符合条件的闲置缓存。保留安装环境、共享依赖和占用中的文件。') }}</p>
         <div v-for="b in scan.budgets" :key="b.tool" class="budget-row">
           <div class="top">
-            <span><b>{{ b.tool }}</b> · 独占 {{ format(b.used) }} / {{ b.cap }} MiB
-              <strong v-if="b.alert"> · 超出预算</strong>
-              <small>闲置 {{ b.hours }} 小时 · 可回收 {{ format(b.estimate) }}</small>
+            <span><b>{{ b.tool }}</b>{{ tr(' · 独占 ') }}{{ displayMessage(format(b.used)) }} / {{ b.cap }} MiB
+              <strong v-if="b.alert">{{ tr(' · 超出预算') }}</strong>
+              <small>{{ tr('闲置 {0} 小时 · 可回收 {1}', b.hours, displayMessage(format(b.estimate))) }}</small>
             </span>
-            <button type="button" class="outline" :disabled="disabled" @click="edit = { ...b }">调整 {{ b.tool }}</button>
+            <button type="button" class="outline" :disabled="disabled" @click="edit = { ...b }">{{ tr('调整 {0}', b.tool) }}</button>
           </div>
           <form v-if="edit && edit.tool === b.tool" @submit.prevent="saveBudget">
-            <label>预算 MiB <input v-model.number="edit.cap" type="number" min="1" max="1048576" required /></label>
-            <label>闲置时间 <select v-model.number="edit.hours">
-              <option v-for="h in [24, 72, 168]" :key="h" :value="h">{{ h }} 小时</option>
+            <label>{{ tr('预算 MiB ') }}<input v-model.number="edit.cap" type="number" min="1" max="1048576" required /></label>
+            <label>{{ tr('闲置时间 ') }}<select v-model.number="edit.hours">
+              <option v-for="h in [24, 72, 168]" :key="h" :value="h">{{ tr('{0} 小时', h) }}</option>
             </select></label>
-            <button type="submit" class="outline" :disabled="disabled">保存并复扫</button>
-            <button type="button" class="outline" @click="edit = undefined">取消</button>
+            <button type="submit" class="outline" :disabled="disabled">{{ tr('保存并复扫') }}</button>
+            <button type="button" class="outline" @click="edit = undefined">{{ tr('取消') }}</button>
           </form>
         </div>
       </details>
-      <p v-if="!rows.length">本次没有符合规则的项目。</p>
+      <p v-if="!rows.length">{{ tr('本次没有符合规则的项目。') }}</p>
       <fieldset v-else :disabled="disabled">
         <div class="top">
           <label><input type="checkbox" :checked="selected.length === rows.length"
             :indeterminate="selected.length > 0 && selected.length < rows.length"
-            @change="selected = ($event.target as HTMLInputElement).checked ? rows.map(r => r.token) : []" />
-            全选 {{ rows.length }} 项 · 预计 {{ format(total(rows)) }}</label>
-          <button type="button" class="primary" :disabled="!selected.length" @click="run(true)">
-            核对所选 {{ selected.length }} 项 · {{ format(amount) }}
+            @change="selected = ($event.target as HTMLInputElement).checked ? rows.map(r => r.token) : []" />{{ tr(' 全选 ') }}{{ rows.length }}{{ tr(' 项 · 预计 ') }}{{ displayMessage(format(total(rows))) }}</label>
+          <button type="button" class="primary" :disabled="!selected.length" @click="run(true)">{{ tr(' 核对所选 {0} 项 · {1}', selected.length, displayMessage(format(amount))) }}
           </button>
         </div>
         <div class="choices">
           <label v-for="r in rows" :key="r.token" class="choice">
             <input v-model="selected" type="checkbox" :value="r.token" :aria-label="r.path" />
-            <span><b>{{ r.kind }}</b> {{ r.compact ? "· 整理数据库" : "· " + r.files + " 个文件" }}
-              <small>{{ r.path }}</small><small>{{ r.detail }}</small></span>
-            <b>{{ format(r.estimate) }}</b>
+            <span><b>{{ displayMessage(r.kind) }}</b> {{ r.compact ? tr('· 整理数据库') : tr('· {0} 个文件', r.files) }}
+              <small>{{ r.path }}</small><small>{{ displayMessage(r.detail) }}</small></span>
+            <b>{{ displayMessage(format(r.estimate)) }}</b>
           </label>
         </div>
       </fieldset>
     </template>
     <details v-if="issues.length">
-      <summary>查看 {{ issues.length }} 项未处理原因</summary>
-      <p v-for="item in issues" :key="item.path">{{ item.path }} · {{ item.reason }}</p>
+      <summary>{{ tr('查看 {0} 项未处理原因', issues.length) }}</summary>
+      <p v-for="item in issues" :key="item.path">{{ item.path }} · {{ displayMessage(item.reason) }}</p>
     </details>
   </section>
 </template>

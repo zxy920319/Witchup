@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ref, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 const props = defineProps<{
@@ -177,28 +178,20 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <details data-explain @toggle="toggle">
-    <summary>{{ review ? "本机审核模型设置" : "解释这次盘点" }}</summary>
-    <p v-if="review">
-      单独选择工单审核用的本机模型。查询列表不会发送工单。每次审核前仍需确认，不能沿用盘点解释的授权。
-    </p>
-    <p v-else>
-      仅连接本机回环服务，不借用登录凭据。只发送汇总数字、问题和最近三轮问答。不会发送文件名或文件原文。GPU
-      状态未知，不据此判断能否推理。
-    </p>
-    <p v-if="chosen">
-      当前{{ review ? "审核" : "解释" }}模型 · {{ chosen.name }} · 127.0.0.1
-      端口 {{ chosen.endpoint.port }} · {{ chosen.timeout }} 秒
-    </p>
+    <summary>{{ review ? tr('本机审核模型设置') : tr('解释这次盘点') }}</summary>
+    <p v-if="review">{{ tr(' 单独选择工单审核用的本机模型。查询列表不会发送工单。每次审核前仍需确认，不能沿用盘点解释的授权。 ') }}</p>
+    <p v-else>{{ tr(' 仅连接本机回环服务，不借用登录凭据。只发送汇总数字、问题和最近三轮问答。不会发送文件名或文件原文。GPU 状态未知，不据此判断能否推理。 ') }}</p>
+    <p v-if="chosen">{{ tr(' 当前{0}模型 · {1} · 127.0.0.1 端口 {2} · {3} 秒 ', review ? tr('审核') : tr('解释'), chosen.name, chosen.endpoint.port, chosen.timeout) }}</p>
     <template v-if="!sample">
       <div class="fields">
         <select
           v-model="server"
-          :aria-label="review ? '本机审核服务' : '本机解释服务'"
+          :aria-label="review ? tr('本机审核服务') : tr('本机解释服务')"
           @change="clear"
           :disabled="busy"
         >
           <option v-for="(e, i) in endpoints" :key="i" :value="i">
-            {{ e.protocol === "ollama" ? "Ollama" : "OpenAI 兼容" }} ·
+            {{ e.protocol === "ollama" ? "Ollama" : tr('OpenAI 兼容') }} ·
             {{ e.port }}
           </option>
         </select>
@@ -207,24 +200,21 @@ onBeforeUnmount(() => {
           data-models
           :disabled="busy"
           @click="load('models')"
-        >
-          刷新{{ review ? "审核" : "解释" }}模型
-        </button>
+        >{{ tr(' 刷新{0}模型 ', review ? tr('审核') : tr('解释')) }}</button>
       </div>
       <div class="fields" v-if="menu?.names.length">
         <select
           v-model="index"
-          :aria-label="review ? '审核模型' : '解释模型'"
+          :aria-label="review ? tr('审核模型') : tr('解释模型')"
           :disabled="busy"
         >
-          <option :value="-1" disabled>选择本机模型</option>
+          <option :value="-1" disabled>{{ tr('选择本机模型') }}</option>
           <option v-for="(name, i) in menu.names" :key="i" :value="i">
             {{ name }}
           </option>
         </select>
         <label
-          >超时秒数
-          <input
+          >{{ tr('超时秒数 ') }}<input
             type="number"
             min="5"
             max="120"
@@ -242,9 +232,7 @@ onBeforeUnmount(() => {
             timeout > 120
           "
           @click="load('save')"
-        >
-          保存{{ review ? "审核" : "解释" }}设置
-        </button>
+        >{{ tr(' 保存{0}设置 ', review ? tr('审核') : tr('解释')) }}</button>
         <button
           class="outline"
           :disabled="busy"
@@ -252,9 +240,7 @@ onBeforeUnmount(() => {
             clear();
             set(chosen);
           "
-        >
-          取消
-        </button>
+        >{{ tr(' 取消 ') }}</button>
       </div>
       <button
         v-if="
@@ -267,47 +253,36 @@ onBeforeUnmount(() => {
         data-select-facts
         :disabled="busy || status !== 'complete'"
         @click="load('select', id, started)"
-      >
-        核对这次盘点的统计
-      </button>
+      >{{ tr(' 核对这次盘点的统计 ') }}</button>
     </template>
     <template v-else>
-      <p>
-        文件 {{ sample.facts.Inventory.files }} · 逻辑字节
-        {{ sample.facts.Inventory.bytes }} · 分配字节
-        {{ sample.facts.Inventory.allocated ?? "未知" }} · 排除
-        {{ sample.facts.Inventory.excluded }} · 链接
-        {{ sample.facts.Inventory.links }} · 离线
-        {{ sample.facts.Inventory.offline }} · 错误
-        {{ sample.facts.Inventory.errors }}
+      <p>{{ tr(' 文件 {0} · 逻辑字节 {1} · 分配字节 {2} · 排除 {3} · 链接 {4} · 离线 {5} · 错误 {6}', sample.facts.Inventory.files, sample.facts.Inventory.bytes, sample.facts.Inventory.allocated ?? tr('未知'), sample.facts.Inventory.excluded, sample.facts.Inventory.links, sample.facts.Inventory.offline, sample.facts.Inventory.errors) }}
       </p>
       <article v-for="(turn, i) in turns" :key="i">
         <strong>{{ turn.question }}</strong>
-        <p>是否需要处理 · {{ turn.answer.decision }}</p>
-        <p>依据 · {{ turn.answer.evidence }}</p>
-        <p>未知项 · {{ turn.answer.limits }}</p>
-        <p>下一步 · {{ turn.answer.next }}</p>
+        <p>{{ tr('是否需要处理 · {0}', displayMessage(turn.answer.decision)) }}</p>
+        <p>{{ tr('依据 · {0}', turn.answer.evidence) }}</p>
+        <p>{{ tr('未知项 · {0}', turn.answer.limits) }}</p>
+        <p>{{ tr('下一步 · {0}', turn.answer.next) }}</p>
       </article>
       <textarea
         v-model="question"
         maxlength="600"
         :disabled="busy"
-        aria-label="盘点问题"
-        placeholder="例如，哪些统计会影响结果的完整性？请勿填写密钥或私人内容。"
+        :aria-label="tr('盘点问题')"
+        :placeholder="tr('例如，哪些统计会影响结果的完整性？请勿填写密钥或私人内容。')"
       />
       <button
         data-ask
         :disabled="busy || !question.trim() || question.length > 600"
         @click="load('ask')"
       >
-        {{ turns.length ? "追问" : "请求解释" }}
+        {{ turns.length ? tr('追问') : tr('请求解释') }}
       </button>
-      <button class="outline" data-clear-answer @click="clear">
-        清空并结束
-      </button>
+      <button class="outline" data-clear-answer @click="clear">{{ tr(' 清空并结束 ') }}</button>
     </template>
     <p v-if="busy || error" role="status">
-      {{ busy ? "等待确认或本机服务响应…" : error }}
+      {{ busy ? tr('等待确认或本机服务响应…') : displayMessage(error) }}
     </p>
   </details>
 </template>

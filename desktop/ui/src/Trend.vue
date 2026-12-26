@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, language } from "./messages";
 import { computed } from "vue";
 const props = defineProps<{
   points: { at: number; value: number | null }[];
@@ -32,7 +33,7 @@ const chart = computed(() => {
   return { first, last, max, dots, line };
 });
 const time = (at: number) =>
-  new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
+  new Date(at).toLocaleTimeString(language(), { hour12: false });
 </script>
 <template>
   <figure>
@@ -45,7 +46,7 @@ const time = (at: number) =>
       viewBox="0 0 600 112"
       preserveAspectRatio="none"
       role="img"
-      aria-label="按实际时间绘制的采样趋势，缺失读数留空"
+      :aria-label="tr('按实际时间绘制的采样趋势，缺失读数留空')"
     >
       <path
         d="M0 6H600 M0 56H600 M0 106H600"
@@ -70,9 +71,7 @@ const time = (at: number) =>
       />
     </svg>
     <div class="labels">
-      <span>{{ time(chart.first) }}</span><span>{{
-        chart.dots.length < 2 ? "等待连续读数" : "缺失读数留空"
-      }}</span
+      <span>{{ time(chart.first) }}</span><span>{{ chart.dots.length < 2 ? tr('等待连续读数') : tr('缺失读数留空') }}</span
       ><span>{{ time(chart.last) }}</span>
     </div>
   </figure>

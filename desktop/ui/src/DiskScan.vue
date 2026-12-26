@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import Feedback from "./Feedback.vue";
 import { Search, HardDrive, Box, ScanLine, Plus, Lock } from "@lucide/vue";
 const emit = defineEmits<{ rules: [] }>();
@@ -156,9 +157,9 @@ watch(
   },
 );
 const startLabel = computed(() => {
-  if (mode.value !== "files") return "扫描" + preset.value;
-  if (extra.value.length || store.withDocker || !selected.value.length) return "扫描已选范围";
-  return selected.value.length === 1 ? "扫描 " + selected.value[0].letter + " 盘" : "扫描已选的 " + selected.value.length + " 个磁盘";
+  if (mode.value !== "files") return tr('扫描{0}', displayMessage(preset.value));
+  if (extra.value.length || store.withDocker || !selected.value.length) return tr('扫描已选范围');
+  return selected.value.length === 1 ? tr('扫描 {0} 盘', selected.value[0].letter) : tr('扫描已选的 {0} 个磁盘', selected.value.length);
 });
 const hasScope = computed(
   () =>
@@ -229,13 +230,12 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <section class="disk-scan" aria-label="按磁盘扫描" :aria-busy="loading && !disks.length">
+  <section class="disk-scan" :aria-label="tr('按磁盘扫描')" :aria-busy="loading && !disks.length">
     <div class="disk-actions">
-      <h2 style="margin-right: auto">{{ mode === "files" ? "选择磁盘" : preset }}</h2>
-      <button v-if="mode !== 'files'" class="outline" :disabled="locked" @click="mode = 'files'">返回磁盘扫描</button>
+      <h2 style="margin-right: auto">{{ mode === "files" ? tr('选择磁盘') : displayMessage(preset) }}</h2>
+      <button v-if="mode !== 'files'" class="outline" :disabled="locked" @click="mode = 'files'">{{ tr('返回磁盘扫描') }}</button>
       <button class="inv-link" @click="emit('rules')">
-        <Search />AI 目录发现范围
-      </button>
+        <Search />{{ tr('AI 目录发现范围 ') }}</button>
 
       <button
         v-if="mode === 'files'"
@@ -243,11 +243,7 @@ onBeforeUnmount(() => {
         :disabled="locked || !disks.length"
         @click="toggle"
       >
-        {{
-          selected.length === disks.length && disks.length
-            ? "取消全选"
-            : "全选磁盘"
-        }}
+        {{ selected.length === disks.length && disks.length ? tr('取消全选') : tr('全选磁盘') }}
       </button>
     </div>
     <div v-if="mode === 'files' && loading && !disks.length && !error" class="disk-grid placeholders" aria-hidden="true">
@@ -260,7 +256,7 @@ onBeforeUnmount(() => {
         :class="{ chosen: selected.includes(disk) }"
       >
         <div class="inv-bar">
-          <HardDrive aria-hidden="true" /><b>{{ disk.letter }} 盘</b><input
+          <HardDrive aria-hidden="true" /><b>{{ tr('{0} 盘', disk.letter) }}</b><input
             type="checkbox"
             v-model="chosen"
             :disabled="locked"
@@ -270,9 +266,9 @@ onBeforeUnmount(() => {
         <progress
           :value="disk.total - disk.free"
           :max="disk.total"
-          :aria-label="disk.letter + ' 盘已用空间'"
+          :aria-label="tr('{0} 盘已用空间', disk.letter)"
         />
-        <small>可用 {{ size(disk.free) }} / {{ size(disk.total) }}</small>
+        <small>{{ tr('可用 {0} / {1}', size(disk.free), size(disk.total)) }}</small>
       </label>
     </div>
     <label v-if="mode === 'files'" class="inv-docker">
@@ -281,26 +277,23 @@ onBeforeUnmount(() => {
         ><Box
       /></i>
       <div>
-        <b>同时检查 Docker Desktop</b
-        ><small>通过本机引擎单独读取镜像、容器和缓存清单。</small>
+        <b>{{ tr('同时检查 Docker Desktop') }}</b
+        ><small>{{ tr('通过本机引擎单独读取镜像、容器和缓存清单。') }}</small>
       </div>
-      <span class="inv-buttons"><Lock />容器默认保护</span></label
+      <span class="inv-buttons"><Lock />{{ tr('容器默认保护') }}</span></label
     >
-    <p v-if="mode !== 'files'">仅扫描加入本预设的目录。磁盘选择已保留，返回磁盘扫描后生效。</p>
+    <p v-if="mode !== 'files'">{{ tr('仅扫描加入本预设的目录。磁盘选择已保留，返回磁盘扫描后生效。') }}</p>
     <div class="disk-actions">
-      <h2 style="margin-right: auto">{{ mode === "files" ? "额外文件夹" : "为" + preset + "添加目录" }}</h2>
-      <button :disabled="locked || readingFolders" data-settings @click="directories('list')">
-        加入扫描预设（{{ extra.length }}）
-      </button>
+      <h2 style="margin-right: auto">{{ mode === "files" ? tr('额外文件夹') : tr('为{0}添加目录', displayMessage(preset)) }}</h2>
+      <button :disabled="locked || readingFolders" data-settings @click="directories('list')">{{ tr(' 加入扫描预设（{0}） ', extra.length) }}</button>
       <button :disabled="locked || readingFolders" @click="directories('add')" class="outline">
-        <Plus />保存到常用目录
-      </button>
+        <Plus />{{ tr('保存到常用目录 ') }}</button>
     </div>
     <Feedback v-if="folderError" tone="error" urgent :title="folderError">
-      <button :disabled="locked || readingFolders" @click="directories('list')">重新读取目录</button>
+      <button :disabled="locked || readingFolders" @click="directories('list')">{{ tr('重新读取目录') }}</button>
     </Feedback>
     <div v-if="editing">
-      <p>添加会保存到常用目录。勾选后加入扫描预设，取消勾选后仍保留在常用目录。</p>
+      <p>{{ tr('添加会保存到常用目录。勾选后加入扫描预设，取消勾选后仍保留在常用目录。') }}</p>
       <label v-for="c in choices" :key="c.id.join()"
         ><input
           type="checkbox"
@@ -308,36 +301,32 @@ onBeforeUnmount(() => {
           data-extra-choice
           v-model="folders[mode]"
           :value="c.id.join()"
-        />{{ c.label || "不可用" }}</label
+        />{{ displayMessage(c.label) || tr('不可用') }}</label
       >
-      <button :disabled="locked" @click="folders[mode] = []">
-        清空本预设目录
-      </button>
-      <button @click="editing = false">收起</button>
+      <button :disabled="locked" @click="folders[mode] = []">{{ tr(' 清空本预设目录 ') }}</button>
+      <button @click="editing = false">{{ tr('收起') }}</button>
       <label
-        ><input type="checkbox" v-model="sessions" />核对 Codex
-        会话索引（手动提供）</label
+        ><input type="checkbox" v-model="sessions" />{{ tr('核对 Codex 会话索引（手动提供）') }}</label
       >
       <ExternalIndex v-if="sessions" /><label
         ><input
           type="checkbox"
           v-model="catalog"
-        />公开模型目录（更新前另行确认）</label
+        />{{ tr('公开模型目录（更新前另行确认）') }}</label
       ><Publishers v-if="catalog" />
-      <p>工作流仅列出 JSON 文件。依赖核对需在模型明细中单独发起。</p>
+      <p>{{ tr('工作流仅列出 JSON 文件。依赖核对需在模型明细中单独发起。') }}</p>
     </div>
     <details class="inv-options">
-      <summary>扫描预设与高级选项 · {{ preset }}</summary>
+      <summary>{{ tr('扫描预设与高级选项 · {0}', displayMessage(preset)) }}</summary>
       <div class="disk-actions">
         <label
-          >扫描预设
-          <select v-model="mode" :disabled="locked">
-            <option value="files">磁盘与额外目录</option>
-            <option value="models">跨盘模型库</option>
-            <option value="flows">工作流 JSON 清单</option>
+          >{{ tr('扫描预设 ') }}<select v-model="mode" :disabled="locked">
+            <option value="files">{{ tr('磁盘与额外目录') }}</option>
+            <option value="models">{{ tr('跨盘模型库') }}</option>
+            <option value="flows">{{ tr('工作流 JSON 清单') }}</option>
           </select></label
         >
-        <button :disabled="loading || starting" @click="refresh">刷新</button>
+        <button :disabled="loading || starting" @click="refresh">{{ tr('刷新') }}</button>
       </div>
       <label
         v-if="
@@ -347,11 +336,8 @@ onBeforeUnmount(() => {
           selected[0]?.mft
         "
       >
-        <input type="checkbox" data-mft v-model="mft" :disabled="locked" />MFT
-        盘点（按需请求管理员权限）
-        <span
-          >优先用 USN
-          变更日志更新本地索引。重建时会在内存处理整卷文件名和大小，包含私密目录。仅保存授权范围内的结果和编号。</span
+        <input type="checkbox" data-mft v-model="mft" :disabled="locked" />{{ tr('MFT 盘点（按需请求管理员权限） ') }}<span
+          >{{ tr('优先用 USN 变更日志更新本地索引。重建时会在内存处理整卷文件名和大小，包含私密目录。仅保存授权范围内的结果和编号。') }}</span
         >
       </label>
     </details>
@@ -361,28 +347,20 @@ onBeforeUnmount(() => {
     >
       <div class="scope-summary">
         <b v-if="hasScope">
-          {{
-            mode === "files"
-              ? selected.map((d) => d.letter + " 盘").join("、")
-              : ""
-          }}
+          {{ mode === "files" ? selected.map((d) => tr('{0} 盘', d.letter)).join("、") : "" }}
           {{
             extra
               .map(
                 (id) =>
                   choices.find((c) => c.id.join() === id)?.label ||
-                  "待核对的常用目录",
+                  tr('待核对的常用目录'),
               )
               .join("、")
           }}
           {{ mode === "files" && store.withDocker ? " + Docker" : "" }}</b
-        ><b v-else>{{ mode === "files" ? "请选择磁盘或文件夹" : "请为当前预设选择目录" }}</b
+        ><b v-else>{{ mode === "files" ? tr('请选择磁盘或文件夹') : tr('请为当前预设选择目录') }}</b
         ><small>
-          {{
-            mode === "files"
-              ? "仅扫描文件元数据，不读取文件内容"
-              : preset
-          }}
+          {{ mode === "files" ? tr('仅扫描文件元数据，不读取文件内容') : displayMessage(preset) }}
         </small>
       </div>
       <button
@@ -394,32 +372,22 @@ onBeforeUnmount(() => {
         "
         @click="start"
       >
-        <ScanLine />{{
-          starting
-            ? "等待确认…"
-            : store.state.busy
-              ? "扫描中…"
-              : startLabel
-        }}
+        <ScanLine />{{ starting ? tr('等待确认…') : store.state.busy ? tr('扫描中…') : startLabel }}
       </button>
     </div>
     <Feedback v-if="scanMessage && !store.state.busy" :title="scanMessage" reveal
       :tone="scanFailed ? 'error' : 'info'" :urgent="scanFailed">
-      <button v-if="scanFailed" :disabled="loading || starting" @click="scanMessage = ''; refresh()">刷新磁盘</button>
+      <button v-if="scanFailed" :disabled="loading || starting" @click="scanMessage = ''; refresh()">{{ tr('刷新磁盘') }}</button>
     </Feedback>
-    <Feedback v-if="error && mode === 'files'" tone="error" urgent :title="error">
-      <button :disabled="loading || starting" @click="refresh">刷新磁盘</button>
+    <Feedback v-if="error && mode === 'files'" tone="error" urgent :title="displayMessage(error)">
+      <button :disabled="loading || starting" @click="refresh">{{ tr('刷新磁盘') }}</button>
     </Feedback>
 
     <p v-else-if="mode === 'files' && !disks.length" role="status">
-      {{
-        loading ? "正在读取磁盘…" : "未找到可用的本地固定盘，可选择文件夹扫描。"
-      }}
+      {{ loading ? tr('正在读取磁盘…') : tr('未找到可用的本地固定盘，可选择文件夹扫描。') }}
     </p>
-    <p v-else-if="mode === 'files' && chosen.length > selected.length">
-      上次选择的部分磁盘不在线或已更换，请核对后重选。
-    </p>
-    <p v-else-if="store.state.busy">扫描中，可随时取消。</p>
+    <p v-else-if="mode === 'files' && chosen.length > selected.length">{{ tr(' 上次选择的部分磁盘不在线或已更换，请核对后重选。 ') }}</p>
+    <p v-else-if="store.state.busy">{{ tr('扫描中，可随时取消。') }}</p>
   </section>
 </template>
 <style scoped>

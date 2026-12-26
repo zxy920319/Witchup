@@ -55,7 +55,7 @@ fn read(d: &Desktop, w: &tauri::WebviewWindow, generation: u64) -> Result<Option
         || !cleanup::confirm_action(
             w,
             "仅本次读取本机进程名称、进程号、启动身份、父进程、图标、CPU、内存、GPU、专用显存和本机 TCP 监听端口，并核对本机受托任务及最近 50 条停止记录？列表保留至清空、离开或隐藏窗口。程序路径仅用于本机核对，不采集命令行或会话。不会停止程序。",
-            windows_sys::w!("读取本机进程"),
+            "读取本机进程",
         )
         || !active()
     {
@@ -133,7 +133,7 @@ fn act(
                 "移出已知分组"
             };
             let changed=report.known(&d.dir,&target,value,|path|{
-                active()&&cleanup::confirm_action(w,&format!("将以下程序位置{label}？仅保存位置指纹用于分组，不授予停止权限。\n{path}"),windows_sys::w!("本机分组"))&&active()
+                active()&&cleanup::confirm_action(w,&format!("将以下程序位置{label}？仅保存位置指纹用于分组，不授予停止权限。\n{path}"),"本机分组")&&active()
             }).map_err(|_|())?;
             Response {
                 changed,
@@ -149,7 +149,7 @@ fn act(
                         .is_ok_and(|j| !j.delegated() && j.grant.is_none())
             };
             let results=report.stop(&d.dir,&targets,allowed,|names|{
-                allowed()&&cleanup::confirm_action(w,&format!("强制结束以下选中进程？可能丢失未保存的数据。不会递归结束子进程。\n{names}"),windows_sys::w!("确认停止选中进程"))&&allowed()
+                allowed()&&cleanup::confirm_action(w,&format!("强制结束以下选中进程？可能丢失未保存的数据。不会递归结束子进程。\n{names}"),"确认停止选中进程")&&allowed()
             }).map_err(|_|())?;
             Response {
                 affected: Vec::new(),

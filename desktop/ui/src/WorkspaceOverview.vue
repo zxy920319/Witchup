@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { ui, locale } from "./i18n";
 import { computed, ref, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -134,14 +135,14 @@ const status = (s: Source) =>
     ? "正在核对…"
     : data.value[s]
       ? [
-          data.value[s]?.partial ? "部分结果" : "",
+          data.value[s]?.partial ? tr("部分结果") : "",
           s === "pulls"
             ? data.value[s]?.login
             : s === "sessions"
               ? loadedHub.value
-                ? "含 Hub"
-                : "本机"
-              : "本机",
+                ? tr("含 Hub")
+                : tr("本机")
+              : tr("本机"),
           fmt(data.value[s]!.fetchedAt),
         ]
           .filter(Boolean)
@@ -397,14 +398,14 @@ onUnmounted(() => {
           :aria-pressed="meterSession === null && view === s"
           @click="jump(s)"
         >
-          <component :is="icons[s]" :size="16" />{{ labels[s] }}
+          <component :is="icons[s]" :size="16" />{{ displayMessage(labels[s]) }}
           <b v-if="data[s]">{{ count(s) }}{{ data[s]?.partial ? "+" : "" }}</b>
         </button>
         <button :aria-pressed="meterSession !== null" @click="showMeter()">{{ ui.tokenUsage }}</button>
       </nav>
-      <p v-if="message" role="alert" class="ws-error">{{ message }}</p>
+      <p v-if="message" role="alert" class="ws-error">{{ displayMessage(message) }}</p>
       <div v-if="meterSession !== null" class="ws-box ws-detail">
-        <button class="ws-link" @click="jump(view,focusRef)"><ArrowLeft :size="15" />{{ ui.back.replace('{page}', view === 'journal' ? ui.journal : labels[view]) }}</button>
+        <button class="ws-link" @click="jump(view,focusRef)"><ArrowLeft :size="15" />{{ ui.back.replace('{page}', view === 'journal' ? ui.journal : displayMessage(labels[view])) }}</button>
         <TokenMeter :session="meterSession || undefined" @changed="load('sessions')" />
       </div>
       <div v-show="meterSession === null && view === 'journal'" class="ws-grid">
@@ -423,7 +424,7 @@ onUnmounted(() => {
               :aria-pressed="period === id"
               @click="period = id"
             >
-              {{ label }}
+              {{ displayMessage(label) }}
             </button>
           </div>
           <p
@@ -432,20 +433,11 @@ onUnmounted(() => {
               readWarning || sources.some((s) => data[s]?.markersUnavailable)
             "
             class="ws-error"
-          >
-            已看进度暂时不可用，记录仍可浏览。
-          </p>
+          >{{ tr(' 已看进度暂时不可用，记录仍可浏览。 ') }}</p>
           <div v-if="!visible.length" class="ws-blank">
-            <Inbox :size="30" /><strong>{{
-              sources.some((s) => busy[s])
-                ? "正在核对最近工作…"
-                : period === "new"
-                  ? "当前范围没有新记录"
-                  : "这段时间未查到记录"
-            }}</strong>
-            <p>仅汇总已读取的项目和来源。</p>
-            <button v-if="period !== 'month'" @click="period = 'month'">
-              查看近 30 天 <ChevronRight :size="14" />
+            <Inbox :size="30" /><strong>{{ sources.some((s) => busy[s]) ? tr('正在核对最近工作…') : period === "new" ? tr('当前范围没有新记录') : tr('这段时间未查到记录') }}</strong>
+            <p>{{ tr('仅汇总已读取的项目和来源。') }}</p>
+            <button v-if="period !== 'month'" @click="period = 'month'">{{ tr(' 查看近 30 天 ') }}<ChevronRight :size="14" />
             </button>
           </div>
           <template v-for="(row, i) in visible" :key="row.token || row.id">
@@ -475,10 +467,10 @@ onUnmounted(() => {
                 <span>{{
                   [
                     row.project,
-                    row.actor === "未知" ? "操作人未知" : row.actor,
+                    row.actor === "未知" ? tr("操作人未知") : row.actor,
                     row.detail,
                     row.origins.length > 1
-                      ? row.origins.map((s) => labels[s]).join(" / ")
+                      ? row.origins.map((s) => displayMessage(labels[s])).join(" / ")
                       : "",
                   ]
                     .filter(Boolean)
@@ -492,9 +484,7 @@ onUnmounted(() => {
             v-if="events.length > limit"
             class="ws-more"
             @click="limit += 12"
-          >
-            再看 {{ Math.min(events.length - limit, 12) }} 条
-          </button>
+          >{{ tr(' 再看 {0} 条 ', Math.min(events.length - limit, 12)) }}</button>
         </div>
         <div class="ws-side">
           <DecisionPanel class="ws-box ws-preview" :data="data" :failures="errors" :loading="busy"
@@ -502,8 +492,7 @@ onUnmounted(() => {
           <div v-for="s of sources" :key="s" class="ws-box ws-preview">
             <div class="ws-row">
               <button class="ws-title" @click="jump(s)">
-                <component :is="icons[s]" :size="17" />{{ labels[s]
-                }}<ChevronRight :size="14" />
+                <component :is="icons[s]" :size="17" />{{ displayMessage(labels[s]) }}<ChevronRight :size="14" />
               </button>
               <button
                 v-if="s !== 'pulls' || data.pulls"
@@ -515,9 +504,9 @@ onUnmounted(() => {
                 <RefreshCw :size="14" />
               </button>
             </div>
-            <div class="ws-note" v-if="status(s)">{{ status(s) }}</div>
+            <div class="ws-note" v-if="status(s)">{{ displayMessage(status(s)) }}</div>
             <div v-if="errors[s]" class="ws-error" role="status">
-              {{ errors[s] }}
+              {{ displayMessage(errors[s]) }}
             </div>
             <button
               class="ws-short"
@@ -528,36 +517,27 @@ onUnmounted(() => {
               <span>{{ preview(s, r) }}</span><ArrowUpRight :size="14" />
             </button>
             <p v-if="data[s] && !count(s)" class="ws-note">
-              {{
-                s === "trees"
-                  ? "还没有可见的工作树，可到空间管理核对盘点范围。"
-                  : "当前范围没有记录"
-              }}
+              {{ s === "trees" ? tr('还没有可见的工作树，可到空间管理核对盘点范围。') : tr('当前范围没有记录') }}
             </p>
-            <p v-if="s === 'sessions' && count(s)" class="ws-note">
-              Token 计量覆盖 {{ coverage }} / {{ count(s) }} 个会话
-            </p>
+            <p v-if="s === 'sessions' && count(s)" class="ws-note">{{ tr(' Token 计量覆盖 {0} / {1} 个会话 ', displayMessage(coverage), count(s)) }}</p>
             <p v-if="s === 'sessions' && hubNotice" class="ws-note">
-              {{ hubNotice }}
+              {{ displayMessage(hubNotice) }}
             </p>
             <button
               v-if="s === 'sessions' && !loadedHub"
               class="ws-link"
               :disabled="busy[s]"
               @click="load('sessions', true)"
-            >
-              核对 Hub 会话 <ChevronRight :size="14" />
+            >{{ tr(' 核对 Hub 会话 ') }}<ChevronRight :size="14" />
             </button>
             <template v-if="s === 'pulls' && !data.pulls">
-              <p v-if="!errors.pulls" class="ws-note">
-                通过本机 GitHub CLI 只读查询当前账号的仓库、发起和待评审的 PR。
-              </p>
+              <p v-if="!errors.pulls" class="ws-note">{{ tr(' 通过本机 GitHub CLI 只读查询当前账号的仓库、发起和待评审的 PR。 ') }}</p>
               <button
                 class="ws-link"
                 :disabled="busy.pulls"
                 @click="load('pulls')"
               >
-                {{ errors.pulls ? "重新读取" : "读取 GitHub" }}
+                {{ errors.pulls ? tr('重新读取') : tr('读取 GitHub') }}
                 <ChevronRight :size="14" />
               </button>
             </template>
@@ -565,8 +545,7 @@ onUnmounted(() => {
               v-if="s === 'trees' && !count(s) && !busy.trees"
               class="ws-link"
               @click="emit('manage')"
-            >
-              查看盘点 <ChevronRight :size="14" />
+            >{{ tr(' 查看盘点 ') }}<ChevronRight :size="14" />
             </button>
           </div>
         </div>
@@ -577,7 +556,7 @@ onUnmounted(() => {
             <ArrowLeft :size="15" />{{ ui.backJournal }}
           </button>
           <div class="ws-actions">
-            <span class="ws-note">{{ status(view) }}</span>
+            <span class="ws-note">{{ displayMessage(status(view)) }}</span>
             <button
               v-if="view === 'pulls'"
               :disabled="busy.pulls"
@@ -604,7 +583,7 @@ onUnmounted(() => {
           </div>
         </div>
         <p v-if="errors[view]" role="alert" class="ws-error">
-          {{ errors[view] }}
+          {{ displayMessage(errors[view]) }}
         </p>
         <component
           v-if="data[view]"
@@ -621,10 +600,8 @@ onUnmounted(() => {
           @task="go('workspace_task', { request: $event })"
         />
         <div v-else-if="!errors[view] && !busy[view]" class="ws-blank">
-          <GitPullRequest :size="26" /><strong>跨仓库查看开放 PR</strong>
-          <p>
-            点击「读取 GitHub」，通过本机 GitHub CLI 查询当前账号，只读访问。
-          </p>
+          <GitPullRequest :size="26" /><strong>{{ tr('跨仓库查看开放 PR') }}</strong>
+          <p>{{ tr(' 点击「读取 GitHub」，通过本机 GitHub CLI 查询当前账号，只读访问。 ') }}</p>
         </div>
       </div>
     </div>

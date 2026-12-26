@@ -55,7 +55,7 @@ pub async fn start_activity(
     d.activity.stop();
     let generation = d.activity.generation.load(Ordering::Acquire);
     let Some(folder) = rfd::AsyncFileDialog::new().set_parent(&window)
-        .set_title("选择模型所在的原扫描根目录")
+        .set_title(crate::language::text("选择模型所在的原扫描根目录"))
         .pick_folder()
         .await
     else {
@@ -65,7 +65,7 @@ pub async fn start_activity(
  let s=&d.activity;
  let valid=||s.valid(&d,&window,generation);
  if !valid(){return Err(())}
- let Some(watch)=Watch::start(&d.dir,folder.path(),id,entry,|path|valid()&&cleanup::confirm_action(&window,&format!("仅在此页最多 60 秒，每 3 秒查询以下文件是否被其他程序打开？仅在本机保存时间、次数和占用状态，不读取会话或记录进程名。\n{}",path.display()),windows_sys::w!("确认观察模型文件"))).map_err(|_|())? else{return Ok(None)};
+ let Some(watch)=Watch::start(&d.dir,folder.path(),id,entry,|path|valid()&&cleanup::confirm_action(&window,&format!("仅在此页最多 60 秒，每 3 秒查询以下文件是否被其他程序打开？仅在本机保存时间、次数和占用状态，不读取会话或记录进程名。\n{}",path.display()),"确认观察模型文件")).map_err(|_|())? else{return Ok(None)};
  let mut slot=s.current.try_lock().map_err(|_|())?;
  if !valid(){return Err(())}
  *slot=Some(watch);

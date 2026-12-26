@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr, displayMessage } from "./messages";
 import { invoke } from "@tauri-apps/api/core";
 import { ref, onBeforeUnmount } from "vue";
 defineProps<{ size: (n: number | null) => string }>();
@@ -75,23 +76,21 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section>
-    <h2>本机 Ollama</h2>
-    <p>驻留仅代表占用内存，不代表正在推理。60 秒后转为只读。</p>
-    <button data-resident class="outline" :disabled="busy" @click="run()">
-      查询驻留模型
-    </button>
-    <button v-if="view" class="outline" @click="clear">清空模型列表</button>
+    <h2>{{ tr('本机 Ollama') }}</h2>
+    <p>{{ tr('驻留仅代表占用内存，不代表正在推理。60 秒后转为只读。') }}</p>
+    <button data-resident class="outline" :disabled="busy" @click="run()">{{ tr(' 查询驻留模型 ') }}</button>
+    <button v-if="view" class="outline" @click="clear">{{ tr('清空模型列表') }}</button>
     <p v-if="busy || info" :role="info === outcomes.busy ? 'alert' : 'status'">
-      {{ busy ? "等待本机确认或核对…" : info }}
+      {{ busy ? tr('等待本机确认或核对…') : displayMessage(info) }}
     </p>
-    <p v-if="view && !view[1].length">当前没有驻留模型</p>
+    <p v-if="view && !view[1].length">{{ tr('当前没有驻留模型') }}</p>
     <table v-if="view?.[1].length">
       <thead>
         <tr>
-          <th>本机模型</th>
-          <th>总占用</th>
-          <th>其中显存</th>
-          <th>仅释放运行实例</th>
+          <th>{{ tr('本机模型') }}</th>
+          <th>{{ tr('总占用') }}</th>
+          <th>{{ tr('其中显存') }}</th>
+          <th>{{ tr('仅释放运行实例') }}</th>
         </tr>
       </thead>
       <tbody>
@@ -105,9 +104,7 @@ onBeforeUnmount(() => {
               :disabled="stale"
               class="outline"
               @click="run(i)"
-            >
-              从内存卸载
-            </button>
+            >{{ tr(' 从内存卸载 ') }}</button>
           </td>
         </tr>
       </tbody>
