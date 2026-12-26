@@ -4,6 +4,10 @@
   "protocol": 1,
   "approved": [
     {
+      "sha256": "8949e594677ddabc547f25b7ea3ab28a2298b9c1bd598f60b563b4583719650e",
+      "publisher": "75809A309210F8FA716BA6BA331E6A0A873075DD"
+    },
+    {
       "sha256": "c0b9438893d6988bba344caf7bb02d439a8d755993b8c6f7014e15a349c77de3",
       "publisher": "75809A309210F8FA716BA6BA331E6A0A873075DD"
     },
