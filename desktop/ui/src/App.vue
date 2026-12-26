@@ -1034,7 +1034,15 @@ onUnmounted(() => {
       title="已暂停新任务" :detail="trayFailed ? '无法打开菜单，请右键点击系统托盘中的 WuMode 图标。' : '从托盘菜单恢复后即可扫描。'">
       <button @click="showTray">打开托盘菜单</button>
     </Feedback>
-    <div v-if="startupText || patrolAlert" class="inventory-reminders">
+    <div v-if="startupText || patrolAlert || (!store.stale && store.state.inventory_maintenance)" class="inventory-reminders">
+      <div v-if="!store.stale && store.state.inventory_maintenance" class="reminder-row">
+        <HardDrive aria-hidden="true" />
+        <div role="status">
+          <template v-if="store.state.inventory_maintenance === 'deferred'">旧索引整理未完成，下次启动时会重试。可以继续使用。</template>
+          <template v-else-if="store.state.busy || store.state.paused">旧索引整理已暂停，空闲后继续。</template>
+          <template v-else>正在后台整理旧盘点索引，可以继续扫描和查看历史。</template>
+        </div>
+      </div>
       <div v-if="startupText" class="reminder-row">
         <ShieldCheck aria-hidden="true" />
         <div role="status">{{ startupText }}</div>

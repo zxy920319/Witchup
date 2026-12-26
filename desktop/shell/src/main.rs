@@ -14,7 +14,7 @@ use tauri::{
 use wumode_core::model_settings::{self, Preference, Saved, Use};
 use wumode_core::monitor::{Local, Reading};
 use wumode_core::tools::bridge::Observation;
-use wumode_core::{Grant, Image, Item, Summary, history, recover, scan};
+use wumode_core::{Grant, Image, InventoryCleanup, Item, Summary, history, recover_for_startup, scan};
 include!(concat!(env!("OUT_DIR"), "/worker.rs"));
 fn worker_image() -> wumode_core::Result<Image> {
     let path = std::env::current_exe()?.with_file_name("WuMode-File-Worker.exe");
@@ -54,6 +54,7 @@ mod vault;
 
 #[derive(Default)]
 struct Job {
+    inventory_maintenance: Option<Maintenance>,
     duplicate: Option<duplicates::Run>,
     client_revoked: bool,
     binding_epoch: u64,
@@ -105,7 +106,57 @@ struct Desktop {
     dir: PathBuf,
     job: Mutex<Job>,
 }
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Maintenance {
+    Running,
+    Deferred,
+}
+
 impl Desktop {
+    fn maintain_inventory(self: &Arc<Self>, mut cleanup: InventoryCleanup) {
+        if !cleanup.pending() {
+            return;
+        }
+        self.job.lock().unwrap().inventory_maintenance = Some(Maintenance::Running);
+        let state = Arc::downgrade(self);
+        let worker = std::thread::Builder::new()
+            .name("inventory-maintenance".into())
+            .spawn(move || {
+                while let Some(desktop) = state.upgrade() {
+                    // Never hold the desktop mutex during SQLite I/O. Give
+                    // foreground scans priority and let shutdown interrupt us.
+                    let pause = {
+                        let job = desktop.job.lock().unwrap();
+                        if job.quitting {
+                            return;
+                        }
+                        job.grant.is_some() || job.paused || job.draining()
+                    };
+                    if pause {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        continue;
+                    }
+                    match cleanup.step() {
+                        Ok(true) => std::thread::sleep(std::time::Duration::from_millis(2)),
+                        result => {
+                            desktop.finish_maintenance(result.is_err());
+                            break;
+                        }
+                    }
+                }
+            });
+        if worker.is_err() {
+            self.finish_maintenance(true);
+        }
+    }
+
+    fn finish_maintenance(&self, deferred: bool) {
+        let mut job = self.job.lock().unwrap();
+        job.inventory_maintenance = deferred.then_some(Maintenance::Deferred);
+        job.sequence += 1;
+    }
+
     fn local(dir: PathBuf) -> Self {
         Self {
             duplicate_report: Mutex::default(),
@@ -976,6 +1027,7 @@ fn end_subscription(state: &Desktop, expected: Option<u64>, notify: bool) -> Res
 }
 #[derive(Serialize)]
 struct View {
+    inventory_maintenance: Option<Maintenance>,
     scan_generation: Option<u64>,
     capacity_notice: Option<String>,
     patrol_enabled: bool,
@@ -1016,6 +1068,7 @@ fn snapshot(state: State<Arc<Desktop>>) -> View {
     }
     let (batch, sequence) = proposal::batch::snapshot(&job);
     View {
+        inventory_maintenance: job.inventory_maintenance,
         scan_generation: job.active_scan(),
         remaining_roots: job.pending_roots.len(),
         model_batch: (job.grant.is_none() && job.model_lists.len() > 1).then_some(job.scan_job.id),
@@ -1840,13 +1893,14 @@ fn main() {
                 }
                 app.manage(gate?);
             }
-            recover(&dir).map_err(std::io::Error::other)?;
+            let cleanup = recover_for_startup(&dir).map_err(std::io::Error::other)?;
             if task_host && std::env::args_os().skip(1).eq(["--recover-task"]) {
                 std::process::exit(wumode_core::client::task::recover(&dir));
             }
             app.manage(Arc::new(choices::Index::default()));
             app.manage(Arc::new(choices::DetailIndex::default()));
             app.manage(Arc::new(Desktop::local(dir)));
+            app.state::<Arc<Desktop>>().inner().maintain_inventory(cleanup);
             if crate::product_enabled() && (std::env::args_os().len() == 1 || std::env::args_os().skip(1).eq(["--settings"])) {
                 let weak=Arc::downgrade(app.state::<Arc<Desktop>>().inner());
                 std::thread::spawn(move||{

@@ -42,13 +42,26 @@ def fixture(root, count):
         """)
 
 
-def measure(exe, root):
+@contextlib.contextmanager
+def smoke_scope():
+    # Keep WebView2's own scratch files outside our DB directory. WebView2
+    # subprocesses can still be releasing handles after the desktop exits.
     key = uuid.uuid4().hex
-    with tempfile.TemporaryDirectory(prefix="witchup-smoke-" + key + "-") as tmp:
-        # The smoke binary derives the exact scope name from the random ID.
-        folder = Path(tmp) / ("witchup-smoke-" + key)
-        shutil.copytree(root, folder)
-        env = dict(os.environ, TEMP=tmp, TMP=tmp, WUMODE_TEST_REOPEN=key)
+    parent = Path(tempfile.gettempdir()).resolve()
+    folder = parent / ("witchup-smoke-" + key)
+    folder.mkdir()
+    try:
+        yield key, folder
+    finally:
+        if folder.resolve() != parent / ("witchup-smoke-" + key):
+            raise RuntimeError("redirected smoke scope")
+        shutil.rmtree(folder)
+
+
+def measure(exe, root):
+    with smoke_scope() as (key, folder):
+        shutil.copytree(root, folder, dirs_exist_ok=True)
+        env = dict(os.environ, WUMODE_TEST_REOPEN=key)
         start = time.perf_counter()
         proc = subprocess.Popen([exe, "--startup-timing"], env=env)
         try:

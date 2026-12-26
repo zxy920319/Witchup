@@ -2168,6 +2168,28 @@ it("keeps patrol visible in saved folders and only enables it with usable folder
   }
 });
 
+it.each([
+  ["running", false, "正在后台整理旧盘点索引"],
+  ["running", true, "旧索引整理已暂停"],
+  ["deferred", false, "下次启动时会重试"],
+] as const)("shows non-blocking inventory maintenance %s (paused=%s)", async (phase, paused, text) => {
+  mock.mockImplementation(async op => {
+    if (op === "snapshot") return { ...init, inventory_maintenance: phase, paused };
+    if (op === "scans") return [];
+  });
+  const view = mount(App);
+  try {
+    await flushPromises();
+    expect(view.get(".inventory-reminders [role=status]").text()).toContain(text);
+    expect(view.find('[role="dialog"]').exists()).toBe(false);
+    if (!paused) {
+      const scan = view.findAll("button").find(b => b.text().includes("选目录并扫描一次"));
+      expect(scan?.exists()).toBe(true);
+      expect(scan!.attributes("disabled")).toBeUndefined();
+    }
+  } finally { view.unmount(); }
+});
+
 it("routes a tray or notification activation to the patrol report without enabling it", async () => {
   mock.mockImplementation(async (op) => {
     if (op === "snapshot") return {...init,patrol_enabled:true,capacity_notice:"D 盘容量紧张"};
