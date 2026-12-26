@@ -32,6 +32,7 @@ mod folder_confirm;
 mod cleanup;
 mod diagnostics;
 mod overview;
+mod owner_access;
 mod project_browser;
 mod meter;
 mod docker;
@@ -550,6 +551,7 @@ fn stop_local(state: State<Arc<Desktop>>, generation: u64) -> Result<(), ()> {
 }
 #[derive(Serialize)]
 struct AccessStatus {
+    computer: Option<String>,
     version: &'static str,
     receiver_check: Option<&'static str>,
     sequence: u64,
@@ -955,6 +957,7 @@ fn access_status(state: State<Arc<Desktop>>) -> Result<AccessStatus, ()> {
     let mut job = state.job.try_lock().map_err(|_| ())?;
     job.expire_pairing();
     Ok(AccessStatus {
+        computer: std::env::var("COMPUTERNAME").ok(),
         version: env!("CARGO_PKG_VERSION"),
         receiver_check: RECEIVER_CHECK.get().copied(),
         sequence: job.sequence,
@@ -2123,6 +2126,7 @@ fn main() {
             update_drain,
             optional_versions,
             access_status,
+            owner_access::open_workspace_access,
             local_models,
             project_browser::project_browser,
             assistant_boards, assistant_pause, assistant_connection, mobile_development, development_history,

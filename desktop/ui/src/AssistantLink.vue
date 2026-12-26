@@ -4,7 +4,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { Monitor, Boxes, ShieldCheck, Cloud, Layers } from "@lucide/vue";
 import DeviceArt from "./DeviceArt.vue";
-import HubProjectPicker from "./HubProjectPicker.vue";
 import ProjectBrowser from "./ProjectBrowser.vue";
 const props = defineProps<{ check?: string; paused?: boolean }>();
 const emit = defineEmits<{ tasks: []; advanced: []; ai: []; refresh: [] }>();
@@ -179,7 +178,7 @@ async function configureDevelopment() {
     configuring.value = false;
   }
 }
-defineExpose({ sync });
+defineExpose({ sync, ready, development: computed(() => link.value ? !!link.value.development : undefined), title });
 const configured = ref("正在读取…");
 async function readModel() {
   type Profile = { invalid: boolean; preference?: { model: string } };
@@ -321,7 +320,6 @@ onUnmounted(() => {
         </button>
         <p v-if="developmentError" role="alert">{{ developmentError }}</p>
       </div>
-      <HubProjectPicker v-if="verified && connected" :enabled="!paused" :autoload="false" />
       <div v-if="!verified && !paused" class="wu-actions">
         <button v-if="link === null" class="outline" @click="manual = true">通过看板链接接入项目</button>
         <button v-else-if="link && !connected" class="outline" :disabled="busy" @click="sync('open')">在 Hub 核对连接</button>

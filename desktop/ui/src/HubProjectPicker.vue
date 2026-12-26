@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { FolderKanban, RefreshCw } from "@lucide/vue";
+import { FolderKanban } from "@lucide/vue";
 import {
   problems,
   sameRoute,
@@ -10,7 +10,11 @@ import {
   type Catalog,
 } from "./hubProjects";
 const props = withDefaults(
-  defineProps<{ enabled: boolean; autoload?: boolean }>(),
+  defineProps<{
+    enabled: boolean;
+    autoload?: boolean;
+    currentAccess?: "ready" | "pending" | "legacy" | "unverified";
+  }>(),
   { autoload: true },
 );
 const emit = defineEmits<{ selected: [HubSelection | null]; refresh: [] }>();
@@ -33,12 +37,17 @@ const current = computed(() =>
 );
 const pending = computed(
   () =>
+    (!props.currentAccess || props.currentAccess === "pending") &&
     current.value >= 0 &&
     rows.value[current.value].access_pending &&
     rows.value[current.value].business_access,
 );
 const folder = computed(() => view.value.folder);
-const chosen = computed(() => rows.value[index.value]);
+const chosen = computed(() =>
+  props.currentAccess === "unverified" && index.value === current.value
+    ? undefined
+    : rows.value[index.value],
+);
 const bound = computed(() => folder.value?.binding);
 const same = computed(
   () =>
@@ -48,6 +57,17 @@ const same = computed(
 );
 const details = computed(() => {
   if (!props.enabled) return "暂不能核对项目，目录绑定保留。";
+  if (failed.value) return message.value;
+  if (props.currentAccess === "unverified" && view.value.selected)
+    return "当前项目访问待核实，目录绑定保留。";
+  if (current.value >= 0 && props.currentAccess === "pending" && !pending.value)
+    return "项目待同步，请刷新列表后核对。";
+  if (
+    current.value >= 0 &&
+    props.currentAccess === "ready" &&
+    rows.value[current.value].access_pending
+  )
+    return "同步状态已变化，请刷新列表。";
   if (message.value) return message.value;
   if (busy.value) return "正在核对项目…";
   if (view.value.selected && current.value < 0)
@@ -90,7 +110,7 @@ async function request(
         : "已确认本机目录绑定。";
     if (
       kind === "select" &&
-      !pending.value &&
+      !rows.value[current.value]?.access_pending &&
       rows.value[current.value]?.business_access
     )
       message.value = "已切换工作目标，目录绑定未变。";
@@ -157,13 +177,15 @@ watch(
 );
 onMounted(() => {
   window.addEventListener("focus", returned);
+  window.addEventListener("online", returned);
   returned();
 });
 onBeforeUnmount(() => {
   generation++;
   window.removeEventListener("focus", returned);
+  window.removeEventListener("online", returned);
 });
-defineExpose({ open, refresh });
+defineExpose({ open, refresh, busy, failed });
 </script>
 <template>
   <div class="wu-row project-picker">
@@ -173,9 +195,6 @@ defineExpose({ open, refresh });
       <p :class="{ 'wu-warn': failed }" role="status">{{ details }}</p>
     </div>
     <div class="project-actions">
-      <button class="wu-link" :disabled="busy || !enabled" @click="refresh">
-        <RefreshCw aria-hidden="true" />刷新列表
-      </button>
       <button
         v-if="pending"
         class="primary"
@@ -205,7 +224,7 @@ defineExpose({ open, refresh });
       <p>
         {{
           binding
-            ? "选择此目录使用的项目。只更新本机绑定，Hub 仓库配置保持不变。"
+            ? "选择要在此目录中使用的 Hub 项目。只更新本机绑定，Hub 仓库配置保持不变。"
             : "选择当前工作目标。切换项目不会改变本机目录或工作区授权。"
         }}
       </p>
@@ -233,6 +252,7 @@ defineExpose({ open, refresh });
           <input
             v-model="index"
             type="radio"
+            :disabled="currentAccess === 'unverified' && i === current"
             name="project"
             :value="i"
             @keydown.enter.prevent.stop="!binding && apply()"
