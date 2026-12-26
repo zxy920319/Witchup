@@ -2122,6 +2122,7 @@ fn main() {
             overview::workspace_read,
             overview::workspace_viewed,
             overview::workspace_open_pr,
+            overview::workspace_board,
             overview::workspace_task,
             diagnostics::selected_capacity,
             cleanup::quick_inventory,

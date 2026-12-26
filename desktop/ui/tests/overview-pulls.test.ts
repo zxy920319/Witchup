@@ -100,7 +100,13 @@ it("only follows a trusted PR head and exact destination", async () => {
     ],
     sessions: [
       { ref: "wrong", head: one.head, prUrl: "wrong" },
-      { ref: "session", head: one.head, prUrl: one.url, key: "WI-1" },
+      {
+        ref: "session",
+        head: one.head,
+        prUrl: one.url,
+        key: "WI-1",
+        request: "request-1",
+      },
     ],
   };
   const v = mount(OverviewPulls, {
@@ -113,8 +119,9 @@ it("only follows a trusted PR head and exact destination", async () => {
     },
   });
   const buttons = v.findAll(".pr-line button");
-  expect(buttons).toHaveLength(2);
+  expect(buttons).toHaveLength(3);
   for (const button of buttons) await button.trigger("click");
+  expect(v.emitted("task")).toEqual([["request-1"]]);
   expect(v.emitted("jump")).toEqual([
     ["trees", "tree"],
     ["sessions", "session"],

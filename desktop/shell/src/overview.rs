@@ -81,6 +81,35 @@ pub fn workspace_open_pr(window: tauri::WebviewWindow, url: String) -> Result<()
     if !visible(&window) || !sources::github_pr(&url) {
         return Err(());
     }
+    open_verified(&url)
+}
+
+#[tauri::command]
+pub async fn workspace_board(
+    state: State<'_, Arc<Desktop>>,
+    window: tauri::WebviewWindow,
+    scope: String,
+    project: String,
+    ticket: String,
+) -> Result<(), ()> {
+    let desktop = state.inner().clone();
+    if !visible(&window) || !active(&desktop) {
+        return Err(());
+    }
+    let dir = desktop.dir.clone();
+    let url = tauri::async_runtime::spawn_blocking(move || {
+        sources::sessions::board(&dir, &scope, &project, &ticket)
+    })
+    .await
+    .map_err(|_| ())?
+    .ok_or(())?;
+    if !visible(&window) || !active(&desktop) {
+        return Err(());
+    }
+    open_verified(&url)
+}
+
+fn open_verified(url: &str) -> Result<(), ()> {
     let target: Vec<u16> = url.encode_utf16().chain([0]).collect();
     let result = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(

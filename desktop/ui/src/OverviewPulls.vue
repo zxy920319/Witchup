@@ -42,6 +42,7 @@ const props = defineProps<{
       items?: {
         ref: string;
         prUrl?: string;
+        request?: string;
         head?: string;
         key?: string;
         agent?: string;
@@ -51,6 +52,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   open: [url: string];
+  task: [request: string];
   jump: [source: "trees" | "sessions", id: string];
 }>();
 const repo = ref("");
@@ -260,6 +262,11 @@ function sessions(p: Pull) {
         >
           {{ s.key || s.agent }} 会话
         </button>
+        <template v-for="s in sessions(p)" :key="'delivery-' + s.ref">
+          <button v-if="s.request" @click="emit('task', s.request)">
+            {{ s.key || s.agent }} 执行与交付记录
+          </button>
+        </template>
       </div>
     </div>
     <div

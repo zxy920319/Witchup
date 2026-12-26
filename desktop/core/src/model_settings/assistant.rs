@@ -203,6 +203,9 @@ fn read_instances(dir: &Path, refresh: bool, overview: bool) -> Result<Value> {
     if !allowed() || current()?.as_ref() != Some(&blob) {
         return Ok(Value::Null);
     }
+    if overview && refresh {
+        result["boardOrigin"] = json!(link.origin);
+    }
     Ok(result)
 }
 
