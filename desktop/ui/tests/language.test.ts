@@ -35,6 +35,19 @@ it("switches the open settings and workspace without remounting", async () => {
   }
 });
 
+it("keeps complete labels and the same placeholders in both languages", () => {
+  const chinese = ui.value;
+  setLanguage("en-US");
+  for (const key of Object.keys(chinese) as Array<keyof typeof chinese>) {
+    const english = ui.value[key];
+    expect(english.trim(), key).not.toBe("");
+    expect(english, key).not.toMatch(/\p{Script=Han}/u);
+    expect(english.match(/\{\w+\}/g)?.sort(), key).toEqual(chinese[key].match(/\{\w+\}/g)?.sort());
+  }
+  expect(ui.value.back.replace("{page}", ui.value.journal)).toBe(ui.value.backJournal);
+  expect(ui.value.refresh.replace("{page}", ui.value.trees)).toBe("Refresh Worktrees");
+});
+
 it("restores a preference and follows storage changes without echoing them", () => {
   localStorage.setItem(languageKey, "en-US");
   const stop = syncLanguage();

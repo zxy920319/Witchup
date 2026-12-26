@@ -59,7 +59,7 @@ const connected = ref<boolean>();
 const canReceive = ref(false);
 const monitorLink = ref("checking");
 const projectScope = ref("正在检查…");
-const pendingDevice = ref("");
+const pendingDevice = ref<"pendingCheck" | "recovering" | "checking" | "awaiting" | "">("");
 let connectionTimer = 0,
   disposed = false;
 async function checkDevice() {
@@ -102,12 +102,12 @@ async function checkDevice() {
     pendingDevice.value = !link
       ? ""
       : link.phase === "unavailable"
-        ? "待核对"
+        ? "pendingCheck"
         : link.phase === "recovering"
-          ? "恢复中"
+          ? "recovering"
           : link.phase === "checking"
-            ? "检查中"
-            : "待确认";
+            ? "checking"
+            : "awaiting";
   } catch {
     connected.value = undefined;
     monitorLink.value = "unavailable";
@@ -598,13 +598,13 @@ watch(
     void store.load();
   },
 );
-const workspaceError = ref("");
+const workspaceError = ref(false);
 async function openWorkspace() {
-  workspaceError.value = "";
+  workspaceError.value = false;
   try {
     await invoke("worktree_manager", { action: "overview", values: [] });
   } catch {
-    workspaceError.value = "工作区打开失败，请重试";
+    workspaceError.value = true;
   }
 }
 const historyPanel = ref<InstanceType<typeof TaskHistory>>();
@@ -853,7 +853,7 @@ onUnmounted(() => {
     <button data-workspace class="workspace-link" :title="ui.openWorkspace" @click="openWorkspace">
       <PanelsTopLeft />{{ ui.workspace }}<ExternalLink aria-hidden="true" />
     </button>
-    <small v-if="workspaceError" role="alert">{{ workspaceError }}</small>
+    <small v-if="workspaceError" role="alert">{{ ui.openFailed }}</small>
     <button
       data-tasks
       :aria-current="!settings && section === 'tasks' ? 'page' : undefined"
@@ -885,7 +885,7 @@ onUnmounted(() => {
                 : connected
                   ? canReceive ? ui.ready : ui.notReady
                   : pendingDevice
-                    ? pendingDevice
+                    ? ui[pendingDevice]
                     : ui.offline
           }}</small
         ></span
@@ -895,8 +895,9 @@ onUnmounted(() => {
       <button class="panel-link" :title="ui.inbox + ' (Alt + Home)'" aria-keyshortcuts="Alt+Home" @click="panel?.open('inbox')">
         <Inbox aria-hidden="true" /><span>{{ ui.inbox }}</span>
       </button>
-      <button :title="ui.keys + ' (F1)'" aria-keyshortcuts="F1" @click="panel?.open('help')">
-        <Keyboard aria-hidden="true" /><span>{{ ui.keys }}<span class="rail-long"> · F1</span></span>
+      <button :title="ui.keys + ' (F1)'" :aria-label="ui.keys" aria-keyshortcuts="F1" @click="panel?.open('help')">
+        <Keyboard aria-hidden="true" /><span class="rail-long">{{ ui.keys }} · F1</span>
+        <span class="rail-short">{{ ui.compactKeys }}</span>
       </button>
       <ProjectStar />
       <button :title="ui.quitTitle" @click="invoke('quit_desktop')">

@@ -400,19 +400,19 @@ onUnmounted(() => {
           <component :is="icons[s]" :size="16" />{{ labels[s] }}
           <b v-if="data[s]">{{ count(s) }}{{ data[s]?.partial ? "+" : "" }}</b>
         </button>
-        <button :aria-pressed="meterSession !== null" @click="showMeter()">Token 用量</button>
+        <button :aria-pressed="meterSession !== null" @click="showMeter()">{{ ui.tokenUsage }}</button>
       </nav>
       <p v-if="message" role="alert" class="ws-error">{{ message }}</p>
       <div v-if="meterSession !== null" class="ws-box ws-detail">
-        <button class="ws-link" @click="jump(view,focusRef)"><ArrowLeft :size="15" />{{ ui.back + (view === 'journal' ? ui.journal : labels[view]) }}</button>
+        <button class="ws-link" @click="jump(view,focusRef)"><ArrowLeft :size="15" />{{ ui.back.replace('{page}', view === 'journal' ? ui.journal : labels[view]) }}</button>
         <TokenMeter :session="meterSession || undefined" @changed="load('sessions')" />
       </div>
       <div v-show="meterSession === null && view === 'journal'" class="ws-grid">
         <div class="ws-feed ws-box">
           <div class="ws-row">
             <h2><CalendarDays :size="18" />{{ ui.journal }}</h2>
-            <select v-model="device" aria-label="记录来源或设备">
-              <option value="">全部设备与来源</option>
+            <select v-model="device" :aria-label="ui.sourceDevice">
+              <option value="">{{ ui.allDevices }}</option>
               <option v-for="d in devices" :key="d" :value="d">{{ d }}</option>
             </select>
           </div>
@@ -509,7 +509,7 @@ onUnmounted(() => {
                 v-if="s !== 'pulls' || data.pulls"
                 :disabled="busy[s]"
                 class="ws-icon"
-                :aria-label="ui.refresh + labels[s]"
+                :aria-label="ui.refresh.replace('{page}', labels[s])"
                 @click="load(s, s === 'sessions' && loadedHub)"
               >
                 <RefreshCw :size="14" />
@@ -583,14 +583,14 @@ onUnmounted(() => {
               :disabled="busy.pulls"
               @click="load('pulls', false, !data.pulls?.shared)"
             >
-              {{ data.pulls?.shared ? "仅默认范围" : "含协作仓库" }}
+              {{ data.pulls?.shared ? ui.defaultOnly : ui.sharedRepos }}
             </button>
             <button
               v-if="view === 'sessions'"
               :disabled="busy.sessions"
               @click="load('sessions', !loadedHub)"
             >
-              {{ loadedHub ? "仅看本机" : "核对 Hub 会话" }}
+              {{ loadedHub ? ui.localOnly : ui.hubSessions }}
             </button>
             <button
               class="ws-link"
@@ -598,7 +598,7 @@ onUnmounted(() => {
               @click="load(view, view === 'sessions' && loadedHub)"
             >
               <RefreshCw :size="14" />{{
-                view === "pulls" && !data.pulls ? "读取 GitHub" : "刷新"
+                view === "pulls" && !data.pulls ? ui.loadGitHub : ui.refreshAction
               }}
             </button>
           </div>

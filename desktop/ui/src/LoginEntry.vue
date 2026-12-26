@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { ui, locale } from "./i18n";
 import Feedback from "./Feedback.vue";
-import { ref, onMounted } from "vue";
+import { computed, ref, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { AppWindow, Search, Network } from "@lucide/vue";
 const props = defineProps<{ mode?: "general" | "advanced" }>();
@@ -13,34 +14,41 @@ onMounted(() => {
 });
 type Target = { current: string; registered: string | null; matches: boolean };
 const target = ref<Target>();
-const result = ref(""),
+type StartupResult = "matchStartup" | "otherStartup" | "noStartup" | "unchangedStartup" | "currentStartup" | "disabledStartup";
+const resultKey = ref<StartupResult | "">("");
+const checked = ref<{ at: Date; index: number }>();
+const result = computed(() => {
+  const text = resultKey.value ? ui.value[resultKey.value] : "";
+  return checked.value ? text + " " + stamp(checked.value) : text;
+});
+const
   uriResult = ref(""),
   reading = ref(false);
 let count = 0;
-function stamp() {
-  return (
-    new Date().toLocaleTimeString("zh-CN") + " · 第 " + ++count + " 次检查"
-  );
+function stamp(check: { at: Date; index: number }) {
+  return check.at.toLocaleTimeString(locale.value) + " · " +
+    ui.value.checkStamp.replace("{count}", String(check.index));
 }
 async function inspect() {
   if (busy.value) return;
   busy.value = reading.value = true;
-  error.value = result.value = "";
+  error.value = resultKey.value = "";
+  checked.value = undefined;
   target.value = undefined;
   try {
     const t = await invoke<Target>("login_target");
     target.value = t;
     status.value = t.matches ? true : t.registered ? undefined : false;
-    result.value = t.matches
-      ? "启动项与当前版本一致。"
+    resultKey.value = t.matches
+      ? "matchStartup"
       : t.registered
-        ? "登录时将打开另一个版本。可以保留原设置，或改为当前版本。"
-        : "登录启动已关闭，没有登记程序。如需自动运行，请打开上方开关。";
+        ? "otherStartup"
+        : "noStartup";
   } catch (e) {
     status.value = undefined;
     error.value = String(e);
   } finally {
-    result.value += " " + stamp();
+    checked.value = { at: new Date(), index: ++count };
     busy.value = reading.value = false;
   }
 }
@@ -53,18 +61,19 @@ async function check(enable: boolean | null, repair = false) {
   error.value = "";
   try {
     target.value = undefined;
-    result.value = "";
+    resultKey.value = "";
+    checked.value = undefined;
     status.value = await invoke<boolean>(
       "login_entry",
       repair ? { enable, repair: true } : { enable },
     );
     if (enable !== null)
-      result.value =
+      resultKey.value =
         status.value !== enable
-          ? "未更改登录启动设置。"
+          ? "unchangedStartup"
           : status.value
-            ? "已确认登录时启动当前版本。"
-            : "已关闭登录启动。";
+            ? "currentStartup"
+            : "disabledStartup";
   } catch (e) {
     status.value = undefined;
     error.value = String(e);
@@ -85,10 +94,10 @@ async function uri(register = false) {
   try {
     protocol.value = await invoke<string>("uri_entry", { register });
     uriResult.value =
-      register && protocol.value === "missing" ? "未完成注册。" : stamp();
+      register && protocol.value === "missing" ? "未完成注册。" : stamp({ at: new Date(), index: ++count });
   } catch (e) {
     protocol.value = "";
-    uriResult.value = stamp();
+    uriResult.value = stamp({ at: new Date(), index: ++count });
     error.value = String(e);
   } finally {
     busy.value = false;
@@ -101,16 +110,16 @@ async function uri(register = false) {
       <div class="wu-row">
         <AppWindow />
         <div class="wu-grow">
-          <b>登录 Windows 时启动 WuMode</b>
+          <b>{{ ui.loginStartup }}</b>
           <p>
             {{
               status === undefined
                 ? target?.registered || error.includes("属于其他安装")
-                  ? "当前版本未登记，原启动项已保留"
-                  : "尚未确认"
+                  ? ui.loginOther
+                  : ui.unconfirmed
                 : status
-                  ? "已启用 · 已登记"
-                  : "已关闭 · 未登记"
+                  ? ui.loginEnabled
+                  : ui.loginDisabled
             }}
           </p>
         </div>
@@ -121,13 +130,13 @@ async function uri(register = false) {
           :disabled="busy"
           @click="check(null)"
         >
-          检查登录项
+          {{ ui.checkLogin }}
         </button>
         <button
           v-if="status !== undefined"
           role="switch"
           class="wu-switch"
-          aria-label="登录时启动"
+          :aria-label="ui.loginSwitch"
           :aria-checked="status"
           :disabled="busy"
           @click="check(!status)"
@@ -138,19 +147,19 @@ async function uri(register = false) {
       <div class="wu-row">
         <Search />
         <div class="wu-grow">
-          <b>登录时打开的程序</b>
+          <b>{{ ui.loginTarget }}</b>
           <p role="status" aria-live="polite">
             {{
               reading
-                ? "正在读取 Windows 启动项…"
-                : result || "检查登录 Windows 时是否会打开当前版本。"
+                ? ui.readingStartup
+                : result || ui.checkTargetHint
             }}
           </p>
           <div v-if="target" class="wu-paths">
             <p v-if="target.registered && !target.matches">
-              已登记　{{ target.registered }}
+              {{ ui.registered }}　{{ target.registered }}
             </p>
-            <p>当前版本　{{ target.current }}</p>
+            <p>{{ ui.currentVersion }}　{{ target.current }}</p>
           </div>
         </div>
         <button
@@ -163,10 +172,10 @@ async function uri(register = false) {
           class="outline"
           @click="check(true, true)"
         >
-          改为当前版本…
+          {{ ui.repairTarget }}
         </button>
         <button data-target class="outline" :disabled="busy" @click="inspect">
-          {{ reading ? "检查中…" : result ? "重新检查" : "检查启动目标" }}
+          {{ reading ? ui.checkingNow : result ? ui.recheck : ui.checkTarget }}
         </button>
       </div>
     </template>

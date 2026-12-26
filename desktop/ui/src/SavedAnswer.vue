@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ui } from "./i18n";
 import { ref, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 type Saved = {
@@ -13,7 +14,7 @@ type Saved = {
 };
 const dialog = ref<HTMLDialogElement>();
 const item = ref<Saved | null>(null);
-const status = ref("");
+const status = ref<"receiptChecking" | "receiptMissing" | "receiptError" | "">("");
 let generation = 0;
 const beforePrevious = ref(false);
 defineExpose({ select: (cursor: number[]) => open(null, cursor) });
@@ -21,7 +22,7 @@ async function open(before: number[] | null = null, cursor?: number[]) {
   if (document.hidden) return;
   const turn = ++generation;
   item.value = null;
-  status.value = "正在核对本机回执…";
+  status.value = "receiptChecking";
   if (!dialog.value?.open) dialog.value?.showModal();
   let deadline = 0;
   try {
@@ -36,10 +37,10 @@ async function open(before: number[] | null = null, cursor?: number[]) {
     if (turn !== generation) return;
     beforePrevious.value = before !== null || !!cursor;
     item.value = saved;
-    status.value = saved ? "" : "暂无已保存的文本结果";
+    status.value = saved ? "" : "receiptMissing";
   } catch {
     if (turn === generation)
-      status.value = "无法核对本机结果，未重新调用模型。";
+      status.value = "receiptError";
   } finally {
     clearTimeout(deadline);
   }
@@ -63,23 +64,23 @@ onUnmounted(() => {
 <template>
   <dialog ref="dialog" aria-labelledby="saved-title" @close="clear">
     <div class="top">
-      <h2 id="saved-title">本机文本结果</h2>
-      <button @click="dialog?.close()">关闭</button>
+      <h2 id="saved-title">{{ ui.savedTitle }}</h2>
+      <button @click="dialog?.close()">{{ ui.close }}</button>
     </div>
-    <p v-if="status" role="status">{{ status }}</p>
+    <p v-if="status" role="status">{{ ui[status] }}</p>
     <template v-if="item">
       <strong
         >{{ item.tool }} ·
-        {{ item.pending ? "回执待同步" : "回执已送达" }}</strong
+        {{ item.pending ? ui.receiptPending : ui.receiptDelivered }}</strong
       >
       <p>
-        项目 {{ item.project }}<br />工单 {{ item.ticket }}<br />请求
+        {{ ui.project }} {{ item.project }}<br />{{ ui.ticket }} {{ item.ticket }}<br />{{ ui.request }}
         {{ item.request }}
       </p>
       <button v-if="item.older" data-older @click="open(item.cursor)">
-        更早一条
+        {{ ui.older }}
       </button>
-      <button v-if="beforePrevious" @click="open()">回到最新</button>
+      <button v-if="beforePrevious" @click="open()">{{ ui.latest }}</button>
       <pre data-restored>{{ item.answer }}</pre>
     </template>
   </dialog>
