@@ -1,7 +1,10 @@
-//! Rust residue is always a subset of a profile. No path supplied by a
+//! Selective build and dependency cleanup. No path supplied by a
 //! renderer, Git pointer or compiler output becomes a deletion target.
 use super::*;
 use std::io::Read;
+#[path = "dependencies.rs"]
+mod dependencies;
+use dependencies::family;
 
 fn ordinary(p: &Path) -> bool {
     fs::symlink_metadata(p)
@@ -57,6 +60,9 @@ pub(super) fn cargo(root: &Path) -> bool {
 }
 fn layout(dir: &Path) -> Option<(&Path, &Path)> {
     let profile = dir.parent()?;
+    if family(dir) != RUST {
+        return Some((profile, profile));
+    }
     let target = profile.parent()?;
     let root = target.parent()?;
     (matches!(name(dir), "build" | "incremental")
@@ -222,22 +228,25 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
     let mut units = BTreeMap::new();
     let mut seal = Sha256::new();
     seal.update(inv.stamp.as_bytes());
-    for path in [
-        project.join("Cargo.toml"),
-        project.join("Cargo.lock"),
-        profile.parent().unwrap().join(".rustc_info.json"),
-    ] {
-        let h = crate::scan::open(&path, false).map_err(|_| "标记不可读")?;
-        for id in identity(&h)? {
-            seal.update(id.to_le_bytes())
+    if family(dir) == RUST {
+        for path in [
+            project.join("Cargo.toml"),
+            project.join("Cargo.lock"),
+            profile.parent().unwrap().join(".rustc_info.json"),
+        ] {
+            let h = crate::scan::open(&path, false).map_err(|_| "标记不可读")?;
+            for id in identity(&h)? {
+                seal.update(id.to_le_bytes())
+            }
+            seal.update(
+                h.metadata()
+                    .map_err(|_| "标记已变化")?
+                    .last_write_time()
+                    .to_le_bytes(),
+            );
         }
-        seal.update(
-            h.metadata()
-                .map_err(|_| "标记已变化")?
-                .last_write_time()
-                .to_le_bytes(),
-        );
     }
+    let candidates = dependencies::candidates(dir, &inv, &mut seal)?;
     let mut measured = Vec::new();
     let (mut single, mut shared) = (0, 0);
     for (i, p) in inv.files.iter().enumerate() {
@@ -261,7 +270,7 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
         }
         measured.push((id, allocated, info.EndOfFile as u64, unique));
         let rel = p.strip_prefix(dir).map_err(|_| "越界")?;
-        if rel.components().count() >= 3 {
+        if family(dir) == RUST && rel.components().count() >= 3 {
             let mut unit = rel;
             while unit.components().count() > 2 {
                 unit = unit.parent().unwrap()
@@ -276,6 +285,16 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
     inv.stamp = format!("{:x}", seal.finalize());
     let mut selected = vec![];
     let (mut estimate, mut logical) = (0, 0);
+    if family(dir) != NODE || shared == 0 {
+        for i in candidates {
+            let (id, allocation, len, unique) = measured[i];
+            if unique {
+                selected.push((i, id));
+                estimate += allocation;
+                logical += len;
+            }
+        }
+    }
     for (unit, files) in units {
         if files
             .iter()
@@ -315,20 +334,94 @@ fn plan(dir: &Path, live: &impl Fn() -> bool) -> R<Plan> {
     })
 }
 
-fn git_clean(repo: &Path, dir: &Path) -> R<()> {
+// A rename preserves the relative layout and BOTH halves of the old
+// registration. Derive candidates from authorized directories, never use
+// the stale pointer as a Git directory or repair the worktree.
+fn relocated(repo: &Path, roots: &[PathBuf]) -> R<PathBuf> {
+    let bad = "未匹配到唯一的本地 Git 登记";
+    let marker = line(&repo.join(".git")).ok_or(bad)?;
+    let old = pointer(marker.strip_prefix("gitdir: ").ok_or(bad)?);
+    let common = old.parent().and_then(Path::parent).ok_or(bad)?;
+    let main = common.parent().ok_or(bad)?;
+    let id = name(&old);
+    if !old.is_absolute()
+        || name(common) != ".git"
+        || name(old.parent().unwrap()) != "worktrees"
+        || !slug(&id.replace('.', "_"))
+        || id.ends_with('.')
+        || id.contains("..")
+        || old
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(bad.into());
+    }
+    let mut matched = BTreeSet::new();
+    let repo = norm(repo);
+    for base in repo
+        .ancestors()
+        .skip(1)
+        .take_while(|a| roots.iter().any(|r| a.starts_with(norm(r))))
+    {
+        let rel = repo.strip_prefix(base).map_err(|_| bad)?;
+        let mut candidates = vec![(base.to_owned(), main.join(rel))];
+        if let Some(parent) = main.parent() {
+            candidates.push((base.join(name(main)), parent.join(rel)));
+        }
+        for (root, prior) in candidates {
+            let path = root.join(".git/worktrees").join(id);
+            if path == old || prior == repo {
+                continue;
+            }
+            let Ok(_pins) = crate::scan::local_directory(&path) else {
+                continue;
+            };
+            if line(&path.join("commondir")).as_deref() == Some("../..")
+                && line(&path.join("gitdir")).is_some_and(|v| pointer(&v) == prior.join(".git"))
+                && ordinary(&path.join("HEAD"))
+                && ordinary(&path.join("index"))
+            {
+                matched.insert(path);
+            }
+        }
+    }
+    if matched.len() != 1 {
+        return Err(bad.into());
+    }
+    if roots.iter().any(|r| main.starts_with(norm(r))) && crate::scan::local_directory(&old).is_ok()
+    {
+        return Err("旧 Git 登记仍存在".into());
+    }
+    matched.pop_first().ok_or_else(|| bad.into())
+}
+
+fn git_clean(repo: &Path, dir: &Path, roots: &[PathBuf], moved: bool) -> R<String> {
     let dot = repo.join(".git");
-    let admin = if ordinary(&dot) {
-        let marker = line(&dot).ok_or("Git 登记已变化")?;
-        pointer(marker.strip_prefix("gitdir: ").ok_or("Git 登记未知")?)
+    let admin = if moved {
+        relocated(repo, roots)?
     } else {
-        dot
+        registration(repo, roots)?;
+        if ordinary(&dot) {
+            let marker = line(&dot).ok_or("Git 登记已变化")?;
+            pointer(marker.strip_prefix("gitdir: ").ok_or("Git 登记未知")?)
+        } else {
+            dot
+        }
+    };
+    let _pins = crate::scan::local_directory(&admin).map_err(|_| "Git 登记已变化")?;
+    let gitdir = format!("--git-dir={}", display(&admin));
+    let tree = format!("--work-tree={}", display(repo));
+    let query = |args: &[&str]| {
+        let mut cmd = vec![gitdir.as_str(), tree.as_str()];
+        cmd.extend_from_slice(args);
+        git(repo, &cmd)
     };
     if admin.join("index.lock").try_exists().unwrap_or(true)
         || admin.join("locked").try_exists().unwrap_or(true)
     {
         return Err("Git 工作树已锁定".into());
     }
-    if real(Path::new(&git(repo, &["rev-parse", "--show-toplevel"])?))? != repo {
+    if real(Path::new(&query(&["rev-parse", "--show-toplevel"])?))? != repo {
         return Err("Git 根目录已变化".into());
     }
     let rel = dir
@@ -338,43 +431,57 @@ fn git_clean(repo: &Path, dir: &Path) -> R<()> {
         .ok_or("路径不可读")?
         .replace('\\', "/");
     let spec = format!(":(icase,literal){rel}");
-    if !git(repo, &["ls-files", "-z", "--", &spec])?.is_empty()
-        || !git(
-            repo,
-            &["ls-tree", "-r", "--name-only", "-z", "HEAD", "--", &rel],
-        )?
+    if !query(&["ls-files", "-z", "--", &spec])?.is_empty()
+        || !query(&[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "-z",
+            "HEAD",
+            "--",
+            &rel,
+        ])?
         .is_empty()
     {
         return Err("Git 已跟踪该目录中的文件".into());
     }
-    Ok(())
+    let index = crate::scan::open(&admin.join("index"), false).map_err(|_| "索引不可读")?;
+    Ok(hash(&json!([
+        admin,
+        key(&admin)?,
+        identity(&index)?,
+        line(&admin.join("gitdir")),
+        line(&repo.join(".git")),
+        moved
+    ])))
 }
 
 pub(super) fn preview(
     repo: &Path,
     dir: &Path,
-    blocked: Option<&str>,
+    roots: &[PathBuf],
+    moved: bool,
     live: &impl Fn() -> bool,
 ) -> Option<Value> {
     let _pins = crate::scan::local_directory(dir).ok()?;
     let (project, _) = layout(dir)?;
     let id = key(dir).ok()?;
-    let mut why = blocked.map(String::from);
-    if why.is_none() && key(repo).is_err() {
-        why = Some("仓库身份未知，仅盘点缓存".into());
-    }
-    if why.is_none()
-        && let Err(e) = git_clean(repo, dir)
-    {
-        why = Some(format!("Git 未通过核验 · {e}"))
-    }
-    let label = if name(dir) == "incremental" {
+    let binding = git_clean(repo, dir, roots, moved);
+    let why = binding
+        .as_ref()
+        .err()
+        .map(|e| format!("Git 未通过核验 · {e}"));
+    let kind = family(dir);
+    let label = if kind != RUST {
+        kind
+    } else if name(dir) == "incremental" {
         "Rust 增量缓存"
     } else {
         "Rust 构建输出"
     };
-    let mut row = json!({"kind":RUST,"path":display(dir),"repo":display(repo),"head":"","branch":label,"target":"","key":id,
-        "pending":false,"eligible":false,"cache":true,"project":display(project),"reason":why,"token":hash(&json!([dir,id,"blocked"]))});
+    let mut row = json!({"kind":kind,"path":display(dir),"repo":display(repo),"head":"","branch":label,"target":"","key":id,
+        "pending":false,"eligible":false,"cache":true,"moved":moved,"repoKey":key(repo).ok(),"project":display(project),"reason":why,"token":hash(&json!([dir,id,"blocked"]))});
     let Ok(p) = plan(dir, live) else {
         row["reason"] = json!(why.unwrap_or_else(|| "含链接、文件占用或统计不完整，已保留".into()));
         return Some(row);
@@ -382,13 +489,23 @@ pub(super) fn preview(
     if p.inv.files.is_empty() {
         return None;
     }
-    let recent = p.inv.latest.elapsed().unwrap_or_default() < Duration::from_secs(DAY);
+    let age = p.inv.latest.elapsed().unwrap_or_default().as_secs() / 3600;
+    let recent = age < 24;
+
     let allowed = why.is_none() && !recent && !p.selected.is_empty();
     let reason = why.unwrap_or_else(|| {
         if recent {
             "最近 24 小时有写入，已保留"
         } else if p.selected.is_empty() {
-            "没有通过验证的独占编译单元，已保留"
+            "没有符合规则的独占文件"
+        } else if kind == NODE {
+            "需联网运行 npm ci 恢复，包内本地改动将丢失。仅手动清理"
+        } else if kind == GO {
+            "仅清理标准分片中的缓存，下次构建会重新生成"
+        } else if kind == PYTHON {
+            "仅清理有对应 .py 源文件的字节码"
+        } else if moved {
+            "已核对迁移前的 Git 索引，可直接清理缓存"
         } else {
             "闲置满 24 小时，仅清理验证通过的编译单元"
         }
@@ -401,11 +518,12 @@ pub(super) fn preview(
         id,
         repo,
         key(repo).ok(),
+        binding.ok(),
         p.inv.stamp,
         allowed
     ])));
     row["facts"] = json!({"bytes":p.inv.bytes,"files":p.inv.files.len(),"types":[],"stamp":p.inv.stamp,
-        "singleBytes":p.single,"shared":p.shared,"retained":p.retained,
+        "written":p.inv.latest.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs(),"ageHours":age,"singleBytes":p.single,"shared":p.shared,"retained":p.retained,
         "estimate":if allowed {p.estimate}else{0},"selectedBytes":p.logical,"selectedFiles":p.selected.len()});
     Some(row)
 }
@@ -419,11 +537,14 @@ pub(super) fn remove(
     live: &impl Fn() -> bool,
 ) -> crate::Result<()> {
     let raw = Path::new(row["path"].as_str().ok_or("目录失效")?);
-    let _pins = crate::scan::local_directory(raw)?;
+    let pins = crate::scan::local_directory(raw)?;
     let dir = real(raw)?;
     let repo = real(Path::new(row["repo"].as_str().ok_or("项目失效")?))?;
     let (root, profile) = layout(&dir).ok_or("缓存结构已变化")?;
-    if !root.starts_with(&repo)
+    let kind = family(&dir);
+    if row["kind"] != kind
+        || (kind != RUST && super::kind(&dir, &repo) != Some(kind))
+        || !root.starts_with(&repo)
         || row["cache"] != true
         || row["eligible"] != true
         || row["pending"] == true
@@ -435,7 +556,9 @@ pub(super) fn remove(
     if !repo.starts_with(real(scope)?) {
         return Err("授权范围已变化".into());
     }
-    registration(&repo, &[scope.to_owned()])?;
+    let roots = &[scope.to_owned()];
+    let moved = row["moved"] == true;
+    let binding = git_clean(&repo, &dir, roots, moved)?;
     let _mutation = MUTATION.lock().map_err(|_| "保护不可用")?;
     guard(state, &dir)?;
     if load(&db(state)?, "h")?.contains(&row["token"]) {
@@ -449,20 +572,22 @@ pub(super) fn remove(
     }
     resources(state, root, live)?;
     let mut locks = Vec::new();
-    for lock in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
-        let path = profile.join(lock);
-        if path.try_exists()? {
-            if !ordinary(&path) {
-                return Err("构建锁状态未知".into());
+    if kind == RUST {
+        for lock in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
+            let path = profile.join(lock);
+            if path.try_exists()? {
+                if !ordinary(&path) {
+                    return Err("构建锁状态未知".into());
+                }
+                locks.push(
+                    File::options()
+                        .read(true)
+                        .share_mode(0)
+                        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                        .open(path)
+                        .map_err(|_| "Cargo 正在构建")?,
+                );
             }
-            locks.push(
-                File::options()
-                    .read(true)
-                    .share_mode(0)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                    .open(path)
-                    .map_err(|_| "Cargo 正在构建")?,
-            );
         }
     }
     let planned = plan(&dir, live)?;
@@ -471,6 +596,7 @@ pub(super) fn remove(
         key(&dir)?,
         repo,
         key(&repo)?,
+        binding,
         planned.inv.stamp,
         true
     ]));
@@ -479,6 +605,33 @@ pub(super) fn remove(
         || planned.inv.latest.elapsed().unwrap_or_default() < Duration::from_secs(DAY)
     {
         return Err("缓存已变化，请重新扫描".into());
+    }
+    // Keep source and lock evidence stable while removing the selected files.
+    let mut evidence = Vec::new();
+    if kind == PYTHON || kind == NODE {
+        let paths = if kind == NODE {
+            vec![root.join("package.json"), root.join("package-lock.json")]
+        } else {
+            planned
+                .selected
+                .iter()
+                .map(|(i, _)| {
+                    dependencies::python(&dir, &planned.inv.files[*i]).ok_or("源码已变化")
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for path in paths {
+            evidence.push(
+                File::options()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(path)?,
+            );
+        }
+        if plan(&dir, live)?.inv.stamp != planned.inv.stamp {
+            return Err("还原条件已变化".into());
+        }
     }
     let mut handles = Vec::with_capacity(planned.selected.len());
     let mut parents = BTreeMap::new();
@@ -506,14 +659,15 @@ pub(super) fn remove(
     }
     // Exclusive handles deny writes to the approved set. Re-enumeration
     // catches newly added entries without opening those handles a second time.
-    registration(&repo, &[scope.to_owned()])?;
-    git_clean(&repo, &dir)?;
+    if git_clean(&repo, &dir, roots, moved)? != binding {
+        return Err("Git 登记已变化".into());
+    }
     if !live() || inspect_tree(&dir, live, true)?.stamp != planned.base_stamp {
         return Err("目录变化或已暂停".into());
     }
     let c = removals(state)?;
-    let mut record = json!({"kind":RUST,"path":row["path"],"repo":row["repo"],"branch":"","branchDeleted":false,
-        "branchReason":"已核验的编译单元","pending":true,"bytes":planned.logical,"estimate":planned.estimate,
+    let mut record = json!({"kind":kind,"origin":row["origin"],"path":row["path"],"repo":row["repo"],"branch":"","branchDeleted":false,
+        "branchReason":"已核验的开发缓存","pending":true,"bytes":planned.logical,"estimate":planned.estimate,
         "time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs()});
     tag(&mut record);
     let seal = |v: &Value| local_data(SECRET, v.to_string().as_bytes(), true);
@@ -523,36 +677,48 @@ pub(super) fn remove(
         [seal(&record)?],
     )?;
     let op = c.last_insert_rowid();
-    for h in handles {
-        if !live() {
-            return Err("清理中断，请核对记录".into());
+    // Serialize the short unlink phase with checkout registration. Preserve
+    // the pending audit row across a crash, and record partial results too.
+    let lease = rusqlite::Transaction::new_unchecked(&c, rusqlite::TransactionBehavior::Immediate)?;
+    let result = (|| -> crate::Result<()> {
+        crate::coordinator::Ledger::idle_in(&lease, &pins, false)?;
+        for h in handles {
+            if !live() {
+                return Err("清理中断，请核对记录".into());
+            }
+            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+            if unsafe {
+                SetFileInformationByHandle(
+                    h.as_raw_handle() as _,
+                    FileDispositionInfo,
+                    &info as *const _ as _,
+                    std::mem::size_of_val(&info) as _,
+                )
+            } == 0
+            {
+                return Err("删除中断，请核对记录".into());
+            }
         }
-        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-        if unsafe {
-            SetFileInformationByHandle(
-                h.as_raw_handle() as _,
-                FileDispositionInfo,
-                &info as *const _ as _,
-                std::mem::size_of_val(&info) as _,
-            )
-        } == 0
+        if planned
+            .selected
+            .iter()
+            .any(|(i, _)| planned.inv.files[*i].try_exists().unwrap_or(true))
         {
-            return Err("删除中断，请核对记录".into());
+            return Err("未能核实清理结果".into());
         }
+        Ok(())
+    })();
+    if let Err(e) = &result {
+        record["reason"] = json!(e.to_string());
     }
-    if planned
-        .selected
-        .iter()
-        .any(|(i, _)| planned.inv.files[*i].try_exists().unwrap_or(true))
-    {
-        return Err("未能核实清理结果".into());
-    }
-    record["pending"] = json!(false);
+    record["pending"] = json!(result.is_err());
     record["freed"] = json!(before.zip(available(&dir)).map(|(a, b)| b - a));
     c.execute(
         "UPDATE tree_removals SET body=? WHERE id=?",
         rusqlite::params![seal(&record)?, op],
     )?;
+    lease.commit()?;
+    result?;
     // The carrier directory survives. Do not keep advertising the old estimate.
     let mut conn = db(state)?;
     let tx = conn.transaction()?;
@@ -581,15 +747,7 @@ fn rust_cache_never_follows_a_junction() -> crate::Result<()> {
     fs::write(other.join(".rustc_info.json"), "{}")?;
     fs::write(other.join("debug/build/unique"), "keep")?;
     crate::file_checks::junction(&repo.join("target"), &other)?;
-    assert!(
-        preview(
-            &repo,
-            &repo.join("target/debug/build"),
-            Some("broken"),
-            &|| true
-        )
-        .is_none()
-    );
+    assert!(preview(&repo, &repo.join("target/debug/build"), &[], true, &|| true).is_none());
     assert_eq!(
         fs::read_to_string(other.join("debug/build/unique"))?,
         "keep"
