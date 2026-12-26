@@ -4,6 +4,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import {useDevelopment} from "../src/development";
 import App from "../src/App.vue";
+import { setLanguage } from "../src/i18n";
 import { useInventory } from "../src/inventory";
 
 const mock = vi.hoisted(() => vi.fn());
@@ -183,6 +184,32 @@ it("keeps sidebar navigation flat without the removed tool pages or the last res
     expect(rail.text()).not.toContain("上次文本结果");
   } finally {
     view.unmount();
+  }
+});
+it("keeps the active sidebar destination and translates the workspace error in place", async () => {
+  mock.mockImplementation(async (op) => {
+    if (op === "snapshot") return init;
+    if (op === "worktree_manager") throw Error("offline");
+    return [];
+  });
+  const view = mount(App);
+  try {
+    await flushPromises();
+    const rail = view.get("aside.wu-rail");
+    const active = rail.get('[aria-current="page"]').element;
+    await rail.get("[data-workspace]").trigger("click");
+    await flushPromises();
+    expect(rail.text()).toContain("工作区打开失败");
+    setLanguage("en-US");
+    await flushPromises();
+    expect(rail.get('[aria-current="page"]').element).toBe(active);
+    expect(rail.text()).toContain("Failed to open workspace");
+    expect(rail.text()).not.toMatch(/\p{Script=Han}/u);
+    expect(rail.get('[aria-keyshortcuts="F1"]').attributes("aria-label")).toBe("Shortcuts");
+  } finally {
+    view.unmount();
+    setLanguage("zh-CN");
+    localStorage.removeItem("wumode.deck.language");
   }
 });
 it("lists a cross-drive scan once and clears history origin on rail navigation", async () => {

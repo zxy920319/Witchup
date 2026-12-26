@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ui, locale } from "./i18n";
 import { computed, ref, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -37,13 +38,10 @@ const panels = {
   trees: OverviewTrees,
 };
 const icons = { sessions: Bot, pulls: GitPullRequest, trees: GitBranch };
-const labels = { sessions: "AI 会话", pulls: "开放 PR", trees: "工作树" };
-const periods: Record<Period, string> = {
-  new: "上次查看后",
-  day: "今天",
-  week: "近 7 天",
-  month: "近 30 天",
-};
+const labels = ui;
+const periods = computed<Record<Period, string>>(() => ({
+  new: ui.value.since, day: ui.value.today, week: ui.value.week, month: ui.value.month,
+}));
 const data = ref<Snapshots>({});
 const busy = ref<Partial<Record<Source, boolean>>>({});
 const errors = ref<Partial<Record<Source, string>>>({});
@@ -102,13 +100,13 @@ const rows = (s: Source) =>
     (r) => !project.value || project.value === (r.project || r.repo),
   ) || [];
 const fmt = (n: number) =>
-  new Date(n * 1000).toLocaleTimeString("zh-CN", {
+  new Date(n * 1000).toLocaleTimeString(locale.value, {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
   });
 const day = (n: number) =>
-  new Date(n * 1000).toLocaleDateString("zh-CN", {
+  new Date(n * 1000).toLocaleDateString(locale.value, {
     month: "short",
     day: "numeric",
   });
@@ -360,10 +358,10 @@ onUnmounted(() => {
     <div class="ws-width">
       <div class="ws-header">
         <div>
-          <h1>工作区总览</h1>
+          <h1>{{ ui.workspace }}</h1>
           <p>
             {{
-              now.toLocaleDateString("zh-CN", {
+              now.toLocaleDateString(locale, {
                 month: "long",
                 day: "numeric",
                 weekday: "short",
@@ -372,26 +370,26 @@ onUnmounted(() => {
           </p>
         </div>
         <div class="ws-actions">
-          <select aria-label="项目范围" v-model="project">
-            <option value="">全部项目</option>
+          <select :aria-label="ui.scope" v-model="project">
+            <option value="">{{ ui.allProjects }}</option>
             <option v-for="p in projects" :key="p">{{ p }}</option>
           </select>
           <button
             class="ws-icon"
-            aria-label="刷新已连接来源"
-            title="刷新已连接来源"
+            :aria-label="ui.reload"
+            :title="ui.reload"
             @click="refresh"
           >
             <RefreshCw :size="16" />
           </button>
           <button class="ws-manage" @click="emit('manage')">
-            <Boxes :size="16" />空间管理
+            <Boxes :size="16" />{{ ui.manage }}
           </button>
         </div>
       </div>
-      <nav class="ws-tabs" aria-label="工作区">
+      <nav class="ws-tabs" :aria-label="ui.workspaceNav">
         <button :aria-pressed="meterSession === null && view === 'journal'" @click="jump('journal')">
-          <History :size="16" />最近变化
+          <History :size="16" />{{ ui.recent }}
         </button>
         <button
           v-for="s of sources"
@@ -402,19 +400,19 @@ onUnmounted(() => {
           <component :is="icons[s]" :size="16" />{{ labels[s] }}
           <b v-if="data[s]">{{ count(s) }}{{ data[s]?.partial ? "+" : "" }}</b>
         </button>
-        <button :aria-pressed="meterSession !== null" @click="showMeter()">Token 用量</button>
+        <button :aria-pressed="meterSession !== null" @click="showMeter()">{{ ui.tokenUsage }}</button>
       </nav>
       <p v-if="message" role="alert" class="ws-error">{{ message }}</p>
       <div v-if="meterSession !== null" class="ws-box ws-detail">
-        <button class="ws-link" @click="jump(view,focusRef)"><ArrowLeft :size="15" />返回{{view==='journal'?'工作记录':labels[view]}}</button>
+        <button class="ws-link" @click="jump(view,focusRef)"><ArrowLeft :size="15" />{{ ui.back.replace('{page}', view === 'journal' ? ui.journal : labels[view]) }}</button>
         <TokenMeter :session="meterSession || undefined" @changed="load('sessions')" />
       </div>
       <div v-show="meterSession === null && view === 'journal'" class="ws-grid">
         <div class="ws-feed ws-box">
           <div class="ws-row">
-            <h2><CalendarDays :size="18" />工作记录</h2>
-            <select v-model="device" aria-label="记录来源或设备">
-              <option value="">全部设备与来源</option>
+            <h2><CalendarDays :size="18" />{{ ui.journal }}</h2>
+            <select v-model="device" :aria-label="ui.sourceDevice">
+              <option value="">{{ ui.allDevices }}</option>
               <option v-for="d in devices" :key="d" :value="d">{{ d }}</option>
             </select>
           </div>
@@ -511,7 +509,7 @@ onUnmounted(() => {
                 v-if="s !== 'pulls' || data.pulls"
                 :disabled="busy[s]"
                 class="ws-icon"
-                :aria-label="'刷新' + labels[s]"
+                :aria-label="ui.refresh.replace('{page}', labels[s])"
                 @click="load(s, s === 'sessions' && loadedHub)"
               >
                 <RefreshCw :size="14" />
@@ -576,7 +574,7 @@ onUnmounted(() => {
       <div v-if="meterSession === null && view !== 'journal'" class="ws-box ws-detail">
         <div class="ws-row">
           <button class="ws-link" @click="jump('journal')">
-            <ArrowLeft :size="15" />返回工作记录
+            <ArrowLeft :size="15" />{{ ui.backJournal }}
           </button>
           <div class="ws-actions">
             <span class="ws-note">{{ status(view) }}</span>
@@ -585,14 +583,14 @@ onUnmounted(() => {
               :disabled="busy.pulls"
               @click="load('pulls', false, !data.pulls?.shared)"
             >
-              {{ data.pulls?.shared ? "仅默认范围" : "含协作仓库" }}
+              {{ data.pulls?.shared ? ui.defaultOnly : ui.sharedRepos }}
             </button>
             <button
               v-if="view === 'sessions'"
               :disabled="busy.sessions"
               @click="load('sessions', !loadedHub)"
             >
-              {{ loadedHub ? "仅看本机" : "核对 Hub 会话" }}
+              {{ loadedHub ? ui.localOnly : ui.hubSessions }}
             </button>
             <button
               class="ws-link"
@@ -600,7 +598,7 @@ onUnmounted(() => {
               @click="load(view, view === 'sessions' && loadedHub)"
             >
               <RefreshCw :size="14" />{{
-                view === "pulls" && !data.pulls ? "读取 GitHub" : "刷新"
+                view === "pulls" && !data.pulls ? ui.loadGitHub : ui.refreshAction
               }}
             </button>
           </div>

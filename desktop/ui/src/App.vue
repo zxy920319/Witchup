@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ui } from "./i18n";
 import Feedback from "./Feedback.vue";
 import ProjectStar from "./ProjectStar.vue";
 import { receptionReady } from "./receiver";
@@ -58,7 +59,7 @@ const connected = ref<boolean>();
 const canReceive = ref(false);
 const monitorLink = ref("checking");
 const projectScope = ref("正在检查…");
-const pendingDevice = ref("");
+const pendingDevice = ref<"pendingCheck" | "recovering" | "checking" | "awaiting" | "">("");
 let connectionTimer = 0,
   disposed = false;
 async function checkDevice() {
@@ -101,12 +102,12 @@ async function checkDevice() {
     pendingDevice.value = !link
       ? ""
       : link.phase === "unavailable"
-        ? "待核对"
+        ? "pendingCheck"
         : link.phase === "recovering"
-          ? "恢复中"
+          ? "recovering"
           : link.phase === "checking"
-            ? "检查中"
-            : "待确认";
+            ? "checking"
+            : "awaiting";
   } catch {
     connected.value = undefined;
     monitorLink.value = "unavailable";
@@ -597,13 +598,13 @@ watch(
     void store.load();
   },
 );
-const workspaceError = ref("");
+const workspaceError = ref(false);
 async function openWorkspace() {
-  workspaceError.value = "";
+  workspaceError.value = false;
   try {
     await invoke("worktree_manager", { action: "overview", values: [] });
   } catch {
-    workspaceError.value = "工作区打开失败，请重试";
+    workspaceError.value = true;
   }
 }
 const historyPanel = ref<InstanceType<typeof TaskHistory>>();
@@ -772,21 +773,21 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <button class="skip-main" @click="skipToContent">跳到主内容</button>
+  <button class="skip-main" @click="skipToContent">{{ ui.skip }}</button>
   <aside
-    class="wu-rail" aria-label="主导航"
+    class="wu-rail" :aria-label="ui.nav"
     :class="{ configuring: settings }"
     @click.capture="navigateRail"
   >
     <div class="brand"><span>WuMode <span>Deck</span></span></div>
-    <p>本机存储</p>
+    <p>{{ ui.storage }}</p>
     <button
       data-files
       :aria-current="!settings && section === 'files' ? 'page' : undefined"
       :class="{ selected: !settings && section === 'files' }"
       @click="section = 'files'"
     >
-      <HardDrive />文件盘点
+      <HardDrive />{{ ui.files }}
     </button>
     <button
       data-monitor
@@ -794,7 +795,7 @@ onUnmounted(() => {
       :class="{ selected: !settings && section === 'monitor' }"
       @click="openMonitor()"
     >
-      <Activity />系统监控
+      <Activity />{{ ui.monitor }}
     </button>
     <button
       data-stop-monitor
@@ -803,7 +804,7 @@ onUnmounted(() => {
       @click="monitor?.stop()"
     >
       <Square />{{
-        retryStop ? "重试停止监控" : stopStatus || "停止系统监控"
+        retryStop ? ui.retryStop : stopStatus || ui.stop
       }}
     </button>
     <small v-if="stopStatus && !monitoring" role="alert">{{
@@ -815,14 +816,14 @@ onUnmounted(() => {
       :class="{ selected: !settings && section === 'cleanup' }"
       @click="section = 'cleanup'"
     >
-      <Brush />清理与恢复
+      <Brush />{{ ui.cleanup }}
     </button>
     <button
       class="inv-protection"
       :aria-current="!settings && section === 'protection' ? 'page' : undefined"
       :class="{ selected: !settings && section === 'protection' }"
       @click="section = 'protection'">
-      <ShieldCheck />保护清单
+      <ShieldCheck />{{ ui.protection }}
     </button>
     <button
       data-history
@@ -830,7 +831,7 @@ onUnmounted(() => {
       :class="{ selected: !settings && section === 'history' }"
       @click="section = 'history'"
     >
-      <History />扫描历史
+      <History />{{ ui.history }}
     </button>
     <button
       data-processes
@@ -838,7 +839,7 @@ onUnmounted(() => {
       :class="{ selected: !settings && section === 'processes' }"
       @click="section = 'processes'"
     >
-      <Cpu />本机进程
+      <Cpu />{{ ui.processes }}
     </button>
     <button
       data-report
@@ -846,20 +847,20 @@ onUnmounted(() => {
       :class="{ selected: !settings && section === 'report' }"
       @click="section = 'report'"
     >
-      <Clock3 />巡检与报告<span v-if="patrolAlert" class="patrol-badge">空间提醒</span>
+      <Clock3 />{{ ui.reports }}<span v-if="patrolAlert" class="patrol-badge">{{ ui.alert }}</span>
     </button>
-    <p>任务与设置</p>
-    <button data-workspace class="workspace-link" title="在独立窗口打开工作区总览" @click="openWorkspace">
-      <PanelsTopLeft />工作区总览<ExternalLink aria-hidden="true" />
+    <p>{{ ui.tools }}</p>
+    <button data-workspace class="workspace-link" :title="ui.openWorkspace" @click="openWorkspace">
+      <PanelsTopLeft />{{ ui.workspace }}<ExternalLink aria-hidden="true" />
     </button>
-    <small v-if="workspaceError" role="alert">{{ workspaceError }}</small>
+    <small v-if="workspaceError" role="alert">{{ ui.openFailed }}</small>
     <button
       data-tasks
       :aria-current="!settings && section === 'tasks' ? 'page' : undefined"
       :class="{ selected: !settings && section === 'tasks' }"
       @click="section = 'tasks'"
     >
-      <ListChecks />任务中心{{
+      <ListChecks />{{ ui.tasks }}{{
         (store.state.batch?.length || 0) + development.active.length + development.pending.length
           ? " · " + ((store.state.batch?.length || 0) + development.active.length + development.pending.length) : ""
       }}
@@ -871,35 +872,36 @@ onUnmounted(() => {
       :class="{ selected: settings }"
       @click="configure()"
     >
-      <Settings />设置
+      <Settings />{{ ui.settings }}
     </button>
     <button data-access class="device-foot" @click="configure(2)">
       <HardDrive /><span
-        >这台电脑<small
+        >{{ ui.computer }}<small
           ><i :class="{ online: connected && canReceive && !store.state.paused }" />{{
             store.state.paused
-              ? "已暂停"
+              ? ui.paused
               : connected === undefined
-                ? "待检查"
+                ? ui.pending
                 : connected
-                  ? canReceive ? "Hub 已连接 · 可接收" : "Hub 已连接 · 接收未就绪"
+                  ? canReceive ? ui.ready : ui.notReady
                   : pendingDevice
-                    ? pendingDevice
-                    : "未连接"
+                    ? ui[pendingDevice]
+                    : ui.offline
           }}</small
         ></span
       >
     </button>
-    <div class="rail-tools" role="group" aria-label="辅助操作">
-      <button class="panel-link" title="需处理 (Alt + Home)" aria-keyshortcuts="Alt+Home" @click="panel?.open('inbox')">
-        <Inbox aria-hidden="true" /><span>需处理</span>
+    <div class="rail-tools" role="group" :aria-label="ui.actions">
+      <button class="panel-link" :title="ui.inbox + ' (Alt + Home)'" aria-keyshortcuts="Alt+Home" @click="panel?.open('inbox')">
+        <Inbox aria-hidden="true" /><span>{{ ui.inbox }}</span>
       </button>
-      <button title="快捷键 (F1)" aria-keyshortcuts="F1" @click="panel?.open('help')">
-        <Keyboard aria-hidden="true" /><span>快捷键<span class="rail-long"> · F1</span></span>
+      <button :title="ui.keys + ' (F1)'" :aria-label="ui.keys" aria-keyshortcuts="F1" @click="panel?.open('help')">
+        <Keyboard aria-hidden="true" /><span class="rail-long">{{ ui.keys }} · F1</span>
+        <span class="rail-short">{{ ui.compactKeys }}</span>
       </button>
       <ProjectStar />
-      <button title="退出 WuMode" @click="invoke('quit_desktop')">
-        <Power aria-hidden="true" /><span>退出<span class="rail-long"> WuMode / Quit</span></span>
+      <button :title="ui.quitTitle" @click="invoke('quit_desktop')">
+        <Power aria-hidden="true" /><span>{{ ui.quit }}<span class="rail-long">{{ ui.quitSuffix }}</span></span>
       </button>
     </div>
   </aside>

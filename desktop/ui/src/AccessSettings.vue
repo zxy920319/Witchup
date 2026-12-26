@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ui, locale, setLanguage, saveFailed } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { computed, onMounted, onUnmounted, nextTick, ref } from "vue";
 const props = defineProps<{
@@ -14,7 +15,7 @@ import { Plus, X, PanelLeft, HardDrive, Activity, ShieldCheck, RefreshCw } from 
 import LoginEntry from "./LoginEntry.vue";
 import ServiceStatus from "./ServiceStatus.vue";
 import AiPage from "./AiPage.vue";
-const tabs = ["通用", "AI 与模型", "设备连接", "高级"];
+const tabs = computed(() => [ui.value.general, ui.value.models, ui.value.devices, ui.value.advanced]);
 const tab = ref(props.startTab ?? (props.models ? 1 : 2));
 const tabsEl = ref<HTMLElement>();
 function select(index: number) {
@@ -226,9 +227,9 @@ onUnmounted(() => {
   <main class="wu-page wu-settings" aria-labelledby="access-title">
     <div class="wu-wrap">
       <header>
-        <h1 id="access-title">设置</h1>
+        <h1 id="access-title">{{ ui.settings }}</h1>
         <button v-if="tab === 1" class="primary" @click="ai?.add()">
-          <Plus aria-hidden="true" />添加 AI
+          <Plus aria-hidden="true" />{{ ui.addAI }}
         </button>
         <button
           v-if="tab === 2"
@@ -238,14 +239,14 @@ onUnmounted(() => {
             device?.sync();
           "
         >
-          <RefreshCw aria-hidden="true" />刷新状态
+          <RefreshCw aria-hidden="true" />{{ ui.refreshState }}
         </button>
-        <button title="关闭设置 (Esc)" aria-label="关闭设置" @click="emit('close')"><X /></button>
+        <button :title="ui.closeSettings + ' (Esc)'" :aria-label="ui.closeSettings" @click="emit('close')"><X /></button>
       </header>
-      <div ref="tabsEl" class="settings-tabs wu-tabs" role="group" aria-label="设置类别">
+      <div ref="tabsEl" class="settings-tabs wu-tabs" role="group" :aria-label="ui.categories">
         <button
           v-for="(label, index) in tabs"
-          :key="label"
+          :key="index"
           :aria-pressed="tab === index"
           @click="tab = index"
         >
@@ -253,45 +254,56 @@ onUnmounted(() => {
         </button>
       </div>
       <section class="wu-flat" v-show="tab === 0">
-        <h2 class="wu-title">启动方式</h2>
+        <h2 class="wu-title"><label for="deck-language">{{ ui.language }}</label></h2>
+        <div class="wu-panel">
+          <div class="wu-row">
+            <select id="deck-language" :value="locale"
+              @change="setLanguage(($event.target as HTMLSelectElement).value === 'en-US' ? 'en-US' : 'zh-CN')">
+              <option lang="zh-CN" value="zh-CN">简体中文</option>
+              <option lang="en-US" value="en-US">English</option>
+            </select>
+            <p v-if="saveFailed" role="alert">{{ ui.notSaved }}</p>
+          </div>
+        </div>
+        <h2 class="wu-title">{{ ui.startup }}</h2>
         <LoginEntry v-if="tab === 0" mode="general" />
-        <h2 class="wu-title">后台活动</h2>
+        <h2 class="wu-title">{{ ui.background }}</h2>
         <div class="wu-panel">
           <div class="wu-row">
             <PanelLeft />
             <div class="wu-grow">
-              <b>关闭窗口后保留在系统托盘</b>
+              <b>{{ ui.keepTray }}</b>
               <p>
-                {{ paused ? "已暂停新任务" : "后台运行" }} ·
+                {{ paused ? ui.pausedTasks : ui.running }} ·
                 {{
-                  status ? (status.scan ? "正在盘点" : "无扫描") : "活动待核对"
+                  status ? (status.scan ? ui.scanning : ui.noScan) : ui.checkActivity
                 }}
                 ·
                 {{
                   status
                     ? status.monitor
-                      ? "监控已开启"
-                      : "未开启本机监控"
-                    : "监控待核对"
+                      ? ui.monitorOn
+                      : ui.monitorOff
+                    : ui.checkMonitor
                 }}
               </p>
               <p v-if="trayError" role="alert">
-                无法打开菜单，请右键点击系统托盘中的 WuMode 图标。
+                {{ ui.trayError }}
               </p>
             </div>
-            <button class="outline" @click="tray">打开托盘菜单</button>
+            <button class="outline" @click="tray">{{ ui.openTray }}</button>
           </div>
         </div>
         <template v-if="status && (status.scan || status.monitor)">
-          <h2 class="wu-title">正在进行的本机活动</h2>
+          <h2 class="wu-title">{{ ui.active }}</h2>
           <div class="wu-panel">
             <div class="wu-row" v-if="status.scan">
               <HardDrive />
               <div class="wu-grow">
-                <b>正在盘点文件</b>
+                <b>{{ ui.scanFiles }}</b>
                 <p>
-                  {{ status.hashing ? "正在核对文件内容" : "仅读取文件信息" }} ·
-                  取消后保留已有记录
+                  {{ status.hashing ? ui.hashing : ui.metadata }} ·
+                  {{ ui.keepRecords }}
                 </p>
               </div>
               <button
@@ -300,20 +312,20 @@ onUnmounted(() => {
                 :disabled="busy"
                 @click="revoke('cancel', status.scan)"
               >
-                取消扫描
+                {{ ui.cancelScan }}
               </button>
             </div>
             <div class="wu-row" v-if="status.monitor">
               <Activity />
               <div class="wu-grow">
-                <b>正在监控本机资源</b>
+                <b>{{ ui.monitoring }}</b>
                 <p>
-                  基础计数{{
-                    status.monitor[1].services ? " · 服务和监听端口" : ""
+                  {{ ui.counters }}{{
+                    status.monitor[1].services ? ui.services : ""
                   }}{{
-                    status.monitor[1].performance ? " · GPU 和磁盘性能" : ""
+                    status.monitor[1].performance ? ui.performance : ""
                   }}
-                  · 历史仅在本机保留 24 小时
+                  · {{ ui.retention }}
                 </p>
               </div>
               <button
@@ -322,7 +334,7 @@ onUnmounted(() => {
                 :disabled="busy"
                 @click="revoke('revoke_monitor', status.monitor[0])"
               >
-                停止监控
+                {{ ui.stopMonitor }}
               </button>
             </div>
           </div></template

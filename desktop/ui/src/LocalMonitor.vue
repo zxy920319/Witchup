@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ui } from "./i18n";
 import Feedback from "./Feedback.vue";
 import { nextTick, ref, onMounted, onUnmounted, computed, watch } from "vue";
 import type { Scan } from "./inventory";
@@ -63,8 +64,8 @@ const releasing = ref<number>();
 const stopFailed = ref(false);
 const stopStatus = computed(() => {
   if (enabled.value) return "";
-  if (stopFailed.value) return "停止未确认，请重试或从托盘停止本机监控。";
-  return starting.value || releasing.value !== undefined ? "等待停止确认" : "";
+  if (stopFailed.value) return ui.value.stopFailed;
+  return starting.value || releasing.value !== undefined ? ui.value.stopping : "";
 });
 watch(stopStatus, (value) => emit("stopping", value, stopFailed.value));
 watch(
@@ -482,7 +483,7 @@ const time = (n: number) =>
         :disabled="!stopFailed"
         @click="stop"
       >
-        {{ stopFailed ? "重试停止" : stopStatus }}
+        {{ stopFailed ? ui.monitorRetry : stopStatus }}
       </button>
       <button
         data-monitor-start

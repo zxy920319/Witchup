@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ui, locale } from "./i18n";
 import AppDataReview from "./AppDataReview.vue";
 import StorageReview, { type StorageReport } from "./StorageReview.vue";
 import ProjectInsights, { type Project } from "./ProjectInsights.vue";
@@ -233,6 +234,13 @@ const pendingGroups = computed(() => {
 const activeItem = computed(
   () => pending.value.find((r) => r.token === activeToken.value) || pending.value[0] || null,
 );
+const tabLabels = computed(() => ({
+  需要你确认: ui.value.needsDecision,
+  可以清理: ui.value.eligible,
+  项目与资源: ui.value.resources,
+  受保护: ui.value.protectedTab,
+  回收记录: ui.value.reclaimed,
+}));
 const counts = computed<Record<string, number>>(() => ({
   需要你确认: pending.value.length,
   可以清理: eligible.value.length,
@@ -243,7 +251,7 @@ const counts = computed<Record<string, number>>(() => ({
 const query = ref(""),
   folderPick = ref<string[]>([]),
   notice = ref("");
-const fmtTime = (t: number) => new Date(t * 1000).toLocaleString();
+const fmtTime = (t: number) => new Date(t * 1000).toLocaleString(locale.value);
 const short = (s: string) => s.split(/[\\/]/).filter(Boolean).at(-1) || s;
 const format = (n: number) =>
   n < 1024
@@ -907,22 +915,23 @@ onMounted(() => {
   <main class="trees">
     <header class="page-head">
       <div class="head-copy">
-        <h1>工作区管理</h1>
+        <h1>{{ ui.manageTitle }}</h1>
         <p v-if="data.summary" class="scan-meta">
-          最近扫描 {{ fmtTime(data.summary.time) }} ·
-          {{ data.summary.roots }} 个常用目录 · {{ data.summary.repos }} 个仓库
+          {{ ui.lastScan.replace('{time}', fmtTime(data.summary.time))
+            .replace('{roots}', String(data.summary.roots))
+            .replace('{repos}', String(data.summary.repos)) }}
           <template v-if="data.summary.skipped">
-            · {{ data.summary.skipped }} 个目录不可用</template
+            · {{ ui.skippedFolders.replace('{count}', String(data.summary.skipped)) }}</template
           >
         </p>
         <p v-else class="scan-meta">
-          检查常用目录中的工作树、临时副本和开发缓存；手动扫描不会删除文件。
+          {{ ui.scanHint }}
         </p>
       </div>
       <div class="head-actions">
-        <button type="button" class="outline" :disabled="!!busy || !!progress" @click="emit('overview')">工作总览</button>
+        <button type="button" class="outline" :disabled="!!busy || !!progress" @click="emit('overview')">{{ ui.overview }}</button>
         <span v-if="busy && busy !== 'scan'" role="status" class="busy-chip">
-          {{ busy === "ask" ? "AI 参考生成中…" : "正在处理…" }}
+          {{ busy === "ask" ? ui.preparingAI : ui.processing }}
         </span>
         <button
           type="button"
@@ -930,12 +939,12 @@ onMounted(() => {
           :disabled="!!busy || !!progress"
           @click="run('scan')"
         >
-          <RefreshCw :size="16" />重新扫描
+          <RefreshCw :size="16" />{{ ui.rescan }}
         </button>
       </div>
     </header>
 
-    <section class="overview" aria-label="工作区概览">
+    <section class="overview" :aria-label="ui.workspaceSummary">
       <button
         type="button"
         class="overview-card attention"
@@ -1030,17 +1039,17 @@ onMounted(() => {
       }}</span>
     </div>
 
-    <nav class="tabs" aria-label="Workspace 视图">
+    <nav class="tabs" :aria-label="ui.workspaceViews">
       <div class="tablist">
         <button
-          v-for="name in ['需要你确认', '可以清理', '项目与资源', '受保护', '回收记录']"
+          v-for="(label, name) in tabLabels"
           :key="name"
           type="button"
           class="tab-btn"
           :aria-pressed="tab === name"
           @click="changeTab(name)"
         >
-          {{ name }}
+          {{ label }}
           <span v-if="name !== '回收记录'" class="tab-count">{{
             counts[name]
           }}</span>
@@ -1052,7 +1061,7 @@ onMounted(() => {
         class="view-all"
         @click="changeTab('全部目录')"
       >
-        查看全部目录 <span v-if="data.items.length">{{ data.items.length }}</span> →
+        {{ ui.allFolders }} <span v-if="data.items.length">{{ data.items.length }}</span> →
       </button>
       <button
         v-else
@@ -1060,13 +1069,13 @@ onMounted(() => {
         class="view-all"
         @click="changeTab(pending.length ? '需要你确认' : '可以清理')"
       >
-        ← 返回待决策
+        ← {{ ui.returnPending }}
       </button>
     </nav>
 
     <div v-if="tab === '全部目录'" class="view-banner">
-      <b>全部目录</b>
-      <span>包括可以清理、需要确认和已受保护的全部记录。</span>
+      <b>{{ ui.folderTitle }}</b>
+      <span>{{ ui.folderHint }}</span>
     </div>
 
     <Feedback v-if="error" :title="error" tone="error" urgent reveal class="error-banner">
@@ -1672,7 +1681,7 @@ onMounted(() => {
             class="outline"
             @click="changeTab('全部目录')"
           >
-            查看全部目录 →
+            {{ ui.allFolders }} →
           </button>
         </div>
         <button
@@ -2120,7 +2129,7 @@ onMounted(() => {
               @click="commitConfirmation"
             >
               {{
-                confirmBusy ? "正在处理…" : confirmation.confirmLabel
+                confirmBusy ? ui.processing : confirmation.confirmLabel
               }}
             </button>
             <button v-else type="button" class="primary" :disabled="confirmBusy"
