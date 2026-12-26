@@ -79,6 +79,7 @@ defineExpose({ open });
       <h2 id="desk-title">{{ titles[page] }}</h2>
       <button class="outline" autofocus @click="dialog?.close()">关闭</button>
     </header>
+    <DecisionPanel v-if="showing && page === 'inbox'" @close="dialog?.close()" />
     <template v-if="page === 'help'">
       <dl>
         <dt>F1</dt>
@@ -100,8 +101,7 @@ defineExpose({ open });
       </dl>
     </template>
     <template v-else>
-      <DecisionPanel v-if="showing" @close="dialog?.close()" />
-      <p v-if="development.rows.length">Hub 开发 · 其他未结束 {{development.pending.length}} · 进行中 {{development.active.length}}</p>
+      <p v-if="development.rows.length">Hub 开发 · 需处理 {{development.pending.length}} · 进行中 {{development.active.length}}</p>
       <p v-if="inventory.state.failure || !summary" role="status">
         当前状态待核对 ·
         {{
@@ -156,7 +156,7 @@ defineExpose({ open });
         v-if="page === 'inbox' && summary && !inventory.state.failure"
       />
       <p>
-        任务统计来自本机记录和最近的任务卡片，未同步的任务不计入。
+        开发任务按本机记录统计，其他任务按最近的任务卡片统计。未同步的任务不计入。远端待办尚未核对。
       </p>
       <VolumeSnapshot v-if="showing && page === 'inbox'" />
       <button class="primary" @click="tasks()">打开任务中心</button>
