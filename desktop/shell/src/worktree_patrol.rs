@@ -161,7 +161,12 @@ fn selection_message(rows: &[Value], pending: bool) -> Result<String, String> {
                 .join("\n")
         )
     } else {
-        "Rust 缓存仅删除已核验的编译单元，其他勾选项按目录复核清理。远端分支、待确认项及受保护目录保留。".into()
+        let npm = if rows.iter().any(|r| r["kind"] == "npm 依赖") {
+            "npm 依赖需联网运行 npm ci 恢复，包内改动会丢失。"
+        } else {
+            ""
+        };
+        format!("开发缓存按核验结果清理，其他勾选项按目录复核。{npm}")
     };
     let amount = if bytes >= 1073741824 {
         format!("{:.1} GiB", bytes as f64 / 1073741824.)
@@ -178,6 +183,9 @@ fn selection_message(rows: &[Value], pending: bool) -> Result<String, String> {
     Ok(message)
 }
 fn inspect(d: &Desktop, config: &Config, execute: bool) -> Vec<String> {
+    inspect_mode(d, config, execute, false)
+}
+fn inspect_mode(d: &Desktop, config: &Config, execute: bool, scheduled: bool) -> Vec<String> {
     let mut lines = Vec::new();
     let live = || {
         let j = d.job.lock().unwrap();
@@ -274,7 +282,15 @@ fn inspect(d: &Desktop, config: &Config, execute: bool) -> Vec<String> {
             json!({"done":total,"total":total,"repos":seen.len(),"folder":"临时副本与开发缓存"}),
         );
         match review::workspace::scan(&d.dir, &roots, execute, live) {
-            Ok(more) => lines.extend(more),
+            Ok(more) => {
+                lines.extend(more);
+                if scheduled && live() {
+                    match review::workspace::budget::patrol(&d.dir, &roots, &live) {
+                        Ok(notes) => lines.extend(notes),
+                        Err(e) => lines.push(format!("缓存预算检查失败 · {e}")),
+                    }
+                }
+            }
             Err(e) => lines.push(format!("未完成 Workspace 检查 · {e}")),
         }
     }
@@ -284,6 +300,7 @@ fn inspect(d: &Desktop, config: &Config, execute: bool) -> Vec<String> {
             .unwrap_or_default()
             .as_secs();
         let removed = lines.iter().filter(|s| s.contains(" · 已移除，")).count();
+        let execute = execute || removed > 0;
         let summary = json!({"time":now,"repos":seen.len(),"roots":total,"skipped":skipped_roots,"removed":removed,"execute":execute});
         if review::finish_scan(&d.dir, &seen, summary).is_err() {
             lines.push("扫描汇总保存失败".into())
@@ -297,7 +314,7 @@ fn inspect(d: &Desktop, config: &Config, execute: bool) -> Vec<String> {
     lines
 }
 fn perform(d: &Desktop, cfg: &Config) -> Vec<String> {
-    let mut rows = inspect(d, cfg, cfg.recycle);
+    let mut rows = inspect_mode(d, cfg, cfg.recycle, true);
     let when = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -322,9 +339,13 @@ pub(super) fn schedule(d: &Arc<Desktop>, notice: &mut Option<String>) -> bool {
     let rows = patrol::cleanup_task(false, || perform(d, &cfg));
     let removed = rows.iter().filter(|s| s.contains(" · 已移除，")).count();
     let pending = review::new_alerts(&d.dir).unwrap_or_default();
-    if pending > 0 || removed > 0 {
+    let alerts = rows
+        .iter()
+        .filter(|s| s.starts_with("缓存预算提醒 · "))
+        .count();
+    if pending > 0 || removed > 0 || alerts > 0 {
         *notice = Some(format!(
-            "本次回收 {removed} 个工作目录，新增 {pending} 个待确认项。请在常用目录中打开 Workspace 管理。"
+            "本次回收 {removed} 项，新增 {pending} 个待确认项，{alerts} 个项目触发缓存预算提醒。请在常用目录中打开 Workspace 管理。"
         ));
     }
     true
@@ -599,9 +620,9 @@ fn batch_confirm_preview(d: &Desktop, tokens: &[String], pending: bool) -> Resul
     } else if rows.iter().all(|r| r["cache"] == true) {
         (
             "clean",
-            format!("清理这 {} 项 Rust 缓存？", rows.len()),
+            format!("清理这 {} 项开发缓存？", rows.len()),
             "清理所选缓存",
-            "仅永久删除通过复核的编译单元，下次编译可能更慢",
+            "仅删除通过复核的缓存文件，下次构建可能更慢",
             vec!["项目源码", "共享文件", "未知输出", "工作树和 Git 分支"],
         )
     } else {
@@ -609,7 +630,7 @@ fn batch_confirm_preview(d: &Desktop, tokens: &[String], pending: bool) -> Resul
             "clean",
             format!("清理这 {} 个目录？", rows.len()),
             "清理所选目录",
-            "所选 Rust 缓存中的已验证编译单元、其他选中目录及符合条件的已合并本地分支",
+            "所选缓存文件、其他选中目录及符合条件的已合并本地分支",
             vec!["远端分支", "待确认项", "受保护目录", "未选中的目录"],
         )
     };
@@ -826,6 +847,14 @@ pub async fn worktree_manager(
         let mut notes = vec![];
         let mut outcome=Value::Null;
         match action.as_str() {
+            "budget" | "budget_remove"=>{
+                let limits=if action=="budget" {
+                    Some(serde_json::from_str::<review::workspace::budget::Limits>(values.get(1).ok_or("缺少预算设置")?).map_err(|_|"预算设置无效")?)
+                }else{None};
+                review::workspace::budget::configure(state,first()?,limits,|message|{
+                    visible() && cleanup::confirm_action(&window,message,windows_sys::w!("授权按预算清理缓存？")) && visible()
+                }).map_err(err)?;
+            }
             "confirm_preview" => {
                 let target = values.first().ok_or("缺少确认动作")?.as_str();
                 if target == "remove" || target == "outputs" {
@@ -999,6 +1028,8 @@ pub async fn worktree_manager(
             _ => return Err("未知操作".into()),
         }
         let mut panel = review::panel(state).map_err(err)?;
+        panel["budgets"]=json!(review::workspace::budget::summary(state,&panel).map_err(err)?);
+        panel["scheduled"]=json!(!d.job.lock().unwrap().patrol.config.roots.is_empty());
         panel["folders"] = json!(
             saved::list(state)
                 .map_err(|_| "无法读取常用目录")?
@@ -1281,9 +1312,9 @@ fn workspace_preview_manual_scan_and_two_patrols() -> wumode_core::Result<()> {
             .status
             .success()
     );
-    let cache = repo.join("__pycache__");
+    let cache = repo.join(".pytest_cache");
     fs::create_dir(&cache)?;
-    let file = cache.join("demo.pyc");
+    let file = cache.join("CACHEDIR.TAG");
     fs::write(&file, [0u8; 4096])?;
     for p in [&file, &cache] {
         fs::File::options()
@@ -1357,9 +1388,9 @@ fn manual_cleanup_revalidates_and_never_widens_selection() -> wumode_core::Resul
             .success()
     );
     for n in ["good", "changed", "unselected", "protected"] {
-        let dir = repo.join(n).join("__pycache__");
+        let dir = repo.join(n).join(".pytest_cache");
         fs::create_dir_all(&dir)?;
-        let file = dir.join("test.pyc");
+        let file = dir.join("CACHEDIR.TAG");
         fs::write(&file, b"test")?;
         for p in [&file, &dir] {
             fs::File::options()
@@ -1384,14 +1415,14 @@ fn manual_cleanup_revalidates_and_never_widens_selection() -> wumode_core::Resul
     assert!(selected_rows(&panel, &tokens, true).is_err());
     assert!(selected_rows(&panel, &[tokens[0].clone(), tokens[0].clone()], false).is_err());
     let rows = selected_rows(&panel, &tokens, false)?;
-    fs::write(repo.join("changed/__pycache__/new.py"), b"keep")?;
+    fs::write(repo.join("changed/.pytest_cache/new.py"), b"keep")?;
     review::protect(&state, &[label(&repo.join("protected"))])?;
     let result = patrol::cleanup_task(true, || run_selection(&d, &rows, false, &|| true))?;
     assert_eq!(result["removed"], 1, "{result}");
     assert_eq!(result["skips"].as_array().unwrap().len(), 2);
-    assert!(!repo.join("good/__pycache__").exists());
+    assert!(!repo.join("good/.pytest_cache").exists());
     for n in ["changed", "unselected", "protected"] {
-        assert!(repo.join(n).join("__pycache__/test.pyc").exists())
+        assert!(repo.join(n).join(".pytest_cache/CACHEDIR.TAG").exists())
     }
     let history = patrol::activity(&state)?;
     assert_eq!(history.len(), 3);
