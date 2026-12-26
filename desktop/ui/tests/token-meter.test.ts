@@ -74,6 +74,86 @@ function api(dispatch: (q: Q) => unknown) {
 beforeEach(() => {
   call.mockReset();
 });
+it("follows a live report, drills into new failures and stops the selected grant", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const initial = {
+    active: true,
+    session,
+    grant: 7,
+    version: 1,
+    started: 5000,
+    updated: 5000,
+    checked: 5000,
+    from: 2,
+    responses: 0,
+    added: null,
+    tests: 0,
+    testTokens: null,
+    failedTurns: [] as number[],
+  };
+  const next = {
+    ...initial,
+    version: 2,
+    added: 5000,
+    responses: 2,
+    failedTurns: [4],
+    tests: 1,
+    testTokens: 3000,
+  };
+  let live = false;
+  api((q) => {
+    if (q.action === "list") return [];
+    if (q.action === "track_start") {
+      live = true;
+      return { ...report, tracking: initial };
+    }
+    if (q.action === "track_status") return next;
+    if (q.action === "track_stop") {
+      live = false;
+      return { active: false };
+    }
+    if (q.action === "read" && (live || q.session === session))
+      return {
+        ...report,
+        version: 2,
+        tracking: live ? next : { active: false },
+        rows: [
+          ...report.rows,
+          { ...row, id: "c", turn: 3, total: 3000, category: "测试" },
+          { ...row, id: "d", turn: 4, total: 2000, failures: 2 },
+        ],
+      };
+    return report;
+  });
+  const v = open();
+  try {
+    await flushPromises();
+    expect(asked().some((q) => q.action === "track_start")).toBe(false);
+    await button(v, "开始跟踪").trigger("click");
+    await flushPromises();
+    expect(v.text()).toContain("尚未识别");
+    expect(v.text()).toContain("待计量");
+    await vi.advanceTimersByTimeAsync(2000);
+    await flushPromises();
+    expect(v.text()).toContain("5,000 Token");
+    expect(v.text()).toContain("3,000 Token");
+    await button(v, "明确失败").trigger("click");
+    expect(v.findAll(".tm-toggle")).toHaveLength(1);
+    expect(v.get(".tm-toggle").text()).toContain("第 4 轮");
+    await button(v, "新增").trigger("click");
+    expect(v.findAll(".tm-toggle")).toHaveLength(2);
+    await button(v, "停止跟踪").trigger("click");
+    await flushPromises();
+    expect(asked()).toContainEqual({ action: "track_stop", grant: 7 });
+    expect(v.findAll(".tm-toggle")).toHaveLength(4);
+    expect(v.text()).toContain("已停止跟踪");
+  } finally {
+    v.unmount();
+    visibility.mockRestore();
+    vi.useRealTimers();
+  }
+});
 it("imports, drills down, corrects one response and restores its assignment after reopen", async () => {
   let saved: typeof report | null = null;
   api((q) => {

@@ -2,6 +2,61 @@ use super::*;
 use crate::Result as TestResult;
 use std::io::Write;
 
+#[test]
+fn live_append_partial_reset_foreign_and_replacement() -> TestResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let path = dir.join("session.jsonl");
+    fixture(&path, "parent")?;
+    let mut f = File::options().append(true).open(&path)?;
+    let (mut live, initial) = Tracking::start(dir, &path)?;
+    assert_eq!(initial["totals"]["total"], 360);
+    assert_eq!(live.status()["from"], 3);
+    let event = |id: &str, n: u64| {
+        json!({"type":"event_msg","payload":{"type":"token_count","info":{"response_id":id,"total_token_usage":{"input_tokens":n,"output_tokens":0,"cached_input_tokens":0,"reasoning_output_tokens":0}}}}).to_string()
+    };
+    writeln!(
+        f,
+        "{}",
+        json!({"type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"x"}})
+    )?;
+    let zero=json!({"type":"event_msg","payload":{"type":"token_count","info":{"response_id":"new","last_token_usage":{"input_tokens":0,"output_tokens":0,"cached_input_tokens":0,"reasoning_output_tokens":0}}}}).to_string();
+    write!(f, "{}", &zero[..20])?;
+    live.tick(dir)?;
+    assert_eq!(live.status()["pending"], true);
+    assert_eq!(live.status()["added"], Value::Null);
+    writeln!(f, "{}", &zero[20..])?;
+    live.tick(dir)?;
+    assert_eq!(live.status()["added"], 0);
+    writeln!(f, "{}", event("reset", 1))?;
+    live.tick(dir)?;
+    assert_eq!(live.status()["added"], Value::Null);
+    let query = json!({"action":"read","session":initial["session"]});
+    let observed = execute(dir, &query, None)?;
+    let rebuilt = parse::read(open(&path)?, None)?;
+    assert_eq!(observed["totals"], view(&rebuilt)["totals"]);
+    assert_eq!(observed["warnings"], rebuilt["warnings"]);
+    writeln!(
+        f,
+        "{}",
+        json!({"type":"session_meta","payload":{"id":"child"}})
+    )?;
+    writeln!(f, "{}", event("child", 1234))?;
+    assert!(live.tick(dir).is_err());
+    assert_eq!(execute(dir, &query, None)?, observed);
+    drop(f);
+    fixture(&path, "parent")?;
+    let (mut track, original) = Tracking::start(dir, &path)?;
+    std::fs::rename(&path, dir.join("old.jsonl"))?;
+    fixture(&path, "replaced")?;
+    assert!(track.tick(dir).is_err());
+    assert_eq!(execute(dir, &query, None)?, original);
+    let (mut other, _) = Tracking::start(dir, &path)?;
+    fixture(&path, "overwrite")?;
+    assert!(other.tick(dir).is_err());
+    Ok(())
+}
+
 pub(crate) fn fixture(path: &Path, id: &str) -> TestResult<()> {
     let mut f = File::create(path)?;
     writeln!(f, "{}", json!({"type":"session_meta","payload":{"id":id}}))?;

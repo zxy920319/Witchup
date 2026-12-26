@@ -28,13 +28,21 @@ impl Ticket {
 }
 fn call(j: &mut Job, frame: &[u8]) -> Reply {
     let busy = j.grant.is_some() || j.quitting;
-    j.service.call(frame, busy)
+    let reply = j.service.call(frame, busy);
+    if reply.code == "ok"
+        && serde_json::from_slice::<serde_json::Value>(frame)
+            .is_ok_and(|q| matches!(q["action"].as_str(), Some("stop" | "restart")))
+    {
+        meter::revoke(j);
+    }
+    reply
 }
 pub(super) fn listen(d: Arc<Desktop>) {
     std::thread::spawn(move || {
         let _ = serve(std::io::stdin().lock(), std::io::stdout().lock(), |frame| {
             local_frame(&d, frame)
         });
+        meter::revoke(&mut d.job.lock().unwrap());
     });
 }
 pub(super) fn local_frame(d: &Desktop, frame: &[u8]) -> Reply {

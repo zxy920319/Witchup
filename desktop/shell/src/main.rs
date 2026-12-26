@@ -66,6 +66,7 @@ struct Job {
     schedule: Option<wumode_core::tools::proposal::Schedule>,
     pairing_busy: bool,
     service: wumode_core::service::Service,
+    tracking: Arc<Mutex<meter::Watch>>,
     scan_job: service::Ticket,
     patrol: reports::Plan,
     binding_event: Option<proposal::BindingEvent>,
@@ -1519,6 +1520,7 @@ fn tray_action(app: &AppHandle, action: &str) {
             }
             j.paused = !j.paused;
             if j.paused {
+                meter::revoke(&mut j);
                 if let Some(run) = &j.duplicate { run.stop(); }
                 let _ = wumode_core::tools::proposal::completion::pause(&d.dir);
                 d.local_task.stop();
@@ -1561,6 +1563,7 @@ fn tray_action(app: &AppHandle, action: &str) {
                 }
                 j.quitting = true;
                 j.paused = true;
+                meter::revoke(&mut j);
                 j.sequence += 1;
                 j.stop_proposal();
             }
