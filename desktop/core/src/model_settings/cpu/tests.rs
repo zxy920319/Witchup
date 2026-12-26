@@ -1,8 +1,5 @@
 use super::*;
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-};
+use std::net::TcpListener;
 fn rows() -> [Reading; 3] {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -53,41 +50,14 @@ fn explicit_review_sends_exact_preview_to_one_loopback_provider() -> crate::Resu
             Some(settings(&server, protocol)),
         )?;
         let preview = std::cell::RefCell::new(String::new());
-        let worker = std::thread::spawn(move || {
-            let (mut client, _) = server.accept().unwrap();
-            client
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            let mut data = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = client.read(&mut buf).unwrap();
-                assert!(n > 0);
-                data.extend_from_slice(&buf[..n]);
-                if let Some(idx) = data.windows(4).position(|w| w == b"\r\n\r\n")
-                    && serde_json::from_slice::<serde_json::Value>(&data[idx + 4..]).is_ok()
-                {
-                    break;
-                }
-            }
-            let answer = json!({"decision":"ok","limits":"none","evidence":"sample","next":"wait"})
-                .to_string();
-            let body = match protocol {
-                Protocol::Codex | Protocol::Dsh | Protocol::Agy | Protocol::Grok
-                | Protocol::Codebuddy => unreachable!(),
-                Protocol::Ollama => json!({"message":{"content":answer}}),
-                Protocol::OpenAiCompatible => json!({"choices":[{"message":{"content":answer}}]}),
-            }
+        let content = json!({"decision":"ok","limits":"none","evidence":"sample","next":"wait"})
             .to_string();
-            write!(
-                client,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            )
-            .unwrap();
-            String::from_utf8(data).unwrap()
-        });
+        let body = if protocol == Protocol::Ollama {
+            json!({"message":{"content":content}})
+        } else {
+            json!({"choices":[{"message":{"content":content}}]})
+        };
+        let worker = super::super::tests::reply_once(server, body.to_string());
         let answer = if space {
             let d = dir.path();
             crate::store::control(d)?.execute_batch(
@@ -263,6 +233,11 @@ fn live_codex_cpu() -> crate::Result<()> {
 #[test]
 fn fenced_reply_and_failure_reasons() {
     let ok = r#"{"decision":"工具","evidence":"名称","limits":"未知","next":"保留"}"#;
+    let message = json!({"content":ok});
+    let duplicate = format!(r#"{{"done":false,"done":true,"message":{message}}}"#);
+    assert_eq!(decode(Protocol::Ollama, duplicate.as_bytes()).err(), Some("invalid"));
+    let tool = json!({"choices":[{"message":{"content":ok,"tool_calls":[{}]}}]});
+    assert_eq!(decode(Protocol::OpenAiCompatible, tool.to_string().as_bytes()).err(), Some("invalid"));
     assert!(parse_answer(&format!("```json\r\n{ok}\r\n```")).is_ok());
     assert!(parse_answer(&format!("{ok} trailing")).is_err());
     assert_eq!(parse_answer("{}").err(), Some("fields"));
