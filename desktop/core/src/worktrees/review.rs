@@ -38,7 +38,11 @@ fn norm(p: &Path) -> PathBuf {
             .to_lowercase(),
     )
 }
-fn overlap(a: &Path, b: &Path) -> bool {
+pub(super) fn protection_stamp(state: &Path) -> crate::Result<String> {
+    let conn = db(state)?;
+    Ok(hash(&json!([load(&conn, "p")?, load(&conn, "h")?])))
+}
+pub(super) fn overlap(a: &Path, b: &Path) -> bool {
     norm(a).starts_with(norm(b)) || norm(b).starts_with(norm(a))
 }
 fn rule(path: &str) -> crate::Result<Value> {
@@ -842,36 +846,37 @@ pub fn manual(
     if check()? != before || !live() {
         return Err("确认期间文件或状态变化，请重新检查".into());
     }
+    let mut entry = json!({"manual":true,"pending":true,"repo":row["repo"],"branch":row["branch"],"branchDeleted":false,"branchReason":"手动删除工作树","path":raw,"head":row["head"],"bytes":size,"time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs()});
+    if outputs_only {
+        entry["kind"] = json!("工作树构建产物");
+        entry["bytes"] = json!(0);
+        entry["branchReason"] = json!("仅清理指定产物，保留工作树及分支");
+    } else {
+        entry["admin"] = json!(git(
+            &dir,
+            &["rev-parse", "--path-format=absolute", "--git-dir"]
+        )?);
+    }
+    let fence = journal::Fence::begin(state, &repo, &dir, &mut entry)?;
     if outputs_only {
         let mut args = vec!["--literal-pathspecs", "clean", "-fdX", "--"];
         args.extend(outputs.iter().map(String::as_str));
-        git(&dir, &args).map_err(|_| "部分产物可能未清理，请重新扫描")?;
-        if outputs
-            .iter()
-            .any(|o| dir.join(o).try_exists().unwrap_or(true))
+        if !live()
+            || git(&dir, &args).is_err()
+            || outputs
+                .iter()
+                .any(|o| dir.join(o).try_exists().unwrap_or(true))
         {
-            return Err("部分产物仍存在，请重新扫描".into());
+            return Err("部分产物可能未清理，请重新扫描".into());
         }
-        return Ok(true);
-    }
-    let db = removals(state)?;
-    let mut entry = json!({"manual":true,"pending":true,"repo":row["repo"],"branch":row["branch"],"branchDeleted":false,"branchReason":"手动删除工作树","path":raw,"head":row["head"],"bytes":size,"time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs()});
-    tag(&mut entry);
-    let seal = |v: &Value| local_data(SECRET, v.to_string().as_bytes(), true);
-    db.execute("INSERT INTO tree_removals(body) VALUES(?)", [seal(&entry)?])?;
-    let id = db.last_insert_rowid();
-    if !live()
+    } else if !live()
         || git(&repo, &["worktree", "remove", "--force", "--", raw]).is_err()
         || dir.try_exists().unwrap_or(true)
         || git(&repo, &["rev-parse", "--verify", &branch])? != row["head"]
     {
         return Err("删除未完成，请核对文件夹和回收记录".into());
     }
-    entry["pending"] = json!(false);
-    db.execute(
-        "UPDATE tree_removals SET body=? WHERE id=?",
-        rusqlite::params![seal(&entry)?, id],
-    )?;
+    fence.finish(state, entry)?;
     Ok(true)
 }
 

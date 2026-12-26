@@ -502,20 +502,13 @@ fn remove(state: &Path, row: &Value, manual: bool, live: &impl Fn() -> bool) -> 
     {
         return Err("复核变化".into());
     }
-    let c = removals(state)?;
     let mut record = json!({"kind":k,"path":raw,"repo":row["repo"],"branch":"","branchDeleted":false,"branchReason":if manual{"用户确认删除"}else{"按 Workspace 规则回收"},"pending":true,"bytes":inv.bytes,"time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs()});
-    tag(&mut record);
-    let seal = |v: &Value| local_data(SECRET, v.to_string().as_bytes(), true);
+    let fence = journal::Fence::begin(state, &repo, &dir, &mut record)?;
     let before = available(&dir);
-    c.execute(
-        "INSERT INTO tree_removals(body) VALUES(?)",
-        [seal(&record)?],
-    )?;
-    let id = c.last_insert_rowid();
     // Only remove the enumerated files. A concurrently added file leaves a
     // nonempty parent and an interrupted record. Never follow a substituted link.
     for (i, p) in inv.files.iter().chain(inv.dirs.iter().rev()).enumerate() {
-        if i % 64 == 0 && !live() {
+        if !live() {
             return Err("已中断，详情见回收记录".into());
         }
         let _pins = crate::scan::local_directory(p.parent().ok_or("父目录未知")?)?;
@@ -543,16 +536,12 @@ fn remove(state: &Path, row: &Value, manual: bool, live: &impl Fn() -> bool) -> 
     if dir.try_exists()? {
         return Err("目录仍存在".into());
     }
-    record["pending"] = json!(false);
     record["freed"] = json!(
         before
             .zip(available(dir.parent().unwrap()))
             .map(|(a, b)| b - a)
     );
-    c.execute(
-        "UPDATE tree_removals SET body=? WHERE id=?",
-        rusqlite::params![seal(&record)?, id],
-    )?;
+    fence.finish(state, record)?;
     Ok(())
 }
 pub(super) fn manual(
@@ -574,6 +563,14 @@ pub(super) fn manual(
     Ok(true)
 }
 pub fn scan(
+    state: &Path,
+    roots: &[PathBuf],
+    execute: bool,
+    live: impl Fn() -> bool,
+) -> crate::Result<Vec<String>> {
+    journal::batch(|| scan_inner(state, roots, execute, live))
+}
+fn scan_inner(
     state: &Path,
     roots: &[PathBuf],
     execute: bool,
