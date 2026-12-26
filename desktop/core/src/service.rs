@@ -38,6 +38,7 @@ const ON: &[&str] = &[
     "workspace_hub",
     "workspace_pulls",
     "workspace_pulls_shared",
+    "token_meter",
 ];
 #[derive(Serialize, Debug)]
 pub struct Snapshot {
@@ -51,6 +52,23 @@ pub fn last(dir: &std::path::Path) -> crate::Result<Option<Snapshot>> {
     Ok(crate::store::control(dir)?.query_row("SELECT id,started,files,bytes FROM scans WHERE status='complete' AND errors=0 AND offline=0 ORDER BY id DESC LIMIT 1",[],|r|Ok(Snapshot{id:r.get(0)?,started:r.get(1)?,files:r.get(2)?,bytes:r.get(3)?})).optional()?)
 }
 impl Service {
+    /// Sensitive local operations use a separate strict envelope. Never extend
+    /// the generic request shape to accept a path or model configuration.
+    pub fn meter_query(&self, raw: &[u8]) -> Option<serde_json::Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Meter {
+            action: String,
+            epoch: u64,
+            request: serde_json::Value,
+        }
+        if !self.online || raw.len() > 4096 {
+            return None;
+        }
+        let m: Meter = serde_json::from_slice(raw).ok()?;
+        (m.action == "token_meter" && m.epoch == self.epoch && m.request.is_object())
+            .then_some(m.request)
+    }
     // A counter alone repeats after process restart. Keep the token exactly
     // representable by JS and leave state unchanged on entropy failure.
     fn rotate(&mut self, online: bool) -> &'static str {
@@ -111,9 +129,18 @@ impl Service {
                         self.rotate(true)
                     }
                 }
-                "health" | "status" | "capabilities" | "stop" | "restart" | "instances"
-                | "instances_refresh" | "workspace_trees" | "workspace_sessions"
-                | "workspace_hub" | "workspace_pulls" | "workspace_pulls_shared" => {
+                "health"
+                | "status"
+                | "capabilities"
+                | "stop"
+                | "restart"
+                | "instances"
+                | "instances_refresh"
+                | "workspace_trees"
+                | "workspace_sessions"
+                | "workspace_hub"
+                | "workspace_pulls"
+                | "workspace_pulls_shared" => {
                     if !self.online || q.epoch != Some(self.epoch) {
                         "stale_endpoint"
                     } else if q.action == "stop" || q.action == "restart" {
