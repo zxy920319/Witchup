@@ -563,6 +563,7 @@ fn draft_and_merge_receipt_in_disposable_checkout() -> Result<()> {
         target: "main".into(),
         project: id()?,
         allow_delivery: true,
+        authorization: None,
     };
     let o = Offer {
         ticket: id()?,
