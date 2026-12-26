@@ -32,6 +32,7 @@ mod folder_confirm;
 mod cleanup;
 mod diagnostics;
 mod overview;
+mod meter;
 mod docker;
 mod edits;
 mod explain;
@@ -2123,6 +2124,7 @@ fn main() {
             overview::decisions::decision_read,
             overview::decisions::decision_mark,
             overview::decisions::decision_open,
+            meter::token_meter,
             overview::workspace_viewed,
             overview::workspace_open_pr,
             overview::workspace_board,

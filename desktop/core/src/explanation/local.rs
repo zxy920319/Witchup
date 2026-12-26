@@ -155,6 +155,14 @@ pub fn settings_for(dir: &Path, purpose: Purpose) -> Result<Option<Settings>> {
     Ok(Some(setting))
 }
 impl Settings {
+    pub(crate) fn local_json(
+        &self,
+        messages: Vec<Value>,
+        valid: impl Fn() -> bool,
+    ) -> Result<String> {
+        self.validate()?;
+        self.chat(self.endpoint.addr()?, messages, valid)
+    }
     fn validate(&self) -> Result<()> {
         self.endpoint.addr()?;
         if !(5..=120).contains(&self.timeout) || !valid_name(&self.model.name) {

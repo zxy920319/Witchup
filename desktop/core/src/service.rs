@@ -41,6 +41,7 @@ const ON: &[&str] = &[
     "decision_seen",
     "decision_later",
     "decision_restore",
+    "token_meter",
 ];
 #[derive(Serialize, Debug)]
 pub struct Snapshot {
@@ -75,6 +76,23 @@ impl Service {
             && m.token.len() == 64
             && m.token.bytes().all(|b| b.is_ascii_hexdigit()))
         .then_some((m.action, m.token))
+    }
+    /// Sensitive local operations use a separate strict envelope. Never extend
+    /// the generic request shape to accept a path or model configuration.
+    pub fn meter_query(&self, raw: &[u8]) -> Option<serde_json::Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Meter {
+            action: String,
+            epoch: u64,
+            request: serde_json::Value,
+        }
+        if !self.online || raw.len() > 4096 {
+            return None;
+        }
+        let m: Meter = serde_json::from_slice(raw).ok()?;
+        (m.action == "token_meter" && m.epoch == self.epoch && m.request.is_object())
+            .then_some(m.request)
     }
     // A counter alone repeats after process restart. Keep the token exactly
     // representable by JS and leave state unchanged on entropy failure.

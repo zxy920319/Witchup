@@ -37,7 +37,21 @@ pub(super) fn listen(d: Arc<Desktop>) {
         });
     });
 }
-fn local_frame(d: &Desktop, frame: &[u8]) -> Reply {
+pub(super) fn local_frame(d: &Desktop, frame: &[u8]) -> Reply {
+    let meter = d.job.lock().unwrap().service.meter_query(frame);
+    if let Some(q) = meter {
+        let result = crate::meter::local(d, &q);
+        let mut j = d.job.lock().unwrap();
+        let mut reply = call(&mut j, br#"{"action":"capabilities"}"#);
+        if j.service.meter_query(frame).is_none() || j.paused || j.quitting {
+            reply.code = "stale_endpoint";
+        } else if let Ok(value) = result {
+            reply.workspace = Some(value)
+        } else {
+            reply.code = "denied"
+        }
+        return reply;
+    }
     let update = d.job.lock().unwrap().service.decision_update(frame);
     if let Some((action, token)) = update {
         let result = overview::update_decision(d, &token, &action);
