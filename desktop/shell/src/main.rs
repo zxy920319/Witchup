@@ -715,13 +715,12 @@ async fn mobile_development(
     device: String,
     agent: String,
     enable: bool,
-) -> Result<(), ()> {
-    if window.label() != "main"
-        || !window.is_visible().unwrap_or(false)
-        || !product_enabled()
-        || enable && RECEIVER_CHECK.get() != Some(&"verified")
-    {
-        return Err(());
+) -> Result<(), &'static str> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) || !product_enabled() {
+        return Err("connection");
+    }
+    if enable && RECEIVER_CHECK.get() != Some(&"verified") {
+        return Err("client");
     }
     let dir = state.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -745,10 +744,9 @@ async fn mobile_development(
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show() == rfd::MessageDialogResult::Yes
         })
-        .map_err(|_| ())
     })
     .await
-    .map_err(|_| ())?
+    .map_err(|_| "connection")?
 }
 #[tauri::command]
 async fn assistant_connection(

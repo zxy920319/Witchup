@@ -437,6 +437,36 @@ fn selected_rows(panel: &Value, tokens: &[String], pending: bool) -> Result<Vec<
         })
         .collect()
 }
+fn workspace_live(d: &Desktop, visible: &impl Fn() -> bool) -> bool {
+    // is_visible can synchronously wait for the UI thread, which needs job
+    // for snapshot(). Check it first, then sample the current job state.
+    if !visible() {
+        return false;
+    }
+    let j = d.job.lock().unwrap();
+    !j.quitting && !j.paused && d.local_task.idle()
+}
+
+#[test]
+fn visibility_can_service_snapshot_without_waiting_for_job() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = Desktop::local(tmp.path().to_owned());
+    // Simulate the synchronous UI callback servicing snapshot while a scan waits.
+    // try_lock reports the historical deadlock without hanging the test process.
+    let visible = || d.job.try_lock().is_ok();
+    assert!(workspace_live(&d, &visible), "snapshot blocked by scan");
+    assert!(!workspace_live(&d, &|| false));
+    assert!(!workspace_live(&d, &|| {
+        d.job.try_lock().unwrap().paused = true;
+        true
+    }));
+    d.job.lock().unwrap().paused = false;
+    assert!(!workspace_live(&d, &|| {
+        d.job.try_lock().unwrap().quitting = true;
+        true
+    }));
+}
+
 fn run_selection(
     d: &Desktop,
     rows: &[Value],
@@ -444,10 +474,7 @@ fn run_selection(
     visible: &impl Fn() -> bool,
 ) -> wumode_core::Result<Value> {
     let state = &d.dir;
-    let live = || {
-        let j = d.job.lock().unwrap();
-        visible() && !j.paused && !j.quitting && d.local_task.idle()
-    };
+    let live = || workspace_live(d, visible);
     let _progress = Scanning;
     let mut removed = 0;
     let mut bytes = 0u64;
@@ -874,8 +901,11 @@ fn run(d: &Desktop, w: &tauri::WebviewWindow, action: &str) -> Result<Value, Str
         _ => return Err("不支持的操作".into()),
     }
     if cfg != original {
+        if !visible() {
+            return Err("设置已变化，请刷新".into());
+        }
         let mut j = d.job.lock().unwrap();
-        if j.patrol.config != original || j.quitting || !visible() {
+        if j.patrol.config != original || j.quitting {
             return Err("设置已变化，请刷新".into());
         }
         plan::persist(&d.dir, Some(&cfg)).map_err(|_| "保存失败")?;
@@ -976,10 +1006,7 @@ pub async fn worktree_manager(
         match action.as_str() {
             "appdata_scan" | "appdata_clean" | "appdata_budget" => {
                 let _lock = d.candidates.try_lock().map_err(|_| "巡检正在运行，完成后再试")?;
-                let live = || {
-                    let j = d.job.lock().unwrap();
-                    !j.quitting && !j.paused && d.local_task.idle() && visible()
-                };
+                let live = || workspace_live(&d, &visible);
                 if !live() {
                     return Err("巡检暂停或本机任务正在运行".into());
                 }

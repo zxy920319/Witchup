@@ -257,14 +257,16 @@ pub fn development(
     repo: Option<std::path::PathBuf>,
     agent: &str,
     confirm: impl FnOnce(&str) -> bool,
-) -> Result<()> {
-    let c = db(dir)?;
+) -> std::result::Result<(), &'static str> {
+    // The IPC boundary only receives fixed codes, never paths, CLI output or credentials.
+    let c = db(dir).map_err(|_| "storage")?;
     let raw: Vec<u8> = c.query_row("SELECT sealed FROM assistant_link WHERE id=1", [], |r| {
         r.get(0)
-    })?;
-    let mut link: Link = serde_json::from_slice(&local_data(entropy(), &raw, false)?)?;
+    }).map_err(|_| "connection")?;
+    let body = local_data(entropy(), &raw, false).map_err(|_| "connection")?;
+    let mut link: Link = serde_json::from_slice(&body).map_err(|_| "connection")?;
     if link.device != device {
-        return Err("device changed".into());
+        return Err("connection");
     }
     link.development = match repo {
         None => None,
@@ -277,13 +279,14 @@ pub fn development(
             Some(b)
         }
     };
-    let sealed = local_data(entropy(), &serde_json::to_vec(&link)?, true)?;
+    let body = serde_json::to_vec(&link).map_err(|_| "storage")?;
+    let sealed = local_data(entropy(), &body, true).map_err(|_| "storage")?;
     if c.execute(
         "UPDATE assistant_link SET sealed=? WHERE id=1 AND sealed=?",
         [sealed, raw],
-    )? != 1
+    ).map_err(|_| "storage")? != 1
     {
-        return Err("link changed".into());
+        return Err("connection");
     }
     Ok(())
 }
