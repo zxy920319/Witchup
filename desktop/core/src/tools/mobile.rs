@@ -152,17 +152,17 @@ impl Binding {
         self.permits(self.approved(), false)
             .then_some(self.approved())
     }
-    pub(crate) fn grant(&mut self, agent: &str) -> Result<String> {
-        let permissions = risk(agent)?;
-        let version = grant_version(agent)?;
-        if !available(agent)? {
-            return Err("agent unavailable".into());
+    pub(crate) fn grant(&mut self, agent: &str) -> std::result::Result<String, &'static str> {
+        let permissions = risk(agent).map_err(|_| "tool_install")?;
+        let version = grant_version(agent).map_err(|_| "tool_install")?;
+        if !available(agent).map_err(|_| "tool_install")? {
+            return Err("tool_login");
         }
         self.authorization = Some(DevelopmentGrant {
             agent: agent.to_string(),
             version: version.clone(),
             permissions: permissions.into(),
-            local_profile: profile()?,
+            local_profile: profile().map_err(|_| "tool_install")?,
         });
         Ok(format!("{permissions} · {version}"))
     }
@@ -291,19 +291,20 @@ impl Binding {
     pub fn name(&self) -> &str {
         &self.remote
     }
-    pub fn bind(repo: PathBuf, origin: &str) -> Result<Self> {
-        let thread = id()?;
-        crate::scan::local_directory(&repo)?;
-        let remote = git(&repo, &["remote", "get-url", "origin"])?;
+    pub fn bind(repo: PathBuf, origin: &str) -> std::result::Result<Self, &'static str> {
+        let thread = id().map_err(|_| "client")?;
+        crate::scan::local_directory(&repo).map_err(|_| "repository")?;
+        let remote = git(&repo, &["remote", "get-url", "origin"]).map_err(|_| "repository")?;
         let name = remote
             .strip_prefix("https://github.com/")
             .and_then(|s| s.strip_suffix(".git"))
-            .ok_or("GitHub HTTPS remote")?;
+            .ok_or("remote")?;
         let mut result = None;
-        for v in access(&thread, origin)? {
+        let mut incomplete = false;
+        for v in access(&thread, origin).map_err(|_| "client")? {
             let mut b = Self {
-                project: field(&v, "project_id")?.into(),
-                device: field(&v, "device_id")?.into(),
+                project: field(&v, "project_id").map_err(|_| "client")?.into(),
+                device: field(&v, "device_id").map_err(|_| "client")?.into(),
                 repo: repo.clone(),
                 remote: remote.clone(),
                 target: String::new(),
@@ -313,24 +314,26 @@ impl Binding {
                 authorization: None,
             };
             let Ok(grant) = b.status(&thread) else {
+                incomplete = true;
                 continue;
             };
             b.grant = grant;
             let Ok(view) = b.query(&thread, "overview", json!({})) else {
+                incomplete = true;
                 continue;
             };
             let r = &view["context"]["Repository"];
             if r["name"] != name {
                 continue;
             }
-            b.target = field(r, "branch")?.into();
-            b.github = r["id"].as_u64().ok_or("repository id")?;
-            b.base()?;
+            b.target = field(r, "branch").map_err(|_| "project")?.into();
+            b.github = r["id"].as_u64().ok_or("project")?;
+            b.base().map_err(|_| "branch")?;
             if result.replace(b).is_some() {
-                return Err("ambiguous repository".into());
+                return Err("ambiguous");
             }
         }
-        result.ok_or_else(|| "no matching project".into())
+        result.ok_or(if incomplete { "access" } else { "project" })
     }
     fn base(&self) -> Result<String> {
         let head = git(&self.repo, &["rev-parse", "HEAD"])?;

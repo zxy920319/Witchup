@@ -254,6 +254,18 @@ async function applyLink(relink: boolean) {
     linkBusy.value = false;
   }
 }
+const developmentHints = new Map<string, string>([
+  ["repository", "未能读取 Git 仓库或 origin。请选择本机 Git 仓库根目录。"],
+  ["remote", "请核对 origin，开发授权需要 https://github.com/组织/仓库.git 格式。"],
+  ["branch", "无法确认当前提交与 Hub 目标分支一致。请先核对远程跟踪分支和本地提交。"],
+  ["client", "无法从任务 Client 读取项目。请检查设备连接与 Client 状态。"],
+  ["access", "未能匹配仓库，部分项目核验失败。请检查 Hub 连接与项目执行权限。"],
+  ["project", "未找到匹配的项目。请核对 Hub 绑定仓库和本机 Client 的项目授权。"],
+  ["ambiguous", "多个项目匹配此仓库。请在 Hub 核对重复绑定。"],
+  ["tool_install", "未能验证所选工具。请检查本机安装路径、版本和工具可用性。"],
+  ["tool_login", "所选工具未就绪。请检查工具登录状态与命令行支持。"],
+  ["storage", "无法保存开发授权。请检查本机数据目录是否可写。"],
+]);
 async function configureDevelopment() {
   if (!link.value || configuring.value) return;
   configuring.value = true;
@@ -265,8 +277,10 @@ async function configureDevelopment() {
       agent: developmentAgent.value,
     });
     await sync();
-  } catch {
-    developmentError.value = "未能更改开发授权。请核对 Client、所选工具登录和项目权限，并确认仓库 origin 使用 GitHub HTTPS 地址，当前提交与远程跟踪分支一致。";
+  } catch (error) {
+    developmentError.value =
+      (typeof error === "string" && developmentHints.get(error)) ||
+      "未能更改开发授权。请重新检查设备连接后再试。";
   } finally {
     configuring.value = false;
   }

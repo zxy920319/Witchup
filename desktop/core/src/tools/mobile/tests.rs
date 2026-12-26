@@ -32,6 +32,16 @@ fn mobile_resume() -> Result<()> {
 }
 
 #[test]
+fn development_rejects_non_repository_before_client_access() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    assert_eq!(
+        Binding::bind(dir.path().to_owned(), "https://invalid.test").err(),
+        Some("repository")
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "explicit read-only project access check"]
 fn mobile_binding() -> Result<()> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -41,11 +51,17 @@ fn mobile_binding() -> Result<()> {
         .unwrap()
         .to_owned();
     let origin = crate::names::env_var("WUMODE_TEST_ORIGIN", "WITCHUP_TEST_ORIGIN")?;
-    let b = Binding::bind(path, &origin)?;
+    let checkout = std::env::var_os("WUMODE_TEST_CHECKOUT").map_or(path, PathBuf::from);
+    let b = Binding::bind(checkout, &origin)?;
     assert_eq!(
         b.project,
         crate::names::env_var("WUMODE_TEST_PROJECT", "WITCHUP_TEST_PROJECT")?
     );
+    if let Ok(agent) = std::env::var("WUMODE_TEST_CHECK_AGENT") {
+        // Check the installed tool without saving a grant or starting a task.
+        grant_version(&agent)?;
+        assert!(available(&agent)?, "tool unavailable");
+    }
     if let Ok(ticket) = crate::names::env_var("WUMODE_TEST_TICKET", "WITCHUP_TEST_TICKET") {
         let thread = id()?;
         assert_eq!(b.status(&thread)?, b.grant);

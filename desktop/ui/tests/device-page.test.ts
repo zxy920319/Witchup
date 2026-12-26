@@ -58,6 +58,25 @@ it("requires a local action to enable development independent of the review mode
   }
   v.unmount();
 });
+it.each([
+  ["repository", "Git 仓库根目录"],
+  ["branch", "远程跟踪分支"],
+  ["access", "项目执行权限"],
+  ["tool_login", "工具登录"],
+  ["private diagnostic", "重新检查设备连接"],
+])("shows a scoped development error for %s without granting or retrying", async (code, hint) => {
+  deviceOnly = true;
+  const link = { projects: 1, device: "fixture", phase: "online", model: "" };
+  invoke.mockReset().mockResolvedValueOnce(link).mockRejectedValueOnce(code);
+  const v = mount(AssistantLink, { props: { check: "verified" } });
+  await flushPromises();
+  await v.findAll("button").find(b => b.text() === "选择开发仓库")!.trigger("click");
+  await flushPromises();
+  expect(v.text()).toContain(hint);
+  expect(v.text()).not.toMatch(/private diagnostic|关闭手机开发授权/);
+  expect(invoke).toHaveBeenCalledTimes(2);
+  v.unmount();
+});
 it("offers an explicit project link and requires a second confirmation to relink", async () => {
   deviceOnly = true;
   const link = { projects: 1, device: "fixture", phase: "online", model: "" };
