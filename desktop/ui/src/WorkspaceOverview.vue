@@ -222,6 +222,21 @@ function jump(target: Source | "journal", id = "") {
     if (root.value) root.value.scrollTop = target === "journal" ? scroll : 0;
   });
 }
+const locating = ref(false);
+async function openBoard(project: string, ticket: string) {
+  if (locating.value || !data.value.sessions?.scope) return;
+  locating.value = true;
+  message.value = "正在核对 Hub 当前授权…";
+  try {
+    await go("workspace_board", {
+      project,
+      ticket,
+      scope: data.value.sessions.scope,
+    });
+  } finally {
+    locating.value = false;
+  }
+}
 async function go(command: string, args: Record<string, string>) {
   try {
     await invoke(command, args);
@@ -579,6 +594,7 @@ onUnmounted(() => {
           :focus-ref="focusRef"
           :related="data"
           @jump="jump"
+          @board="openBoard"
           @manage="emit('manage', $event)"
           @open="go('workspace_open_pr', { url: $event })"
           @task="go('workspace_task', { request: $event })"

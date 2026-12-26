@@ -23,6 +23,7 @@ type Row = {
   device: string;
   tickets: string[];
   ticketLabels?: string[];
+  board?: boolean;
   contact: number;
   time: number;
   lastTool?: number;
@@ -56,6 +57,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   jump: [source: "trees" | "pulls", ref: string];
   task: [request: string];
+  board: [project: string, ticket: string];
 }>();
 const agent = ref(""),
   state = ref(""),
@@ -261,7 +263,20 @@ function linked(r: Row, source: "pulls" | "trees") {
             Hub 会话 {{ r.session
             }}<template v-if="r.child"> · 子会话 {{ r.child }}</template>
           </p>
-          <p>
+          <div v-if="r.board && r.projectId" class="board-links">
+            <button type="button" @click="emit('board', r.projectId, '')">
+              项目看板
+            </button>
+            <button
+              v-for="(id, index) in r.tickets"
+              :key="id"
+              type="button"
+              @click="emit('board', r.projectId, id)"
+            >
+              {{ r.ticketLabels?.[index] || id }}
+            </button>
+          </div>
+          <p v-else>
             {{
               r.tickets?.length
                 ? "关联工单 " + (r.ticketLabels || r.tickets).join("、")
@@ -371,6 +386,17 @@ function linked(r: Row, source: "pulls" | "trees") {
   </div>
 </template>
 <style scoped>
+.board-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.board-links button {
+  background: #f3f0fa;
+  color: var(--wu-accent);
+  padding: 4px 8px;
+}
 .session-area {
   color: #423852;
   line-height: 1.55;

@@ -41,6 +41,37 @@ fn uuid(s: &str) -> bool {
 fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v[k].as_array().map_or(&[], Vec::as_slice)
 }
+// A renderer supplies a selection, never an origin. Resolve it again against
+// the current sealed pairing and the project's current authorized ticket keys.
+pub fn board(dir: &Path, scope: &str, project: &str, ticket: &str) -> Option<String> {
+    if !uuid(project) || (!ticket.is_empty() && !uuid(ticket)) {
+        return None;
+    }
+    let data = assistant::session_sources(dir, true).ok()?;
+    board_link(&data, scope, project, ticket)
+}
+
+fn board_link(input: &Value, scope: &str, project: &str, ticket: &str) -> Option<String> {
+    if scope.is_empty() || input["scope"] != scope || !uuid(project) {
+        return None;
+    }
+    let origin = text(input, "boardOrigin");
+    let parsed = url::Url::parse(origin).ok()?;
+    if parsed.scheme() != "https" || parsed.origin().ascii_serialization() != origin {
+        return None;
+    }
+    let src = list(input, "sources")
+        .iter()
+        .find(|s| s["project"] == project && s["keys"].is_object())?;
+    let mut link = format!("{origin}/app/#board?project={project}");
+    if !ticket.is_empty() {
+        if !uuid(ticket) || !src["keys"][ticket].is_string() {
+            return None;
+        }
+        link.push_str(&format!("&ticket={ticket}"));
+    }
+    Some(link)
+}
 fn name(v: &Value) -> &str {
     text(v, "repo")
         .strip_prefix("https://github.com/")
@@ -237,6 +268,7 @@ fn project(input: &Value, hub: bool) -> Value {
                 })
                 .collect();
             let row = json!({"ref":key,"agent":agent,"device":device,"project":name(source),"ticketLabels":labels,
+                "board":source["keys"].is_object(),
                 "projectId":project,"session":session,"child":child,"tickets":tickets,
                 "time":activity,"contact":contact,"lastTool":timestamp(item,"last_tool"),"action":action(item),
                 "expiry":timestamp(item,"expires_at"),"state":state,"title":title,"source":"Hub"});
@@ -385,6 +417,25 @@ mod tests {
           "agent":"codex","hubSession":SESSION,"key":"DEMO-1","phase":"done","session":"PRIVATE"});
         json!({"device":DEVICE,"project":PROJECT,"repo":repo,"items":[local],"sources":[
             {"project":PROJECT,"repo":repo,"items":[stream.clone(),stream]}]})
+    }
+    #[test]
+    fn board_targets_require_the_current_scope_project_and_ticket() {
+        let mut sample = source();
+        sample["boardOrigin"] = json!("https://example.invalid");
+        sample["scope"] = json!("a");
+        sample["sources"][0]["keys"] = json!({(TICKET):"DEMO-1"});
+        assert_eq!(
+            board_link(&sample, "a", PROJECT, TICKET),
+            Some(format!(
+                "https://example.invalid/app/#board?project={PROJECT}&ticket={TICKET}"
+            ))
+        );
+        assert!(board_link(&sample, "a", PROJECT, "").is_some());
+        assert!(board_link(&sample, "b", PROJECT, TICKET).is_none());
+        assert!(board_link(&sample, "a", DEVICE, TICKET).is_none());
+        assert!(board_link(&sample, "a", PROJECT, REQUEST).is_none());
+        sample["boardOrigin"] = json!("https://example.invalid/another");
+        assert!(board_link(&sample, "a", PROJECT, TICKET).is_none());
     }
     #[test]
     fn project_metadata_never_leaks_bodies_or_other_repositories() {

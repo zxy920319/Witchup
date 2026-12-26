@@ -28,6 +28,26 @@ const props = {
   related: {},
 };
 describe("Recent sessions", () => {
+  it("only sends the selected project and ticket to the authorized opener", async () => {
+    const r = {
+      ...create(1),
+      board: true,
+      projectId: "abc",
+      tickets: ["def"],
+      ticketLabels: ["DEMO-21"],
+    };
+    const v = mount(OverviewSessions, {
+      props: { ...props, focusRef: r.ref, data: { scope: "a", items: [r] } },
+    });
+    const buttons = v.findAll(".board-links button");
+    expect(buttons[1].text()).toBe("DEMO-21");
+    for (const b of buttons) await b.trigger("click");
+    expect(v.emitted("board")).toEqual([
+      ["abc", ""],
+      ["abc", "def"],
+    ]);
+    v.unmount();
+  });
   it("filters by active scope and pages all data, including an off-screen child", async () => {
     const wrapper = mount(OverviewSessions, { props });
     expect(wrapper.findAll(".summary")).toHaveLength(5);
