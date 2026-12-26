@@ -55,6 +55,7 @@ type RecordRow = {
   branch: string;
   branchDeleted: boolean;
   branchReason: string;
+  reconciliation?: string;
   pending?: boolean;
   freed?: number;
   estimate?: number;
@@ -1637,7 +1638,7 @@ onMounted(() => {
           <details v-if="data.history.some((r) => r.pending)">
             <summary>操作中断，结果待核对</summary>
             <p v-for="r in data.history.filter((r) => r.pending)" :key="r.time">
-              {{ fmtTime(r.time) }} · {{ r.path }} · 请核对目录和分支
+              {{ fmtTime(r.time) }} · {{ r.path }} · {{ r.reconciliation || "请核对目录和分支" }}
             </p>
           </details>
           <p v-if="!success.length" class="section-hint">

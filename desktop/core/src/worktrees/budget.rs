@@ -127,6 +127,13 @@ pub fn patrol(
     roots: &[PathBuf],
     live: &impl Fn() -> bool,
 ) -> crate::Result<Vec<String>> {
+    journal::batch(|| patrol_inner(state, roots, live))
+}
+fn patrol_inner(
+    state: &Path,
+    roots: &[PathBuf],
+    live: &impl Fn() -> bool,
+) -> crate::Result<Vec<String>> {
     let revision = REVISION.load(Ordering::SeqCst);
     let active = || revision == REVISION.load(Ordering::SeqCst) && live();
     let data = panel(state)?;

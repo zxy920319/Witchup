@@ -669,14 +669,16 @@ pub(super) fn remove(
     let mut record = json!({"kind":kind,"origin":row["origin"],"path":row["path"],"repo":row["repo"],"branch":"","branchDeleted":false,
         "branchReason":"已核验的开发缓存","pending":true,"bytes":planned.logical,"estimate":planned.estimate,
         "time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs()});
-    tag(&mut record);
-    let seal = |v: &Value| local_data(SECRET, v.to_string().as_bytes(), true);
+    // A moved checkout's .git still names the former location. Use only
+    // the reciprocal local registration already checked by git_clean.
+    let primary = if moved {
+        let admin = relocated(&repo, roots)?;
+        admin.ancestors().nth(3).ok_or("主仓库未知")?.to_owned()
+    } else {
+        repo.clone()
+    };
+    let fence = journal::Fence::begin(state, &primary, &dir, &mut record)?;
     let before = available(&dir);
-    c.execute(
-        "INSERT INTO tree_removals(body) VALUES(?)",
-        [seal(&record)?],
-    )?;
-    let op = c.last_insert_rowid();
     // Serialize the short unlink phase with checkout registration. Preserve
     // the pending audit row across a crash, and record partial results too.
     let lease = rusqlite::Transaction::new_unchecked(&c, rusqlite::TransactionBehavior::Immediate)?;
@@ -713,12 +715,12 @@ pub(super) fn remove(
     }
     record["pending"] = json!(result.is_err());
     record["freed"] = json!(before.zip(available(&dir)).map(|(a, b)| b - a));
-    c.execute(
-        "UPDATE tree_removals SET body=? WHERE id=?",
-        rusqlite::params![seal(&record)?, op],
-    )?;
     lease.commit()?;
-    result?;
+    if let Err(e) = result {
+        fence.interrupted(&record)?;
+        return Err(e);
+    }
+    fence.finish(state, record)?;
     // The carrier directory survives. Do not keep advertising the old estimate.
     let mut conn = db(state)?;
     let tx = conn.transaction()?;

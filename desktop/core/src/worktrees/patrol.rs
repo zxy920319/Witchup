@@ -1,4 +1,6 @@
 //! Opt-in per-repository patrol. Only Git removes a checkout.
+#[path = "journal.rs"]
+mod journal;
 #[path = "review.rs"]
 pub mod review;
 use super::*;
@@ -340,7 +342,7 @@ pub fn cleanup_task<T>(manual: bool, f: impl FnOnce() -> T) -> T {
         .as_nanos()
         .to_string();
     let _guard = Restore(TASK.replace(Some((id, manual))));
-    f()
+    journal::batch(f)
 }
 fn tag(entry: &mut Value) {
     TASK.with_borrow(|t| {
@@ -369,9 +371,9 @@ pub fn activity(state: &Path) -> crate::Result<Vec<Value>> {
     let mut stmt = db.prepare("SELECT body FROM tree_removals ORDER BY id DESC")?;
     let mut out = Vec::new();
     for bytes in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
-        out.push(serde_json::from_slice(&local_data(
-            SECRET, &bytes?, false,
-        )?)?);
+        let mut row = serde_json::from_slice(&local_data(SECRET, &bytes?, false)?)?;
+        journal::reconcile(&mut row);
+        out.push(row);
     }
     Ok(out)
 }
@@ -404,6 +406,8 @@ fn remove_local_branch(
     head: &str,
     tip: &str,
     live: &impl Fn() -> bool,
+    fence: &journal::Fence,
+    state: &Path,
 ) -> R<()> {
     let name = branch.strip_prefix("refs/heads/").ok_or("不是本地分支")?;
     let target_ref = format!("refs/heads/{}", p.target);
@@ -438,6 +442,7 @@ fn remove_local_branch(
     if refs != format!("{branch}\t{head}\t") || !live() {
         return Err("分支已变化或巡检暂停".into());
     }
+    fence.verify(state)?;
     // Git performs its own checked-out, upstream and merge checks and removes
     // the local branch configuration. Do not retry with force or a remote flag.
     git(repo, &["branch", "--delete", "--", name]).map_err(|_| "Git 安全检查未通过")?;
@@ -595,7 +600,6 @@ fn candidate(
     if !execute {
         return Ok((size, "可回收".into()));
     }
-    let db = removals(state).map_err(|_| "无法保存删除记录")?;
     let branch = row["branch"].as_str().ok_or("分支未知")?;
     let head = row["head"].as_str().ok_or("提交未知")?;
     let tip = scan["tip"].as_str().ok_or("目标未知")?;
@@ -605,11 +609,7 @@ fn candidate(
         "path":raw,"bytes":size,"branchDeleted":false,"branchReason":"未执行分支删除",
         "time":SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()
     });
-    let seal =
-        |v: &Value| local_data(SECRET, v.to_string().as_bytes(), true).map_err(|_| "无法加密记录");
-    tag(&mut entry);
-    entry["pending"] = json!(true);
-    let body = seal(&entry)?;
+    entry["admin"] = json!(admin);
     if idle(&dir, grace, 200000)? != (size, stamp)
         || key(&dir)? != id
         || checked_dir(Path::new(raw))? != dir
@@ -620,25 +620,16 @@ fn candidate(
     }
     let _protection = review::MUTATION.lock().map_err(|_| "无法复核保护")?;
     review::guard(state, &dir)?;
-    if !live() {
-        return Err("已暂停".into());
-    }
+    let fence = journal::Fence::begin(state, &p.repo, &dir, &mut entry)?;
     let before = available(&dir);
-    db.execute("INSERT INTO tree_removals(body) VALUES(?)", [body])
-        .map_err(|_| "无法登记删除意图，已保留")?;
-    let record = db.last_insert_rowid();
     if !live() || git(&p.repo, &["worktree", "remove", "--", raw]).is_err() {
-        if dir.is_dir() {
-            let _ = db.execute("DELETE FROM tree_removals WHERE id=?", [record]);
-        }
-        return Err("已暂停或 Git 拒绝移除，稍后复查".into());
+        return Err("移除结果不明，保留记录，请核对目录及登记".into());
     }
     entry["freed"] = json!(
         before
             .zip(available(dir.parent().unwrap()))
             .map(|(a, b)| b - a)
     );
-    entry["pending"] = json!(false);
     if dir.try_exists().unwrap_or(true)
         || row["head"] != git(&p.repo, &["rev-parse", "--verify", branch])?
         || git(&p.repo, &["worktree", "list", "--porcelain", "-z"])?
@@ -647,7 +638,7 @@ fn candidate(
     {
         return Err("操作后核验未通过，请检查 Git".into());
     }
-    let outcome = match remove_local_branch(p, branch, head, tip, live) {
+    let outcome = match remove_local_branch(p, branch, head, tip, live, &fence, state) {
         Ok(()) => {
             entry["branchDeleted"] = json!(true);
             entry["branchReason"] = Value::Null;
@@ -658,11 +649,7 @@ fn candidate(
             format!("已保留本地分支 · {reason}")
         }
     };
-    db.execute(
-        "UPDATE tree_removals SET body=? WHERE id=?",
-        rusqlite::params![seal(&entry)?, record],
-    )
-    .map_err(|_| "已移除，但未能更新分支记录")?;
+    fence.finish(state, entry)?;
     Ok((size, outcome))
 }
 fn why(code: &str) -> &'static str {
@@ -715,7 +702,7 @@ pub fn run_scoped(
     assess: bool,
     live: impl Fn() -> bool,
 ) -> crate::Result<Vec<String>> {
-    run_inner(state, p, scope, execute, pin, roots, assess, live, None)
+    journal::batch(|| run_inner(state, p, scope, execute, pin, roots, assess, live, None))
 }
 
 // One saved token only. Re-use the patrol's current policy, alternate bases,
