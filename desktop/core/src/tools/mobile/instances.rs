@@ -275,12 +275,24 @@ impl Binding {
                 });
                 item["quota"] = quota(&info, agent, phase);
                 if overview {
-                    item["blocked"] = json!(info["blocked"]==true);
+                    item["blocked"] = json!(info["blocked"] == true);
                     item["branch"] = json!(info["branch"].as_str());
                     item["head"] = json!(info["packet"]["head"].as_str());
                     item["prUrl"] = json!(info["packet"]["url"].as_str());
                     item["hubSession"] = json!(route.as_ref().map(|r| &r.1));
-                    item["localUsage"] = info["local_usage"].clone();
+                    // This is private join material, never part of a view.
+                    // Require the sealed pairing, native ID and execution,
+                    // independently of the activity stream's availability.
+                    if agent == "codex"
+                        && ticket.is_some()
+                        && info["pairing"] == pairing
+                        && let Some(native) = info["session"].as_str().filter(|s| {
+                            bound_id(s) && info["hub_session"] != *s && info["client"] != *s
+                        })
+                    {
+                        item["meterKey"] =
+                            json!(format!("{:x}", sha2::Sha256::digest(native.as_bytes())));
+                    }
                 }
                 records.push((owner, route, item));
             }
@@ -345,6 +357,54 @@ impl Binding {
                 if rows.len() as u64 >= total {
                     let mut source =
                         json!({"project":owner.project,"repo":owner.name(),"items":rows});
+                    // An authorized Hub may have collaboration history but
+                    // no hook feed. Verify existing sessions only, never
+                    // invent activity or a contact timestamp for them.
+                    if owner == *self && items.iter().any(|r| r["hubSession"].is_string()) {
+                        let mut cursor = Value::Null;
+                        let mut history = serde_json::Map::new();
+                        loop {
+                            if begun.elapsed() > Duration::from_secs(30) {
+                                partial = true;
+                                break;
+                            }
+                            let mut body = json!({"history_page":"sessions"});
+                            if !cursor.is_null() {
+                                body["after_session"] = cursor.clone()
+                            }
+                            let Ok(page) = owner.query(&client, "history", body) else {
+                                partial = true;
+                                break;
+                            };
+                            let Some(list) = page["context"]["sessions"]
+                                .as_array()
+                                .filter(|_| page["session_id"] == session)
+                            else {
+                                partial = true;
+                                break;
+                            };
+                            for h in list {
+                                if let Some(id) = h["id"].as_str().filter(|s| {
+                                    bound_id(s) && items.iter().any(|r| r["hubSession"] == *s)
+                                }) {
+                                    history.insert(id.to_owned(), h["ended_at"].clone());
+                                }
+                            }
+                            let next = &page["context"]["next_after_session"];
+                            if next.is_null() {
+                                break;
+                            }
+                            if !next
+                                .as_str()
+                                .is_some_and(|s| bound_id(s) && s > cursor.as_str().unwrap_or(""))
+                            {
+                                partial = true;
+                                break;
+                            }
+                            cursor = next.clone();
+                        }
+                        source["history"] = Value::Object(history);
+                    }
                     // Project-scoped metadata from the same overview used by bind().
                     // Only the validated event projection reaches the webview.
                     if begun.elapsed() < Duration::from_secs(30)
@@ -624,6 +684,22 @@ mod tests {
              SELECT ?,NULL,execution,phase,pid,result FROM mobile_runs LIMIT 1",
             [id()?],
         )?;
+        let report_path = dir.path().join("authorized.jsonl");
+        crate::meter::tests::fixture(&report_path, &natives[0])?;
+        let imported =
+            crate::meter::execute(dir.path(), &json!({"action":"import"}), Some(&report_path))?;
+        let private = a.session_sources(&db, &pairing, None)?;
+        assert_eq!(private["items"][0]["meterKey"], imported["session"]);
+        assert!(!private.to_string().contains(&natives[0]));
+        assert_eq!(
+            a.session_sources(&db, &other_pair, None)?["items"],
+            json!([])
+        );
+        assert!(
+            !a.instances(&db, &pairing, None)?
+                .to_string()
+                .contains("meterKey")
+        );
         let fetch = |binding: &Binding, client: &str, session: &str| {
             let (_, _, _, page) = readers
                 .iter()

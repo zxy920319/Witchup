@@ -7,7 +7,7 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub fn query(dir: &Path, hub: bool) -> Result<Value, String> {
-    let source = assistant::session_sources(dir, hub).map_err(|_| {
+    let mut source = assistant::session_sources(dir, hub).map_err(|_| {
         if hub {
             "无法核对 Hub 授权或会话，请检查连接，或只读本机。"
         } else {
@@ -18,6 +18,7 @@ pub fn query(dir: &Path, hub: bool) -> Result<Value, String> {
     if source.is_null() {
         return Err("没有有效的开发授权，请在设备连接中核对项目绑定。".into());
     }
+    attach_local(dir, &mut source);
     Ok(project(&source, hub))
 }
 
@@ -112,7 +113,9 @@ fn usage(row: &Value) -> Option<Value> {
         let n = group["tokens"].as_u64()?;
         remaining = remaining.checked_sub(n)?;
         let category = match text(group, "category") {
-            s @ ("开发" | "分析" | "调试" | "测试" | "环境" | "协作" | "重试") => s,
+            s @ ("开发" | "分析" | "调试" | "修复" | "测试" | "环境" | "协作" | "重试") => {
+                s
+            }
             _ => "未归类",
         };
         groups.push(json!({"category":category,"tokens":n}));
@@ -127,8 +130,90 @@ fn usage(row: &Value) -> Option<Value> {
     });
     Some(
         json!({"input":input,"output":output,"total":total,"cached":cached,"reasoning":reasoning,
-        "groups":groups,"model":model,"partial":u["complete"]!=true,"source":"WI-068"}),
+        "groups":groups,"model":model,"partial":u["complete"]!=true,"source":"WI-068",
+        "meter":u["meter"],"start":u["start"],"end":u["end"]}),
     )
+}
+
+fn attach_local(dir: &Path, source: &mut Value) {
+    let project = source["project"].clone();
+    let Some(items) = source["items"].as_array_mut() else {
+        return;
+    };
+    let mut keys = BTreeMap::new();
+    for r in items.iter() {
+        if let Some(id) = r["meterKey"].as_str() {
+            *keys.entry(id.to_owned()).or_insert(0usize) += 1;
+        }
+    }
+    for r in items {
+        r["localUsage"] = Value::Null;
+        if r["project"] != project
+            || r["agent"] != "codex"
+            || !uuid(text(r, "execution"))
+            || !uuid(text(r, "request"))
+            || !uuid(text(r, "ticket"))
+        {
+            continue;
+        }
+        let id = text(r, "meterKey").to_owned();
+        if id.len() != 64 {
+            r["meterState"] = json!("unbound");
+            continue;
+        }
+        // A resumed native session can span multiple tickets. The transcript
+        // does not partition their responses, so never fan it out to them.
+        if keys.get(&id) != Some(&1) {
+            r["meterState"] = json!("shared");
+            continue;
+        }
+        let Some(snapshot) = crate::meter::for_session(dir, &id) else {
+            r["meterState"] = json!("missing");
+            continue;
+        };
+        let rows = list(&snapshot, "rows");
+        let mut categories = BTreeMap::new();
+        let mut models = BTreeSet::new();
+        let mut input = 0u64;
+        let mut output = 0u64;
+        let mut cached = Some(0u64);
+        let mut reasoning = Some(0u64);
+        let mut n = 0;
+        for row in rows {
+            let (Some(i), Some(o)) = (row["input"].as_u64(), row["output"].as_u64()) else {
+                continue;
+            };
+            if row["total"] != i + o {
+                continue;
+            }
+            n += 1;
+            input = input.saturating_add(i);
+            output = output.saturating_add(o);
+            cached = cached.and_then(|v| v.checked_add(row["cached"].as_u64()?));
+            reasoning = reasoning.and_then(|v| v.checked_add(row["reasoning"].as_u64()?));
+            models.insert(text(row, "model"));
+            let value = categories.entry(text(row, "category")).or_insert(0u64);
+            *value = value.saturating_add(i + o);
+        }
+        if n == 0 {
+            r["meterState"] = json!("unknown");
+            continue;
+        }
+        let groups: Vec<_> = categories
+            .iter()
+            .map(|(c, t)| json!({"category":c,"tokens":t}))
+            .collect();
+        let model = if models.len() == 1 {
+            models.first().copied()
+        } else {
+            None
+        };
+        r["localUsage"] = json!({"source":"WI-068","authorized":true,"exclusive":true,
+          "execution":r["execution"],"request":r["request"],"meter":id,
+          "start":timestamp(&rows[0],"at"),"end":timestamp(&rows[rows.len()-1],"at"),
+          "input":input,"output":output,"cached":cached,"reasoning":reasoning,
+          "groups":groups,"model":model,"complete":snapshot["complete"]==true && n==rows.len()});
+    }
 }
 
 fn hub_state(item: &Value) -> (&'static str, &'static str) {
@@ -313,6 +398,29 @@ fn project(input: &Value, hub: bool) -> Value {
             "time":at,"contact":at,"state":state,"title":title,"source":"本机","action":title}));
         if row["source"] == "Hub" {
             row["source"] = json!("Hub · 本机");
+        } else if hub
+            && uuid(session)
+            && uuid(ticket)
+            && uuid(execution)
+            && let Some(src) = sources.iter().find(|s| {
+                s["project"] == local["project"]
+                    && s["history"].get(session).is_some()
+                    && s["keys"][ticket].is_string()
+            })
+            && !list(src, "items").iter().any(|i| {
+                list(i, "bindings")
+                    .iter()
+                    .any(|b| b["session_id"] == session)
+            })
+        {
+            row["source"] = json!("Hub 历史 · 本机");
+            row["session"] = json!(session);
+            row["board"] = json!(true);
+            row["ticketLabels"] = json!([src["keys"][ticket]]);
+            if src["history"][session].is_string() {
+                row["state"] = json!("ended");
+                row["title"] = json!("Hub 会话已结束");
+            }
         }
         for field in [
             "request",
@@ -341,6 +449,7 @@ fn project(input: &Value, hub: bool) -> Value {
             }
         }
         row["usage"] = json!(usage(local));
+        row["meterState"] = local["meterState"].clone();
         row["localState"] = json!(title);
         row["localPhase"] = local["phase"].clone();
         row["blocked"] = local["blocked"].clone();
@@ -528,6 +637,127 @@ mod tests {
         r["localUsage"]["output"] = json!(0);
         assert_eq!(usage(r).unwrap()["total"], 0);
     }
+    #[test]
+    fn authorized_history_without_hooks_preserves_categories_and_scope() -> crate::Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("chosen.jsonl");
+        crate::meter::tests::fixture(&path, "demo-native")?;
+        let run = |q: Value| crate::meter::execute(d.path(), &q, None);
+        let original = crate::meter::execute(d.path(), &json!({"action":"import"}), Some(&path))?;
+        let report = run(
+            json!({"action":"correct","session":original["session"],"version":original["version"],"id":original["rows"][0]["id"],"category":"修复","issue":"本地问题"}),
+        )?;
+        let mut sample = source();
+        sample["items"][0]["meterKey"] = report["session"].clone();
+        let snapshot = |mut s: Value, hub: bool| {
+            attach_local(d.path(), &mut s);
+            project(&s, hub)
+        };
+        let merged = snapshot(sample.clone(), true);
+        assert_eq!(merged["items"][0]["usage"]["total"], 360);
+        assert_eq!(merged["items"][0]["source"], "Hub · 本机");
+        assert!(!merged.to_string().contains("本地问题"));
+        let mut other = sample.clone();
+        other["items"][0]["request"] = json!(DEVICE);
+        sample["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(other["items"][0].clone());
+        assert!(
+            list(&snapshot(sample, true), "items")
+                .iter()
+                .all(|r| r["usage"].is_null() && r["meterState"] == "shared")
+        );
+        other["sources"][0]["items"] = json!([]);
+        other["sources"][0]["keys"] = json!({(TICKET):"TEST-1"});
+        other["sources"][0]["history"] = json!({(SESSION):Value::Null});
+        let history = snapshot(other.clone(), true);
+        let row = &history["items"][0];
+        assert_eq!(row["source"], "Hub 历史 · 本机");
+        assert_eq!(row["ticketLabels"][0], "TEST-1");
+        assert_eq!(
+            row["usage"]["groups"][0],
+            json!({"category":"修复","tokens":120})
+        );
+        assert_eq!(row["usage"]["groups"][1]["tokens"], 240);
+        let drill = run(json!({"action":"read","session":row["usage"]["meter"]}))?;
+        assert_eq!(drill["rows"][0]["issue"], "本地问题");
+        assert_eq!(drill["totals"]["total"], row["usage"]["total"]);
+        assert_eq!(snapshot(other.clone(), false)["items"][0]["source"], "本机");
+        let mut revoked = other.clone();
+        revoked["items"] = json!([]);
+        revoked["sources"] = json!([]);
+        assert!(list(&snapshot(revoked, true), "items").is_empty());
+        assert_eq!(snapshot(other.clone(), true), history);
+        run(json!({"action":"forget","session":report["session"],"version":report["version"]}))?;
+        assert!(snapshot(other, true)["items"][0]["usage"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Local verification only: project-authorized history envelope and optional user-selected JSONL"]
+    fn authorized_history_round_trip() -> crate::Result<()> {
+        use sha2::{Digest, Sha256};
+        let env = std::env::var("WUMODE_TEST_HISTORY")?;
+        let receipt: Value = serde_json::from_str(&env)?;
+        for key in ["device", "project", "execution", "ticket", "session"] {
+            assert!(uuid(text(&receipt, key)));
+        }
+        assert_eq!(receipt["verified"], true);
+        let tmp = tempfile::tempdir()?;
+        // Never discover files. Without a chosen log the history path is
+        // real, but the meter and desktop dispatch are isolated replay data.
+        let chosen = std::env::var_os("WUMODE_TEST_SELECTED_JSONL");
+        let path = if let Some(file) = &chosen {
+            std::path::PathBuf::from(file)
+        } else {
+            let file = tmp.path().join("synthetic.jsonl");
+            crate::meter::tests::fixture(&file, "isolated-history-replay")?;
+            file
+        };
+        let id = if chosen.is_some() {
+            std::env::var("CODEX_THREAD_ID")?
+        } else {
+            "isolated-history-replay".into()
+        };
+        let key = format!("{:x}", Sha256::digest(id.as_bytes()));
+        let report = crate::meter::execute(tmp.path(), &json!({"action":"import"}), Some(&path))?;
+        assert!(report["session"] == key);
+        let project_id = text(&receipt, "project");
+        let session = text(&receipt, "session");
+        let ticket = text(&receipt, "ticket");
+        let mut s = json!({"device":receipt["device"],"project":project_id,"scope":"test",
+            "boardOrigin":receipt["origin"],"repo":receipt["repo"],
+            "items":[{"agent":"codex","request":REQUEST,"project":project_id,"ticket":ticket,
+            "execution":receipt["execution"],"hubSession":session,"meterKey":key}],
+            "sources":[{"project":project_id,"keys":{(ticket):receipt["key"]},"items":[],
+            "history":{(session):receipt["ended"]}}]});
+        attach_local(tmp.path(), &mut s);
+        let result = project(&s, true);
+        let row = &result["items"][0];
+        assert!(row["session"] == session && row["source"] == "Hub 历史 · 本机");
+        assert!(board_link(&s, "test", project_id, ticket).is_some());
+        assert!(row["usage"]["meter"] == key);
+        let linked =
+            crate::meter::execute(tmp.path(), &json!({"action":"read","session":key}), None)?;
+        assert!(linked == report);
+        let counted = list(&linked, "rows")
+            .iter()
+            .filter_map(|r| r["input"].as_u64()?.checked_add(r["output"].as_u64()?))
+            .sum::<u64>();
+        assert!(row["usage"]["total"] == counted && !list(&linked, "rows").is_empty());
+        assert!(
+            list(&linked, "rows")
+                .iter()
+                .all(|r| r["issue"].is_string() && r["category"].is_string())
+        );
+        eprintln!(
+            "Verified history, ticket destination, local drilldown and counts. Selected log: {}. Dispatch: isolated replay.",
+            chosen.is_some()
+        );
+        Ok(())
+    }
+
     #[test]
     fn missing_grant_is_not_a_valid_empty_snapshot() {
         let d = tempfile::tempdir().unwrap();
